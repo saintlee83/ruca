@@ -73,7 +73,7 @@ impl Target {
             checkout_remote_path(&origin, remote).and_then(remote_slug)
         }
         .ok_or_else(|| {
-            invalid("The checkout origin must match the selected GitHub host and repository path")
+            invalid("The checkout remote must match the selected GitHub host and repository path")
         })?
         .to_ascii_lowercase();
         let api = if web == PUBLIC {
@@ -98,30 +98,13 @@ impl Target {
         Ok((selected.target, selected.token))
     }
     pub fn selection(path: &Path) -> io::Result<Selection> {
+        Self::for_remote(path, "origin")
+    }
+
+    pub(super) fn for_remote(path: &Path, name: &str) -> io::Result<Selection> {
         let named = crate::accounts::selected_with_name(Service::Github, path)?;
         let account = named.as_ref().map(|(_, refs)| refs);
-        let path = canonical_path(path)?;
-        let args: &[&str] = if account
-            .as_ref()
-            .and_then(|a| a.github_host.as_deref())
-            .is_some()
-        {
-            &[
-                "config",
-                "--local",
-                "--no-includes",
-                "--get-all",
-                "remote.origin.url",
-            ]
-        } else {
-            &["remote", "get-url", "origin"]
-        };
-        let output = git::git(&path).args(args).output()?;
-        let remote = std::str::from_utf8(&output.stdout)
-            .ok()
-            .filter(|_| output.status.success())
-            .ok_or_else(|| invalid("Choose a checkout with a GitHub origin"))?;
-        let target = Self::from_origin(remote.trim_end_matches(['\r', '\n']), account)?;
+        let target = Self::from_checkout(path, name, account)?;
         let account = named.map(|(name, r)| (name, Credential::from_refs(&r)));
         let token = token(account.as_ref().map(|(_, c)| c))?;
         Ok(Selection {
@@ -129,6 +112,25 @@ impl Target {
             token,
             account,
         })
+    }
+    fn from_checkout(path: &Path, name: &str, account: Option<&References>) -> io::Result<Self> {
+        let path = canonical_path(path)?;
+        let key = format!("remote.{name}.url");
+        let args: &[&str] = if account
+            .as_ref()
+            .and_then(|a| a.github_host.as_deref())
+            .is_some()
+        {
+            &["config", "--local", "--no-includes", "--get-all", &key]
+        } else {
+            &["remote", "get-url", name]
+        };
+        let output = git::git(&path).args(args).output()?;
+        let remote = std::str::from_utf8(&output.stdout)
+            .ok()
+            .filter(|_| output.status.success())
+            .ok_or_else(|| invalid(format!("Choose a checkout with a GitHub {name} remote.")))?;
+        Self::from_origin(remote.trim_end_matches(['\r', '\n']), account)
     }
 }
 pub(super) fn token(key: Option<&Credential>) -> io::Result<Option<String>> {
@@ -178,5 +180,42 @@ mod tests {
         let public = Target::from_origin("git@github.com:Owner/Test.git", None).unwrap();
         assert_eq!(public.base, "https://api.github.com/repos/owner/test");
         assert!(public.blob.is_none());
+    }
+    #[test]
+    fn remote_selection_uses_the_exact_configured_alias_without_falling_back_to_origin()
+    -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let git =
+            |args: &[&str]| crate::git::checked(crate::git::git(tmp.path()).args(args).output()?);
+        git(&["init", "-q", "-b", "main"])?;
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/owned/app.git",
+        ])?;
+        let resolve =
+            |name: &str| Target::from_checkout(tmp.path(), name, None).map(|target| target.slug);
+        assert_eq!(resolve("origin")?, "owned/app");
+        assert!(resolve("upstream").is_err());
+        git(&["remote", "add", "upstream", "git@github.com:Team/App.git"])?;
+        assert_eq!(resolve("upstream")?, "team/app");
+        let bound: References = serde_json::from_value(
+            serde_json::json!({"githubHost":"github.com","tokenEnv":"TEST_NO_TOKEN_READ"}),
+        )?;
+        assert_eq!(
+            Target::from_checkout(tmp.path(), "upstream", Some(&bound))?.slug,
+            "team/app"
+        );
+        git(&[
+            "remote",
+            "set-url",
+            "upstream",
+            "https://other.example.invalid/project/app",
+        ])?;
+        assert!(resolve("upstream").is_err());
+        assert!(Target::from_checkout(tmp.path(), "upstream", Some(&bound)).is_err());
+        assert_eq!(resolve("origin")?, "owned/app");
+        Ok(())
     }
 }

@@ -2,7 +2,7 @@
 //! Only those identifiers cross the thread boundary. Resolve credentials again
 //! when submitting and refuse a changed destination before the single POST.
 
-use super::{Target, fields, invalid, read_json, request};
+use super::{Remote, Target, fields, invalid, read_json, request};
 use crate::github::{instance, lookup::field_options::FieldOptions};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ impl Draft {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
+    remote: Remote,
     repository: String,
     repo_id: u64,
     login: String,
@@ -72,11 +73,8 @@ pub enum Submission {
     Unconfirmed(String),
 }
 
-fn selected(path: &Path) -> io::Result<instance::Selection> {
-    let selected = instance::Target::selection(path)?;
-    if selected.target.web != instance::PUBLIC {
-        return Err(invalid("Choose a GitHub.com origin to create an issue."));
-    }
+fn selected(path: &Path, remote: Remote) -> io::Result<instance::Selection> {
+    let selected = remote.selection(path)?;
     if selected.token.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -104,19 +102,26 @@ impl Destination {
     }
 
     pub fn read(path: &Path) -> io::Result<Self> {
-        let selection = selected(path)?;
-        let result = Self::identify(&selection.target.base, selection.token.as_deref())?;
-        if selected(path)? != selection {
+        Self::read_from(path, Remote::Origin)
+    }
+
+    pub fn read_from(path: &Path, remote: Remote) -> io::Result<Self> {
+        let selection = selected(path, remote)?;
+        let result = Self::identify(&selection.target.base, selection.token.as_deref(), remote)?;
+        if selected(path, remote)? != selection {
             return Err(changed());
         }
         Ok(result)
     }
 
-    fn identify(base: &str, token: Option<&str>) -> io::Result<Self> {
+    fn identify(base: &str, token: Option<&str>, remote: Remote) -> io::Result<Self> {
         let (site, repo) = base.rsplit_once("/repos/").ok_or_else(changed)?;
         let user: Value = read_json(request(Method::GET, site, "/user", ACCEPT, None, token)?)?;
         let repo_info: Value = read_json(request(Method::GET, base, "", ACCEPT, None, token)?)?;
-        Self::from_responses(repo, &user, &repo_info)
+        Ok(Self {
+            remote,
+            ..Self::from_responses(repo, &user, &repo_info)?
+        })
     }
 
     /// Extract only the public destination information needed by the composer.
@@ -134,6 +139,7 @@ impl Destination {
         }
         let missing = || invalid("GitHub did not confirm the repository and account.");
         Ok(Self {
+            remote: Remote::Origin,
             repository: repo_info["full_name"]
                 .as_str()
                 .filter(|name| name.eq_ignore_ascii_case(repo))
@@ -157,7 +163,7 @@ impl Destination {
     }
 
     fn selection(&self, path: &Path) -> io::Result<instance::Selection> {
-        let selection = selected(path)?;
+        let selection = selected(path, self.remote)?;
         if !self.repository.eq_ignore_ascii_case(&selection.target.slug) {
             return Err(changed());
         }
@@ -168,7 +174,7 @@ impl Destination {
         let selection = self.selection(path)?;
         let base = &selection.target.base;
         let token = selection.token.as_deref();
-        if !self.can_assign || Self::identify(base, token)? != *self {
+        if !self.can_assign || Self::identify(base, token, self.remote)? != *self {
             return Err(changed());
         }
         let (kind, key) = match kind {
@@ -176,7 +182,7 @@ impl Destination {
             Options::Assignees => (FieldOptions::Assignees(&[]), "users"),
         };
         let data = kind.list_at(base, token, || {
-            selected(path).is_ok_and(|now| now == selection)
+            selected(path, self.remote).is_ok_and(|now| now == selection)
         })?;
         let mut names = data[key]
             .as_array()
@@ -199,7 +205,7 @@ impl Destination {
             &selection.target.base,
             selection.token.as_deref(),
             draft,
-            || selected(path).is_ok_and(|now| now == selection),
+            || selected(path, self.remote).is_ok_and(|now| now == selection),
         )
     }
 
@@ -215,7 +221,7 @@ impl Destination {
             if !self.can_assign && (!draft.labels.is_empty() || !draft.assignees.is_empty()) {
                 return Err(invalid("Push access is required for labels and assignees."));
             }
-            if Self::identify(base, token)? != *self || !still_selected() {
+            if Self::identify(base, token, self.remote)? != *self || !still_selected() {
                 return Err(changed());
             }
             Ok(payload)
@@ -401,5 +407,36 @@ mod tests {
         assert_eq!(input.payload().unwrap(), json!({"title":"Hello","body":""}));
         input.assignees = (0..=ASSIGNEE_LIMIT).map(|i| format!("user{i}")).collect();
         assert!(input.payload().is_err());
+    }
+    #[test]
+    fn an_upstream_destination_stays_bound_through_creation_and_confirmation() {
+        let upstream = Destination {
+            remote: Remote::Upstream,
+            ..destination()
+        };
+        assert_ne!(upstream, destination());
+        let (result, calls) = serve(
+            vec![
+                (200, user().to_string()),
+                (200, repo().to_string()),
+                (201, issue().to_string()),
+            ],
+            |base| {
+                upstream.submit_at(
+                    &format!("{base}/repos/owner/repo"),
+                    Some("fixture"),
+                    &draft(),
+                    || true,
+                )
+            },
+        );
+        assert!(
+            matches!(result, Submission::Created(receipt) if receipt.url=="https://github.com/owner/repo/issues/21")
+        );
+        assert_eq!(calls[2].target, "/repos/owner/repo/issues");
+        assert_eq!(calls[2].method, "POST");
+        let mut wrong = issue();
+        wrong["repository_url"] = json!("https://api.github.com/repos/fork/repo");
+        assert!(upstream.confirm(&wrong, &draft()).is_err());
     }
 }

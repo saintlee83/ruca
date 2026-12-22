@@ -1,4 +1,5 @@
 pub mod attachments;
+pub mod badges;
 pub mod checks;
 pub use checks::merge_queue;
 mod instance;
@@ -11,6 +12,7 @@ pub mod projects;
 pub mod pull_details;
 #[cfg(test)]
 pub(crate) mod service_test;
+pub mod sidebar;
 pub mod work_items;
 
 use crate::api::read_json;
@@ -75,6 +77,13 @@ pub fn binding_repository(host: &str, remote: &str) -> io::Result<String> {
 
 fn repository_url(path: &Path) -> io::Result<String> {
     remote_repository(path, "origin")
+}
+
+/// Verify a cached PR's local destination without contacting GitHub or
+/// reading credentials. A fork's head does not change the base repository.
+pub fn origin_matches(path: &Path, repo: &str) -> bool {
+    repository_url(path)
+        .is_ok_and(|url| url.eq_ignore_ascii_case(&format!("https://api.github.com/repos/{repo}")))
 }
 
 fn remote_repository(path: &Path, remote: &str) -> io::Result<String> {
@@ -187,12 +196,20 @@ struct ApiPull {
     title: String,
     #[serde(default)]
     draft: bool,
+    merged_at: Option<String>,
     head: Branch,
     base: Branch,
 }
 #[derive(Deserialize)]
 struct Branch {
     r#ref: String,
+    sha: Option<String>,
+    repo: Option<RepositoryName>,
+}
+#[derive(Deserialize)]
+struct RepositoryName {
+    #[serde(default)]
+    full_name: String,
 }
 
 pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
@@ -200,24 +217,33 @@ pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
 }
 
 fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
-    let rows: Vec<ApiPull> = read_json(request(
+    Ok(api_pulls(base, token, "?state=open&per_page=100")?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+fn api_pulls(base: &str, token: Option<&str>, query: &str) -> io::Result<Vec<ApiPull>> {
+    read_json(request(
         Method::GET,
         base,
-        "?state=open&per_page=100",
+        query,
         "application/vnd.github+json",
         None,
         token,
-    )?)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| PullRequest {
+    )?)
+}
+
+impl From<ApiPull> for PullRequest {
+    fn from(row: ApiPull) -> Self {
+        Self {
             number: row.number,
             title: row.title,
             head_ref_name: row.head.r#ref,
             base_ref_name: row.base.r#ref,
             is_draft: row.draft,
-        })
-        .collect())
+        }
+    }
 }
 
 pub fn pull_diff(path: &Path, number: u64) -> io::Result<crate::Changes> {

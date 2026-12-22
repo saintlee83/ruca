@@ -1,7 +1,7 @@
 //! A Tasks issue can remain open while a checkout changes its origin. Bind every
 //! read and user-submitted change to the repository and issue originally selected.
 
-use super::{Action, invalid, repository_url, token};
+use super::{Action, Remote, invalid};
 use crate::github::remote_slug;
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -84,20 +84,54 @@ impl Target {
     }
 
     pub fn run(&self, path: &Path, operation: Operation<'_>) -> io::Result<Value> {
-        let repo = repository_url(path)?;
-        if !repo.eq_ignore_ascii_case(&format!("https://api.github.com/repos/{}", self.repo)) {
-            return Err(invalid(
-                "The GitHub origin changed. Refresh the Tasks list.",
-            ));
-        }
-        self.send(
-            &format!("{repo}/issues"),
-            token(path)?.as_deref(),
-            operation,
-        )
+        self.run_from(path, Remote::Origin, operation)
     }
 
+    pub fn run_from(
+        &self,
+        path: &Path,
+        remote: Remote,
+        operation: Operation<'_>,
+    ) -> io::Result<Value> {
+        let selected = remote.selection(path)?;
+        if !selected.target.slug.eq_ignore_ascii_case(&self.repo) {
+            return Err(invalid(format!(
+                "The GitHub {} remote changed. Refresh the Tasks list.",
+                remote.name()
+            )));
+        }
+        let still_selected = || {
+            remote
+                .selection(path)
+                .is_ok_and(|latest| latest == selected)
+        };
+        let reading = matches!(operation, Operation::Conversation(_));
+        let value = self.send_checked(
+            &format!("{}/issues", selected.target.base),
+            selected.token.as_deref(),
+            operation,
+            still_selected,
+        )?;
+        if reading && !still_selected() {
+            return Err(invalid(
+                "The selected GitHub repository or account changed. Refresh the issue.",
+            ));
+        }
+        Ok(value)
+    }
+
+    #[cfg(test)]
     fn send(&self, base: &str, token: Option<&str>, operation: Operation<'_>) -> io::Result<Value> {
+        self.send_checked(base, token, operation, || true)
+    }
+
+    fn send_checked(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        operation: Operation<'_>,
+        still_selected: impl Fn() -> bool,
+    ) -> io::Result<Value> {
         let number = self.number;
         let (action, previous) = match operation {
             Operation::Conversation(page) => (
@@ -119,7 +153,7 @@ impl Target {
             ),
             Operation::Comment(body) => (Action::Comment { number, body }, None),
         };
-        action.send_checked(base, token, Some(self), previous)
+        action.send_checked(base, token, Some(self), previous, still_selected)
     }
 }
 
@@ -246,5 +280,27 @@ mod tests {
         wrong["issue_url"] = "https://api.github.com/repos/owner/repo/issues/8".into();
         assert!(target().check_comments(&[wrong]).is_err());
         assert!(target().check_comments(&[comment(), comment()]).is_err());
+    }
+    #[test]
+    fn a_changed_remote_or_account_during_read_never_posts_the_draft() {
+        for operation in [
+            Operation::Comment("Keep local"),
+            Operation::EditDescription {
+                before: "Before",
+                body: "New text",
+            },
+        ] {
+            let (result, calls) = serve(vec![(200, issue().to_string())], |base| {
+                target().send_checked(
+                    &format!("{base}/repos/owner/repo/issues"),
+                    Some("fixture"),
+                    operation,
+                    || false,
+                )
+            });
+            assert!(result.unwrap_err().to_string().contains("changed"));
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].method, "GET");
+        }
     }
 }

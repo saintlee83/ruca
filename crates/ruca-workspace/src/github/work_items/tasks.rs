@@ -2,6 +2,7 @@
 //! their separate plain-title search contract.
 
 use super::{ACCEPT, Source, invalid, read_json, request, search_rows, token};
+use crate::github::issues::Remote;
 use reqwest::{Method, Url, header::LINK};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -151,6 +152,27 @@ impl Query {
     pub fn read(&self, path: &Path, page: u32) -> io::Result<Page> {
         let (base, _) = Source::Origin.resolve(path)?;
         self.read_at(&base, page, token(path)?.as_deref())
+    }
+
+    /// Read the selected issue source without changing the PR list's origin.
+    /// Retain the repository even when no rows matched the current query.
+    pub fn read_issues(
+        &self,
+        path: &Path,
+        page: u32,
+        remote: Remote,
+    ) -> io::Result<(String, Page)> {
+        if self.kind != Kind::Issue {
+            return Err(invalid("The issue source only applies to GitHub issues."));
+        }
+        let selection = remote.selection(path)?;
+        let result = self.read_at(&selection.target.base, page, selection.token.as_deref())?;
+        if remote.selection(path)? != selection {
+            return Err(invalid(
+                "The selected GitHub repository or account changed. Refresh the Tasks list.",
+            ));
+        }
+        Ok((selection.target.slug, result))
     }
 
     fn read_at(&self, base: &str, page: u32, token: Option<&str>) -> io::Result<Page> {
@@ -451,5 +473,24 @@ mod tests {
         assert_eq!(page.pages, 12);
         assert_eq!(page.rows[0]["head"]["ref"], "feature/save");
         assert_eq!(page.total, None);
+    }
+    #[test]
+    fn issue_search_rejects_rows_with_the_same_number_from_another_repository() {
+        let query = Query::open(Kind::Issue);
+        let (result, requests) = serve(vec![(200, data(issue(), 1))], |base| {
+            query.read_at(&format!("{base}/repos/fork/tools"), 1, None)
+        });
+        assert!(result.is_err());
+        assert_eq!(requests.len(), 1);
+        let url = Url::parse(&format!("https://api.github.com{}", requests[0].target)).unwrap();
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "q" && v.starts_with("repo:fork/tools is:issue"))
+        );
+        let pr = Query::open(Kind::PullRequest);
+        assert!(
+            pr.read_issues(Path::new("missing"), 1, Remote::Upstream)
+                .is_err()
+        );
     }
 }
