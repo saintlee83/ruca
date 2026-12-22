@@ -169,6 +169,7 @@ impl Desktop {
                 self.sync_chat_drafts(ui.ctx());
             }
         }
+        super::naming::setting(ui, &mut self.settings.chat_auto_name);
     }
 }
 

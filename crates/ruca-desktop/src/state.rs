@@ -148,6 +148,8 @@ pub struct Settings {
     pub chat_width: String,
     pub chat_appearance: crate::chat::appearance::Preferences,
     pub remember_chat_text: bool,
+    /// Orca's Name chats automatically, by an agent. Off, as Orca asks none until one is chosen.
+    pub chat_auto_name: bool,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
@@ -474,6 +476,7 @@ impl Default for Settings {
             chat_width: "comfortable".to_owned(),
             chat_appearance: Default::default(),
             remember_chat_text: false,
+            chat_auto_name: false,
             terminal_attention: false,
             cache_timer: false,
             cache_ttl_ms: 300_000,
