@@ -119,7 +119,7 @@ fn main() -> eframe::Result {
     let folder = std::env::args_os()
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
-        .map(PathBuf::from);
+        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| arg.into()));
     let store = Store::open_default();
     let instance = match &store {
         Ok(store) => {
@@ -150,15 +150,16 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "macos")]
     {
-        lifecycle::run(|| run_desktop(store, instance))
+        lifecycle::run(|| run_desktop(store, instance, folder))
     }
     #[cfg(not(target_os = "macos"))]
-    run_desktop(store, instance)
+    run_desktop(store, instance, folder)
 }
 
 fn run_desktop(
     store: io::Result<Store>,
     instance: Option<single_instance::Instance>,
+    folder: Option<PathBuf>,
 ) -> eframe::Result {
     #[cfg(target_os = "macos")]
     let icon_png = include_bytes!("../assets/ruca-macos.png");
@@ -199,6 +200,9 @@ fn run_desktop(
                 #[cfg(windows)]
                 instance.publish_window(cc);
                 instance.listen(&cc.egui_ctx);
+            }
+            if let Some(folder) = folder {
+                desktop.open_launched(folder);
             }
             Ok(Box::new(desktop))
         }),

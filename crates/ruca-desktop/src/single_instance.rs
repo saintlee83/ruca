@@ -45,7 +45,8 @@ pub(crate) enum Claim {
     Unguarded(io::Error),
 }
 
-/// Take ownership of `profile`, or hand `open` to the window that has it.
+/// Take ownership of `profile`, or hand `open` to the window that has it. Otherwise opening it
+/// is left to the caller.
 pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io::Result<Claim> {
     // Relative to this process's folder, not the running one's.
     let open = open.map(std::path::absolute).transpose()?;
@@ -59,7 +60,7 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
         match lock.try_lock() {
             Ok(()) => {
                 if let Some(request) = &sent {
-                    // Missing when the previous owner accepted it as it left. It opens here.
+                    // Missing when the previous owner accepted it as it left.
                     let _ = fs::remove_file(request);
                 }
                 #[cfg(windows)]
@@ -68,7 +69,7 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
                     _lock: lock,
                     requests,
                     watch: None,
-                    opening: open.into_iter().collect(),
+                    opening: VecDeque::new(),
                 }));
             }
             Err(fs::TryLockError::WouldBlock) => {}
@@ -217,9 +218,14 @@ impl Desktop {
         if self.next.is_none()
             && let Some(path) = instance.opening.pop_front()
         {
-            self.page = Page::Workbench;
-            self.next = Some(Navigation::AddProject(path));
+            self.open_launched(path);
         }
+    }
+
+    /// Opens the folder a launch named.
+    pub(crate) fn open_launched(&mut self, folder: PathBuf) {
+        self.page = Page::Workbench;
+        self.next = Some(Navigation::AddProject(folder));
     }
 }
 

@@ -50,7 +50,7 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
     assert_eq!(waiting(&one), 0, "a late answer must not follow the error");
     // Another profile has its own window.
     let _other = owner(&two)?;
-    // A launch that waits, as a restarted window does, takes over and keeps its folder.
+    // A launch that waits, as a restarted window does, takes over.
     let folder = root.path().join("folder");
     let (profile, open) = (one.clone(), folder.clone());
     let next = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT));
@@ -59,7 +59,8 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
     }
     drop(first);
     let next = owned(next.join().unwrap()?).expect("the owner left");
-    assert_eq!(next.opening, [folder]);
+    // The launch opens its folder itself, once.
+    assert!(next.opening.is_empty());
     assert_eq!(waiting(&one), 0);
     Ok(())
 }
@@ -185,6 +186,19 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
     h.run_steps(2);
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     assert_eq!(h.state().page, Page::Workbench);
+    Ok(())
+}
+
+#[test]
+fn a_launch_opens_its_own_folder_also_without_a_guard() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let folder = ruca_workspace::canonical_path(root.path())?.join("second");
+    fs::create_dir(&folder)?;
+    assert!(h.state().instance.is_none());
+    h.state_mut().open_launched(folder.clone());
+    h.run_steps(3);
+    assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     Ok(())
 }
 
