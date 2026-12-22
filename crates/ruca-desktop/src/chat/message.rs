@@ -3,7 +3,6 @@
 pub(crate) mod links;
 use crate::{controls, icons::Icon, theme, toast};
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
-use ruca_sessions::Uuid;
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -70,7 +69,7 @@ impl CodeScroll {
 pub(super) struct Message(Arc<State>);
 
 impl Message {
-    pub fn new(turn: Uuid, leading: f32, palette: theme::Palette) -> Self {
+    pub fn new(turn: impl std::hash::Hash, leading: f32, palette: theme::Palette) -> Self {
         Self(Arc::new(State {
             id: Id::new(("chat-markdown", turn)),
             leading,
