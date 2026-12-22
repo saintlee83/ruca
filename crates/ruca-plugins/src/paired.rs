@@ -140,11 +140,7 @@ impl Worker {
             tx.execute("DELETE FROM disabled_workers WHERE worker_id=?", [&self.id])
                 .map_err(io::Error::other)?;
         } else {
-            tx.execute(
-                "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?)",
-                [&self.id],
-            )
-            .map_err(io::Error::other)?;
+            lifecycle::turn_off(&tx, &self.id)?;
         }
         tx.commit().map_err(io::Error::other)?;
         Ok(json!({"pluginKey":self.id,"enabled":enabled,"approvalFingerprint":self.snapshot}))
