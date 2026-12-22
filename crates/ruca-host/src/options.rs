@@ -269,6 +269,12 @@ pub(super) struct SessionOptions {
     /// Approve stopping one fixed group of live interactive PTYs, captured at startup.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) stop_terminal_set: Option<PathBuf>,
+    /// Permit a preview and one confirmed sleep of this workspace's reviewed terminals.
+    #[arg(long, value_name = "WORKTREE")]
+    pub(super) sleep_worktree: Option<PathBuf>,
+    /// Include this specific idle native chat if the client requests chat sleep.
+    #[arg(long, value_name = "CHAT_UUID", requires = "sleep_worktree")]
+    pub(super) sleep_worktree_chat: Vec<uuid::Uuid>,
     /// Permit one guarded text replacement of an exact file printed by a shared live PTY.
     #[arg(long,num_args=3,value_names=["WORKTREE","PTY","FILE"],action=clap::ArgAction::Append)]
     pub(super) edit_terminal_file: Vec<PathBuf>,

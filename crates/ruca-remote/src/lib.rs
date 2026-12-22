@@ -510,6 +510,14 @@ pub enum TerminalFileView {
     Chunk,
 }
 
+/// A sleep confirmation is scoped to one host's reviewed selection.
+#[derive(Clone, Copy, Debug)]
+pub enum SleepAction {
+    Preview,
+    Apply(uuid::Uuid),
+    Cancel(uuid::Uuid),
+}
+
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
     LocalBaseSync(local_base_sync::Request),
@@ -1228,6 +1236,11 @@ pub enum RuntimeRequest {
     TerminalRecovery {
         worktree: String,
         terminal: uuid::Uuid,
+    },
+    WorktreeSleep {
+        worktree: String,
+        action: SleepAction,
+        mark_chats_asleep: bool,
     },
     TerminalStopExact {
         worktree: String,
@@ -3236,6 +3249,26 @@ impl RuntimeRequest {
                 "ruca.terminal.recoveryStatus",
                 Some(serde_json::json!({"worktree":worktree, "terminal":terminal})),
             ),
+            Self::WorktreeSleep {
+                worktree,
+                action,
+                mark_chats_asleep,
+            } => {
+                let mut params =
+                    serde_json::json!({"worktree":worktree,"markChatsAsleep":mark_chats_asleep});
+                let method = match action {
+                    SleepAction::Preview => "ruca.worktree.sleepPreview",
+                    SleepAction::Apply(id) => {
+                        params["approval"] = id.to_string().into();
+                        "worktree.sleep"
+                    }
+                    SleepAction::Cancel(id) => {
+                        params["approval"] = id.to_string().into();
+                        "ruca.worktree.sleepCancel"
+                    }
+                };
+                (method, Some(params))
+            }
             Self::TerminalStop { worktree, approval } => match approval {
                 None => (
                     "ruca.terminal.stopPreview",
@@ -4109,6 +4142,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalRecovery { .. } => Some((
                 ruca_transport::catalog::TERMINAL_RECOVERY,
                 "Host did not share a terminal recovery status",
+            )),
+            RuntimeRequest::WorktreeSleep { .. } => Some((
+                ruca_transport::catalog::WORKTREE_SLEEP,
+                "Host did not approve workspace sleep",
             )),
             RuntimeRequest::TerminalStop { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP,

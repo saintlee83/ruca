@@ -237,6 +237,12 @@ enum ChatAction {
         account: Option<String>,
     },
     List,
+    /// List sleeping independent chats without changing their state.
+    Sleeping,
+    /// Return one sleeping chat to the active list. Does not start a provider.
+    Wake {
+        id: Uuid,
+    },
     /// Send a prompt, or read it from stdin. --wait prints the finished turn.
     Send {
         id: Uuid,
@@ -474,6 +480,14 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
+        ChatAction::Sleeping => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.sleeping_chats()?)?
+        ),
+        ChatAction::Wake { id } => println!(
+            "{}",
+            serde_json::json!({"sessionId":id,"changed":chats.wake_chat(id)?})
+        ),
         ChatAction::References { id, turn, attach } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.turn_references(id, turn, attach)?)?

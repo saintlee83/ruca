@@ -749,6 +749,7 @@ struct Host {
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
     terminal_stop_set: Option<terminals::stop_set::Grant>,
+    workspace_sleep: Option<terminals::sleep::Grant>,
     terminal_recovery: terminals::recovery::Grants,
     terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
@@ -3465,6 +3466,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "ruca.worktree.sleepPreview" | "worktree.sleep" | "ruca.worktree.sleepCancel"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.workspace_sleep.as_ref().ok_or(shares::DENIED)?.call(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
                     "ruca.terminal.stopPreview" | "terminal.stop"
                 ) {
                     if caller.is_some() {
@@ -4402,6 +4416,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.workspace_sleep.is_some() {
+                            caps.push(json!(ruca_transport::catalog::WORKTREE_SLEEP));
+                        }
                         if worker.terminal_recovery.enabled() {
                             caps.push(json!(ruca_transport::catalog::TERMINAL_RECOVERY));
                         }
@@ -5318,6 +5335,11 @@ async fn serve_with_token(
         terminals::stop_set::Grant::open(&store, args.sessions.stop_terminal_set)?;
     let terminal_recovery =
         terminals::recovery::Grants::open(&store, &args.inspect_terminal_recovery, credentials)?;
+    let workspace_sleep = terminals::sleep::Grant::open(
+        &store,
+        args.sessions.sleep_worktree,
+        args.sessions.sleep_worktree_chat,
+    )?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let server_allowance_edits = introductions::allowances::Edit::open(
         &store,
@@ -5623,6 +5645,7 @@ async fn serve_with_token(
         terminal_stops,
         terminal_stop_set,
         terminal_recovery,
+        workspace_sleep,
         terminal_start,
         cleanup,
         share_activity: args.share_activity,

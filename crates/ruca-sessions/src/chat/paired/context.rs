@@ -70,7 +70,7 @@ impl Chats {
         Ok(false)
     }
 
-    fn context_in_snapshot(&self, id: Uuid) -> io::Result<Context> {
+    pub(in crate::chat) fn context_in_snapshot(&self, id: Uuid) -> io::Result<Context> {
         let owner = self.info(id)?;
         let key = id.to_string();
         let boundary = if super::super::bots::inbox::has(&self.db, "chat_context_clears")? {

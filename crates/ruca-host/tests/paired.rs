@@ -1533,6 +1533,9 @@ mod run_worker;
 mod terminal_mux;
 #[path = "paired/terminal_recovery.rs"]
 mod terminal_recovery;
+#[cfg(unix)]
+#[path = "paired/workspace_sleep.rs"]
+mod workspace_sleep;
 #[path = "paired/workspace_space.rs"]
 mod workspace_space;
 
