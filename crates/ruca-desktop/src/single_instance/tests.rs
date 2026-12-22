@@ -10,8 +10,16 @@ use std::{
 
 const SHORT: Duration = Duration::from_millis(300);
 
+fn owned(claim: Claim) -> Option<Instance> {
+    match claim {
+        Claim::Owner(instance) => Some(instance),
+        Claim::HandedOver => None,
+        Claim::Unguarded(e) => panic!("{e}"),
+    }
+}
+
 fn owner(profile: &Path) -> io::Result<Instance> {
-    Ok(claim(profile, None, SHORT)?.expect("the profile is free"))
+    Ok(owned(claim(profile, None, SHORT)?).expect("the profile is free"))
 }
 
 fn waiting(profile: &Path) -> usize {
@@ -50,7 +58,7 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
         thread::sleep(Duration::from_millis(5));
     }
     drop(first);
-    let next = next.join().unwrap()?.expect("the owner left");
+    let next = owned(next.join().unwrap()?).expect("the owner left");
     assert_eq!(next.opening, [folder]);
     assert_eq!(waiting(&one), 0);
     Ok(())
@@ -81,7 +89,7 @@ fn a_killed_owner_does_not_block_the_next_start() -> io::Result<()> {
     child.kill()?;
     child.wait()?;
     assert!(refused, "the child held the profile");
-    assert!(claim(&profile, None, ANSWER_LIMIT)?.is_some());
+    assert!(owned(claim(&profile, None, ANSWER_LIMIT)?).is_some());
     Ok(())
 }
 
@@ -95,7 +103,8 @@ fn simultaneous_starts_end_with_one_owner() -> io::Result<()> {
         let owners = thread::scope(|scope| {
             let start = || {
                 gate.wait();
-                let Some(mut instance) = claim(&profile, None, ANSWER_LIMIT).unwrap() else {
+                let claim = claim(&profile, None, ANSWER_LIMIT).unwrap();
+                let Some(mut instance) = owned(claim) else {
                     served.fetch_add(1, Ordering::Relaxed);
                     return 0;
                 };
@@ -171,7 +180,7 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
             && commands.contains(&egui::ViewportCommand::Minimized(false));
         thread::sleep(Duration::from_millis(5));
     }
-    assert!(launch.join().unwrap()?.is_none());
+    assert!(owned(launch.join().unwrap()?).is_none());
     assert!(raised);
     h.run_steps(2);
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
@@ -232,7 +241,27 @@ fn an_owner_answers_a_plain_launch() -> io::Result<()> {
     let mut first = owner(&profile)?;
     let launch = thread::spawn(move || claim(&profile, None, ANSWER_LIMIT));
     let (asked, second) = answer(&mut first, launch);
-    assert!(asked && second?.is_none());
+    assert!(asked && owned(second?).is_none());
     assert!(first.opening.is_empty());
+    Ok(())
+}
+
+#[test]
+fn only_a_profile_that_cannot_be_locked_opens_unguarded() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let broken = root.path().join("broken");
+    ruca_sessions::Store::at(&broken)?;
+    fs::write(broken.join(REQUESTS), "")?;
+    assert!(matches!(claim(&broken, None, SHORT)?, Claim::Unguarded(_)));
+    // Another window is known here, so a request that cannot be written ends the launch.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let profile = root.path().join("profile");
+        let _first = owner(&profile)?;
+        let folder = root.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        assert!(claim(&profile, Some(&folder), SHORT).is_err());
+        assert_eq!(waiting(&profile), 0);
+    }
     Ok(())
 }

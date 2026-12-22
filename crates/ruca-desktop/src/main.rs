@@ -125,10 +125,9 @@ fn main() -> eframe::Result {
         Ok(store) => {
             let limit = single_instance::ANSWER_LIMIT;
             match single_instance::claim(store.profile_dir(), folder.as_deref(), limit) {
-                Ok(Some(instance)) => Some(instance),
-                Ok(None) => return Ok(()),
-                // Nothing says that another window has the profile, so open it as before.
-                Err(e) if e.kind() != io::ErrorKind::TimedOut => {
+                Ok(single_instance::Claim::Owner(instance)) => Some(instance),
+                Ok(single_instance::Claim::HandedOver) => return Ok(()),
+                Ok(single_instance::Claim::Unguarded(e)) => {
                     eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
                     None
                 }

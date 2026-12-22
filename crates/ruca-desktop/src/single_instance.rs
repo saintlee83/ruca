@@ -37,37 +37,34 @@ pub(crate) struct Instance {
     opening: VecDeque<PathBuf>,
 }
 
-/// Take ownership of `profile`, or hand `open` to the window that has it and return `None`.
-pub(crate) fn claim(
-    profile: &Path,
-    open: Option<&Path>,
-    limit: Duration,
-) -> io::Result<Option<Instance>> {
+pub(crate) enum Claim {
+    Owner(Instance),
+    /// The running window accepted the request.
+    HandedOver,
+    /// No lock could be tried, so nothing says that another window has the profile.
+    Unguarded(io::Error),
+}
+
+/// Take ownership of `profile`, or hand `open` to the window that has it.
+pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io::Result<Claim> {
     // Relative to this process's folder, not the running one's.
     let open = open.map(std::path::absolute).transpose()?;
-    // Creates the profile and refuses one that another account could change.
-    ruca_sessions::Store::at(profile)?;
-    let requests = ruca_sessions::owner_directory(&profile.join(REQUESTS))?;
-    let lock = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(requests.join(LOCK))?;
+    let (requests, lock) = match prepare(profile) {
+        Ok(ready) => ready,
+        Err(e) => return Ok(Claim::Unguarded(e)),
+    };
     let until = Instant::now() + limit;
     let mut sent: Option<PathBuf> = None;
     loop {
         match lock.try_lock() {
             Ok(()) => {
                 if let Some(request) = &sent {
-                    match fs::remove_file(request) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                        // Missing when the previous owner accepted it as it left; open it here.
-                        _ => {}
-                    }
+                    // Missing when the previous owner accepted it as it left. It opens here.
+                    let _ = fs::remove_file(request);
                 }
                 #[cfg(windows)]
                 let _ = fs::remove_file(requests.join(WINDOW));
-                return Ok(Some(Instance {
+                return Ok(Claim::Owner(Instance {
                     _lock: lock,
                     requests,
                     watch: None,
@@ -75,6 +72,7 @@ pub(crate) fn claim(
                 }));
             }
             Err(fs::TryLockError::WouldBlock) => {}
+            Err(fs::TryLockError::Error(e)) if sent.is_none() => return Ok(Claim::Unguarded(e)),
             Err(fs::TryLockError::Error(e)) => return Err(e),
         }
         match &sent {
@@ -83,7 +81,7 @@ pub(crate) fn claim(
                 #[cfg(windows)]
                 restore_minimized(&requests);
             }
-            Some(request) if !request.try_exists()? => return Ok(None),
+            Some(request) if !request.try_exists()? => return Ok(Claim::HandedOver),
             Some(request) if Instant::now() >= until => {
                 return match fs::remove_file(request) {
                     Ok(()) => Err(io::Error::new(
@@ -92,7 +90,7 @@ pub(crate) fn claim(
                          Quit it, or end its process, and start Ruca again.",
                     )),
                     // Accepted at the last moment.
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Claim::HandedOver),
                     Err(e) => Err(e),
                 };
             }
@@ -100,6 +98,18 @@ pub(crate) fn claim(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn prepare(profile: &Path) -> io::Result<(PathBuf, fs::File)> {
+    // Creates the profile and refuses one that another account could change.
+    ruca_sessions::Store::at(profile)?;
+    let requests = ruca_sessions::owner_directory(&profile.join(REQUESTS))?;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(requests.join(LOCK))?;
+    Ok((requests, lock))
 }
 
 fn send(requests: &Path, open: Option<&Path>) -> io::Result<PathBuf> {
