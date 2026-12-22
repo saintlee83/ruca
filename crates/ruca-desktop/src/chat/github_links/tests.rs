@@ -65,6 +65,7 @@ fn turn(steps: Vec<Step>, answer: &str) -> Turn {
         state: "completed".into(),
         prompt: String::new(),
         image_attachments: vec![],
+        context_cleared: false,
         answer: answer.into(),
         error: None,
         created_ms: 0,
