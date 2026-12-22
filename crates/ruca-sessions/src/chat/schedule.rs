@@ -8,6 +8,7 @@ mod management;
 pub(super) mod new_run;
 pub mod options;
 pub(crate) mod precheck;
+mod reuse;
 pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
@@ -61,7 +62,7 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ended_unstarted_runs')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='schedule_run_turns')",
             [],
             |r| r.get(0),
         )
@@ -74,6 +75,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
         rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
     new_run::schema(&tx)?;
     options::schema(&tx)?;
+    reuse::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
 
@@ -308,8 +310,9 @@ impl Chats {
     }
     fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
-            (SELECT sw.chat FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
-             WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args
+            (SELECT COALESCE(t.chat,sw.chat) FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
+             LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
+            EXISTS(SELECT 1 FROM schedule_reuse r WHERE r.schedule=s.id) AND NOT new_run AND extra_args IS NULL
             FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
@@ -356,6 +359,7 @@ impl Chats {
                             timeout_seconds,
                         }),
                     extra_args: r.get(15).map_err(db_err)?,
+                    reuse_session: r.get(16).map_err(db_err)?,
                 },
             });
         }
@@ -370,12 +374,13 @@ impl Chats {
         let Some((id, created, error, own_worktree)) = latest else {
             return Ok(false);
         };
+        let (chat, turn) = self.run_turn(&id)?;
         if let Some(canceled) = self.schedule_cancellation(schedule, &id)?
             && !self
                 .db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=? AND number>?)",
-                    params![id, canceled.turn],
+                    params![chat, canceled.turn],
                     |r| r.get::<_, bool>(0),
                 )
                 .map_err(db_err)?
@@ -384,12 +389,17 @@ impl Chats {
             // newer manual follow-up in that chat as part of this cancel.
             return Ok(false);
         }
-        self.reconcile(id.parse().map_err(io::Error::other)?)?;
+        self.reconcile(chat.parse().map_err(io::Error::other)?)?;
+        // With Reuse a later turn in that conversation is not this run's. The next run waits for it.
+        let reuse = self
+            .schedule_by_id(schedule.parse().map_err(io::Error::other)?)?
+            .options
+            .reuse_session;
         let state = self
             .db
             .query_row(
-                "SELECT state FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
-                [&id],
+                "SELECT state FROM turns WHERE chat=?1 AND (?2 IS NULL OR number=?2) ORDER BY number DESC LIMIT 1",
+                params![chat, turn.filter(|_| reuse)],
                 |r| r.get::<_, String>(0),
             )
             .optional()
@@ -407,39 +417,53 @@ impl Chats {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let due = tx
-            .query_row(
+            .prepare(
                 "SELECT id,interval_ms,next_ms,expression,timezone
              FROM schedule_settings WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
-             ORDER BY next_ms,id LIMIT 1",
-                [at],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<u64>>(1)?,
-                        r.get::<_, u64>(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                    ))
-                },
+             ORDER BY next_ms,id",
             )
-            .optional()
+            .map_err(db_err)?
+            .query_map([at], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<u64>>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
-        let Some((id, interval, next, expression, zone)) = due else {
+        let mut ready = None;
+        for row in due {
+            let job = self.schedule_by_id(row.0.parse().map_err(io::Error::other)?)?;
+            let active = self.prior_job_active(&row.0, at)?;
+            // As in Orca, a run waits behind the user's turn in its conversation: it stays due.
+            match self.free_conversation(&job) {
+                Err(e) if !active && e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if !active => return Err(e),
+                _ => {
+                    ready = Some((row, job, active));
+                    break;
+                }
+            }
+        }
+        let Some(((id, interval, next, expression, zone), job, active)) = ready else {
             return Ok(None);
         };
+        let schedule = job.id;
         let cadence = Cadence::stored(interval, expression, zone)?;
         let slot = match &cadence {
             Cadence::Interval(step) => next + (at - next) / step * step,
             Cadence::Calendar { rule, .. } => rule.latest(at)?.max(next),
         };
-        let schedule = id.parse().map_err(io::Error::other)?;
-        let job = self.schedule_by_id(schedule)?;
         tx.execute(
             "UPDATE bot_schedules SET next_ms=? WHERE id=?",
             params![cadence.next(slot)?, id],
         )
         .map_err(db_err)?;
-        let (chat, worktree) = if self.prior_job_active(&id, at)? {
+        let (chat, worktree) = if active {
             (None, None)
         } else if job.options.missed(slot, at) {
             self.record_missed_run(&job, slot)?;
@@ -508,6 +532,7 @@ impl Chats {
                     self.start_run(id, &prompt, worker, reservation, worktree)
                         .map(drop)
                 };
+                dispatch.chat = Some(self.run_chat(id)?);
                 dispatch.error = started.err().map(|e| e.to_string());
             }
             events.push(dispatch);

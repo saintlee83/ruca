@@ -33,6 +33,8 @@ impl Place {
 
 const MODE_HELP: &str = "Worktree runs in the selected workspace. New run creates a fresh workspace from the selected branch each time.";
 
+const SESSION_HELP: &str = "Reuse sends future runs to the conversation of the last run. If it is gone, or the agent or workspace changed, Ruca starts a new one. A run waits while you use that conversation.";
+
 const GRACE: [u32; 7] = [0, 30, 60, 180, 720, 1440, 2880];
 const GRACE_HELP: &str = "If Ruca was not running or this computer was asleep at the scheduled time, Ruca runs one missed occurrence when it becomes available within this window. Older missed runs are skipped.";
 const TIMEOUTS: [(u32, &str); 5] = [
@@ -95,6 +97,7 @@ pub(super) struct Editor {
     precheck: String,
     precheck_seconds: u32,
     extra_args: String,
+    reuse_session: bool,
     rendered: Option<String>,
     pub(super) error: Option<String>,
 }
@@ -128,6 +131,7 @@ impl Editor {
             precheck: String::new(),
             precheck_seconds: 60,
             extra_args: String::new(),
+            reuse_session: false,
             rendered: None,
             error: None,
         };
@@ -240,6 +244,7 @@ impl Editor {
                 timeout_seconds: self.precheck_seconds,
             }),
             extra_args: filled(&self.extra_args),
+            reuse_session: self.reuse_session && !self.new_run,
         };
         chats.save_schedule(
             action,
@@ -253,6 +258,28 @@ impl Editor {
 
     fn option_controls(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        ui.label("Session").on_hover_text(SESSION_HELP);
+        ui.vertical(|ui| {
+            let reuse = self.reuse_session && !self.new_run;
+            let session = ui.horizontal(|ui| {
+                controls::segmented(ui, reuse, &[(false, "Fresh"), (true, "Reuse")])
+            });
+            session.response.on_hover_text(SESSION_HELP);
+            if let Some(reuse) = session.inner {
+                self.reuse_session = reuse;
+                if reuse {
+                    // Orca's Reuse goes back to the selected workspace.
+                    self.set_new_run(false, &[]);
+                }
+            }
+            if reuse && !self.extra_args.trim().is_empty() {
+                ui.colored_label(
+                    p.destructive,
+                    "Extra arguments require a fresh session for every run.",
+                );
+            }
+        });
+        ui.end_row();
         ui.label("Grace").on_hover_text(GRACE_HELP);
         egui::ComboBox::from_id_salt("automation-grace")
             .selected_text(grace_words(self.grace))
@@ -448,6 +475,7 @@ impl Editor {
 
     fn set_new_run(&mut self, new_run: bool, places: &[Place]) {
         self.new_run = new_run;
+        self.reuse_session &= !new_run;
         if !new_run {
             // Another workspace may be chosen next, and its project has other branches.
             self.base.clear();
@@ -709,6 +737,7 @@ pub(super) fn editor_for(row: &Row) -> Editor {
         editor.precheck_seconds = precheck.timeout_seconds;
     }
     editor.extra_args = options.extra_args.clone().unwrap_or_default();
+    editor.reuse_session = options.reuse_session;
     if let Some(new_run) = &row.schedule.new_run {
         editor.new_run = true;
         editor.base = new_run.base.clone().unwrap_or_default();
@@ -993,6 +1022,7 @@ mod tests {
                 timeout_seconds: 120,
             }),
             extra_args: Some("--model opus".into()),
+            reuse_session: false,
         };
         assert_eq!(saved.options, expected);
         let reopen = || {
@@ -1011,15 +1041,18 @@ mod tests {
         edit.precheck = " ".into();
         edit.extra_args.clear();
         edit.grace = Some(0);
+        edit.reuse_session = true;
         let cleared = edit.save(&chats, &app.store, &places, &providers)?;
         assert_eq!(
             cleared.options,
             Options {
                 grace_minutes: Some(0),
                 precheck: None,
-                extra_args: None
+                extra_args: None,
+                reuse_session: true,
             }
         );
+        assert!(reopen().reuse_session);
         Ok(())
     }
 
@@ -1052,7 +1085,7 @@ mod tests {
         h.state_mut().automations.listed = None;
         h.state_mut().automations.selected = Some(saved.id);
         h.run_steps(4);
-        for text in ["12 hours", "Enabled, 60s", "--model opus"] {
+        for text in ["12 hours", "Enabled, 60s", "--model opus", "Fresh each run"] {
             h.get_by_label(text);
         }
         h.get_by_label("Edit").click();
@@ -1062,6 +1095,20 @@ mod tests {
         }
         let field = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Precheck");
         assert_eq!(field.value().as_deref(), Some("test -e ready"));
+        let pos = h.get_by_label("Reuse").rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.state().automations.editor.as_ref().unwrap().reuse_session);
+        h.get_by_label("Extra arguments require a fresh session for every run.");
         let page = &mut h.state_mut().automations;
         page.editor.as_mut().unwrap().extra_args = "--print".into();
         h.run_steps(3);

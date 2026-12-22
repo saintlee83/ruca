@@ -30,6 +30,8 @@ pub fn preview_calendar(
 /// A local run keeps the original destination even when its schedule moves.
 /// The paired projection below exposes only the compact, public fields.
 pub struct Run {
+    /// The run's own record. A continued conversation is the `chat` of several runs.
+    pub id: Uuid,
     pub chat: Uuid,
     pub bot: Uuid,
     pub workspace: PathBuf,
@@ -169,6 +171,7 @@ impl Chats {
                 let run = record.run;
                 cancel::card(
                     id,
+                    run.id,
                     run.chat,
                     run.slot_ms,
                     run.turn,
@@ -226,11 +229,12 @@ impl Chats {
         };
         let more = entries.len() > usize::from(limit);
         let mut rows = Vec::new();
-        for (slot_ms, chat, error, created_ms, bot, cwd, own_worktree) in
+        for (slot_ms, run, error, created_ms, bot, cwd, own_worktree) in
             entries.into_iter().take(usize::from(limit))
         {
-            let canceled = self.schedule_cancellation(&id.to_string(), &chat)?;
-            let chat = chat.parse().map_err(io::Error::other)?;
+            let canceled = self.schedule_cancellation(&id.to_string(), &run)?;
+            let (held, number) = self.run_turn(&run)?;
+            let chat: Uuid = held.parse().map_err(io::Error::other)?;
             let (turn, state, error, canceled_at) = if let Some(stamp) = canceled {
                 (
                     Some(stamp.turn),
@@ -243,8 +247,8 @@ impl Chats {
                 let turn: Option<(u64, String, Option<String>)> = self
                     .db
                     .query_row(
-                        "SELECT number,state,error FROM turns WHERE chat=? ORDER BY number LIMIT 1",
-                        [chat.to_string()],
+                        "SELECT number,state,error FROM turns WHERE chat=? AND number=?",
+                        params![held, number],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()
@@ -252,11 +256,10 @@ impl Chats {
                 if let Some((number, state, why)) = turn {
                     (Some(number), state, why, None)
                 } else {
-                    let id = chat.to_string();
-                    let state = match self.run_outcome(&id)? {
+                    let state = match self.run_outcome(&run)? {
                         Some(outcome) => outcome,
                         None => {
-                            let wait = self.start_wait(&id, own_worktree)?;
+                            let wait = self.start_wait(&run, own_worktree)?;
                             cancel::unstarted(created_ms, error.is_some(), wait).to_owned()
                         }
                     };
@@ -265,6 +268,7 @@ impl Chats {
             };
             rows.push(Recorded {
                 run: Run {
+                    id: run.parse().map_err(io::Error::other)?,
                     chat,
                     slot_ms,
                     created_ms,
@@ -281,7 +285,7 @@ impl Chats {
     }
 
     /// Admit only this schedule, once for the same request, without its precheck
-    /// as in Orca. The regular next slot is unchanged. A due or paused scheduler must be handled first.
+    /// as in Orca, and return the run's ID. The regular next slot is unchanged. A due or paused scheduler must be handled first.
     pub fn run_schedule_once(
         &self,
         saved: &Schedule,
@@ -326,6 +330,7 @@ impl Chats {
                 "Schedule is disabled, paused, due or busy",
             ));
         }
+        self.free_conversation(&current)?;
         let bot = self.bot(current.bot)?;
         bot.provider.executable()?;
         let (chat, worktree) = self.reserve_run(&current, at, false)?;

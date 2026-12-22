@@ -34,6 +34,9 @@ pub struct Options {
     pub precheck: Option<Precheck>,
     #[serde(rename = "extra_agent_args", skip_serializing_if = "Option::is_none")]
     pub extra_args: Option<String>,
+    /// Orca's Reuse: a run continues the last run's conversation instead of starting one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_session: bool,
 }
 
 impl Default for Options {
@@ -42,6 +45,7 @@ impl Default for Options {
             grace_minutes: Some(720),
             precheck: None,
             extra_args: None,
+            reuse_session: false,
         }
     }
 }
@@ -64,6 +68,11 @@ impl Options {
             if !(1..=MAX_PRECHECK_SECONDS).contains(&precheck.timeout_seconds) {
                 return Err(invalid("The precheck timeout must be 1 to 600 seconds."));
             }
+        }
+        if self.reuse_session && self.extra_args.is_some() {
+            return Err(invalid(
+                "Extra arguments require a fresh session for every run.",
+            ));
         }
         extra_args::check(provider, self.extra_args.as_deref().unwrap_or_default())
     }
@@ -97,11 +106,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
                    COALESCE(o.enabled,w.enabled,s.enabled) AS enabled,w.schedule IS NOT NULL AS new_run,w.base,
                    o.grace_minutes,o.precheck,o.precheck_seconds,o.extra_args
             FROM bot_schedules s LEFT JOIN schedule_worktrees w ON w.schedule=s.id
-            LEFT JOIN schedule_options o ON o.schedule=s.id;
-         CREATE VIEW IF NOT EXISTS ended_unstarted_runs AS
-            SELECT chat FROM schedule_run_options r
-            WHERE state IN ('skipped_precheck','skipped_missed','canceled')
-              AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=r.chat);",
+            LEFT JOIN schedule_options o ON o.schedule=s.id;",
     )
     .map_err(db_err)
 }
@@ -145,7 +150,13 @@ impl Chats {
         enabled: bool,
     ) -> io::Result<()> {
         options.validate(self.bot(bot)?.provider)?;
+        if options.reuse_session && new_run.is_some() {
+            return Err(invalid(
+                "New run starts a fresh session every time. Choose a workspace to reuse one.",
+            ));
+        }
         let key = id.to_string();
+        self.store_reuse(&key, options.reuse_session)?;
         self.db
             .execute("DELETE FROM schedule_options WHERE schedule=?", [&key])
             .map_err(db_err)?;

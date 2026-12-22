@@ -76,6 +76,7 @@ pub(super) fn unstarted(created: u64, failed: bool, start_wait: u64) -> &'static
 // internal detached session identifier stay in the local profile.
 pub(super) fn card(
     schedule: Uuid,
+    run: Uuid,
     chat: Uuid,
     slot: u64,
     turn: Option<u64>,
@@ -95,7 +96,7 @@ pub(super) fn card(
         "skipped_missed" => "skipped_missed",
         _ => "dispatch_failed",
     };
-    let mut row = json!({"id":chat,"runId":chat,"automationId":schedule,
+    let mut row = json!({"id":run,"runId":run,"automationId":schedule,
         "scheduledFor":slot,"slotMs":slot,"sessionKind":"chat","chatSessionId":chat,
         "chat":chat,"turn":turn,"state":state,"status":status});
     if let Some(at) = canceled {
@@ -107,7 +108,7 @@ pub(super) fn card(
 }
 
 impl Chats {
-    /// Match the original first provider turn, never a follow-up in the same
+    /// Match the turn the run was sent as, never a follow-up in the same
     /// chat. Existing v8 profiles need no write until the first actual cancel.
     pub(super) fn schedule_cancellation(
         &self,
@@ -126,9 +127,10 @@ impl Chats {
             .query_row(
                 "SELECT x.turn,x.canceled_ms,EXISTS(
                SELECT 1 FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat AND w.bot=x.bot
-               JOIN turns t ON t.chat=sw.chat AND t.number=x.turn AND t.session=x.session
+               LEFT JOIN schedule_run_turns r ON r.run=sw.chat
+               JOIN turns t ON t.chat=COALESCE(r.chat,sw.chat) AND t.number=x.turn AND t.session=x.session
                WHERE sw.schedule=x.schedule AND x.schedule=?1 AND sw.chat=x.chat AND sw.slot=x.slot
-                 AND t.number=(SELECT min(number) FROM turns WHERE chat=x.chat))
+                 AND t.number=COALESCE(r.turn,(SELECT min(number) FROM turns WHERE chat=x.chat)))
              FROM schedule_run_cancellations x WHERE x.chat=?2",
                 params![schedule, chat],
                 |r| {
@@ -202,12 +204,13 @@ impl Chats {
             .optional()
             .map_err(db_err)?
             .ok_or_else(denied)?;
+        let (held, number) = self.run_turn(&key)?;
         let first = self
             .db
             .query_row(
                 "SELECT number,created,session,state,prompt=?2
-             FROM turns WHERE chat=?1 ORDER BY number LIMIT 1",
-                params![key, job.prompt],
+             FROM turns WHERE chat=?1 AND number=?3",
+                params![held, job.prompt, number],
                 |r| {
                     Ok((
                         Turn {
@@ -340,6 +343,7 @@ impl Chats {
         let run = card(
             job.id,
             identity.chat,
+            self.run_chat(identity.chat)?,
             identity.slot,
             identity.turn.map(|t| t.number),
             &state,
