@@ -1,5 +1,6 @@
 //! Only the selected repository's immutable commit and API-issued suite IDs choose rerun targets.
 use super::{LIMIT, PER_PAGE, head, invalid, observe, read_json, repository_url, request, token};
+pub(in crate::github) mod reviewed;
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::{

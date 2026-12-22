@@ -295,6 +295,11 @@ pub fn default_profile_dir() -> io::Result<PathBuf> {
     Ok(current)
 }
 
+/// The user's Downloads folder, or its usual place where the system names none.
+pub fn downloads_dir() -> Option<PathBuf> {
+    dirs::download_dir().or_else(|| Some(dirs::home_dir()?.join("Downloads")))
+}
+
 impl Store {
     pub fn new(directory: PathBuf) -> Self {
         Self { directory }
