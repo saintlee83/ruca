@@ -15,7 +15,7 @@ use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     pull_details::{
         Revision,
-        line_comment::{LineComment, Sent},
+        line_comment::{LineComment, Lost, Sent},
     },
 };
 use serde_json::Value;
@@ -26,7 +26,7 @@ use std::{
 };
 
 #[cfg(test)]
-type Fake = Arc<dyn Fn(&LineComment, Option<u64>, bool) -> Sent + Send + Sync>;
+type Fake = Arc<dyn Fn(&LineComment, Option<Lost>, bool) -> Sent + Send + Sync>;
 
 /// One draft per pull request, by repository and number.
 #[derive(Default)]
@@ -49,8 +49,8 @@ struct Draft {
     problem: Option<String>,
     /// GitHub reported another revision before the header here did.
     changed: bool,
-    /// The newest comment before an attempt whose response was lost.
-    lost: Option<u64>,
+    /// An attempt whose response was lost.
+    lost: Option<Lost>,
     /// Whether the lost comment still has to be looked for.
     unconfirmed: bool,
 }
@@ -110,7 +110,7 @@ pub(super) fn collect(ctx: &Context, revision: &Revision) -> Option<Value> {
     ctx.request_repaint();
     // A worker that died may have sent the comment first.
     let sent = sent.unwrap_or_else(|error| Sent::Unconfirmed {
-        after: draft.lost.unwrap_or(0),
+        lost: draft.lost,
         reason: error.to_string(),
     });
     match sent {
@@ -123,14 +123,14 @@ pub(super) fn collect(ctx: &Context, revision: &Revision) -> Option<Value> {
         Sent::Refused(reason) => {
             draft.problem = Some(format!("The comment was not posted. {reason}"));
         }
-        Sent::Missing { after } => {
-            (draft.lost, draft.unconfirmed) = (Some(after), false);
+        Sent::Missing(lost) => {
+            (draft.lost, draft.unconfirmed) = (Some(lost), false);
             draft.problem = Some(
                 "GitHub did not answer, and the pull request does not list this comment. You can post it again.".into(),
             );
         }
-        Sent::Unconfirmed { after, reason } => {
-            (draft.lost, draft.unconfirmed) = (Some(after), true);
+        Sent::Unconfirmed { lost, reason } => {
+            (draft.lost, draft.unconfirmed) = (lost, true);
             draft.problem = Some(format!(
                 "GitHub did not answer, so this comment may already be posted. Check before posting it again. {reason}"
             ));
@@ -165,9 +165,10 @@ pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
             if let Some(fake) = fake {
                 return Ok(fake(&comment, lost, find));
             }
-            Ok(match lost {
-                Some(after) if find => revision.find_line_comment(&path, &comment, after),
-                _ => revision.comment_on_line(&path, &comment, lost),
+            Ok(if find {
+                revision.find_line_comment(&path, &comment, lost)
+            } else {
+                revision.comment_on_line(&path, &comment, lost)
             })
         }));
     } else if discard {
@@ -271,7 +272,7 @@ mod tests {
     const FIRST: &str = "Comment on src/a.rs:1";
 
     /// Every call that would have reached GitHub: the comment, `lost`, and whether it only reads.
-    type Calls = Arc<Mutex<Vec<(LineComment, Option<u64>, bool)>>>;
+    type Calls = Arc<Mutex<Vec<(LineComment, Option<Lost>, bool)>>>;
 
     fn answer(ctx: &Context, replies: Vec<Sent>) -> Calls {
         let calls = Calls::default();
@@ -485,14 +486,18 @@ mod tests {
     #[test]
     fn a_lost_response_is_checked_before_another_post_is_offered() {
         let mut h = window();
-        let lost = || Sent::Unconfirmed {
+        let sent = Lost {
             after: 40,
+            author: 9,
+        };
+        let lost = || Sent::Unconfirmed {
+            lost: Some(sent),
             reason: "Offline.".into(),
         };
         let replies = vec![
             lost(),
             lost(),
-            Sent::Missing { after: 40 },
+            Sent::Missing(sent),
             Sent::Posted(json!({"id":41})),
         ];
         let calls = answer(&h.ctx, replies);
@@ -516,9 +521,9 @@ mod tests {
             kinds,
             [
                 (None, false),
-                (Some(40), true),
-                (Some(40), true),
-                (Some(40), false)
+                (Some(sent), true),
+                (Some(sent), true),
+                (Some(sent), false)
             ]
         );
     }
