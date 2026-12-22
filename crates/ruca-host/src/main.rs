@@ -1,4 +1,5 @@
 mod activity;
+mod chat_history_usage;
 use crate::git_inspection::auto_name;
 mod agent_chat;
 mod agent_path;
@@ -181,6 +182,10 @@ struct Args {
     /// Share only aggregate rollout file counts and disk usage in this one Codex home.
     #[arg(long, value_name = "CODEX_HOME")]
     share_codex_history_usage: Option<PathBuf>,
+    /// Share total bytes in this profile's chat database and WAL.
+    /// Includes bot, run and imported history. It does not estimate reclaimable space.
+    #[arg(long)]
+    share_chat_history_usage: bool,
     /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     share_folder: Vec<PathBuf>,
@@ -539,6 +544,7 @@ struct Host {
     record_desktop_accounts: bool,
     browse_root: Option<files::browse::Grant>,
     history: Option<Arc<history::Service>>,
+    chat_history_usage: chat_history_usage::Grant,
     jira: Option<jira::Grant>,
     linear_views: linear_views::Grants,
     linear_context: linear_context::Grants,
@@ -1853,6 +1859,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             let directory = Arc::clone(&directory);
             let file_reads = Arc::clone(&file_reads);
             tokio::task::spawn_blocking(move || {
+                if method == "workspaceCleanup.orcaChatHistoryDiskUsage" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.chat_history_usage.query(&params);
+                }
                 if matches!(
                     method.as_str(),
                     "workspaceCleanup.preview"
@@ -3659,6 +3671,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.task_folders.diff_enabled() {
                             caps.push(json!(ruca_remote::TASK_FOLDER_DIFF));
                         }
+                        if worker.chat_history_usage.enabled() {
+                            caps.push(json!(ruca_remote::cleanup::CHAT_HISTORY_USAGE));
+                        }
                         if worker.cleanup.runnable() {
                             caps.push(json!(ruca_remote::cleanup::ARCHIVE));
                         }
@@ -5312,6 +5327,8 @@ async fn serve_with_token(
         .receive_clipboard_images
         .then(|| clipboard::Images::open(store.profile_dir()))
         .transpose()?;
+    let chat_history_usage =
+        chat_history_usage::Grant::open(store.profile_dir(), args.share_chat_history_usage)?;
     let host = Arc::new(Host {
         task_folders,
         clipboard,
@@ -5467,6 +5484,7 @@ async fn serve_with_token(
         terminal_files,
         worktree_ps,
         workspace_space,
+        chat_history_usage,
         auto_name,
         host_paths,
         usage,
