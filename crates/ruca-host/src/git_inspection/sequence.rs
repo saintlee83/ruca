@@ -1,9 +1,12 @@
 //! Complete one owner-reviewed, already resolved operation. Never run a checkout,
 //! sequencer script, editor, hook or signer on a paired client's behalf.
+//! Aborts and rebase steps need Git itself and are in `recover`.
 mod markers;
+mod recover;
 mod resolved;
 use self::markers::Markers;
 pub(super) use self::markers::finished;
+pub(super) use self::recover::run_identity;
 use super::{Answer, BAD, DENIED, Fault, INVALID, Pinned, commit, oid};
 use anyhow::{Result, ensure};
 use git2::{Commit, Oid, Repository, Signature, Tree};
@@ -48,11 +51,11 @@ pub(super) struct Approval {
     files: resolved::Files,
 }
 
-pub(crate) struct Grants(Vec<commit::Entry>);
+pub(crate) struct Grants(Vec<commit::Entry>, Vec<recover::Entry>);
 
 impl Grants {
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_empty() && self.1.is_empty()
     }
 
     pub(crate) fn open(
@@ -65,23 +68,40 @@ impl Grants {
             "Approve one recovery per worktree, up to sixteen worktrees"
         );
         let mut entries: Vec<commit::Entry> = Vec::new();
+        let mut recoveries: Vec<recover::Entry> = Vec::new();
         for v in args.chunks_exact(5) {
-            let kind = match v[3].as_str() {
-                "complete-merge" => Kind::Merge,
-                "continue-cherry-pick" => Kind::CherryPick,
-                "continue-revert" => Kind::Revert,
-                _ => {
-                    anyhow::bail!("Choose complete-merge, continue-cherry-pick or continue-revert")
-                }
-            };
             let share = crate::shares::Shares::open(store, &[PathBuf::from(&v[0])])?
                 .0
                 .pop()
                 .ok_or_else(|| anyhow::anyhow!("Select an active Git worktree"))?;
             ensure!(
-                !entries.iter().any(|e| e.pin.share.id == share.id),
+                !entries
+                    .iter()
+                    .map(|e| &e.pin)
+                    .chain(recoveries.iter().map(|e| &e.pin))
+                    .any(|pin| pin.share.id == share.id),
                 "Choose distinct Git worktrees for recovery"
             );
+            if let Some(action) = recover::Action::parse(&v[3]) {
+                recoveries.push(recover::Entry::open(
+                    store,
+                    share,
+                    credentials,
+                    action,
+                    &v[1..],
+                )?);
+                continue;
+            }
+            let kind = match v[3].as_str() {
+                "complete-merge" => Kind::Merge,
+                "continue-cherry-pick" => Kind::CherryPick,
+                "continue-revert" => Kind::Revert,
+                _ => {
+                    anyhow::bail!(
+                        "Choose complete-merge, or continue- or abort- with cherry-pick, revert or rebase, or abort-merge"
+                    )
+                }
+            };
             let request = Request {
                 branch: &v[1],
                 head: &v[2],
@@ -95,12 +115,15 @@ impl Grants {
                 Some(request),
             )?);
         }
-        Ok(Self(entries))
+        Ok(Self(entries, recoveries))
     }
 
     pub(crate) fn apply(&self, store: &Store, method: &str, p: &Value) -> Answer {
         let fields = p.as_object().ok_or(INVALID)?;
         let selector = p["worktree"].as_str().ok_or(INVALID)?;
+        if let Some(answer) = recover::apply(&self.1, store, method, p) {
+            return answer;
+        }
         let kind = match method {
             "git.completeMerge" if fields.len() == 1 => Kind::Merge,
             "git.sequencerContinue" if fields.len() == 2 => match p["operation"].as_str() {

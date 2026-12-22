@@ -1,6 +1,7 @@
-//! Read-only pages for a pull request selected in the desktop app.
+//! Pages for a pull request selected in the desktop app, and what is written from them.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
 
+pub mod line_comment;
 mod merge;
 pub use merge::Reviewed;
 pub mod reply;

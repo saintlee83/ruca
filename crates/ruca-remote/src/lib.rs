@@ -1300,6 +1300,23 @@ pub enum GitOperation {
     SequencerContinue {
         operation: String,
     },
+    AbortMerge {
+        expected_run: Option<String>,
+    },
+    AbortRebase {
+        expected_run: Option<String>,
+    },
+    SequencerAbort {
+        operation: String,
+        expected_run: Option<String>,
+    },
+    /// Read the current stop, which `ContinueRebase` must name.
+    InspectRebase,
+    ContinueRebase {
+        head: String,
+        step: String,
+        incarnation: String,
+    },
     Commit {
         message: String,
     },
@@ -1431,7 +1448,42 @@ fn git_index_method(
 impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
+        let expect = |p: &mut Value, run: Option<String>| {
+            if let Some(run) = run {
+                p["expectedRunIdentity"] = run.into();
+            }
+        };
         let method = match self {
+            Self::AbortMerge { expected_run } => {
+                expect(&mut p, expected_run);
+                "git.abortMerge"
+            }
+            Self::AbortRebase { expected_run } => {
+                expect(&mut p, expected_run);
+                "git.abortRebase"
+            }
+            Self::SequencerAbort {
+                operation,
+                expected_run,
+            } => {
+                p["operation"] = operation.into();
+                expect(&mut p, expected_run);
+                "git.sequencerAbort"
+            }
+            Self::InspectRebase => {
+                p["action"] = "inspect".into();
+                "git.continueRebase"
+            }
+            Self::ContinueRebase {
+                head,
+                step,
+                incarnation,
+            } => {
+                p["action"] = "continue".into();
+                p["expected"] =
+                    serde_json::json!({"head":head,"step":step,"incarnation":incarnation});
+                "git.continueRebase"
+            }
             Self::CompleteMerge => "git.completeMerge",
             Self::SequencerContinue { operation } => {
                 p["operation"] = operation.into();
@@ -1812,6 +1864,11 @@ impl RuntimeRequest {
                         | GitOperation::SwitchBranch { .. }
                         | GitOperation::CompleteMerge
                         | GitOperation::SequencerContinue { .. }
+                        | GitOperation::AbortMerge { .. }
+                        | GitOperation::AbortRebase { .. }
+                        | GitOperation::SequencerAbort { .. }
+                        | GitOperation::InspectRebase
+                        | GitOperation::ContinueRebase { .. }
                         | GitOperation::Discard { .. },
                     ..
                 }
@@ -3750,11 +3807,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "This host has not approved any working file resets",
             )),
             RuntimeRequest::Git {
-                operation: GitOperation::CompleteMerge | GitOperation::SequencerContinue { .. },
+                operation:
+                    GitOperation::CompleteMerge
+                    | GitOperation::SequencerContinue { .. }
+                    | GitOperation::AbortMerge { .. }
+                    | GitOperation::AbortRebase { .. }
+                    | GitOperation::SequencerAbort { .. }
+                    | GitOperation::InspectRebase
+                    | GitOperation::ContinueRebase { .. },
                 ..
             } => Some((
                 ruca_transport::catalog::GIT_SEQUENCE,
-                "Host did not approve completing this Git operation",
+                "Host did not approve completing or aborting this Git operation",
             )),
             RuntimeRequest::LocalBaseSync(_) => Some((
                 local_base_sync::CAPABILITY,
