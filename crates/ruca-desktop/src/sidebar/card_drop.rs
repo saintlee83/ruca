@@ -23,7 +23,7 @@ struct Source {
     sort: Sort,
     repeat_pinned: bool,
     filter: String,
-    filters: [bool; 6],
+    filters: [bool; 7],
     selected: Vec<String>,
 }
 
@@ -166,6 +166,7 @@ impl<'a> Drag<'a> {
                 app.settings.hide_detached_workspaces,
                 app.settings.hide_cli_workspaces,
                 app.settings.hide_paired_workspaces,
+                app.settings.hide_automation_workspaces,
             ],
             selected: app.settings.project_filter.clone(),
         };

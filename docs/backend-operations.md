@@ -225,6 +225,7 @@ Use a `servers[].id` from this host's list. If `complete` is false, review the c
 
 ## Recover scheduled work and inspect bot activity
 
+- A New run automation records its slot, chat and planned worktree before Git runs. If Ruca stops between that record and the agent's start, the run becomes `interrupted` after ten minutes. That slot is not claimed again, so it creates no second worktree and starts no second agent. The next slot makes its own worktree. A worktree already made stays in place. A Ruca version without this mode lists the automation as disabled and cannot enable or run it.
 - `ruca-session bot schedule-cancel-run SCHEDULE RUN` cancels completion tracking on one reviewed time-based execution. Its chat and agent continue and the next slot is preserved. Pair with `--cancel-schedule-run SCHEDULE RUN` and `remote schedule cancel-run SCHEDULE RUN`.
 - `ruca-session bot send-run-again BOT --session-id CHAT --run-id RUN` restarts a missed time slot only if no turn was admitted. Pair with `--send-bot-run-again BOT CHAT RUN --bot-run-worker WORKER` and `remote bot send-run-again --bot BOT --session-id CHAT --run-id RUN`. A changed task, checkout, account or prior provider turn blocks dispatch.
 - `--share-bot-tree BOT` permits `remote bot chat-tree --bot BOT`. Both bots must be shared to show a handoff. The tree exposes no message bodies.

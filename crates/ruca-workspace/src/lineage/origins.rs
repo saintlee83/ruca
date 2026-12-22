@@ -12,6 +12,7 @@ pub enum CreationSource {
     Desktop,
     Cli,
     Paired,
+    Automation,
     #[serde(other)]
     Unknown,
 }

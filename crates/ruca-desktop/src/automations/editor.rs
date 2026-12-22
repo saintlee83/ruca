@@ -1,13 +1,13 @@
 //! The editor owns the reviewed schedule and bot snapshots. Nothing is
 //! written while typing, changing targets, or previewing a template.
 use super::{PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, place, theme};
-use crate::{Desktop, sidebar};
+use crate::{Desktop, settings::worktree_base, sidebar};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::chat::{
     Chats, Provider,
     schedule::local::{BotTarget, Save, Target, Timing},
 };
-use ruca_workspace::{Project, Store, simplified_path};
+use ruca_workspace::{Project, ProjectKind, Store, simplified_path};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -18,6 +18,15 @@ pub(super) struct Place {
     workspace: PathBuf,
     label: String,
 }
+
+impl Place {
+    /// New run makes its worktrees from a Git project's main checkout.
+    fn new_run_project(&self) -> bool {
+        self.project.kind == ProjectKind::Git && self.workspace == self.project.path
+    }
+}
+
+const MODE_HELP: &str = "Worktree runs in the selected workspace. New run creates a fresh workspace from the selected branch each time.";
 
 impl Desktop {
     pub(super) fn automation_places(&self) -> Vec<Place> {
@@ -55,6 +64,10 @@ pub(super) struct Editor {
     pub(super) prompt: String,
     pub(super) provider: Provider,
     pub(super) workspace: PathBuf,
+    /// Orca's New run: `workspace` is then a Git project and each run gets a worktree of it.
+    new_run: bool,
+    base: String,
+    pub(super) base_picker: worktree_base::Picker,
     pub(super) preset: Preset,
     hour: u8,
     minute: u8,
@@ -81,6 +94,9 @@ impl Editor {
             prompt: String::new(),
             provider,
             workspace: workspace.to_owned(),
+            new_run: false,
+            base: String::new(),
+            base_picker: Default::default(),
             preset: Preset::Daily,
             hour: 9,
             minute: 0,
@@ -151,6 +167,16 @@ impl Editor {
         }
         let target = match &self.bot {
             Some(bot) => Target::Bot(bot),
+            None if self.new_run => {
+                if owner.kind != ProjectKind::Git || owner.path != chosen.workspace {
+                    return Err(io::Error::other("Choose a Git project for New run."));
+                }
+                Target::NewRun {
+                    project: path,
+                    provider,
+                    base: Some(self.base.as_str()).filter(|base| !base.is_empty()),
+                }
+            }
             None => Target::Workspace {
                 cwd: path,
                 provider,
@@ -188,6 +214,7 @@ impl Editor {
     fn target_controls(
         &mut self,
         ui: &mut Ui,
+        store: &Store,
         places: &[Place],
         providers: &[Provider],
         bots: &[BotTarget],
@@ -280,6 +307,18 @@ impl Editor {
                 });
             ui.end_row();
             ui.label("Workspace");
+            let options = [(false, "Worktree"), (true, "New run")];
+            let mode = ui.horizontal(|ui| controls::segmented(ui, self.new_run, &options));
+            mode.response.on_hover_text(MODE_HELP);
+            ui.end_row();
+            if let Some(new_run) = mode.inner {
+                self.set_new_run(new_run, places);
+            }
+            if self.new_run {
+                self.new_run_controls(ui, store, places);
+                return;
+            }
+            ui.label("");
             let title = selected(places, &self.workspace)
                 .map_or_else(|| place(&self.workspace), |p| p.label.clone());
             egui::ComboBox::from_id_salt("automation-workspace")
@@ -300,6 +339,73 @@ impl Editor {
                 .on_hover_text(self.workspace.display().to_string());
             ui.end_row();
         }
+    }
+
+    fn set_new_run(&mut self, new_run: bool, places: &[Place]) {
+        self.new_run = new_run;
+        if !new_run {
+            // Another workspace may be chosen next, and its project has other branches.
+            self.base.clear();
+            self.base_picker = Default::default();
+            return;
+        }
+        let projects = || places.iter().filter(|p| p.new_run_project());
+        let current = selected(places, &self.workspace).map(|p| &p.project.path);
+        if let Some(project) = projects()
+            .find(|p| Some(&p.project.path) == current)
+            .or_else(|| projects().next())
+        {
+            self.workspace.clone_from(&project.workspace);
+        }
+    }
+
+    fn new_run_controls(&mut self, ui: &mut Ui, store: &Store, places: &[Place]) {
+        ui.label("Project");
+        let current = selected(places, &self.workspace).filter(|p| p.new_run_project());
+        let title = current.map_or("Choose a Git project", |p| p.project.name.as_str());
+        egui::ComboBox::from_id_salt("automation-project")
+            .selected_text(title)
+            .width(300.)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for choice in places.iter().filter(|p| p.new_run_project()) {
+                    let on = simplified_path(&choice.workspace) == simplified_path(&self.workspace);
+                    if ui
+                        .selectable_label(on, &choice.project.name)
+                        .on_hover_text(choice.workspace.display().to_string())
+                        .clicked()
+                        && !on
+                    {
+                        self.workspace.clone_from(&choice.workspace);
+                        // A branch of one project means nothing in another.
+                        self.base.clear();
+                        self.base_picker = Default::default();
+                    }
+                }
+            });
+        ui.end_row();
+        let Some(project) = current.map(|p| &p.project) else {
+            return;
+        };
+        ui.label("Create from");
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if self.base.is_empty() {
+                    ui.label("Project default");
+                } else {
+                    ui.label(worktree_base::short(&self.base))
+                        .on_hover_text(&self.base);
+                    if ui.small_button("Use project default").clicked() {
+                        self.base.clear();
+                    }
+                }
+            });
+            if let Some(base) = self.base_picker.search(ui, store, project, &self.base) {
+                self.base = base;
+                self.base_picker = Default::default();
+            }
+        });
+        ui.end_row();
     }
 
     fn timing_controls(&mut self, ui: &mut Ui) {
@@ -378,6 +484,7 @@ impl Editor {
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
+        store: &Store,
         places: &[Place],
         providers: &[Provider],
         bots: &[BotTarget],
@@ -423,7 +530,7 @@ impl Editor {
                             .num_columns(2)
                             .spacing([12., 8.])
                             .show(ui, |ui| {
-                                self.target_controls(ui, places, providers, bots);
+                                self.target_controls(ui, store, places, providers, bots);
                                 self.timing_controls(ui);
                             });
                         if self.bot.is_some() {
@@ -438,7 +545,8 @@ impl Editor {
                     });
                 ui.add_space(8.);
                 let (folder, provider) = self.destination();
-                let available = selected(places, folder).is_some()
+                let available = selected(places, folder)
+                    .is_some_and(|p| self.bot.is_some() || !self.new_run || p.new_run_project())
                     && providers.contains(&provider)
                     && self
                         .bot
@@ -488,6 +596,10 @@ pub(super) fn editor_for(row: &Row) -> Editor {
     editor.name = row.schedule.name.clone();
     editor.prompt = row.schedule.prompt.clone();
     editor.timezone = row.schedule.timezone.clone().unwrap_or_default();
+    if let Some(new_run) = &row.schedule.new_run {
+        editor.new_run = true;
+        editor.base = new_run.base.clone().unwrap_or_default();
+    }
     if let Some(seconds) = row.schedule.every_seconds {
         editor.preset = Preset::Interval;
         editor.seconds = seconds;
@@ -702,7 +814,18 @@ mod tests {
         h.run_steps(4);
         h.get_by_label("Weekday repo audit").click();
         h.run_steps(3);
-        h.get_by_label("Bot").click();
+        // A Modal's row takes one pointer event in each pass, not a whole click.
+        let pos = h.get_by_label("Bot").rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
         h.run_steps(4);
         h.get_by_label("Bot target · Inspector");
         h.get_by_label("Create paused").click();

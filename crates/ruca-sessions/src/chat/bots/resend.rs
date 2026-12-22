@@ -67,6 +67,7 @@ impl Chats {
         let bot = self.bot(job.bot)?;
         let info = self.info(chat)?;
         if !job.enabled
+            || job.new_run.is_some()
             || job.last_chat != Some(chat)
             || job.prompt.trim().is_empty()
             || job.prompt.len() > PROMPT_LIMIT
@@ -156,7 +157,7 @@ impl Chats {
             .map_err(db_err)
     }
 
-    pub(super) fn record_task_failure(
+    pub(in crate::chat) fn record_task_failure(
         &self,
         chat: Uuid,
         error: &io::Error,

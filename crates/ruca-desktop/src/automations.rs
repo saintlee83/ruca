@@ -9,11 +9,13 @@ use editor::{Editor, editor_for};
 
 use crate::Desktop;
 use crate::controls;
+use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
 use ruca_sessions::chat::schedule::{Run, Schedule, local::BotTarget};
 use ruca_sessions::chat::{Chats, Provider};
+use ruca_workspace::simplified_path;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -138,6 +140,8 @@ pub(crate) struct Automations {
     error: Option<String>,
     /// The confirmed operation is conditional on the exact reviewed row.
     deleting: Option<Schedule>,
+    /// Runs started by hand. A new run creates its worktree first.
+    starting: Vec<crate::job::Job<()>>,
     bots: Vec<BotTarget>,
     requested_bot: Option<Uuid>,
     view: View,
@@ -232,7 +236,8 @@ enum Ask {
     Inspect(runs::Key),
     History(Uuid),
     Automation(Uuid),
-    OpenRun(PathBuf, Uuid),
+    /// The run's folder, its chat and the bot that ran it.
+    OpenRun(PathBuf, Uuid, Uuid),
 }
 
 fn name_and_menu(
@@ -451,6 +456,10 @@ impl Desktop {
                                 detail(ui, "Bot", bot.name.clone());
                             }
                             detail(ui, "Workspace", place(&row.workspace));
+                            if let Some(new_run) = &row.schedule.new_run {
+                                let base = new_run.base.as_deref().map_or("Project default", short);
+                                detail(ui, "New run", format!("New worktree from {base}"));
+                            }
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             detail(ui, "Next run", next_run(row, now));
                             if let Some(action) = runs::rail(ui, row, now) {
@@ -732,7 +741,7 @@ impl Desktop {
         }
         let mut saved = false;
         if let Some(editor) = &mut page.editor {
-            let (save, close) = editor.show(ui.ctx(), &places, &providers, &page.bots);
+            let (save, close) = editor.show(ui.ctx(), &self.store, &places, &providers, &page.bots);
             if close {
                 page.editor = None;
             } else if save {
@@ -781,7 +790,7 @@ impl Desktop {
                 page.selected = Some(id);
                 page.view = View::Automations;
             }
-            Some(Ask::OpenRun(place, chat)) => open_run = Some((place, chat)),
+            Some(Ask::OpenRun(place, chat, bot)) => open_run = Some((place, chat, bot)),
             None => {}
         }
         if let Some(schedule) = page.deleting.as_ref() {
@@ -802,7 +811,20 @@ impl Desktop {
                 None => {}
             }
         }
-        let changed = saved || toggle.is_some() || delete.is_some() || run_now.is_some();
+        // Run the selected snapshot, never the bot's same-named prompt.
+        if let Some(schedule) = run_now {
+            let sessions = self.sessions.clone();
+            page.error = None;
+            page.starting
+                .push(crate::job::Job::start(ui.ctx(), move || {
+                    let worker = std::env::current_exe()?;
+                    sessions
+                        .chats()?
+                        .run_schedule_once(&schedule, Uuid::new_v4(), &worker)
+                        .map(drop)
+                }));
+        }
+        let changed = saved || toggle.is_some() || delete.is_some();
         let result = (|| -> io::Result<()> {
             if let Some(schedule) = toggle {
                 chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
@@ -813,11 +835,6 @@ impl Desktop {
                     page.selected = None;
                 }
             }
-            // Run the selected snapshot, never the bot's same-named prompt.
-            if let Some(schedule) = run_now {
-                let worker = std::env::current_exe()?;
-                chats.run_schedule_once(&schedule, Uuid::new_v4(), &worker)?;
-            }
             Ok(())
         })();
         if changed {
@@ -825,12 +842,54 @@ impl Desktop {
             page.error = result.err().map(|error| error.to_string());
             ui.ctx().request_repaint();
         }
-        if let Some((folder, chat)) = open_run {
-            self.open_automation_run(folder, chat);
+        if let Some((folder, chat, bot)) = open_run {
+            self.open_automation_run(folder, chat, bot);
         }
     }
 
-    fn open_automation_run(&mut self, folder: PathBuf, chat: Uuid) {
+    /// A run may have made a worktree since the lists were read.
+    fn list_run_worktrees(&mut self, project: &Path) {
+        self.listings_stale = true;
+        let Some(project) = self
+            .projects
+            .iter()
+            .find(|p| p.path == simplified_path(project))
+        else {
+            return;
+        };
+        if let Ok(workspaces) = self.store.workspaces(project, false) {
+            if self.project.as_ref() == Some(project) {
+                self.workspaces = workspaces;
+            } else if let Some(listing) = self.listings.get_mut(&project.path) {
+                listing.workspaces = workspaces;
+            }
+        }
+    }
+
+    /// Takes in the runs started by hand that finished starting.
+    fn finish_run_now(&mut self) {
+        let mut done = Vec::new();
+        self.automations.starting.retain(|job| {
+            let result = job.poll();
+            let waiting = result.is_none();
+            done.extend(result);
+            waiting
+        });
+        if done.is_empty() {
+            return;
+        }
+        self.automations.listed = None;
+        for result in done {
+            if let Err(error) = result {
+                self.automations.error = Some(error.to_string());
+            }
+        }
+        if let Some(project) = self.project.as_ref().map(|p| p.path.clone()) {
+            self.list_run_worktrees(&project);
+        }
+    }
+
+    fn open_automation_run(&mut self, folder: PathBuf, chat: Uuid, bot: Uuid) {
         // The history may have refreshed while a different workspace was
         // selected. Never follow a chat ID into an unreviewed replacement.
         let original = self.sessions.chats().and_then(|chats| chats.info(chat));
@@ -840,6 +899,20 @@ impl Desktop {
             return;
         }
         let target = crate::workbench::agent_drop::SessionTarget::NewTab("Automation run".into());
+        // Another process can have made this run's worktree. Its bot works in the project.
+        if self.bot_owner(&folder).is_err()
+            && let Ok(bot) = self.sessions.chats().and_then(|chats| chats.bot(bot))
+            && bot.cwd != folder
+        {
+            self.list_run_worktrees(&bot.cwd);
+            if self.bot_owner(&folder).is_err() {
+                self.automations.error = Some(format!(
+                    "This run’s worktree is not available: {}. It was not created, or it was removed or archived.",
+                    folder.display()
+                ));
+                return;
+            }
+        }
         match self.bot_owner(&folder) {
             Ok((_, workspace)) if self.workspace.as_ref() == Some(&workspace) => {
                 self.request_session(&workspace, chat, target);
@@ -868,6 +941,7 @@ impl Desktop {
 
     /// Starts the automations that are due, about every half minute, while the app runs.
     pub(crate) fn dispatch_automations(&mut self, ctx: &egui::Context) {
+        self.finish_run_now();
         // A test's worker would be the test binary: nothing is ever dispatched there.
         if cfg!(test) {
             return;
@@ -876,8 +950,14 @@ impl Desktop {
             && let Some(result) = job.poll()
         {
             self.dispatching = None;
-            if let Err(e) = result {
-                self.error = Some(format!("Automations: {e}"));
+            match result {
+                Ok(false) => {}
+                Ok(true) => {
+                    if let Some(project) = self.project.as_ref().map(|p| p.path.clone()) {
+                        self.list_run_worktrees(&project);
+                    }
+                }
+                Err(e) => self.error = Some(format!("Automations: {e}")),
             }
         }
         if self.dispatching.is_some()
@@ -891,7 +971,8 @@ impl Desktop {
         let sessions = self.sessions.clone();
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
             let worker = std::env::current_exe()?;
-            sessions.chats()?.dispatch_due(&worker).map(drop)
+            let runs = sessions.chats()?.dispatch_due(&worker)?;
+            Ok(runs.iter().any(|run| run.chat.is_some()))
         }));
         ctx.request_repaint_after(Duration::from_secs(30));
     }
@@ -913,6 +994,7 @@ mod tests {
             next_ms: 0,
             enabled: true,
             last_chat: None,
+            new_run: None,
         }
     }
 

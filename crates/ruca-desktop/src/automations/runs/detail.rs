@@ -146,7 +146,7 @@ impl Detail {
             let state = Status::of(run);
             ui.colored_label(state.ink(&p), state.label());
             if controls::primary_button(ui, true, "Open in Chat").clicked() {
-                action = Some(Ask::OpenRun(run.workspace.clone(), run.chat));
+                action = Some(Ask::OpenRun(run.workspace.clone(), run.chat, run.bot));
             }
             if !self.from_automation && ui.button("Automation details").clicked() {
                 action = Some(Ask::Automation(row.schedule.id));
