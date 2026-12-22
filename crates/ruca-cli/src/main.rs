@@ -68,7 +68,8 @@ enum FilesAction {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the desktop app without taking the focus, or show the one that is running.
+    /// Start the desktop app without taking the focus, or show the one that is running. On Linux
+    /// a minimized window takes the focus when it is shown, or stays minimized under Wayland.
     Open,
     /// Open files and diffs as tabs in the running desktop app.
     #[command(subcommand)]

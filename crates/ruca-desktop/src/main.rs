@@ -128,12 +128,9 @@ fn main() -> eframe::Result {
     let store = Store::open_default();
     let instance = match &store {
         Ok(store) => {
-            // A hand-over would bring the running window forward.
-            if background && ruca_sessions::desktop::running(store.profile_dir()).unwrap_or(false) {
-                return Ok(());
-            }
             let limit = ruca_sessions::desktop::ANSWER_LIMIT;
-            match single_instance::claim(store.profile_dir(), folder.as_deref(), limit) {
+            match single_instance::claim(store.profile_dir(), folder.as_deref(), limit, background)
+            {
                 Ok(single_instance::Claim::Owner(instance)) => Some(instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
                 Ok(single_instance::Claim::Unguarded(e)) => {

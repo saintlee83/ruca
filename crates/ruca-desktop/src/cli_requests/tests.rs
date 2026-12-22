@@ -5,11 +5,7 @@ use crate::{
     tests::window,
 };
 use ruca_sessions::desktop::{Reply, ask};
-use std::{
-    ffi::OsString,
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::{fs, thread, time::Duration};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -19,7 +15,7 @@ type Harness = egui_kittest::Harness<'static, Desktop>;
 fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
     let mut h = window(root)?;
     let profile = h.state().store.profile_dir().to_owned();
-    let Claim::Owner(mut instance) = claim(&profile, None, LIMIT)? else {
+    let Claim::Owner(mut instance) = claim(&profile, None, LIMIT, false)? else {
         panic!("the profile is free");
     };
     instance.listen(&h.ctx);
@@ -333,6 +329,7 @@ fn a_title_is_set_and_cleared_on_one_pane() -> io::Result<()> {
 #[cfg(unix)]
 #[test]
 fn text_reaches_the_program_and_a_prompt_reaches_an_agent_in_one_paste() -> io::Result<()> {
+    use std::{ffi::OsString, time::Instant};
     const EXPECTED: &[u8] = b"a\x1b[Z\r\x03\x1b[200~one\rtwo\x1b[201~\r";
     let root = tempfile::tempdir()?;
     let (mut h, workspace) = owned(root.path())?;
@@ -406,5 +403,99 @@ fn a_request_wakes_an_idle_window() -> io::Result<()> {
     }
     let done = asked.join().unwrap()?;
     assert_eq!(done.message, "Opened notes.");
+    Ok(())
+}
+
+#[test]
+fn the_pane_used_last_counts_across_both_groups() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = owned(root.path())?;
+    let app = h.state_mut();
+    let (first, second) = (pane(app, &workspace)?, pane(app, &workspace)?);
+    let (a, b) = (first.id(), second.id());
+    let tabs = app.benches.get_mut(&workspace).unwrap();
+    for (tab, group) in [
+        (Tab::Terminal(Split::Leaf(second)), true),
+        (Tab::File("notes".into()), true),
+        (Tab::Terminal(Split::Leaf(first)), false),
+    ] {
+        tabs.reveal(tab);
+        tabs.move_to_group(tabs.front, group, true, false);
+    }
+    let at = |tabs: &crate::tabs::Tabs, id| tabs.list.iter().position(|t| t.has_session(id));
+    let file = tabs.index_of(&Tab::File("notes".into()).key()).unwrap();
+    let (at_a, at_b) = (at(tabs, a).unwrap(), at(tabs, b).unwrap());
+    assert!(!tabs.in_group(at_a) && tabs.in_group(at_b) && tabs.in_group(file));
+    for index in [at_b, at_a, file] {
+        tabs.focus(index);
+    }
+    let title = Command::SetPaneTitle {
+        pane: Pane::ActiveIn(workspace),
+        title: "x".into(),
+    };
+    assert_eq!(request(&mut h, title).unwrap().terminal, Some(a));
+    Ok(())
+}
+
+#[test]
+fn a_line_in_a_rendered_file_of_another_workspace_shows_its_source() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace) = owned(root.path())?;
+    let other = root.path().join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("guide.md"), "# One\n\ntwo")?;
+    let project = h.state().store.add(&other)?;
+    let other = project.path.clone();
+    let file = Path::new("guide.md");
+    h.state_mut().settings.markdown_view = "preview".into();
+    request(&mut h, open(&other, "guide.md", None, true)).unwrap();
+    h.run_steps(2);
+    request(&mut h, open(&workspace, "notes", None, true)).unwrap();
+    request(&mut h, open(&other, "guide.md", Some(3), false)).unwrap();
+    h.run_steps(2);
+    // Nothing changes until the file is shown.
+    assert!(h.state().previews.contains(file));
+    assert!(position(&h, &other, "guide.md").is_some());
+    h.state_mut()
+        .select_project(Some(project), Some(other.clone()));
+    // The editor left behind is not drawn any more, which the harness does not accept.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(3);
+    assert!(!h.state().previews.contains(file));
+    assert!(position(&h, &other, "guide.md").is_none(), "it was shown");
+    Ok(())
+}
+
+// Windows restores the window from the command line, before the request is read.
+#[cfg(not(windows))]
+#[test]
+fn showing_restores_a_minimized_window_and_leaves_a_visible_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = owned(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    for minimized in [false, true] {
+        let profile = profile.clone();
+        let asked = thread::spawn(move || ask(&profile, &Command::Show, LIMIT));
+        let (mut restored, mut focused) = (false, false);
+        while !asked.is_finished() {
+            let viewports = &mut h.input_mut().viewports;
+            viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .minimized = Some(minimized);
+            h.run_steps(1);
+            let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+            restored |= commands.contains(&egui::ViewportCommand::Minimized(false));
+            focused |= commands.contains(&egui::ViewportCommand::Focus);
+            thread::sleep(Duration::from_millis(5));
+        }
+        asked.join().unwrap()?;
+        assert_eq!(restored, minimized || cfg!(target_os = "macos"));
+        assert!(!focused);
+    }
     Ok(())
 }

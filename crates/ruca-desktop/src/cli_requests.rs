@@ -204,7 +204,7 @@ impl Desktop {
                         instance.commands.checking = Some((id, job));
                         continue;
                     }
-                    Ok(command) => (id, self.act_from_cli(command)),
+                    Ok(command) => (id, self.act_from_cli(ctx, command)),
                 }
             };
             ctx.request_repaint();
@@ -380,16 +380,12 @@ impl Desktop {
 
     /// Have the editor show a place in a file once that file is the one in front.
     pub(crate) fn go_to(
-        &mut self,
+        &self,
         ctx: &egui::Context,
         workspace: &Path,
         path: &Path,
         position: SourcePosition,
     ) {
-        // Positions refer to the source, even when Markdown opens as a preview.
-        if self.workspace.as_deref() == Some(workspace) {
-            self.previews.remove(path);
-        }
         let id = self.benches.get(workspace).map_or_else(
             || crate::tabs::Tabs::default().editor_id(workspace, path),
             |tabs| tabs.editor_id(workspace, path),
@@ -405,13 +401,10 @@ impl Desktop {
                 .iter()
                 .find(|(_, tabs)| tabs.list.iter().any(|tab| tab.has_session(*id)))
                 .map(|(workspace, _)| (workspace.clone(), *id)),
-            Pane::ActiveIn(workspace) => self.benches.get(workspace).and_then(|tabs| {
-                let mut order = tabs.by_recency().into_iter().chain(0..tabs.list.len());
-                order.find_map(|index| match &tabs.list[index] {
-                    Tab::Terminal(split) => Some((workspace.clone(), split.focused().id())),
-                    _ => None,
-                })
-            }),
+            Pane::ActiveIn(workspace) => self
+                .benches
+                .get(workspace)
+                .and_then(|tabs| Some((workspace.clone(), tabs.terminal_in_use()?))),
         };
         found.ok_or_else(|| {
             let missing = match pane {
@@ -432,7 +425,7 @@ impl Desktop {
             .find(|terminal| terminal.id() == id)
     }
 
-    fn act_from_cli(&mut self, command: Command) -> desktop::Reply {
+    fn act_from_cli(&mut self, ctx: &egui::Context, command: Command) -> desktop::Reply {
         const GONE: &str = "The terminal pane is gone.";
         let (message, terminal) = match command {
             // Answered by the caller, off the UI thread.
@@ -440,6 +433,13 @@ impl Desktop {
             Command::Show => {
                 #[cfg(target_os = "macos")]
                 crate::lifecycle::show_behind();
+                // On Windows the command line has restored it, without the focus. X11 restores a
+                // window only by activating it, and Wayland not at all.
+                let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+                // egui does not follow the state on macOS, where a visible window ignores this.
+                if cfg!(target_os = "macos") || (cfg!(not(windows)) && minimized) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                }
                 ("Ruca is running.".to_owned(), None)
             }
             Command::Send {

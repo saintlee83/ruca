@@ -161,6 +161,9 @@ pub struct Tabs {
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
     recency: Vec<String>,
+    /// The pane in use when a terminal was last in front. `recency` cannot tell across groups:
+    /// entering one also counts the tab it shows.
+    last_terminal: Option<Uuid>,
     /// Orca's Tab Color, `#rrggbb` by who the tab is.
     pub colors: std::collections::BTreeMap<String, String>,
     /// User labels belong to tabs. They never overwrite an OSC title, pane name or conversation.
@@ -505,6 +508,24 @@ impl Tabs {
         if let Some(key) = self.front().map(Tab::key) {
             self.remember(key);
         }
+        if let Some(Tab::Terminal(split)) = self.front() {
+            self.last_terminal = Some(split.focused().id());
+        }
+    }
+
+    /// The terminal pane used last in this workspace, in either group.
+    pub(crate) fn terminal_in_use(&self) -> Option<Uuid> {
+        let last = self
+            .last_terminal
+            .and_then(|id| self.list.iter().position(|tab| tab.has_session(id)));
+        let mut order = std::iter::once(self.front)
+            .chain(last)
+            .chain(self.by_recency())
+            .chain(0..self.list.len());
+        order.find_map(|index| match self.list.get(index)? {
+            Tab::Terminal(split) => Some(split.focused().id()),
+            _ => None,
+        })
     }
 
     /// Ctrl+Tab cycles the active group's history. Tabs that were never

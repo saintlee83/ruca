@@ -41,8 +41,14 @@ pub(crate) enum Claim {
 }
 
 /// Take ownership of `profile`, or hand `open` to the window that has it. Otherwise opening it
-/// is left to the caller.
-pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io::Result<Claim> {
+/// is left to the caller. A `background` start leaves that window alone, since a request would
+/// bring it forward.
+pub(crate) fn claim(
+    profile: &Path,
+    open: Option<&Path>,
+    limit: Duration,
+    background: bool,
+) -> io::Result<Claim> {
     // Relative to this process's folder, not the running one's.
     let open = open.map(std::path::absolute).transpose()?;
     let (requests, lock) = match prepare(profile) {
@@ -67,6 +73,14 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
                     commands: Default::default(),
                     opening: VecDeque::new(),
                 }));
+            }
+            Err(fs::TryLockError::WouldBlock) if background => {
+                // A command that only looks whether a window runs holds the lock for a moment.
+                if ruca_sessions::desktop::running(profile)? || Instant::now() >= until {
+                    return Ok(Claim::HandedOver);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
             }
             Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) if sent.is_none() => return Ok(Claim::Unguarded(e)),

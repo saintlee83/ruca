@@ -2435,6 +2435,13 @@ impl Desktop {
                     egui::Key::V,
                 )
             });
+        // A place in the source waits, so the rendered view gives way to it.
+        toggle |= focused
+            && preview
+            && ui.data(|d| {
+                d.get_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
+                    .is_some()
+            });
         let full = self
             .workspace
             .as_ref()

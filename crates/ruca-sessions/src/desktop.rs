@@ -29,7 +29,7 @@ pub const WINDOW: &str = "window";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Command {
-    /// Bring a hidden window back without the focus.
+    /// Bring a hidden or minimized window back without the focus.
     Show,
     OpenFile {
         worktree: PathBuf,
