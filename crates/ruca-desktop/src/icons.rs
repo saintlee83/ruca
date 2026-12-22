@@ -116,6 +116,10 @@ icons! {
     WholeWord = "WholeWord",
     Regex = "Regex",
     ListFilter = "ListFilter",
+    CircleAlert = "CircleAlert",
+    Info = "Info",
+    Hash = "Hash",
+    RotateCcw = "RotateCcw",
 }
 
 /// Paints `icon` to fill `rect`, which should be square.

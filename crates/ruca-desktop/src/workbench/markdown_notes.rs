@@ -94,6 +94,8 @@ impl Source<'_> {
         let mut chat = None;
         let mut request = self.shortcut;
         response.context_menu(|ui| {
+            crate::text_menu::entries(ui, response);
+            ui.separator();
             if ui.button("Add to chat").clicked() {
                 let lines = if last > first {
                     format!("{first}-{last}")

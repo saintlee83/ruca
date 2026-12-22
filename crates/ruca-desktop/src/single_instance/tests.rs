@@ -1,0 +1,281 @@
+use super::*;
+use std::{
+    process::{Command, Stdio},
+    sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+const SHORT: Duration = Duration::from_millis(300);
+
+fn owned(claim: Claim) -> Option<Instance> {
+    match claim {
+        Claim::Owner(instance) => Some(instance),
+        Claim::HandedOver => None,
+        Claim::Unguarded(e) => panic!("{e}"),
+    }
+}
+
+fn owner(profile: &Path) -> io::Result<Instance> {
+    Ok(owned(claim(profile, None, SHORT)?).expect("the profile is free"))
+}
+
+fn waiting(profile: &Path) -> usize {
+    fs::read_dir(profile.join(REQUESTS))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|e| e == "json"))
+        .count()
+}
+
+/// Answer until `launch` has ended, as the window does on each wake.
+fn answer<T>(instance: &mut Instance, launch: thread::JoinHandle<T>) -> (bool, T) {
+    let mut asked = false;
+    while !launch.is_finished() {
+        asked |= instance.accept();
+        thread::sleep(Duration::from_millis(5));
+    }
+    (asked, launch.join().unwrap())
+}
+
+#[test]
+fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (one, two) = (root.path().join("one"), root.path().join("two"));
+    let first = owner(&one)?;
+    let error = claim(&one, None, SHORT).err().expect("nobody answered");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(waiting(&one), 0, "a late answer must not follow the error");
+    // Another profile has its own window.
+    let _other = owner(&two)?;
+    // A launch that waits, as a restarted window does, takes over.
+    let folder = root.path().join("folder");
+    let (profile, open) = (one.clone(), folder.clone());
+    let next = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT));
+    while waiting(&one) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(first);
+    let next = owned(next.join().unwrap()?).expect("the owner left");
+    // The launch opens its folder itself, once.
+    assert!(next.opening.is_empty());
+    assert_eq!(waiting(&one), 0);
+    Ok(())
+}
+
+#[test]
+fn a_killed_owner_does_not_block_the_next_start() -> io::Result<()> {
+    const PROFILE: &str = "RUCA_TEST_INSTANCE_PROFILE";
+    if let Some(profile) = std::env::var_os(PROFILE) {
+        let _held = owner(Path::new(&profile))?;
+        fs::write(Path::new(&profile).join("held"), "")?;
+        thread::sleep(Duration::from_secs(60));
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let name = "single_instance::tests::a_killed_owner_does_not_block_the_next_start";
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--exact", name])
+        .env(PROFILE, &profile)
+        .stdout(Stdio::null())
+        .spawn()?;
+    let until = Instant::now() + Duration::from_secs(30);
+    while !profile.join("held").exists() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let refused = claim(&profile, None, SHORT).is_err();
+    child.kill()?;
+    child.wait()?;
+    assert!(refused, "the child held the profile");
+    assert!(owned(claim(&profile, None, ANSWER_LIMIT)?).is_some());
+    Ok(())
+}
+
+#[test]
+fn simultaneous_starts_end_with_one_owner() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    for round in 0..10 {
+        let profile = root.path().join(round.to_string());
+        let gate = Barrier::new(4);
+        let served = AtomicUsize::new(0);
+        let owners = thread::scope(|scope| {
+            let start = || {
+                gate.wait();
+                let claim = claim(&profile, None, ANSWER_LIMIT).unwrap();
+                let Some(mut instance) = owned(claim) else {
+                    served.fetch_add(1, Ordering::Relaxed);
+                    return 0;
+                };
+                // Stay until every other launch has ended, or one would rightly take over.
+                let until = Instant::now() + ANSWER_LIMIT;
+                while served.load(Ordering::Relaxed) < 3 && Instant::now() < until {
+                    instance.accept();
+                    thread::sleep(Duration::from_millis(5));
+                }
+                1
+            };
+            let starts: Vec<_> = (0..4).map(|_| scope.spawn(start)).collect();
+            starts.into_iter().map(|s| s.join().unwrap()).sum::<i32>()
+        });
+        assert_eq!(owners, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let mut first = owner(&profile)?;
+    let requests = profile.join(REQUESTS);
+    let huge = format!("{{\"open\":null}}{}", " ".repeat(REQUEST_LIMIT as usize));
+    for bad in [
+        "",
+        "{",
+        "[]",
+        r#"{"open":"relative"}"#,
+        r#"{"open":null,"run":"x"}"#,
+        &huge,
+    ] {
+        fs::write(requests.join("bad.json"), bad)?;
+        assert!(!first.accept(), "{:.40}", bad);
+        assert_eq!(waiting(&profile), 0);
+    }
+    // Left by a launch that was killed long ago.
+    let old = send(&requests, None)?;
+    fs::File::options()
+        .write(true)
+        .open(&old)?
+        .set_modified(std::time::SystemTime::now() - 3 * ANSWER_LIMIT)?;
+    assert!(!first.accept());
+    assert!(!old.exists());
+    assert!(first.opening.is_empty());
+    let long = root.path().join("x".repeat(REQUEST_LIMIT as usize));
+    assert!(claim(&profile, Some(&long), SHORT).is_err());
+    assert_eq!(waiting(&profile), 0);
+    Ok(())
+}
+
+#[test]
+fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    let mut instance = owner(&profile)?;
+    instance.listen(&h.ctx);
+    h.state_mut().instance = Some(instance);
+    h.state_mut().page = Page::Settings;
+    let folder = ruca_workspace::canonical_path(root.path())?.join("second");
+    fs::create_dir(&folder)?;
+    let open = folder.clone();
+    let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT));
+    // Only the watch wakes an idle window: `accept` is not called directly here.
+    let mut raised = false;
+    while !launch.is_finished() {
+        h.run_steps(1);
+        let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        raised |= commands.contains(&egui::ViewportCommand::Focus)
+            && commands.contains(&egui::ViewportCommand::Minimized(false));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(owned(launch.join().unwrap()?).is_none());
+    assert!(raised);
+    h.run_steps(2);
+    assert_eq!(h.state().workspace.as_ref(), Some(&folder));
+    assert_eq!(h.state().page, Page::Workbench);
+    Ok(())
+}
+
+#[test]
+fn a_launch_opens_its_own_folder_also_without_a_guard() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let folder = ruca_workspace::canonical_path(root.path())?.join("second");
+    fs::create_dir(&folder)?;
+    assert!(h.state().instance.is_none());
+    h.state_mut().open_launched(folder.clone());
+    h.run_steps(3);
+    assert_eq!(h.state().workspace.as_ref(), Some(&folder));
+    Ok(())
+}
+
+#[test]
+fn a_closing_window_leaves_the_request_for_the_next_owner() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    h.state_mut().instance = Some(owner(&profile)?);
+    send(&profile.join(REQUESTS), None)?;
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    assert_eq!(waiting(&profile), 1);
+    h.run_steps(1);
+    assert_eq!(waiting(&profile), 0);
+    Ok(())
+}
+
+#[test]
+fn a_folder_in_a_linked_worktree_opens_that_worktree() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = ruca_workspace::canonical_path(root.path())?;
+    let git = |directory: &str, args: &[&str]| {
+        let done = Command::new("git")
+            .current_dir(base.join(directory))
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output();
+        assert!(done.is_ok_and(|out| out.status.success()), "git {args:?}");
+    };
+    git("", &["init", "-q", "-b", "main", "main"]);
+    git("main", &["commit", "-q", "--allow-empty", "-m", "init"]);
+    git("main", &["worktree", "add", "-q", "../linked"]);
+    fs::create_dir(base.join("linked/deep"))?;
+    let mut app = Desktop::new(crate::Store::new(base.join("profile")))?;
+    app.add_project(&base.join("main"));
+    assert_eq!(app.workspace, Some(base.join("main")));
+    app.add_project(&base.join("linked/deep"));
+    assert_eq!(app.error, None);
+    assert_eq!(app.workspace, Some(base.join("linked")));
+    assert_eq!(app.projects.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_owner_answers_a_plain_launch() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let mut first = owner(&profile)?;
+    let launch = thread::spawn(move || claim(&profile, None, ANSWER_LIMIT));
+    let (asked, second) = answer(&mut first, launch);
+    assert!(asked && owned(second?).is_none());
+    assert!(first.opening.is_empty());
+    Ok(())
+}
+
+#[test]
+fn only_a_profile_that_cannot_be_locked_opens_unguarded() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let broken = root.path().join("broken");
+    ruca_sessions::Store::at(&broken)?;
+    fs::write(broken.join(REQUESTS), "")?;
+    assert!(matches!(claim(&broken, None, SHORT)?, Claim::Unguarded(_)));
+    // Another window is known here, so a request that cannot be written ends the launch.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let profile = root.path().join("profile");
+        let _first = owner(&profile)?;
+        let folder = root.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        assert!(claim(&profile, Some(&folder), SHORT).is_err());
+        assert_eq!(waiting(&profile), 0);
+    }
+    Ok(())
+}

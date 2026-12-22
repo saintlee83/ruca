@@ -554,6 +554,7 @@ impl Desktop {
                         self.settings_pane,
                         self.settings_sub,
                         shown_project,
+                        self.plugins.page_key().map(str::to_owned),
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -562,46 +563,13 @@ impl Desktop {
                             .inner_margin(Margin::symmetric(inset, 32))
                             .show(ui, |ui| {
                                 controls::column(ui, 720.0, |ui| {
-                                    // Orca's section header: the title, its line, and a rule.
-                                    let (title, description) = match &self.settings_project {
-                                        Some(page) => (
-                                            page.project.name.clone(),
-                                            page.project.path.display().to_string(),
-                                        ),
-                                        None if self.settings_sub == Some(WORKSPACE_FOLDER) => (
-                                            WORKSPACE_FOLDER.to_owned(),
-                                            "Where new workspaces are created.".to_owned(),
-                                        ),
-                                        None => (
-                                            self.settings_pane.title().to_owned(),
-                                            self.settings_pane.description().to_owned(),
-                                        ),
-                                    };
-                                    let heading = RichText::new(title)
-                                        .size(24.0)
-                                        .strong()
-                                        .color(p.foreground);
-                                    if self.settings_project.is_none()
-                                        && self.settings_pane == Pane::Plugins
+                                    // A plugin's page has its own header.
+                                    if self.settings_project.is_some()
+                                        || self.settings_pane != Pane::Plugins
+                                        || self.plugins.page_key().is_none()
                                     {
-                                        ui.horizontal(|ui| {
-                                            ui.label(heading);
-                                            crate::plugins::alpha_tag(ui);
-                                        });
-                                    } else {
-                                        ui.label(heading);
+                                        self.settings_heading(ui);
                                     }
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(description)
-                                            .size(14.0)
-                                            .color(p.muted_foreground),
-                                    );
-                                    ui.add_space(18.0);
-                                    let top = ui.cursor().top();
-                                    ui.painter()
-                                        .hline(ui.max_rect().x_range(), top, p.hairline());
-                                    ui.add_space(8.0);
                                     let layer = ui.layer_id();
                                     let start =
                                         ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
@@ -620,6 +588,45 @@ impl Desktop {
                             });
                     });
             });
+    }
+
+    /// Orca's section header: the title, its line, and a rule.
+    fn settings_heading(&self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let (title, description) = match &self.settings_project {
+            Some(page) => (
+                page.project.name.clone(),
+                page.project.path.display().to_string(),
+            ),
+            None if self.settings_sub == Some(WORKSPACE_FOLDER) => (
+                WORKSPACE_FOLDER.to_owned(),
+                "Where new workspaces are created.".to_owned(),
+            ),
+            None => (
+                self.settings_pane.title().to_owned(),
+                self.settings_pane.description().to_owned(),
+            ),
+        };
+        let heading = RichText::new(title).size(24.0).strong().color(p.foreground);
+        if self.settings_project.is_none() && self.settings_pane == Pane::Plugins {
+            ui.horizontal(|ui| {
+                ui.label(heading);
+                crate::plugins::alpha_tag(ui);
+            });
+        } else {
+            ui.label(heading);
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(description)
+                .size(14.0)
+                .color(p.muted_foreground),
+        );
+        ui.add_space(18.0);
+        let top = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), top, p.hairline());
+        ui.add_space(8.0);
     }
 
     /// Orca's page of one project's settings: its identity, the branch new worktrees start
@@ -1030,6 +1037,7 @@ impl Desktop {
                                     self.settings_pane = *pane;
                                     self.settings_project = None;
                                     self.settings_sub = None;
+                                    self.plugins.close_page();
                                     self.settings_target = None;
                                 }
                                 ui.add_space(4.0);
@@ -1052,6 +1060,7 @@ impl Desktop {
                                         self.settings_pane = *pane;
                                         self.settings_project = None;
                                         self.settings_sub = general::destination(*pane, setting);
+                                        self.plugins.close_page();
                                         self.settings_target = Some(((*setting).to_owned(), None));
                                     }
                                     ui.add_space(2.0);
