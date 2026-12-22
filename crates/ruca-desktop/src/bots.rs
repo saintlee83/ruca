@@ -3,6 +3,7 @@ mod catalog;
 mod editor;
 mod history;
 mod manage;
+mod memory;
 mod needs;
 mod order;
 mod panel;

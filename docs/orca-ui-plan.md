@@ -437,7 +437,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [L] Read and reply to bot items in Needs you — `bots/needs.rs`, `bots/manage.rs`. `bots/panel.rs` groups all items by status. An item can be moved, snoozed and edited, and checked items change together with each failure named.
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
-- [M] Add memory tidy-up review and undo — `bots.rs`
+- ◐ [M] Add memory tidy-up review and undo — `bots/memory.rs`. Settings lists each bot’s facts and changes, with editing and undo. The tidy-up needs an agent run and remains open.
 - [L] Add bot groups and group rooms — `bots.rs`
 - [L] Render bot cards and rows in chat — `chat.rs`
 - [M] Render agent-to-agent message cards — `chat.rs`

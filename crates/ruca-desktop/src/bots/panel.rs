@@ -7,6 +7,7 @@ use super::{
     controls,
     history::History,
     manage::{Bulk, Row},
+    memory::Memory,
     needs::Selected,
     theme,
 };
@@ -46,6 +47,8 @@ pub(super) struct Panel {
     places: HashMap<Uuid, Activity>,
     homes: HashMap<Uuid, Home>,
     chats: HashMap<Uuid, History>,
+    /// Shown under each bot in Settings.
+    pub(super) memories: HashMap<Uuid, Memory>,
 }
 
 struct Board {
