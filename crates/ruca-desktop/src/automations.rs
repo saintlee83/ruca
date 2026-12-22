@@ -20,6 +20,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How often due automations are looked for.
+const PASS_EVERY: Duration = Duration::from_secs(30);
+
 /// The confirmation a Don't ask again skips, as kept in the settings.
 pub(crate) const DELETE_KEY: &str = "delete-automation";
 
@@ -61,8 +64,15 @@ const PRESETS: [(Preset, &str); 6] = [
     (Preset::Interval, "Fixed interval"),
 ];
 
-/// Orca's templates: name, what it is for, the prompt, its cadence and time.
-type Template = (&'static str, &'static str, &'static str, Preset, (u8, u8));
+/// Orca's templates: name, what it is for, the prompt, its cadence and time, and its grace.
+type Template = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Preset,
+    (u8, u8),
+    u32,
+);
 
 const TEMPLATES: [Template; 4] = [
     (
@@ -71,6 +81,7 @@ const TEMPLATES: [Template; 4] = [
         "Review the repository health. Check dependency updates, failing tests, lint/typecheck status, and risky open changes. Summarize findings and suggest the next action.",
         Preset::Weekdays,
         (9, 0),
+        720,
     ),
     (
         "Release readiness review",
@@ -78,6 +89,7 @@ const TEMPLATES: [Template; 4] = [
         "Prepare a release readiness summary. Look for blockers, unmerged risky changes, missing validation, and documentation gaps. End with a concise release/no-release recommendation.",
         Preset::Weekly,
         (14, 0),
+        1440,
     ),
     (
         "Daily change review",
@@ -85,6 +97,7 @@ const TEMPLATES: [Template; 4] = [
         "Review recent changes in this workspace. Focus on correctness risks, UX regressions, missing tests, and follow-up tasks. Keep the report short and actionable.",
         Preset::Daily,
         (16, 30),
+        180,
     ),
     (
         "Hourly maintenance check",
@@ -92,6 +105,7 @@ const TEMPLATES: [Template; 4] = [
         "Check for stuck work, stale generated files, failing validation, and anything that needs human attention. Report only actionable issues.",
         Preset::Hourly,
         (0, 15),
+        30,
     ),
 ];
 
@@ -151,6 +165,23 @@ pub(crate) struct Automations {
     search: String,
     /// The automation whose details show beside the list.
     selected: Option<Uuid>,
+}
+
+/// What one pass over the due automations did.
+pub(crate) struct Pass {
+    started: bool,
+    /// A precheck still decides whether its run starts.
+    checking: bool,
+}
+
+fn grace_words(minutes: Option<u32>) -> String {
+    match minutes {
+        None => "No limit".into(),
+        Some(0) => "No grace".into(),
+        Some(60) => "1 hour".into(),
+        Some(minutes) if minutes < 60 => format!("{minutes} minutes"),
+        Some(minutes) => format!("{} hours", minutes as f32 / 60.),
+    }
 }
 
 /// How often an automation runs, in Orca's words: "Every hour", "Daily at 09:00",
@@ -445,8 +476,9 @@ impl Desktop {
                             ui.set_width(ui.available_width());
                             let detail = |ui: &mut Ui, title: &str, value: String| {
                                 ui.label(RichText::new(title).size(11.5).color(p.muted_foreground));
-                                ui.label(RichText::new(value).size(13.0));
+                                let shown = ui.label(RichText::new(value).size(13.0));
                                 ui.add_space(4.0);
+                                shown
                             };
                             detail(ui, "Schedule", cadence(&row.schedule));
                             if let Some(zone) = &row.schedule.timezone {
@@ -462,6 +494,20 @@ impl Desktop {
                             }
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             detail(ui, "Next run", next_run(row, now));
+                            let options = &row.schedule.options;
+                            detail(ui, "Missed-run grace", grace_words(options.grace_minutes));
+                            match &options.precheck {
+                                Some(precheck) => detail(
+                                    ui,
+                                    "Precheck",
+                                    format!("Enabled, {}s", precheck.timeout_seconds),
+                                )
+                                .on_hover_text(&precheck.command),
+                                None => detail(ui, "Precheck", "None".into()),
+                            };
+                            if let Some(args) = &options.extra_args {
+                                detail(ui, "Extra agent arguments", args.clone());
+                            }
                             if let Some(action) = runs::rail(ui, row, now) {
                                 asked = Some(action);
                             }
@@ -951,9 +997,16 @@ impl Desktop {
         {
             self.dispatching = None;
             match result {
-                Ok(false) => {}
-                Ok(true) => {
-                    if let Some(project) = self.project.as_ref().map(|p| p.path.clone()) {
+                Ok(pass) => {
+                    if pass.checking {
+                        // Look again soon: the agent starts once its precheck passed.
+                        let soon = Duration::from_secs(3);
+                        self.dispatched_at = Instant::now().checked_sub(PASS_EVERY - soon);
+                        ctx.request_repaint_after(soon);
+                    }
+                    if pass.started
+                        && let Some(project) = self.project.as_ref().map(|p| p.path.clone())
+                    {
                         self.list_run_worktrees(&project);
                     }
                 }
@@ -963,7 +1016,7 @@ impl Desktop {
         if self.dispatching.is_some()
             || self
                 .dispatched_at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+                .is_some_and(|at| at.elapsed() < PASS_EVERY)
         {
             return;
         }
@@ -971,10 +1024,14 @@ impl Desktop {
         let sessions = self.sessions.clone();
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
             let worker = std::env::current_exe()?;
-            let runs = sessions.chats()?.dispatch_due(&worker)?;
-            Ok(runs.iter().any(|run| run.chat.is_some()))
+            let chats = sessions.chats()?;
+            let runs = chats.dispatch_due(&worker)?;
+            Ok(Pass {
+                started: runs.iter().any(|run| run.chat.is_some()),
+                checking: chats.precheck_pending()?,
+            })
         }));
-        ctx.request_repaint_after(Duration::from_secs(30));
+        ctx.request_repaint_after(PASS_EVERY);
     }
 }
 
@@ -995,6 +1052,7 @@ mod tests {
             enabled: true,
             last_chat: None,
             new_run: None,
+            options: Default::default(),
         }
     }
 

@@ -21,10 +21,10 @@ pub struct NewRun {
 
 /// The worktree a claimed run still has to create.
 pub(super) struct Planned {
-    project: PathBuf,
-    branch: String,
-    path: PathBuf,
-    base: Option<String>,
+    pub(super) project: PathBuf,
+    pub(super) branch: String,
+    pub(super) path: PathBuf,
+    pub(super) base: Option<String>,
 }
 
 /// How long a claimed run may take to start its agent. Checking out a large
@@ -48,11 +48,7 @@ pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
             WHEN NEW.enabled<>0 AND EXISTS(SELECT 1 FROM schedule_worktrees WHERE schedule=NEW.id)
             BEGIN SELECT RAISE(ABORT,'This automation runs in a new worktree each time. Update Ruca to manage it.'); END;
          CREATE TRIGGER IF NOT EXISTS schedule_worktree_removed AFTER DELETE ON bot_schedules
-            BEGIN DELETE FROM schedule_worktrees WHERE schedule=OLD.id; END;
-         CREATE VIEW IF NOT EXISTS schedule_states AS
-            SELECT s.id,s.bot,s.name,s.prompt,s.interval_ms,s.expression,s.timezone,s.next_ms,s.created,
-                   COALESCE(w.enabled,s.enabled) AS enabled,w.schedule IS NOT NULL AS new_run,w.base
-            FROM bot_schedules s LEFT JOIN schedule_worktrees w ON w.schedule=s.id;",
+            BEGIN DELETE FROM schedule_worktrees WHERE schedule=OLD.id; END;",
     )
     .map_err(db_err)
 }
@@ -95,6 +91,7 @@ impl Chats {
         &self,
         job: &Schedule,
         slot: u64,
+        scheduled: bool,
     ) -> io::Result<(Uuid, Option<Planned>)> {
         let mut bot = self.bot(job.bot)?;
         let planned = job
@@ -125,6 +122,12 @@ impl Chats {
                 params![job.id.to_string(), slot, chat.to_string()],
             )
             .map_err(db_err)?;
+        self.store_run_options(
+            job,
+            chat,
+            planned.as_ref().map(|p| p.branch.as_str()),
+            scheduled,
+        )?;
         Ok((chat, planned))
     }
 
@@ -191,6 +194,17 @@ impl Chats {
     }
 
     pub(super) fn store_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+        self.cancel_prechecks(id)?;
+        let guarded = self
+            .db
+            .execute(
+                "UPDATE schedule_options SET enabled=? WHERE schedule=? AND enabled IS NOT NULL",
+                params![enabled, id],
+            )
+            .map_err(db_err)?;
+        if guarded != 0 {
+            return Ok(());
+        }
         let new_run = self
             .db
             .execute(
