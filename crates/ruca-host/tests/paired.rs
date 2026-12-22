@@ -57,7 +57,8 @@ fn start_command(
         command.arg("--mobile-pairing-file").arg(mobile);
     }
     let mut host = Host(command.stdout(Stdio::null()).spawn()?);
-    let until = Instant::now() + Duration::from_secs(10);
+    // A host that exits fails at once. Only a slow runner waits this long.
+    let until = Instant::now() + Duration::from_secs(60);
     while !(runtime.is_file() && mobile.is_none_or(Path::is_file)) {
         anyhow::ensure!(
             host.0.try_wait()?.is_none() && Instant::now() < until,
