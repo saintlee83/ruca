@@ -248,14 +248,17 @@ async fn forge_rechecks_the_primary_checkout_and_worktree_overrides() -> Result<
     );
     fs::remove_file(&worktree)?;
     assert_eq!(f.raw(SOURCE, p.clone()).await?["result"]["owner"], "MyOrg");
-    fs::rename(&repo.path, f.home.path().join("old"))?;
-    let mut options = git2::RepositoryInitOptions::new();
-    options.external_template(false).initial_head("main");
-    git2::Repository::init_opts(&repo.path, &options)?;
-    fs::copy(
-        f.home.path().join("old/.git/config"),
-        repo.path.join(".git/config"),
-    )?;
+    let old = f.home.path().join("old");
+    if root_pin::try_move_pinned_root(&repo.path, &old)? {
+        let mut options = git2::RepositoryInitOptions::new();
+        options.external_template(false).initial_head("main");
+        git2::Repository::init_opts(&repo.path, &options)?;
+        fs::copy(old.join(".git/config"), repo.path.join(".git/config"))?;
+    } else {
+        // Windows kept the checkout in place. Replace its registration instead.
+        f.store.remove(&repo.path)?;
+        f.store.add(&repo.path)?;
+    }
     assert_eq!(
         f.raw(SOURCE, p).await?["error"]["code"],
         "permission_denied"
