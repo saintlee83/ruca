@@ -2096,6 +2096,7 @@ impl Desktop {
                 for terminal in split.leaves_mut() {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     let finished = terminal.poll();
+                    terminal.follow_title(ctx);
                     if let Some(output) = terminal.last_output()
                         && output > since_output
                     {
