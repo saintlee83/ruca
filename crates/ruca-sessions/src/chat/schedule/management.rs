@@ -296,7 +296,6 @@ impl Chats {
         let paused = self.scheduler_status()?.is_some();
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS manual_schedule_runs(request TEXT PRIMARY KEY,schedule TEXT NOT NULL,chat TEXT UNIQUE NOT NULL)").map_err(db_err)?;
         let current = self.checked_schedule(saved)?;
         let old: Option<(String, String,String)> = tx
             .query_row(

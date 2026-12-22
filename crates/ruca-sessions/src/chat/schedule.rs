@@ -17,6 +17,7 @@ pub use extra_args::check as check_extra_args;
 pub use guard::{Pause, PauseReason};
 pub use new_run::NewRun;
 pub use options::{Options, Precheck};
+pub use reuse::ChatRun;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Schedule {

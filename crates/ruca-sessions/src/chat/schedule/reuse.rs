@@ -19,6 +19,8 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
          CREATE TABLE IF NOT EXISTS schedule_run_turns(
             run TEXT PRIMARY KEY, chat TEXT NOT NULL, turn INTEGER NOT NULL UNIQUE);
          CREATE INDEX IF NOT EXISTS schedule_run_chats ON schedule_run_turns(chat,turn);
+         CREATE TABLE IF NOT EXISTS manual_schedule_runs(
+            request TEXT PRIMARY KEY,schedule TEXT NOT NULL,chat TEXT UNIQUE NOT NULL);
          DROP VIEW IF EXISTS ended_unstarted_runs;
          CREATE VIEW ended_unstarted_runs AS
             SELECT chat FROM schedule_run_options r
@@ -29,7 +31,60 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     .map_err(db_err)
 }
 
+/// A turn of a conversation that an automation sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatRun {
+    pub id: Uuid,
+    pub turn: u64,
+    pub schedule: Uuid,
+    /// The automation's name when it ran.
+    pub name: String,
+    /// Started with Run now rather than by the schedule.
+    pub manual: bool,
+    pub slot_ms: u64,
+    /// The automation was not deleted since.
+    pub exists: bool,
+}
+
 impl Chats {
+    /// The turns among `turns` that automations sent to this conversation. Runs of an earlier
+    /// Ruca are left out: it did not record which turn was theirs.
+    pub fn chat_runs(
+        &self,
+        chat: Uuid,
+        turns: std::ops::RangeInclusive<u64>,
+    ) -> io::Result<Vec<ChatRun>> {
+        let mut q = self
+            .db
+            .prepare_cached(
+                "SELECT t.run,t.turn,sw.schedule,w.title,sw.slot,
+                    EXISTS(SELECT 1 FROM manual_schedule_runs WHERE chat=t.run),
+                    EXISTS(SELECT 1 FROM bot_schedules WHERE id=sw.schedule)
+                 FROM schedule_run_turns t JOIN scheduled_work sw ON sw.chat=t.run
+                 JOIN bot_work w ON w.chat=t.run WHERE t.chat=? AND t.turn BETWEEN ? AND ?",
+            )
+            .map_err(db_err)?;
+        let id = |r: &rusqlite::Row<'_>, n| {
+            r.get::<_, String>(n)?
+                .parse()
+                .map_err(|_| rusqlite::Error::InvalidQuery)
+        };
+        q.query_map(params![chat.to_string(), turns.start(), turns.end()], |r| {
+            Ok(ChatRun {
+                id: id(r, 0)?,
+                turn: r.get(1)?,
+                schedule: id(r, 2)?,
+                name: r.get(3)?,
+                slot_ms: r.get(4)?,
+                manual: r.get(5)?,
+                exists: r.get(6)?,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_err)
+    }
+
     /// Caller holds the transaction that writes the rest of the schedule.
     pub(super) fn store_reuse(&self, schedule: &str, reuse: bool) -> io::Result<()> {
         let sql = if reuse {

@@ -243,3 +243,44 @@ fn a_profile_from_before_reuse_gains_it_without_changing_its_automations() -> io
     assert_eq!(runs[0].state, "completed");
     Ok(())
 }
+
+#[test]
+fn a_chat_says_which_of_its_turns_an_automation_sent() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let job = f.save(CREATE, "app", Provider::Claude, reuse())?;
+    let (first, chat, sent) = f.run(&job, "completed")?;
+    let mine = f.turn(chat, &job.prompt, "completed");
+    let (second, _, again) = f.run(&job, "completed")?;
+    f.chats
+        .db
+        .execute(
+            "INSERT INTO manual_schedule_runs VALUES('request',?,?)",
+            [job.id.to_string(), second.to_string()],
+        )
+        .unwrap();
+    let runs = f.chats.chat_runs(chat, 0..=again)?;
+    let expected = ChatRun {
+        id: first,
+        turn: sent,
+        schedule: job.id,
+        name: "Audit".into(),
+        manual: false,
+        slot_ms: job.next_ms,
+        exists: true,
+    };
+    assert_eq!(runs[0], expected);
+    assert_eq!(
+        (runs[1].id, runs[1].turn, runs[1].manual),
+        (second, again, true)
+    );
+    assert_eq!(runs.len(), 2);
+    assert!(f.chats.chat_runs(chat, mine..=mine)?.is_empty());
+    f.chats.delete_schedule(job.id)?;
+    assert!(
+        f.chats
+            .chat_runs(chat, 0..=again)?
+            .iter()
+            .all(|r| !r.exists)
+    );
+    Ok(())
+}
