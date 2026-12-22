@@ -171,6 +171,8 @@ cargo app
 2. 별도 워크트리에서 작업하려면 **New workspace**를 선택하세요. 기준 브랜치를 정하고 필요한 경우 에이전트도 고르세요.
 3. 처음 방문한 빈 작업공간에는 셸이 하나 열립니다. 각 탭 표시줄의 <kbd>+</kbd> 버튼으로 해당 그룹에 터미널이나 채팅을 여세요. 변경 내용은 **Changes**에서 확인할 수 있습니다.
 
+[Tasks](../usage.md#tasks-and-automations)에서 여러 프로젝트의 GitHub 이슈와 PR을 모아 보고, 연결된 작업공간으로 돌아가거나 새 작업공간의 브랜치와 첫 요청을 검토할 수 있습니다. 여러 저장소를 함께 다룰 때는 [폴더 작업공간에 워크트리를 연결](../usage.md#folder-workspaces)하고 저장소별로 변경 내용과 검사 결과를 확인하세요.
+
 설정에서 **Back to app**을 누르면 원래 화면과 입력 위치로 돌아갑니다. 탭 그룹이나 터미널 사이의 구분선을 끌어 크기를 조절하면 작업공간을 다시 열 때도 분할 비율이 유지됩니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
 
 macOS에서는 **Settings → Terminal → Terminal application**에서 [터미널 앱](../usage.md#terminal-application-on-macos)을 선택하세요. iTerm2, Ghostty, WezTerm 등으로 새 셸을 열 수 있습니다. 분할 창과 에이전트는 Ruca 안에서 실행됩니다. 앱 업데이트 후에는 새 터미널을 열어 [글꼴 합자와 색상](../usage.md#terminal-fonts-and-colors)을 확인하세요.
@@ -193,11 +195,13 @@ cargo run --locked -- worktree list --json
 
 Ruca는 자체 Cargo 워크스페이스에서 빌드됩니다. 소스와 프로토콜의 기준 버전은 [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015)입니다.
 
-2026년 12월 19일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **463개 항목 중 260개(56.2%)를 완료**했습니다. 99개는 일부 구현했고 104개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
+2026년 12월 21일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **463개 항목 중 323개(69.8%)를 완료**했습니다. 80개는 일부 구현했고 60개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
 
 - [빌드 및 테스트 방법](../../BUILD.md#verification)과 [오프라인 가이드 생성 방법](../../BUILD.md#build-targets)을 확인하세요.
 - [터미널 탭과 분할 창](../usage.md#panes-and-tabs), [에이전트 기록과 대화 인계](../usage.md#agent-history-and-handoff) 사용법을 확인하세요.
 - [최신 데스크톱 기능 사용법](../orca-ui-plan.md#using-the-latest-desktop-features)과 [기능 비교표](../remaining-features.md)에서 구현 범위와 남은 작업을 볼 수 있습니다.
+- [백엔드 구현 계획](../backend-plan.md)과 [RPC 1,363개의 배치별 진행표](../rpc-batches.md)에서 범위와 집계 기준을 확인하세요. [실행 및 복구 가이드](../backend-operations.md)에 로컬·원격 CLI 사용 예시가 있습니다.
+- [두 호스트 간 워커 질문 전달](../backend-operations.md#relay-worker-questions-between-hosts), [Claude 질문에 답하기](../backend-operations.md#answer-a-claude-question), [MCP 설정 조회와 미리보기](../backend-operations.md#inspect-mcp-configuration)에 필요한 권한과 명령을 확인하세요.
 - [테마와 플러그인](../usage.md#themes-and-plugins), [클라우드 서비스](../usage.md#cloud-services-and-packages), [서명된 업데이트](../../crates/ruca-update/README.md)의 사용법도 확인할 수 있습니다.
 
 ## 라이선스

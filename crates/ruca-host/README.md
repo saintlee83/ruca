@@ -1,5 +1,7 @@
 # Direct runtime host
 
+See the [backend operations guide](../../docs/backend-operations.md) for per-workspace and per-chat grants, complete run and peer-mail examples, task activity, streaming storage reviews, reviewed Git recovery and the corresponding remote CLI commands.
+
 The host exposes the registered ruca project catalog through the upstream direct v2 WebSocket handshake. Desktop, mobile and CLI clients can read host status, repositories and active worktrees. The host uses the same local profile as the CLI and desktop. New invitations use `ruca://pair`. ruca clients also accept existing `orca://pair` links. Desktop and mobile receive separate credentials. Every RPC is bound to its authenticated connection.
 
 ```sh
@@ -963,7 +965,7 @@ ruca-remote --pairing-file /private/run/runtime.link \
 
 Approve the root URL for each origin, including its address family. Bracketed IPv6 URLs use `http://[::1]:PORT/`. The host permits only loopback and maps wildcard address aliases to the corresponding loopback address. It verifies the current user's process, exact registered checkout, listening port and ownership of both ends' address tuple before sending HTTP or TLS. The host sends GETs for the root and the default `/favicon.ico`. Repeat the page grant with an exact public path to permit a same-origin redirect or linked icon. Query strings, fragments, hidden path components, alternative origins and unapproved paths are excluded. The request has no cookie, authorization header or proxy route.
 
-For HTTPS, pass a root `https://…` page grant and `--probe-port-cert PID PORT SHA256` where the digest is the 64 hexadecimal digits of the server's DER-encoded leaf certificate. A pinned self-signed certificate is supported. A server that hands its accepted socket to another process requires a different process ownership model. Connections use a 1.5-second deadline, at most three same-origin redirects, a 256 KiB HTML prefix and a 64 KiB icon limit. Titles are capped at 120 UTF-16 units. Recognized PNG, JPEG, GIF, WebP and ICO raster images can be returned as data URLs. Scripts, active SVG and remote image URLs are excluded.
+For HTTPS, pass a root `https://…` page grant and `--probe-port-cert PID PORT SHA256` where the digest is the 64 hexadecimal digits of the server's DER-encoded leaf certificate. A pinned self-signed certificate is supported. A server that hands its accepted socket to another process requires a different process ownership model. Each connection has a 1.5-second deadline. Local ownership checks before opening and after closing the connection have separate 1.5-second limits. The host allows up to three same-origin redirects, reads a 256 KiB HTML prefix and limits icons to 64 KiB. Titles are capped at 120 UTF-16 units. Recognized PNG, JPEG, GIF, WebP and ICO raster images can be returned as data URLs. Scripts, active SVG and remote image URLs are excluded.
 
 ## Saved runtime environments and workspace references
 
@@ -2312,6 +2314,25 @@ an existing worker's original saved task text or answer, grant
 with `answer`. The same UTF-8 chunk rules apply. Answer-only permissions do
 not grant access to the saved prompt.
 
+### Worker mail between paired hosts
+
+The [worker launch guide](../../docs/backend-operations.md#start-an-approved-worker-on-a-peer-host)
+describes reciprocal environments, persistent identities and the reviewed
+plan version. Add these flags to the worker host's existing
+`--allow-peer-worker home RUN TASK VERSION` grant as needed.
+
+| Worker host grant | What the approved home can do |
+| --- | --- |
+| `--share-peer-worker-mail TASK` | Pull questions from this dispatch and acknowledge contiguous stored pages. |
+| `--allow-peer-worker-replies TASK` | Also send a reply to a question already pulled from the same dispatch. Requires its mail grant. |
+
+The home uses `ruca-host --identity-file "$HOME_DB" federation --environment away`
+with `pull`, `ack` or `import`. The three RPCs are `orchestration.federationPull`,
+`orchestration.federationAck` and `orchestration.federationImport`. Each operation
+checks the original home identity, workspace registration, run, dispatch and
+worker session. Mail grants are independent of output and stop permissions.
+See [request IDs, paging and recovery](../../docs/backend-operations.md#relay-worker-questions-between-hosts).
+
 ### Hand off a saved bot task
 
 The host owner first approves a direction with
@@ -2441,6 +2462,31 @@ the message with the same edit UUID releases it atomically. Use `release` in
 place of `renew` to abandon the edit. Other clients cannot send, remove,
 change or reorder the held message. An older desktop may ask for a manual
 retry after a blocked send. Review the queue again after expiry or a lost reply.
+
+### Answer one displayed Claude question
+
+Start the host with `--answer-agent-question CHAT_UUID` for each eligible
+personal Claude chat. The owner must also opt in for
+[one local text turn](../ruca-sessions/README.md#interactive-claude-questions).
+A runtime client with `ruca.agentChat.questions.v1` can read the displayed
+question, option labels and descriptions. Review what those fields may reveal
+before granting access. The grant alone gives no message history, sending,
+cancellation or Gemini approval permissions. General chat control alone
+cannot answer. Mobile invitations are ineligible.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" questions
+ruca-remote --pairing-file "$LINK" chat "$CHAT" respond-to-question \
+  --turn-id "$TURN" --item-id "$ITEM" --expected-revision "$REV" \
+  --option-id "$OPTION" --request-id "$REQUEST"
+```
+
+`ruca.agentSession.questions` lists live cards. `agentSession.respondToQuestion`
+accepts the Ruca chat and turn identifiers, current item revision, a single
+displayed option ID and a fresh request UUID. Only a successful matching
+Claude tool result confirms delivery. On `question_unconfirmed`, repeat the
+same request to check its status. A changed selection or another UUID cannot
+overwrite the first decision.
 
 ### Reset provider context without deleting the conversation
 
@@ -3399,6 +3445,33 @@ a different signed release requires another review. Only runtime pairings
 can see or change the selection. Check `healthy` and `stale` after a lost
 reply. Use `ruca-update runtime --root "$ROOT" path ruca-host` locally to
 obtain the verified executable path for a later owner-controlled restart.
+
+### Read-only MCP configuration
+
+Choose up to 16 registered workspace roots with `--share-mcp-servers WORKTREE`.
+Each grant covers the root's `.mcp.json`. A separate `--share-user-mcp-servers`
+grant covers only `mcp-servers/.orca/bot-tools.json` under the active Ruca
+profile. The host checks source identity and contents on each request. A
+changed file or registration requires a new review and host grant. Sources
+are limited to 256 KiB each. The host does not search provider homes.
+
+| Runtime client subcommand | RPC | Result |
+| --- | --- | --- |
+| `mcp-servers list` | `mcpServers.list` | Approved names, opaque IDs, transport, scope, restrictions, enabled state and configuration completeness. |
+| `mcp-servers details ID` | `mcpServers.details` | One redacted record and a version token. Copy the ID from the current list. |
+| `mcp-servers config-problems` | `ruca.mcpServers.configProblems` | Local configuration issues with `runtimeChecked: false`. |
+| `mcp-servers preview-paste --stdin` | `mcpServers.previewPaste` | Proposed names with collisions resolved against the approved inventory. Requires `--allow-mcp-paste-preview`. |
+
+The metadata capability is `ruca.mcpServers.metadata.v1`. Replies omit raw
+commands, argument values, endpoint URLs, headers, environment variables and
+credential handles. Server names remain visible. The preview capability
+`ruca.mcpServers.previewPaste.v1` accepts a separate input pipe with up to
+6 KiB of UTF-8 text. Supported input includes JSON definitions, a direct
+HTTP or HTTPS URL, and simple command lines. The host parses the supplied
+text without saving it, running a command or making a connection. A partial
+inventory blocks previews. See the [CLI example](../../docs/backend-operations.md#inspect-mcp-configuration).
+Mobile clients cannot use these grants. The diagnostic does not implement
+live `mcpServers.problems`.
 
 ### Composio tool selections
 

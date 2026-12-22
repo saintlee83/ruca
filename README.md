@@ -171,6 +171,8 @@ cargo app
 2. Choose **New workspace** for a separate Git worktree. Pick a base branch and an optional agent.
 3. A new, empty workspace starts with one shell. Use <kbd>+</kbd> to open a terminal or chat in that tab group. Open **Changes** to review the diff.
 
+In [Tasks](docs/usage.md#tasks-and-automations), select GitHub issues or PRs from several projects. Open an existing workspace or review the starting branch and prompt for a new one. To work across repositories, [attach their checkouts to a folder workspace](docs/usage.md#folder-workspaces).
+
 Choose **Back to app** in Settings to resume the page and input you left. Drag a divider to resize two tab groups or terminal panes. Ruca restores their proportions when you reopen the workspace. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
 
 On macOS, choose a [terminal application](docs/usage.md#terminal-application-on-macos) in **Settings → Terminal**. You can open new shells in iTerm2, Ghostty or WezTerm. Split panes and managed agents stay in Ruca. Open a fresh terminal after an update to pick up the [font and color settings](docs/usage.md#terminal-fonts-and-colors).
@@ -193,11 +195,13 @@ cargo run --locked -- worktree list --json
 
 Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-As of December 19, 2026, **260 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (56.2%)**. Another 99 were partially implemented and 104 had yet to start. Each task counts once, regardless of size.
+As of December 21, 2026, **323 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (69.8%)**. Another 80 were partially implemented and 60 had yet to start. Each task counts once, regardless of size.
 
 - [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
 - Learn about [terminal tabs and panes](docs/usage.md#panes-and-tabs) and [agent history and handoff](docs/usage.md#agent-history-and-handoff).
 - Try the [latest desktop features](docs/orca-ui-plan.md#using-the-latest-desktop-features) or check the [feature audit](docs/remaining-features.md) for remaining gaps.
+- See the [backend plan](docs/backend-plan.md), track [1,363 RPC names by batch](docs/rpc-batches.md), or [run and recover work](docs/backend-operations.md) with the local and paired CLIs.
+- [Relay worker questions between hosts](docs/backend-operations.md#relay-worker-questions-between-hosts), [answer a Claude question](docs/backend-operations.md#answer-a-claude-question) or [inspect MCP configuration](docs/backend-operations.md#inspect-mcp-configuration) with separate host permissions.
 - Explore [themes and plugins](docs/usage.md#themes-and-plugins), [cloud services](docs/usage.md#cloud-services-and-packages), and [signed updates](crates/ruca-update/README.md).
 
 ## License
