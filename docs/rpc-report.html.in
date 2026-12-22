@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Ruca · 백엔드 RPC 진행 현황</title>
+<style>
+:root{--ink:#152d34;--sub:#48626b;--primary:#00665b;--mint:#def5e9;--line:#d7e3e2;--base:#f3f6f5;--faded:#e7edeb;--sea:#287675;--new:#19b98a;--bg:white;--code:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;font-variant-numeric:tabular-nums;background:var(--base);word-break:keep-all}
+main,header div,footer{max-width:1260px;margin:auto}
+header{background:#102f36;color:#f5fffd;padding:22px 38px 64px}
+header div, .line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:9px;font-size:19px;font-weight:750;letter-spacing:.4px}
+.brand:before{content:"";background:linear-gradient(120deg,#42dca7 44%,transparent 45% 57%,#affecc 58%);transform:skewX(-12deg);width:22px;height:21px;border-radius:4px}
+header code{font:12px var(--code);color:#b0dbd2}
+header section{max-width:1260px;margin:30px auto 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(25px,3.3vw,38px);letter-spacing:-1.3px;line-height:1.32}
+h2{font-size:19px;letter-spacing:-.55px}
+header p{margin-top:9px;color:#c2ded9;font-size:14px}
+main{margin-top:-40px}
+#summary{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:12px}
+.stat,.panel{background:var(--bg);border:1px solid var(--line);border-radius:14px}
+.stat{padding:18px 21px}
+.stat b{color:var(--sub);font-weight:650;font-size:14px}
+.stat strong{display:block;font-size:clamp(27px,2.6vw,34px);letter-spacing:-1.1px;line-height:1.5;margin:4px 0 5px}
+.stat:first-child strong{color:var(--primary)}
+.stat span,small{color:var(--sub);font-size:13px}
+.panel{margin-top:18px;padding:22px 24px}
+.legend{display:flex;gap:15px;color:var(--sub);font-size:13px}
+.legend span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;background:var(--sea)}
+.legend span:nth-child(2):before{background:var(--new)}
+.legend span:last-child:before{background:var(--faded);border:1px solid var(--line)}
+#groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 22px;margin:11px -8px 8px}
+button,select,input{font:inherit;line-height:1.4;color:inherit;border-radius:8px}
+button,select{cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #42ae9b;outline-offset:3px}
+button{padding:8px 13px;background:white;border:1px solid var(--line);font-weight:600;font-size:14px}
+button:hover:not(:disabled){background:#eef8f4;border-color:#a3c7c0}
+button:disabled{opacity:.45;cursor:default}
+.group{width:100%;display:grid;align-items:center;grid-template-columns:24px minmax(120px,1.25fr) minmax(55px,1fr) 84px 37px;text-align:left;gap:8px;padding:10px 8px;border-color:transparent;background:transparent}
+.group[aria-pressed=true]{background:#e6f6ef;border-color:#afd6cc;color:#00564d}
+.group .number{font:12px var(--code);color:#70848a}
+.group .label{font-size:14px;letter-spacing:-.35px}
+.track{display:flex;height:9px;border-radius:8px;overflow:hidden;background:var(--faded)}
+.track i{display:block;background:var(--sea)}
+.track i+i{background:var(--new)}
+.fraction{font:13px var(--code);text-align:right;white-space:nowrap}
+.change{color:var(--primary);font:bold 13px var(--code);text-align:right}
+.muted{color:#74878a}
+#batchHelp{padding-top:10px;border-top:1px solid var(--line);color:var(--sub);font-size:13px}
+.controls{display:grid;grid-template-columns:minmax(210px,1fr) 200px 138px 130px auto;gap:10px;align-items:end;margin-top:16px}
+label{display:grid;gap:5px;color:var(--sub);font-size:13px;font-weight:600}
+select,input{min-width:0;width:100%;height:40px;background:white;border:1px solid #b9cdca;color:var(--ink);font-size:14px;padding:7px 10px;font-weight:400}
+button#clear{height:40px}
+#csv{background:#075b51;border-color:#075b51;color:white;padding:9px 15px}
+#csv:hover{background:#004b42}
+#count{margin:18px 0 8px;color:var(--sub);font-size:14px}
+table{border-collapse:collapse;width:100%;text-align:left}
+th{background:var(--base);color:#3c5b60;font-weight:600;font-size:13px}
+th,td{padding:10px 12px;border-bottom:1px solid #e5eceb}
+td{font-size:14px}
+#list th:first-child{width:48%}
+#list td:first-child{font:13px/1.5 var(--code);overflow-wrap:anywhere;word-break:normal}
+td b{color:#006357}
+.tag{display:inline-block;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:650;background:#edf3f9;color:#345680}
+.tag.missing{background:#f2f3f2;color:#5b6467}
+.tag.new{background:#dcf6e9;color:#045947}
+.tag.lost{background:#ffebdc;color:#88461c}
+.pager{display:flex;justify-content:center;gap:16px;align-items:center;margin-top:18px}
+#page{font:13px var(--code);min-width:64px;text-align:center}
+#empty{text-align:center;padding:28px 10px;color:var(--sub)}
+summary{cursor:pointer;font-weight:bold}
+details p{color:var(--sub);margin:9px 0 16px;font-size:14px}
+details code,footer code{font:13px var(--code)}
+footer{padding:18px 0 30px;font-size:13px;color:var(--sub)}
+@media(max-width:1340px){main,footer{margin-left:32px;margin-right:32px}header{padding-left:32px;padding-right:32px}}
+@media(max-width:1140px){#groups{gap:3px 10px}.group{grid-template-columns:20px minmax(100px,1.25fr) minmax(36px,.8fr) 74px 30px;gap:7px}.group .label{font-size:13px}.controls{grid-template-columns:1fr 180px 125px 125px auto}}
+@media(max-width:960px){#groups{grid-template-columns:1fr}.group{grid-template-columns:24px minmax(125px,1fr) 1.35fr 80px 35px}.controls{grid-template-columns:1fr 1fr 95px}.search{grid-column:span 2}.stat{padding:14px}#summary{grid-template-columns:repeat(2,1fr)}.batchSelect{grid-row:2;grid-column:1}.stateSelect{grid-row:2;grid-column:2}.scopeSelect{grid-row:1;grid-column:3}th,td{padding:9px}}
+@media(max-width:650px){body{font-size:14px}header{padding:18px 15px 56px}header section{margin-top:20px}main,footer{margin-left:12px;margin-right:12px}.panel{padding:16px 14px;margin-top:12px}#summary{gap:8px}.stat{padding:13px}.stat strong{font-size:25px}.stat span{font-size:12px}.group{grid-template-columns:20px minmax(0,1fr) 80px 32px;row-gap:5px;padding:7px 8px}.track{grid-column:2/-1;grid-row:2;height:6px}.controls{grid-template-columns:1fr 1fr}.controls>*{grid-row:auto;grid-column:auto}.search,.controls .search{grid-column:1/-1}.controls #clear{align-self:end}.scopeSelect,.batchSelect,.stateSelect{grid-column:auto;grid-row:auto}#list tbody,#list tr,#list td{display:block}#list thead{display:none}#list td{border:0;padding:4px 0}#list tr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:0 12px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}#list td:first-child{grid-column:1/-1;font-size:13px}#list td:not(:first-child){font-size:12px;color:var(--sub)}details>div{overflow:auto}details table{min-width:400px}.legend{font-size:12px}.fraction{font-size:12px}footer{padding:14px 4px}}
+</style>
+</head>
+<body>
+<header><div><span class="brand">ruca</span><code id="version"></code></div>
+<section><h1>백엔드 RPC 진행 현황</h1>
+<p>Orca가 정의한 이름 중 Ruca 호스트가 처리하는 RPC를 셉니다. 권한과 매개변수, 기능 범위는 별도 검증이 필요합니다.</p></section></header>
+<main>
+<section id="summary" aria-label="전체 현황"></section>
+<section class="panel">
+<div class="line"><h2>배치별 구현 범위</h2><div class="legend"><span>기존 경로</span><span>추가 경로</span><span>남은 RPC</span></div></div>
+<div id="groups"></div>
+<p id="batchHelp">배치를 선택하면 아래 목록을 좁힐 수 있습니다. 한 번 더 누르면 전체 배치가 표시됩니다.</p>
+</section>
+<section class="panel">
+<div class="line"><h2>RPC 목록</h2><button type="button" id="csv">목록 CSV 저장 ↓</button></div>
+<div class="controls">
+<label class="search">메서드 검색<input id="query" type="search" autocomplete="off" placeholder="예시  orchestration.worker"></label>
+<label class="batchSelect">작업 배치<select id="batch"><option value="">전체 배치</option></select></label>
+<label class="scopeSelect">적용 범위<select id="scope"><option value="">전체</option><option value="Headless">헤드리스</option><option value="Shared">공용</option><option value="App">앱 전용</option></select></label>
+<label class="stateSelect">처리 경로<select id="state"><option value="">전체</option><option value="new">이번에 추가</option><option value="missing">미연결</option><option value="routed">연결됨</option></select></label>
+<button type="button" id="clear">초기화</button>
+</div>
+<p id="count" aria-live="polite"></p>
+<table id="list"><thead><tr><th>메서드</th><th>배치</th><th>범위</th><th>상태</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="empty" hidden>조건에 맞는 RPC가 없습니다. 검색어나 필터를 바꿔 보세요.</p>
+<nav class="pager" aria-label="목록 이동"><button type="button" id="prev">이전</button><span id="page"></span><button type="button" id="next">다음</button></nav>
+</section>
+<details class="panel" open><summary>이전 참조 버전과 집계 방식</summary>
+<p id="comparison"></p>
+<div><table><thead><tr><th>Orca 버전</th><th>전체 RPC</th><th>헤드리스 RPC</th><th>남은 RPC</th></tr></thead><tbody id="compareRows"></tbody></table></div>
+<p>헤드리스는 GUI 없이 수행할 수 있는 작업입니다. 공용은 클라이언트 화면이나 여러 기기 사이의 상태를 다루고, 앱 전용은 창과 화면을 제어합니다. 새 RPC의 범위는 기존 분류를 따라 정했습니다. 데스크톱 UI의 완료율과는 따로 계산합니다.</p>
+</details>
+<noscript>목록 탐색과 CSV 저장을 사용하려면 자바스크립트를 켜세요.</noscript>
+</main>
+<footer>로컬 보고서 · <code>python3 docs/rpc-batches.py ../ref/orca --html</code> · 외부 연결 없이 볼 수 있습니다.</footer>
+<script>
+"use strict";
+const data = /* INVENTORY */ null;
+const get=id=>document.getElementById(id);
+const format=n=>n.toLocaleString("ko-KR");
+const pct=(n,total)=>(100*n/total).toFixed(1)+"%";
+const fraction=(n,t)=>format(n)+" / "+format(t);
+const signed=n=>(n>0?"+":"")+format(n);
+const routed=r=>r[3]==="new"||r[3]==="existing";
+const scopes={Headless:"헤드리스", Shared:"공용", App:"앱 전용"};
+const states={new:"이번에 추가",existing:"기존 연결",missing:"미연결",lost:"연결 해제"};
+function add(parent,name,value,cls){
+ const el=document.createElement(name);
+ if(cls)el.className=cls;
+ if(value!=null)el.textContent=value;
+ parent.append(el);
+ return el;
+}
+const {current,baseline}=data;
+const headless=data.rows.filter(r=>r[2]==="Headless");
+const hc=headless.filter(routed).length;
+get("version").textContent="Orca "+data.current_commit.slice(0,12);
+for(const [title,value,description] of [
+ ["호스트 처리 경로",fraction(current.routed,current.total),"전체 RPC의 "+pct(current.routed,current.total)],
+ ["헤드리스",pct(hc,headless.length),fraction(hc,headless.length)+"개 연결"],
+ ["이번 작업",signed(current.routed-current.initial)+"개","시작 커밋 "+data.initial_commit.slice(0,10)],
+ ["남은 RPC",format(current.remaining)+"개","헤드리스 "+format(headless.length-hc)+"개 포함"]
+]){
+ const card=add(get("summary"),"div",null,"stat");
+ add(card,"b",title);add(card,"strong",value);add(card,"span",description);
+}
+const groups=get("groups"),batch=get("batch"),scope=get("scope"),state=get("state"),query=get("query");
+const groupButtons=data.groups.map(([title,start,now,total],i)=>{
+ const id=String(i+1);
+ const btn=add(groups,"button",null,"group");
+ btn.type="button";btn.title=title+" · "+pct(now,total)+" 연결";
+ add(btn,"span",id.padStart(2,"0"),"number");
+ add(btn,"span",title,"label");
+ const track=add(btn,"span",null,"track");
+ const next=data.rows.filter(r=>r[1]===i+1&&r[3]==="new").length;
+ add(track,"i").style.width=(100*(now-next)/total)+"%";
+ add(track,"i").style.width=(100*next/total)+"%";
+ add(btn,"span",fraction(now,total),"fraction");
+ add(btn,"span",now===start?"—":signed(now-start),"change"+(now===start?" muted":""));
+ add(batch,"option",id+". "+title).value=id;
+ btn.onclick=()=>{batch.value=batch.value===id?"":id;filter()};
+ return btn;
+});
+get("comparison").textContent="같은 Ruca 소스로 두 버전을 비교했습니다. 새 참조본에는 "+data.added_count+"개가 추가됐고 "+data.removed_count+"개가 빠졌습니다. Ruca 전용 메서드는 합계에서 제외했습니다.";
+for(const [pin,count,h,t] of [[data.current_commit,current,hc,headless.length],[data.baseline_commit,baseline,data.baseline_scopes.Headless.routed,data.baseline_scopes.Headless.total]]){
+ const tr=add(get("compareRows"),"tr");
+ add(add(tr,"td"),"code",pin.slice(0,12));add(tr,"td",fraction(count.routed,count.total));add(tr,"td",fraction(h,t));add(tr,"td",format(count.remaining));
+}
+let visible=[],page=0;
+const pageSize=24;
+function show(){
+ const pages=Math.max(1,Math.ceil(visible.length/pageSize));
+ page=Math.max(0,Math.min(page,pages-1));
+ const body=get("rows");body.replaceChildren();
+ for(const [name,id,kind,mode] of visible.slice(page*pageSize,(page+1)*pageSize)){
+  const tr=add(body,"tr");
+  add(tr,"td",name);add(tr,"td",id+". "+data.groups[id-1][0]);add(tr,"td",scopes[kind]);
+  add(add(tr,"td"),"span",states[mode],"tag "+mode);
+ }
+ const done=visible.filter(routed).length;
+ get("count").textContent=format(visible.length)+"개 표시 · 연결 "+format(done)+"개 · 미연결 "+format(visible.length-done)+"개";
+ get("empty").hidden=visible.length>0;
+ get("prev").disabled=page===0;get("next").disabled=page+1>=pages;
+ get("page").textContent=(page+1)+" / "+pages;
+ get("csv").disabled=!visible.length;
+}
+function filter(){
+ const terms=query.value.toLowerCase().trim().split(/\s+/);
+ groupButtons.forEach((button,i)=>button.setAttribute("aria-pressed",String(batch.value===String(i+1))));
+ visible=data.rows.filter(r=> (!batch.value||String(r[1])===batch.value)&&
+  (!scope.value||r[2]===scope.value)&&(!state.value||(state.value==="new"?r[3]==="new":routed(r)===(state.value==="routed")))&&
+  terms.every(t=>r[0].toLowerCase().includes(t)));
+ page=0;show();
+}
+for(const el of [batch,scope,state])el.onchange=filter;
+query.oninput=filter;
+get("clear").onclick=()=>{for(const el of [query,batch,scope,state])el.value="";filter();query.focus()};
+function turn(delta){page+=delta;show();get("count").scrollIntoView({block:"start"})}
+get("prev").onclick=()=>turn(-1);get("next").onclick=()=>turn(1);
+get("csv").onclick=()=>{
+ const quote=s=>'"'+String(s).replaceAll('"','""')+'"';
+ const lines=[["메서드","배치","분야","범위","상태"],...visible.map(([m,i,s,t])=>[m,i,data.groups[i-1][0],scopes[s],states[t]])];
+ const file=new Blob(["\ufeff"+lines.map(row=>row.map(quote).join(",")).join("\r\n")+"\r\n"],{type:"text/csv;charset=utf-8"});
+ const url=URL.createObjectURL(file),a=add(document.body,"a");
+ a.href=url;a.download="ruca-rpc-"+data.current_commit.slice(0,12)+".csv";a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+filter();
+</script>
+</body></html>
