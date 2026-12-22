@@ -114,9 +114,8 @@ fn a_card_unfolds_its_diff_and_its_path_opens_the_file() -> io::Result<()> {
     assert!(h.state().chat.edit_cards.diffs.is_empty());
     h.get_all_by_label("50% #a.rs").next().unwrap().click();
     h.run_steps(2);
-    let slash = std::path::MAIN_SEPARATOR;
-    let link = format!("#orca-native-chat-file-path=src{slash}50%25%20#a.rs");
-    assert_eq!(h.state().asked, [link.as_str()]);
+    let link = "#orca-native-chat-file-path=src/50%25%20#a.rs";
+    assert_eq!(h.state().asked, [link]);
     // The link finds the file as other chat paths do.
     std::fs::create_dir(root.path().join("src"))?;
     std::fs::write(&path, "")?;
@@ -125,7 +124,7 @@ fn a_card_unfolds_its_diff_and_its_path_opens_the_file() -> io::Result<()> {
         path: root.path(),
         root: &folder,
     };
-    let found = crate::chat::file_link(&link, scope).unwrap();
+    let found = crate::chat::file_link(link, scope).unwrap();
     assert_eq!(found.path, Path::new("src/50% #a.rs"));
     Ok(())
 }

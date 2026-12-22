@@ -36,6 +36,15 @@ fn changed() -> io::Error {
     invalid("The GitHub repository or account changed. Refresh the pull request before replying.")
 }
 
+/// The account that writes with this token.
+pub(super) fn account(base: &str, token: Option<&str>) -> io::Result<u64> {
+    let site = base.rsplit_once("/repos/").ok_or_else(changed)?.0;
+    let user: Value = read_json(request(Method::GET, site, "/user", ACCEPT, None, token)?)?;
+    user["id"]
+        .as_u64()
+        .ok_or_else(|| invalid("GitHub did not confirm the account."))
+}
+
 fn same_text(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
 }
@@ -93,14 +102,10 @@ impl Revision {
         {
             return Ok(Outcome::Earlier(item));
         }
-        let site = base.rsplit_once("/repos/").ok_or_else(changed)?.0;
-        let user: Value = read_json(request(Method::GET, site, "/user", ACCEPT, None, token)?)?;
         let attempt = Attempt {
             comment,
             body: body.to_owned(),
-            author: user["id"]
-                .as_u64()
-                .ok_or_else(|| invalid("GitHub did not confirm the account."))?,
+            author: account(base, token)?,
             after: self
                 .newest_threads(base, token, 1, 1)?
                 .first()
