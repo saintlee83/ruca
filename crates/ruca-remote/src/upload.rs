@@ -1,6 +1,7 @@
-//! Submit every chunk and its final digest on the same authenticated runtime connection.
+//! Submit chunks and commit on the same authenticated runtime connection.
 pub mod folder;
 pub mod resume;
+mod staged;
 use super::{Connection, Offer, Query, terminal_follow::Route};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,6 +11,7 @@ use ruca_transport::catalog::{
     UPLOAD_MAX_BYTES, UPLOAD_NEW,
 };
 use serde_json::{Value, json};
+use staged::Protocol;
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -177,7 +179,8 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Value> {
     let before = file.metadata()?;
     let size = before.len();
-    let (capability, limit, begin_method, begin_params, id_key, label) = match &destination {
+    let (capability, limit, mut begin_method, mut begin_params, id_key, label) = match &destination
+    {
         Destination::File {
             worktree,
             path,
@@ -233,18 +236,18 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         None
     };
     let status = accepted(timeout(WAIT, conn.request(Query::Status.into())).await??)?;
-    ensure!(
-        status["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == capability)),
-        "Host did not advertise the required upload capability {capability}"
-    );
-    if capability == UPLOAD_NEW
-        && size <= UPLOAD_CHUNK_BYTES as u64
-        && status["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == UPLOAD_INLINE))
-    {
+    let protocol = Protocol::select(&status, capability, size).with_context(|| {
+        format!("Host did not advertise the required upload capability {capability}")
+    })?;
+    if protocol.staged() {
+        begin_method = "files.uploadBegin";
+        begin_params
+            .as_object_mut()
+            .expect("file upload parameters")
+            .remove("createOnly");
+        begin_params["expectedExecutionHostId"] = "local".into();
+    }
+    if protocol == Protocol::Inline {
         let mut bytes = vec![0u8; size as usize];
         file.read_exact(&mut bytes)?;
         ensure!(
@@ -287,6 +290,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         &mut file,
         &before,
         checked.as_deref().or(expected),
+        protocol,
     )
     .await;
     let digest = match data {
@@ -303,7 +307,10 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     let uncertain = format!(
         "Commit receipt unavailable for {label:?} (ID {id}). Before retrying, check for {size} bytes with SHA-256 {digest}"
     );
-    let mut commit = json!({(id_key):id,"expectedSha256":digest});
+    let mut commit = json!({(id_key):id});
+    if protocol != Protocol::Staged {
+        commit["expectedSha256"] = json!(digest);
+    }
     if let Destination::File {
         precondition: Some(pre),
         ..
@@ -315,6 +322,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         WAIT,
         conn.call(
             match destination {
+                Destination::File { .. } if protocol.staged() => "files.uploadCommit",
                 Destination::File { .. } => "files.saveCommit",
                 Destination::Chat { .. } => "agentSessionAttachment.uploadCommit",
             },
@@ -326,7 +334,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     .with_context(|| uncertain.clone())?;
     if matches!(
         reply["error"]["code"].as_str(),
-        Some("file_unavailable" | "permission_denied")
+        Some("file_unavailable" | "permission_denied" | "upload_location_changed")
     ) {
         anyhow::bail!(
             "{}: {}. Check {label:?} (ID {id}) for {size} bytes and SHA-256 {digest} before retrying",
@@ -335,6 +343,10 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         );
     }
     let result = accepted(reply.clone())?;
+    if protocol.staged() {
+        ensure!(protocol.commit_ok(&result, size, &digest), "{uncertain}");
+        return Ok(reply);
+    }
     if matches!(
         &destination,
         Destination::File {
@@ -371,6 +383,7 @@ async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
     file: &mut File,
     before: &std::fs::Metadata,
     expected: Option<&str>,
+    protocol: Protocol,
 ) -> Result<String> {
     let mut hash = Context::new(&SHA256);
     let mut offset = 0;
@@ -398,6 +411,13 @@ async fn send_chunks<S: AsyncRead + AsyncWrite + Unpin>(
         let reply = accepted(timeout(WAIT, conn.call(method, Some(params))).await??)?;
         hash.update(chunk);
         offset += count as u64;
+        if protocol.staged() {
+            ensure!(
+                protocol.chunk_ok(&reply, offset),
+                "Unexpected accepted byte count"
+            );
+            continue;
+        }
         ensure!(
             reply[count_key].as_u64() == Some(offset)
                 || matches!(

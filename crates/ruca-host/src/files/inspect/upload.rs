@@ -1,4 +1,5 @@
 //! A stage belongs to its authenticated socket. Dropping the socket closes the private file.
+mod create_only;
 use super::{Scope, nested, parts};
 use crate::files::read_baseline::Pin;
 use crate::{
@@ -11,6 +12,7 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
 use cap_std::fs::Dir;
+pub(crate) use create_only::Registrations;
 use ring::digest::{Context, SHA256};
 use ruca_transport::catalog::{UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES};
 use serde_json::{Value, json};
@@ -42,6 +44,18 @@ const HASH: Fault = (
     "upload_hash_mismatch",
     "The supplied SHA-256 differs from the uploaded bytes",
 );
+const LOCATION_CHANGED: Fault = (
+    "upload_location_changed",
+    "The file was published but its original location could not be verified. Inspect the folder before retrying.",
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    // Older clients also create new files via saveBegin/createOnly.
+    Save,
+    Edit,
+    Upload,
+}
 
 struct Upload {
     id: Uuid,
@@ -49,7 +63,7 @@ struct Upload {
     path: String,
     parent: Dir,
     file: File,
-    editable: bool,
+    mode: Mode,
     original: Option<Pin>,
     size: u64,
     received: u64,
@@ -171,7 +185,28 @@ impl Session {
         if method == "files.writeBase64" {
             return self.inline(host, params);
         }
-        if method == "files.saveBegin" {
+        if matches!(method, "files.saveBegin" | "files.uploadBegin") {
+            let binary = method == "files.uploadBegin";
+            if binary {
+                if host.uploads.is_empty() {
+                    return Err(DENIED);
+                }
+                if params.as_object().is_none_or(|p| {
+                    p.keys().any(|key| {
+                        !matches!(
+                            key.as_str(),
+                            "worktree"
+                                | "relativePath"
+                                | "totalBytes"
+                                | "expectedExecutionHostId"
+                                | "createOnly"
+                        )
+                    })
+                }) || params.get("createOnly").is_some_and(|v| v != true)
+                {
+                    return Err(INVALID);
+                }
+            }
             if self.0.is_some() {
                 return Err(BUSY);
             }
@@ -197,7 +232,8 @@ impl Session {
             let names = parts(path)?;
             let (name, parents) = names.split_last().ok_or(INVALID)?;
             let edit = edit.filter(|s| {
-                params["createOnly"] != true
+                !binary
+                    && params["createOnly"] != true
                     && !crate::files::binary_extension(name)
                     && host.edit_permissions.current(&host.store, s, false).is_ok()
             });
@@ -205,6 +241,11 @@ impl Session {
             if edit.is_none() && names.iter().any(|part| part.starts_with('.')) {
                 return Err(DENIED);
             }
+            let _guard = if edit.is_none() {
+                Some(host.upload_registrations.hold(&host.store, &share.id)?)
+            } else {
+                None
+            };
             let parent = scope(host, share, edit.is_some())?
                 .directory(parents)?
                 .ok_or(UNREADABLE)?;
@@ -230,7 +271,13 @@ impl Session {
                 parent,
                 file: tempfile::tempfile().map_err(|_| UNREADABLE)?,
                 original,
-                editable: edit.is_some(),
+                mode: if binary {
+                    Mode::Upload
+                } else if edit.is_some() {
+                    Mode::Edit
+                } else {
+                    Mode::Save
+                },
                 size,
                 received: 0,
                 hash: Context::new(&SHA256),
@@ -245,6 +292,22 @@ impl Session {
             .parse()
             .map_err(|_| INVALID)?;
         let stage = self.0.as_mut().filter(|u| u.id == id).ok_or(UNKNOWN)?;
+        if stage.mode == Mode::Upload {
+            let fields = params.as_object().ok_or(INVALID)?;
+            let valid = match method {
+                "files.saveChunk" => fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "saveId" | "offset" | "contentBase64")),
+                "files.saveAbort" => fields.len() == 1,
+                "files.uploadCommit" => fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "saveId" | "expectedSha256")),
+                _ => return Err(UNKNOWN),
+            };
+            if !valid {
+                return Err(INVALID);
+            }
+        }
         match method {
             "files.saveAbort" => {
                 self.0 = None;
@@ -261,33 +324,20 @@ impl Session {
                     .ok_or(INVALID)?;
                 self.append(offset, &decode_chunk(encoded)?)
             }
+            "files.uploadCommit" => {
+                if stage.mode != Mode::Upload {
+                    return Err(UNKNOWN);
+                }
+                // A valid upload commit consumes its reservation on every
+                // outcome. Legacy text saves keep their existing retry rules.
+                let stage = self.0.take().ok_or(UNKNOWN)?;
+                let digest = stage.verified_digest(params)?;
+                stage.create_new(host, &digest)
+            }
             "files.saveCommit" => {
-                if stage.received != stage.size {
-                    return Err(INCOMPLETE);
-                }
-                let digest: String = stage
-                    .hash
-                    .clone()
-                    .finish()
-                    .as_ref()
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                if let Some(expected) = params.get("expectedSha256") {
-                    if expected.as_str().is_none_or(|s| {
-                        s.len() != 64
-                            || !s
-                                .bytes()
-                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    }) {
-                        return Err(INVALID);
-                    }
-                    if expected != &digest {
-                        return Err(HASH);
-                    }
-                }
+                let digest = stage.verified_digest(params)?;
                 if let Some(pre) = params.get("diskPrecondition") {
-                    if !stage.editable {
+                    if stage.mode != Mode::Edit {
                         return Err(INVALID);
                     }
                     // Once a complete conditional commit starts, every outcome releases its slot and pin.
@@ -319,47 +369,11 @@ impl Session {
                         || host.edit_permissions.current(&host.store, share, true),
                     );
                 }
-                if stage.original.is_some() {
-                    return Err(create::creation_fault(io::ErrorKind::AlreadyExists.into()));
+                let result = stage.create_new(host, &digest);
+                if result.is_ok() || matches!(result, Err(LOCATION_CHANGED)) {
+                    self.0 = None;
                 }
-                let share = host
-                    .uploads
-                    .0
-                    .iter()
-                    .find(|s| s.id == stage.share_id)
-                    .ok_or(DENIED)?;
-                let names = parts(&stage.path)?;
-                if names.iter().any(|part| part.starts_with('.')) {
-                    return Err(DENIED);
-                }
-                let (leaf, parents) = names.split_last().ok_or(INVALID)?;
-                let recheck = || scope(host, share, false)?.validate_dir(parents, &stage.parent);
-                recheck()?;
-                stage.file.rewind().map_err(|_| UNREADABLE)?;
-                create::publish(
-                    &stage.parent,
-                    leaf,
-                    |mut to| {
-                        let n = io::copy(&mut stage.file, &mut to)?;
-                        if n != stage.size {
-                            return Err(io::Error::other("Incomplete upload stage"));
-                        }
-                        Ok(())
-                    },
-                    recheck,
-                )?;
-                // The exclusive link succeeded. An external actor may then move the
-                // parent or revoke the grant. Never undo a completed publication by name.
-                let still_granted = recheck().is_ok();
-                let size = stage.size;
-                self.0 = None;
-                if !still_granted {
-                    return Err((
-                        "upload_location_changed",
-                        "File was published. Its original parent can no longer be verified. Inspect that directory before retrying.",
-                    ));
-                }
-                Ok(json!({"ok":true, "bytesWritten":size, "sha256":digest}))
+                result
             }
             _ => Err(INVALID),
         }
@@ -372,29 +386,82 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Semaphore;
 
-    #[test]
-    fn idle_stage_releases_its_host_slot() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let slots = Arc::new(Semaphore::new(1));
-        let mut session = Session(Some(Upload {
+    fn fixture(root: &tempfile::TempDir, slots: &Arc<Semaphore>) -> anyhow::Result<Session> {
+        Ok(Session(Some(Upload {
             id: Uuid::new_v4(),
             share_id: "work".into(),
             path: "dest".into(),
             parent: Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?,
             file: tempfile::tempfile()?,
-            editable: false,
+            mode: Mode::Upload,
             original: None,
-            size: 1,
+            size: 3,
             received: 0,
             hash: Context::new(&SHA256),
-            touched: Instant::now() - Duration::from_secs(61),
+            touched: Instant::now(),
             _slot: slots.clone().try_acquire_owned()?,
-        }));
+        })))
+    }
+
+    #[test]
+    fn idle_stage_releases_its_host_slot() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let slots = Arc::new(Semaphore::new(1));
+        let mut session = fixture(&root, &slots)?;
+        session.0.as_mut().unwrap().touched = Instant::now() - Duration::from_secs(61);
         assert_eq!(slots.available_permits(), 0);
         session.expire();
         assert!(session.0.is_none());
         assert_eq!(slots.available_permits(), 1);
         assert!(!root.path().join("dest").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_extended_and_same_length_corrupted_bytes_never_publish() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let slots = Arc::new(Semaphore::new(1));
+        let mut session = fixture(&root, &slots)?;
+        session.append(0, b"abc").unwrap();
+        let stage = session.0.as_mut().unwrap();
+        let digest = stage.verified_digest(&json!({})).unwrap();
+        for size in [2, 4] {
+            stage.file.set_len(size)?;
+            assert_eq!(stage.verified_digest(&json!({})).unwrap_err(), INCOMPLETE);
+        }
+        stage.file.set_len(3)?;
+        stage.file.rewind()?;
+        stage.file.write_all(b"bad")?;
+        assert_eq!(
+            stage.publish_bytes("dest", &digest, || Ok(())).unwrap_err(),
+            HASH
+        );
+        assert_eq!(root.path().read_dir()?.count(), 0);
+        stage.file.rewind()?;
+        stage.file.write_all(b"abc")?;
+        assert_eq!(
+            stage
+                .publish_bytes("dest", &digest, || Err(DENIED))
+                .unwrap_err(),
+            DENIED
+        );
+        assert_eq!(root.path().read_dir()?.count(), 0);
+        stage.publish_bytes("dest", &digest, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(root.path().join("dest"))?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn append_failure_drops_the_anonymous_file_and_returns_capacity() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let slots = Arc::new(Semaphore::new(1));
+        let mut session = fixture(&root, &slots)?;
+        let file = tempfile::NamedTempFile::new()?;
+        session.0.as_mut().unwrap().file = File::open(file.path())?;
+        assert_eq!(session.append(0, b"abc").unwrap_err(), UNREADABLE);
+        assert_eq!(slots.available_permits(), 1);
+        assert!(session.0.is_none());
+        assert_eq!(root.path().read_dir()?.count(), 0);
         Ok(())
     }
 }

@@ -694,6 +694,7 @@ struct Host {
     edit_permissions: files::EditPermissions,
     creates: shares::Shares,
     uploads: shares::Shares,
+    upload_registrations: files::upload::Registrations,
     upload_protected: Vec<same_file::Handle>,
     clipboard: Option<clipboard::Images>,
     upload_slots: Arc<Semaphore>,
@@ -1537,12 +1538,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         } else if matches!(
             method.as_str(),
             "files.saveBegin"
+                | "files.uploadBegin"
+                | "files.uploadCommit"
                 | "files.saveChunk"
                 | "files.saveCommit"
                 | "files.saveAbort"
                 | "files.writeBase64"
         ) {
-            if caller.is_some() || (worker.uploads.is_empty() && worker.edits.is_empty()) {
+            if caller.is_some()
+                || (worker.uploads.is_empty()
+                    && (worker.edits.is_empty()
+                        || matches!(method.as_str(), "files.uploadBegin" | "files.uploadCommit")))
+            {
                 Err(shares::DENIED)
             } else {
                 let (state, result) = tokio::task::spawn_blocking(move || {
@@ -4009,6 +4016,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(ruca_transport::catalog::UPLOAD_NEW),
+                            json!(ruca_transport::catalog::STAGED_UPLOAD),
                             json!(ruca_transport::catalog::UPLOAD_INLINE),
                         ]);
                     }
@@ -5013,6 +5021,7 @@ async fn serve_with_token(
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
     let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
     let upload_protected = files::validate_edits(&uploads.0, &store, credentials)?;
+    let upload_registrations = files::upload::Registrations::open(&store, &uploads)?;
     let resumable_uploads = files::resume::Service::open(
         &store,
         shares::Shares::open(&store, &args.resumable_upload_files)?,
@@ -5351,6 +5360,7 @@ async fn serve_with_token(
         creates,
         uploads,
         upload_protected,
+        upload_registrations,
         resumable_uploads,
         upload_slots: Arc::new(Semaphore::new(8)),
         transfers,
