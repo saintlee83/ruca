@@ -231,7 +231,9 @@ pub(super) fn graph_data(reply: Value) -> io::Result<Value> {
         use io::ErrorKind as K;
         let (kind, failure) = match kind {
             Some("UNAUTHENTICATED") => (K::PermissionDenied, GraphFailure::AuthRequired),
-            Some("FORBIDDEN" | "UNAUTHORIZED") => (K::PermissionDenied, GraphFailure::Forbidden),
+            Some("FORBIDDEN" | "UNAUTHORIZED" | "INSUFFICIENT_SCOPES") => {
+                (K::PermissionDenied, GraphFailure::Forbidden)
+            }
             Some("NOT_FOUND") => (K::NotFound, GraphFailure::NotFound),
             Some("RATE_LIMITED") => (K::Other, GraphFailure::RateLimited),
             Some("undefinedField" | "GRAPHQL_VALIDATION_FAILED") => {
