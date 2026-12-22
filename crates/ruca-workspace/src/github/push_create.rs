@@ -1,10 +1,7 @@
 //! Create a pull request for the checked-out branch, pushing the branch first when GitHub
 //! does not have its commit. GitHub's own copy of the branch decides, not a tracking ref.
 use super::{HttpFailure, PullAction, api_pulls, checks, invalid, read_json, request, sidebar};
-use crate::{
-    comparison, git,
-    index::remote::{self, Operation, transfer},
-};
+use crate::{git, index::remote};
 use reqwest::{Method, Url};
 use serde_json::Value;
 use std::{io, path::Path};
@@ -62,16 +59,36 @@ pub struct Failed {
     pub error: String,
 }
 
-/// The default branch by local refs, for a checkout with a GitHub origin. Contacts nobody.
+/// The default branch if origin/HEAD names it, for a checkout with a GitHub origin. Never a
+/// guess: the answer hides the offer. Contacts nobody.
 pub fn default_branch(path: &Path) -> io::Result<Option<String>> {
     super::repository_url(path)?;
-    let reference = comparison::defaults(path, false)?.reference;
-    Ok(reference.and_then(|name| {
-        ["refs/remotes/origin/", "refs/heads/"]
-            .into_iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .map(str::to_owned)
-    }))
+    let head = remote::lines(
+        path,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    );
+    Ok(head
+        .ok()
+        .and_then(|name| name.strip_prefix("refs/remotes/origin/").map(str::to_owned)))
+}
+
+fn line(path: &Path, args: &[&str]) -> io::Result<String> {
+    remote::lines(path, args)
+        .map_err(|_| io::Error::other("Git could not read the checked-out branch."))
+}
+
+/// The checked-out branch, its commit, and where origin is pushed to.
+fn checked_out(path: &Path) -> io::Result<(String, String, String)> {
+    let (local, remote, branch) = remote::push_target(path)?;
+    if remote != "origin" || local != branch {
+        return Err(invalid(format!(
+            "{local} is pushed to {remote}/{branch}. Ruca creates pull requests for branches pushed to origin under their own name."
+        )));
+    }
+    let commit = line(path, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|_| invalid("Commit a change before creating a pull request."))?;
+    let push_url = line(path, &["remote", "get-url", "--push", "origin"])?;
+    Ok((branch, commit, push_url))
 }
 
 impl Repository {
@@ -165,18 +182,7 @@ pub fn prepare(path: &Path, repository: &Repository) -> io::Result<Start> {
             "Set GH_TOKEN or GITHUB_TOKEN to create a pull request.",
         ));
     }
-    let (local, remote, branch) = remote::push_target(path)?;
-    if remote != "origin" || local != branch {
-        return Err(invalid(format!(
-            "{local} is pushed to {remote}/{branch}. Ruca creates pull requests for branches pushed to origin under their own name."
-        )));
-    }
-    let line = |args: &[&str]| {
-        remote::lines(path, args)
-            .map_err(|_| io::Error::other("Git could not read the checked-out branch."))
-    };
-    let commit = line(&["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| invalid("Commit a change before creating a pull request."))?;
+    let (branch, commit, push_url) = checked_out(path)?;
     let base = repository.get("")?["default_branch"]
         .as_str()
         .ok_or_else(|| io::Error::other("GitHub did not name the default branch."))?
@@ -207,9 +213,9 @@ pub fn prepare(path: &Path, repository: &Repository) -> io::Result<Start> {
     Ok(Start::Ready(Plan {
         repo: repository.name()?.to_owned(),
         push,
-        dirty: !line(&["status", "--porcelain"])?.is_empty(),
-        title: line(&["log", "-1", "--format=%s", &commit])?,
-        push_url: line(&["remote", "get-url", "--push", "origin"])?,
+        dirty: !line(path, &["status", "--porcelain"])?.is_empty(),
+        title: line(path, &["log", "-1", "--format=%s", &commit])?,
+        push_url,
         branch,
         commit,
         base,
@@ -237,16 +243,18 @@ pub fn submit(
         {
             return Ok(Submitted::Changed(now));
         }
+        // The checkout may have moved during the requests above.
+        let (branch, commit, push_url) = checked_out(path)?;
+        if (&branch, &commit, &push_url) != (&plan.branch, &plan.commit, &plan.push_url) {
+            return Ok(match prepare(path, repository)? {
+                Start::Open(number) => Submitted::Open(number),
+                Start::Ready(now) => Submitted::Changed(now),
+            });
+        }
         if now.push {
-            let push = Operation::Push {
-                force_with_lease: false,
-            };
-            let target = transfer(path, push, None, None)?;
+            remote::push_commit(path, &plan.commit, &plan.branch)?;
             pushed = true;
-            if target.remote != "origin"
-                || target.branch.as_ref() != Some(&plan.branch)
-                || repository.head(&plan.branch)?.as_ref() != Some(&plan.commit)
-            {
+            if repository.head(&plan.branch)?.as_ref() != Some(&plan.commit) {
                 return Err(io::Error::other(format!(
                     "GitHub does not show the confirmed commit on {}. Check the branch and origin, then try again.",
                     plan.branch

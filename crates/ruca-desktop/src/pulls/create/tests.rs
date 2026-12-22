@@ -72,6 +72,8 @@ enum OnCreate {
 #[derive(Default)]
 struct GitHub {
     next: Option<OnCreate>,
+    /// Runs before the next answer about a branch, the last read before a push.
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
     /// Every request to create, and the pull requests that are open.
     sent: Vec<Value>,
     open: Vec<Value>,
@@ -124,6 +126,9 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
             } else if target.contains("/pulls?") {
                 (200, json!(github.open))
             } else if let Some((_, branch)) = target.split_once("/git/ref/") {
+                if let Some(work) = github.meanwhile.take() {
+                    work();
+                }
                 let name = format!("refs/{branch}");
                 let out = Command::new("git")
                     .arg("--git-dir")
@@ -315,6 +320,15 @@ impl Fixture {
         git(&self.repo, &["rev-parse", "HEAD"])
     }
 
+    fn meanwhile(&self, commands: &'static [&'static [&'static str]]) {
+        let repo = self.repo.clone();
+        self.github.lock().unwrap().meanwhile = Some(Box::new(move || {
+            for args in commands {
+                git(&repo, args);
+            }
+        }));
+    }
+
     fn sent(&self) -> Vec<Value> {
         self.github.lock().unwrap().sent.clone()
     }
@@ -425,6 +439,8 @@ fn a_rejected_push_creates_nothing_and_keeps_the_text() {
     assert!(f.sent().is_empty());
     f.window.get_by_label_contains("Pushes feature to origin");
     git(&f.bare, &["update-ref", "-d", "refs/heads/feature/x"]);
+    // Git cannot note the upstream now. That is not a failed push.
+    std::fs::write(f.repo.join(".git/config.lock"), "").unwrap();
     f.confirm(PUSH, 1);
     f.wait_created();
     assert_eq!(f.sent()[0]["title"], "Count to two by hand");
@@ -499,11 +515,59 @@ fn a_branch_or_origin_switched_before_confirming_is_asked_again() {
 }
 
 #[test]
+fn work_moved_after_the_last_read_is_not_pushed() {
+    if !isolated("work_moved_after_the_last_read_is_not_pushed") {
+        return;
+    }
+    let mut f = Fixture::new();
+    let published = |f: &Fixture| git(&f.bare, &["for-each-ref", "--format=%(refname)"]);
+    f.compose(PUSH);
+    f.meanwhile(&[&["commit", "-q", "--allow-empty", "-m", "not confirmed"]]);
+    f.confirm(PUSH, 1);
+    f.wait("feature has a different last commit now. Nothing was sent.");
+    assert_eq!(published(&f), "refs/heads/main");
+    f.meanwhile(&[&["switch", "-qc", "other"]]);
+    f.confirm(PUSH, 1);
+    f.wait("changed from feature to other. Nothing was sent.");
+    assert_eq!(published(&f), "refs/heads/main");
+    assert!(f.sent().is_empty());
+    git(&f.repo, &["switch", "-q", "feature"]);
+    f.confirm(PUSH, 1);
+    f.wait("changed from other to feature");
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    assert_eq!(f.remote_head(), f.head());
+    let upstream = ["rev-parse", "--abbrev-ref", "feature@{upstream}"];
+    assert_eq!(git(&f.repo, &upstream), "origin/feature");
+}
+
+#[test]
+fn a_guessed_default_branch_does_not_hide_the_offer() {
+    if !isolated("a_guessed_default_branch_does_not_hide_the_offer") {
+        return;
+    }
+    let mut f = Fixture::new();
+    git(&f.repo, &["branch", "master", "main"]);
+    git(&f.repo, &["switch", "-q", "main"]);
+    f.window.state_mut().review.invalidate();
+    f.wait("Branch main");
+    f.wait_offer(PUSH);
+}
+
+#[test]
 fn it_is_not_offered_on_the_default_branch_a_detached_head_or_without_github() {
     if !isolated("it_is_not_offered_on_the_default_branch_a_detached_head_or_without_github") {
         return;
     }
     let mut f = Fixture::new();
+    git(
+        &f.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
     f.wait(PUSH);
     let prepare = [
         &["switch", "-q", "main"][..],

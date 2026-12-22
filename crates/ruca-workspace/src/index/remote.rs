@@ -391,6 +391,33 @@ pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
     Ok((current, remote, dest))
 }
 
+/// Push exactly this commit to this branch of origin, whatever is checked out by now.
+pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result<()> {
+    checkout(path)?;
+    check_oid(commit)?;
+    git::check_branch(path, branch)?;
+    let _mutation = super::activity::begin(path)?;
+    validate_remote(path, "origin", true)?;
+    let destination = format!("refs/heads/{branch}");
+    run(
+        path,
+        &[
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--",
+            "origin",
+            &format!("{commit}:{destination}"),
+        ],
+    )?;
+    // Git sets no upstream for a commit. The branch is published even if noting it fails.
+    for (key, value) in [("remote", "origin"), ("merge", &destination)] {
+        let key = format!("branch.{branch}.{key}");
+        let _ = lines(path, &["config", "--replace-all", &key, value]);
+    }
+    Ok(())
+}
+
 pub fn transfer(
     path: &Path,
     op: Operation,
