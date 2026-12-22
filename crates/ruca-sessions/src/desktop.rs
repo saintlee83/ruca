@@ -1,0 +1,347 @@
+//! Requests to the desktop window of a profile. They wait as files in a folder only this
+//! user can open. The window removes a request before it carries it out, so it happens at
+//! most once, and leaves a reply under the same name.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+/// How long a launch or a command waits for the running window. A restarted window also waits
+/// this long for the one it replaces to save and leave.
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+/// Private to this user, so no other account can hold the lock or leave a request.
+pub const REQUESTS: &str = "desktop-launches";
+const LOCK: &str = "lock";
+/// Room for the 1 MiB of input a terminal takes, and its escapes.
+const LIMIT: u64 = 2 * 1024 * 1024;
+// A window from before these commands reads only `.json`. It leaves them to time out.
+const COMMAND: &str = "command";
+const REPLY: &str = "reply";
+/// The native window, for the one platform that does not redraw a minimized one.
+#[cfg(windows)]
+pub const WINDOW: &str = "window";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Command {
+    /// Bring a hidden window back without the focus.
+    Show,
+    OpenFile {
+        worktree: PathBuf,
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+        focus: bool,
+    },
+    OpenDiff {
+        worktree: PathBuf,
+        path: PathBuf,
+        staged: bool,
+        focus: bool,
+    },
+    Send {
+        pane: Pane,
+        text: String,
+        enter: bool,
+        interrupt: bool,
+    },
+    Close {
+        pane: Pane,
+        /// The whole tab, with every pane of its split.
+        tab: bool,
+    },
+    CloseAll {
+        worktree: PathBuf,
+    },
+    SetPaneTitle {
+        pane: Pane,
+        title: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Pane {
+    Terminal(Uuid),
+    /// The pane last used in this workspace.
+    ActiveIn(PathBuf),
+}
+
+/// What was done, in words, and the terminal it was done to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Done {
+    pub message: String,
+    pub terminal: Option<Uuid>,
+}
+
+pub type Reply = Result<Done, String>;
+
+/// The profile's request folder and the lock its window holds, made when missing.
+pub fn prepare(profile: &Path) -> io::Result<(PathBuf, fs::File)> {
+    // Creates the profile and refuses one that another account could change.
+    crate::Store::at(profile)?;
+    let requests = crate::owner_directory(&profile.join(REQUESTS))?;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(requests.join(LOCK))?;
+    Ok((requests, lock))
+}
+
+/// Whether a window has the profile.
+pub fn running(profile: &Path) -> io::Result<bool> {
+    // Shared, so that two commands looking at once do not take each other for the window.
+    match prepare(profile)?.1.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Have the running window carry out `command`, and wait for its reply. The window has `limit`
+/// to accept the command and as long again to reply.
+pub fn ask(profile: &Path, command: &Command, limit: Duration) -> io::Result<Done> {
+    if !running(profile)? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Ruca is not running with this profile. Start it with `ruca open` and try again.",
+        ));
+    }
+    let bytes = serde_json::to_vec(command)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(crate::invalid("The request to Ruca is too long."));
+    }
+    let requests = crate::owner_directory(&profile.join(REQUESTS))?;
+    let id = Uuid::new_v4();
+    let request = requests.join(format!("{id}.{COMMAND}"));
+    let reply = requests.join(format!("{id}.{REPLY}"));
+    write(&requests, &request, &bytes)?;
+    #[cfg(windows)]
+    restore_minimized(&requests, false);
+    let mut until = Instant::now() + limit;
+    let mut accepted = false;
+    loop {
+        match read(&reply) {
+            Ok(bytes) => {
+                let _ = fs::remove_file(&reply);
+                return serde_json::from_slice::<Reply>(&bytes)?.map_err(io::Error::other);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        if Instant::now() >= until {
+            if accepted {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Ruca accepted the request but did not say how it ended. \
+                     Look at the window before you try again.",
+                ));
+            }
+            match fs::remove_file(&request) {
+                Ok(()) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Ruca is running with this profile but did not answer, so nothing was \
+                         done. Restart it if it is older than this command or does not respond.",
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    accepted = true;
+                    until += limit;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Take the oldest waiting command, for the window to carry out and [`answer`].
+pub fn accept(requests: &Path) -> Option<(Uuid, io::Result<Command>)> {
+    let mut waiting = Vec::new();
+    for entry in fs::read_dir(requests).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        let Some(kind) = path.extension().filter(|_| meta.is_file()) else {
+            continue;
+        };
+        let Ok(at) = meta.modified() else { continue };
+        // Whoever left the command, or waited for the reply, was killed.
+        let abandoned = at.elapsed().is_ok_and(|age| age > 2 * ANSWER_LIMIT);
+        if kind == COMMAND && !abandoned {
+            waiting.push((at, path));
+        } else if abandoned && (kind == COMMAND || kind == REPLY) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    waiting.sort();
+    waiting.into_iter().find_map(|(_, path)| {
+        let command =
+            read(&path).and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::from));
+        // Whoever removes it decides: a command that gave up has reported an error.
+        fs::remove_file(&path).ok()?;
+        let id = path.file_stem()?.to_str()?.parse().ok()?;
+        Some((id, command))
+    })
+}
+
+pub fn answer(requests: &Path, id: Uuid, reply: &Reply) -> io::Result<()> {
+    let path = requests.join(format!("{id}.{REPLY}"));
+    write(requests, &path, &serde_json::to_vec(reply)?)
+}
+
+fn write(requests: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut partial = tempfile::NamedTempFile::new_in(requests)?;
+    partial.write_all(bytes)?;
+    partial.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+/// A minimized window gets no redraw on Windows, so it would never see the request.
+#[cfg(windows)]
+pub fn restore_minimized(requests: &Path, focus: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindowAsync,
+    };
+    let Some(window) = fs::read_to_string(requests.join(WINDOW))
+        .ok()
+        .and_then(|text| text.parse::<isize>().ok())
+    else {
+        return;
+    };
+    let window = window as windows_sys::Win32::Foundation::HWND;
+    let how = if focus { SW_RESTORE } else { SW_SHOWNOACTIVATE };
+    // SAFETY: both calls accept any value and fail on one that is not a window.
+    unsafe {
+        if IsIconic(window) != 0 {
+            ShowWindowAsync(window, how);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    /// The test plays the window: it holds the lock.
+    fn owned(root: &Path) -> io::Result<(PathBuf, PathBuf, fs::File)> {
+        let profile = root.join("profile");
+        let (requests, lock) = prepare(&profile)?;
+        lock.lock()?;
+        Ok((profile, requests, lock))
+    }
+
+    fn files(requests: &Path) -> usize {
+        // Without the lock.
+        fs::read_dir(requests).unwrap().count() - 1
+    }
+
+    #[test]
+    fn a_command_is_answered_once_and_leaves_nothing_behind() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (profile, requests, _lock) = owned(root.path())?;
+        for reply in [
+            Ok(Done {
+                message: "Done.".into(),
+                terminal: Some(Uuid::nil()),
+            }),
+            Err("It is busy.".to_owned()),
+        ] {
+            let asked = profile.clone();
+            let caller = thread::spawn(move || ask(&asked, &Command::Show, ANSWER_LIMIT));
+            let (id, command) = loop {
+                if let Some(taken) = accept(&requests) {
+                    break taken;
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(command?, Command::Show);
+            assert!(accept(&requests).is_none(), "taken twice");
+            answer(&requests, id, &reply)?;
+            let heard = caller.join().unwrap().map_err(|e| e.to_string());
+            assert_eq!(heard, reply);
+            assert_eq!(files(&requests), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_silent_or_vanished_window_is_told_apart() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (profile, requests, lock) = owned(root.path())?;
+        let silent = ask(&profile, &Command::Show, SHORT).unwrap_err();
+        assert!(silent.to_string().contains("nothing was done"), "{silent}");
+        assert_eq!(files(&requests), 0, "a late window must not act on it");
+        // Accepted, and then the window went away.
+        let asked = profile.clone();
+        let caller = thread::spawn(move || ask(&asked, &Command::Show, SHORT));
+        while accept(&requests).is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let unknown = caller.join().unwrap().unwrap_err();
+        assert!(unknown.to_string().contains("before you try"), "{unknown}");
+        drop(lock);
+        assert!(!running(&profile)?);
+        let missing = ask(&profile, &Command::Show, SHORT).unwrap_err();
+        assert!(missing.to_string().contains("not running"), "{missing}");
+        assert_eq!(files(&requests), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_oversized_and_abandoned_commands_are_not_carried_out() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (profile, requests, _lock) = owned(root.path())?;
+        let huge = format!("\"show\"{}", " ".repeat(LIMIT as usize));
+        for bad in [
+            "",
+            "\"run\"",
+            r#"{"closeAll":{"worktree":"/a","force":true}}"#,
+            r#"{"close":{"pane":{"terminal":"one"},"tab":false}}"#,
+            &huge,
+        ] {
+            fs::write(requests.join(format!("{}.{COMMAND}", Uuid::new_v4())), bad)?;
+            let (_, command) = accept(&requests).expect("it is taken, to say why not");
+            assert!(command.is_err(), "{bad:.60}");
+        }
+        fs::write(requests.join(format!("name.{COMMAND}")), "\"show\"")?;
+        assert!(accept(&requests).is_none());
+        for kind in [COMMAND, REPLY] {
+            let old = requests.join(format!("{}.{kind}", Uuid::new_v4()));
+            fs::write(&old, "\"show\"")?;
+            fs::File::options()
+                .write(true)
+                .open(&old)?
+                .set_modified(std::time::SystemTime::now() - 3 * ANSWER_LIMIT)?;
+        }
+        assert!(accept(&requests).is_none());
+        assert_eq!(files(&requests), 0);
+        let long = Command::SetPaneTitle {
+            pane: Pane::Terminal(Uuid::nil()),
+            title: "x".repeat(LIMIT as usize),
+        };
+        assert!(ask(&profile, &long, SHORT).is_err());
+        assert_eq!(files(&requests), 0);
+        Ok(())
+    }
+}

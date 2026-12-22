@@ -1,4 +1,5 @@
 use super::*;
+use ruca_sessions::desktop::REQUESTS;
 use std::{
     process::{Command, Stdio},
     sync::{

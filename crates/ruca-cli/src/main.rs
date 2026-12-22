@@ -3,6 +3,7 @@ mod artifact;
 mod body;
 mod cleanup;
 mod composio;
+mod desktop;
 mod doctor;
 mod folder;
 mod git;
@@ -67,6 +68,14 @@ enum FilesAction {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start the desktop app without taking the focus, or show the one that is running.
+    Open,
+    /// Open files and diffs as tabs in the running desktop app.
+    #[command(subcommand)]
+    File(desktop::FileAction),
+    /// Act on the terminal panes of the running desktop app.
+    #[command(subcommand)]
+    Terminal(desktop::TerminalAction),
     /// Import local files and directories into a registered checkout.
     #[command(subcommand)]
     Files(FilesAction),
@@ -821,6 +830,9 @@ fn run(cli: Cli) -> io::Result<i32> {
         ruca_terminal::run_foreground(&resolve_workspace(&store, worktree)?.1.path, argv)
     };
     match cli.command {
+        Command::Open => desktop::open(&store, cli.json)?,
+        Command::File(action) => desktop::file(&store, action, cli.json)?,
+        Command::Terminal(action) => desktop::terminal(&store, action, cli.json)?,
         Command::Files(FilesAction::Import {
             worktree,
             dest,

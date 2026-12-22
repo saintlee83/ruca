@@ -168,6 +168,52 @@ impl Desktop {
         self.remove_split_pane(workspace, index, pane, None);
     }
 
+    /// `ruca terminal close`: one pane, or whole tabs by their keys. Nobody may be there to
+    /// answer, so what the window would ask about is refused, and then nothing closes.
+    pub(crate) fn close_from_cli(
+        &mut self,
+        workspace: &Path,
+        keys: &[String],
+        pane: Option<Uuid>,
+    ) -> Result<(), String> {
+        let tabs = self.benches.get(workspace).ok_or("It is already closed.")?;
+        let skipped = |id: &str| self.settings.skipped_confirmations.iter().any(|v| v == id);
+        for index in keys.iter().filter_map(|key| tabs.index_of(key)) {
+            // The last pane of a tab takes the tab with it.
+            let pane = pane.filter(|_| !super::single(tabs.list.get(index)));
+            if pane.is_none() && index < tabs.pinned && !skipped(CLOSE_PINNED_KEY) {
+                return Err(format!(
+                    "The tab {} is pinned. Unpin it in Ruca first.",
+                    tabs.title(index)
+                ));
+            }
+            if !skipped(CLOSE_BUSY_KEY)
+                && let Some(stop) = StopPrompt::for_tab(&tabs.list[index], pane)
+            {
+                return Err(format!(
+                    "Terminal {0} is still working. Stop it first, for example with \
+                     `ruca terminal send --terminal {0} --interrupt`, and try again once it \
+                     is quiet, or close it in Ruca.",
+                    stop.session
+                ));
+            }
+        }
+        let shown = self.error.take();
+        for key in keys {
+            let Some(index) = self.benches[workspace].index_of(key) else {
+                continue;
+            };
+            match pane.filter(|_| !super::single(self.benches[workspace].list.get(index))) {
+                Some(pane) => self.remove_split_pane(workspace, index, pane, None),
+                None => self.commit_tab_close(workspace, index, false),
+            }
+        }
+        let failed = std::mem::replace(&mut self.error, shown);
+        failed.map_or(Ok(()), |e| {
+            Err(format!("The program was not told to stop: {e}"))
+        })
+    }
+
     fn remove_split_pane(
         &mut self,
         workspace: &Path,

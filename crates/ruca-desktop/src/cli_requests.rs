@@ -1,0 +1,521 @@
+//! What the `ruca` command line asks of this window: tabs to open and panes to act on.
+
+use crate::{
+    Desktop, Page, ProjectKind, Tab,
+    document::Document,
+    egui,
+    job::Job,
+    review::file::{self, Mode, Request, Source as Change, Target},
+    single_instance::bring_forward,
+    state::SavedTab,
+    terminal::{LinkWorkspace, Source, SourcePosition, Terminal},
+    workbench::is_picture,
+};
+use ruca_sessions::{
+    Uuid,
+    desktop::{self, Command, Done, Pane},
+};
+use ruca_workspace::{Project, Store, canonical_path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+/// A tab name the strip can show; longer ones are a mistake.
+const TITLE_LIMIT: usize = 500;
+
+#[derive(Default)]
+pub(crate) struct Requests {
+    /// The folder may hold commands nobody looked at yet.
+    pub waiting: bool,
+    /// The one command whose file is being looked up. The rest wait in the folder, where
+    /// their senders can still withdraw them.
+    checking: Option<(Uuid, Job<Opening>)>,
+}
+
+/// A file or change that was found in a workspace of a registered project.
+struct Opening {
+    project: Project,
+    workspace: PathBuf,
+    focus: bool,
+    what: What,
+}
+
+enum What {
+    File(Source),
+    Diff(Target),
+}
+
+/// Look the request's paths up. Nothing in it is trusted: the workspace must be in the
+/// catalog, and the file in that workspace, behind no link out of it.
+fn check(
+    store: &Store,
+    worktree: &Path,
+    path: &Path,
+    focus: bool,
+    find: impl FnOnce(&Project, &Path, &Path) -> io::Result<What>,
+) -> io::Result<Opening> {
+    let workspace = canonical_path(worktree)?;
+    let project = store
+        .list()?
+        .into_iter()
+        .find(|project| {
+            // A project that cannot be read does not hide the others.
+            store
+                .workspaces(project, false)
+                .is_ok_and(|rows| rows.iter().any(|row| row.path == workspace))
+        })
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "{} is not a workspace of a project in Ruca.",
+                workspace.display()
+            ))
+        })?;
+    let what = find(&project, &workspace, path)?;
+    Ok(Opening {
+        project,
+        workspace,
+        focus,
+        what,
+    })
+}
+
+fn outside(path: &Path) -> io::Error {
+    io::Error::other(format!("{} is not in this workspace.", path.display()))
+}
+
+fn find_file(
+    workspace: &Path,
+    path: &Path,
+    position: Option<SourcePosition>,
+) -> io::Result<Source> {
+    let full = canonical_path(&workspace.join(path))
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    let name = full.strip_prefix(workspace).map_err(|_| outside(path))?;
+    let root = cap_std::fs::Dir::open_ambient_dir(workspace, cap_std::ambient_authority())?;
+    let inside = LinkWorkspace {
+        path: workspace,
+        root: &root,
+    };
+    let file = name
+        .to_str()
+        .and_then(|name| inside.source(workspace, name, position))
+        .ok_or_else(|| {
+            io::Error::other(format!("{} is not a file Ruca can open.", path.display()))
+        })?;
+    if !is_picture(&file.path) {
+        // Say now what the editor would refuse when the tab is first shown.
+        Document::open(&root, file.path.clone())
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    }
+    Ok(file)
+}
+
+fn find_change(project: &Project, workspace: &Path, path: &Path, staged: bool) -> io::Result<What> {
+    if project.kind != ProjectKind::Git {
+        return Err(io::Error::other(
+            "This workspace is a plain folder. Only a Git workspace has changes.",
+        ));
+    }
+    // A deleted file has no canonical path. Git's own list decides what is in the workspace.
+    let name = path.strip_prefix(workspace).unwrap_or(path);
+    let name = name.to_str().ok_or_else(|| outside(path))?;
+    let name = if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.to_owned()
+    };
+    let target = file::changed(workspace, &name, staged)?;
+    // Orca opens a newly written Markdown document in the editor.
+    if target.source == Change::Untracked
+        && crate::diff::preview_of(path) == Some(crate::diff::Preview::Markdown)
+    {
+        return find_file(workspace, path, None).map(What::File);
+    }
+    Ok(What::Diff(target))
+}
+
+impl Desktop {
+    pub(crate) fn cli_requests(&mut self, ctx: &egui::Context) {
+        // As with a later launch, a closing window accepts nothing more.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        while let Some(instance) = &mut self.instance {
+            let (id, result) = if let Some((id, job)) = &instance.commands.checking {
+                let Some(found) = job.poll() else { return };
+                let id = *id;
+                instance.commands.checking = None;
+                let opened = found
+                    .map_err(|e| e.to_string())
+                    .and_then(|opening| self.open_from_cli(ctx, opening));
+                let done = |message| Done {
+                    message,
+                    terminal: None,
+                };
+                (id, opened.map(done))
+            } else {
+                if !instance.commands.waiting {
+                    return;
+                }
+                let Some((id, command)) = desktop::accept(&instance.requests) else {
+                    instance.commands.waiting = false;
+                    return;
+                };
+                let store = self.store.clone();
+                match command {
+                    Err(e) => (id, Err(format!("Ruca cannot read the request: {e}"))),
+                    Ok(Command::OpenFile {
+                        worktree,
+                        path,
+                        line,
+                        column,
+                        focus,
+                    }) => {
+                        let job = Job::start(ctx, move || {
+                            check(&store, &worktree, &path, focus, |_, workspace, path| {
+                                let position = line.and_then(|line| {
+                                    let column = column.map(|column| column as usize);
+                                    SourcePosition::from_one_based(line as usize, column)
+                                });
+                                find_file(workspace, path, position).map(What::File)
+                            })
+                        });
+                        instance.commands.checking = Some((id, job));
+                        continue;
+                    }
+                    Ok(Command::OpenDiff {
+                        worktree,
+                        path,
+                        staged,
+                        focus,
+                    }) => {
+                        let job = Job::start(ctx, move || {
+                            check(
+                                &store,
+                                &worktree,
+                                &path,
+                                focus,
+                                |project, workspace, path| {
+                                    find_change(project, workspace, path, staged)
+                                },
+                            )
+                        });
+                        instance.commands.checking = Some((id, job));
+                        continue;
+                    }
+                    Ok(command) => (id, self.act_from_cli(command)),
+                }
+            };
+            ctx.request_repaint();
+            if let Some(instance) = &self.instance {
+                // Without the reply the sender reports that the outcome is unknown.
+                let _ = desktop::answer(&instance.requests, id, &result);
+            }
+        }
+    }
+
+    /// Whether a dialog waits for an answer that a jump elsewhere would lose or change.
+    fn asking(&self) -> bool {
+        self.next.is_some()
+            || self.closing.is_some()
+            || self.form.is_some()
+            || self.prompt.is_some()
+            || self.markdown_dialog.is_some()
+            || self.open_failed.is_some()
+            || self.disk_change.comparing()
+    }
+
+    fn open_from_cli(&mut self, ctx: &egui::Context, opening: Opening) -> Result<String, String> {
+        let name = match &opening.what {
+            What::File(file) => file.path.display().to_string(),
+            What::Diff(target) => format!("diff for {}", target.path),
+        };
+        // Added by the command line since this window last read the catalog.
+        if !self.projects.iter().any(|p| p.path == opening.project.path) {
+            self.projects.push(opening.project.clone());
+            self.listings_stale = true;
+        }
+        if opening.focus {
+            self.open_in_front(ctx, opening)?;
+            bring_forward(ctx);
+            return Ok(format!("Opened {name}."));
+        }
+        let stayed = self.open_behind(ctx, opening)?;
+        Ok(if stayed {
+            format!("{name} is already on screen. Add --focus to go to the line.")
+        } else {
+            format!("Opened {name}.")
+        })
+    }
+
+    fn open_in_front(&mut self, ctx: &egui::Context, opening: Opening) -> Result<(), String> {
+        let Opening {
+            project,
+            workspace,
+            what,
+            ..
+        } = opening;
+        if self.asking() {
+            return Err(
+                "Ruca is waiting for an answer in a dialog, so nothing was opened.".to_owned(),
+            );
+        }
+        if self.workspace.as_ref() != Some(&workspace) {
+            // The window would ask about these, and an answer may never come.
+            if self.has_edits() {
+                return Err(
+                    "Ruca shows a workspace with unsaved text. Save it first, or open \
+                            the tab without --focus."
+                        .to_owned(),
+                );
+            }
+            self.select_project(Some(project), Some(workspace.clone()));
+            if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
+                let why = self.error.take();
+                return Err(why.unwrap_or_else(|| "The workspace did not open.".to_owned()));
+            }
+            self.wake_workspace(ctx);
+        }
+        let shown = self.error.take();
+        match what {
+            What::File(file) => {
+                let second = self.active_group(&workspace);
+                self.open_document_in_group(file.path.clone(), second, false, false);
+                if self.error.is_none() && self.open_failed.is_none() {
+                    if let Some(position) = file.position {
+                        self.go_to(ctx, &workspace, &file.path, position);
+                    }
+                    self.focus_opened_file(ctx, &workspace, &file.path);
+                }
+            }
+            What::Diff(target) => {
+                self.page = Page::Workbench;
+                let request = Request {
+                    target,
+                    mode: Mode::Permanent,
+                };
+                self.open_change(ctx, &workspace, request);
+            }
+        }
+        let refused = self.open_failed.take().map(|failed| failed.why);
+        let failed = std::mem::replace(&mut self.error, shown);
+        refused.or(failed).map_or(Ok(()), Err)
+    }
+
+    /// Open a tab and change nothing on screen. Tells whether a line was asked for in a file
+    /// that is in front already, where going to it would move the cursor being typed at.
+    fn open_behind(&mut self, ctx: &egui::Context, opening: Opening) -> Result<bool, String> {
+        let Opening {
+            workspace, what, ..
+        } = opening;
+        let active = self.workspace.as_ref() == Some(&workspace);
+        let Some(tabs) = self.benches.get_mut(&workspace) else {
+            // Its strip is read from the saved state on the first visit.
+            let (tab, file) = match what {
+                What::File(file) => {
+                    let name = file.path.to_string_lossy().into_owned();
+                    (SavedTab::File(name), Some(file))
+                }
+                What::Diff(target) => (SavedTab::Diff(target), None),
+            };
+            self.save_tab(&workspace, tab).map_err(|e| e.to_string())?;
+            if let Some(file) = file
+                && let Some(position) = file.position
+            {
+                self.go_to(ctx, &workspace, &file.path, position);
+            }
+            return Ok(false);
+        };
+        let file = match what {
+            What::Diff(target) => {
+                let index = tabs.insert_behind(Tab::Diff(file::View::new(target.clone(), false)));
+                if let Tab::Diff(view) = &mut tabs.list[index] {
+                    if view.target == target {
+                        view.preview = false;
+                        view.reload();
+                    } else {
+                        // The source of a rename changed.
+                        *view = file::View::new(target, false);
+                    }
+                }
+                return Ok(false);
+            }
+            What::File(file) => file,
+        };
+        let path = file.path;
+        if is_picture(&path) {
+            tabs.insert_behind(Tab::Image(path));
+            return Ok(false);
+        }
+        let known = tabs.list.len();
+        if active {
+            let explorer = self.explorer.as_mut().ok_or("The workspace is not open.")?;
+            let shown = explorer.active;
+            let opened = explorer.preview(path.clone());
+            explorer.active = shown;
+            opened.map_err(|e| e.to_string())?;
+        }
+        let index = tabs.insert_behind(Tab::File(path.clone()));
+        if tabs.preview.as_ref() == Some(&path) {
+            tabs.preview = None;
+        }
+        let shown = active
+            && (index == tabs.front
+                || tabs.beside() == Some(index)
+                || tabs
+                    .group_fronts()
+                    .is_some_and(|(a, b)| a == index || b == index));
+        let fresh = index == known;
+        if let Some(position) = file.position {
+            if shown && !fresh {
+                return Ok(true);
+            }
+            self.go_to(ctx, &workspace, &path, position);
+        } else if active && fresh && crate::navigation::opens_rendered(&self.settings, &path) {
+            self.previews.insert(path);
+        }
+        Ok(false)
+    }
+
+    /// Have the editor show a place in a file once that file is the one in front.
+    pub(crate) fn go_to(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &Path,
+        path: &Path,
+        position: SourcePosition,
+    ) {
+        // Positions refer to the source, even when Markdown opens as a preview.
+        if self.workspace.as_deref() == Some(workspace) {
+            self.previews.remove(path);
+        }
+        let id = self.benches.get(workspace).map_or_else(
+            || crate::tabs::Tabs::default().editor_id(workspace, path),
+            |tabs| tabs.editor_id(workspace, path),
+        );
+        ctx.data_mut(|d| d.insert_temp(id.with("terminal-position"), position));
+    }
+
+    /// The workspace and session of the pane a command names.
+    fn pane_from_cli(&self, pane: Pane) -> Result<(PathBuf, Uuid), String> {
+        let found = match &pane {
+            Pane::Terminal(id) => self
+                .benches
+                .iter()
+                .find(|(_, tabs)| tabs.list.iter().any(|tab| tab.has_session(*id)))
+                .map(|(workspace, _)| (workspace.clone(), *id)),
+            Pane::ActiveIn(workspace) => self.benches.get(workspace).and_then(|tabs| {
+                let mut order = tabs.by_recency().into_iter().chain(0..tabs.list.len());
+                order.find_map(|index| match &tabs.list[index] {
+                    Tab::Terminal(split) => Some((workspace.clone(), split.focused().id())),
+                    _ => None,
+                })
+            }),
+        };
+        found.ok_or_else(|| {
+            let missing = match pane {
+                Pane::Terminal(id) => format!("Ruca has no open terminal pane {id}."),
+                Pane::ActiveIn(path) => {
+                    format!("Ruca has no open terminal pane in {}.", path.display())
+                }
+            };
+            format!("{missing} The panes of a workspace open with it: select it in Ruca first.")
+        })
+    }
+
+    fn terminal_from_cli(&mut self, workspace: &Path, id: Uuid) -> Option<&mut Terminal> {
+        self.benches
+            .get_mut(workspace)?
+            .terminals_mut()
+            .flat_map(|split| split.leaves_mut())
+            .find(|terminal| terminal.id() == id)
+    }
+
+    fn act_from_cli(&mut self, command: Command) -> desktop::Reply {
+        const GONE: &str = "The terminal pane is gone.";
+        let (message, terminal) = match command {
+            // Answered by the caller, off the UI thread.
+            Command::OpenFile { .. } | Command::OpenDiff { .. } => unreachable!(),
+            Command::Show => {
+                #[cfg(target_os = "macos")]
+                crate::lifecycle::show_behind();
+                ("Ruca is running.".to_owned(), None)
+            }
+            Command::Send {
+                pane,
+                text,
+                enter,
+                interrupt,
+            } => {
+                let (workspace, id) = self.pane_from_cli(pane)?;
+                self.terminal_from_cli(&workspace, id)
+                    .ok_or(GONE)?
+                    .type_from_cli(&text, enter, interrupt)
+                    .map_err(|e| format!("Nothing was sent to terminal {id}: {e}."))?;
+                (format!("Sent input to terminal {id}."), Some(id))
+            }
+            Command::SetPaneTitle { pane, title } => {
+                let title = title.trim();
+                if title.chars().any(char::is_control) || title.chars().count() > TITLE_LIMIT {
+                    return Err(format!(
+                        "A pane title is one line of up to {TITLE_LIMIT} characters."
+                    ));
+                }
+                let (workspace, id) = self.pane_from_cli(pane)?;
+                self.terminal_from_cli(&workspace, id).ok_or(GONE)?.name =
+                    (!title.is_empty()).then(|| title.to_owned());
+                let message = if title.is_empty() {
+                    format!("Cleared the title of terminal {id}.")
+                } else {
+                    format!("Set the title of terminal {id} to \"{title}\".")
+                };
+                (message, Some(id))
+            }
+            Command::Close { pane, tab } => {
+                let (workspace, id) = self.pane_from_cli(pane)?;
+                self.may_close()?;
+                let tabs = self.benches.get(&workspace).ok_or(GONE)?;
+                let found = tabs.list.iter().find(|tab| tab.has_session(id));
+                let key = found.ok_or(GONE)?.key();
+                self.close_from_cli(&workspace, &[key], (!tab).then_some(id))?;
+                let what = if tab {
+                    "the tab of terminal"
+                } else {
+                    "terminal"
+                };
+                (format!("Closed {what} {id}."), Some(id))
+            }
+            Command::CloseAll { worktree } => {
+                self.may_close()?;
+                let Some(tabs) = self.benches.get(&worktree) else {
+                    return Err(format!(
+                        "{} is not open in Ruca. Select it there first.",
+                        worktree.display()
+                    ));
+                };
+                if self.opening_terminal(&worktree) {
+                    return Err("A terminal is still starting there. Try again.".to_owned());
+                }
+                let terminals = tabs.list.iter().filter(|t| matches!(t, Tab::Terminal(_)));
+                let keys: Vec<_> = terminals.map(Tab::key).collect();
+                self.close_from_cli(&worktree, &keys, None)?;
+                (format!("Closed {} terminal tabs.", keys.len()), None)
+            }
+        };
+        Ok(Done { message, terminal })
+    }
+
+    /// The window itself closes nothing more while it asks about one.
+    fn may_close(&self) -> Result<(), String> {
+        if self.closing.is_some() || self.next.is_some() {
+            return Err(
+                "Ruca is waiting for an answer in a dialog, so nothing was closed.".to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

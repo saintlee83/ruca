@@ -11,6 +11,7 @@ mod bots;
 mod browser;
 mod chat;
 mod checks_panel;
+mod cli_requests;
 mod conflicts;
 mod controls;
 mod creation;
@@ -98,8 +99,9 @@ fn main() -> eframe::Result {
     }
     // Command-line probes must not restore a window, a terminal, or a
     // profile. Worker and browser entry points are handled above.
+    let mut background = false;
     if let Some(arg) = std::env::args_os().nth(1) {
-        const USAGE: &str = "Usage: ruca-desktop [--help | --version | FOLDER]";
+        const USAGE: &str = "Usage: ruca-desktop [--help | --version | --background | FOLDER]";
         match arg.to_str() {
             Some("--version" | "-V") => {
                 println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -109,6 +111,8 @@ fn main() -> eframe::Result {
                 println!("Open the Ruca desktop application.\n\n{USAGE}");
                 return Ok(());
             }
+            // `ruca open`: start without taking the focus.
+            Some("--background") => background = true,
             Some(option) if option.starts_with("--") => {
                 eprintln!("Unsupported desktop option. {USAGE}");
                 std::process::exit(2);
@@ -124,7 +128,11 @@ fn main() -> eframe::Result {
     let store = Store::open_default();
     let instance = match &store {
         Ok(store) => {
-            let limit = single_instance::ANSWER_LIMIT;
+            // A hand-over would bring the running window forward.
+            if background && ruca_sessions::desktop::running(store.profile_dir()).unwrap_or(false) {
+                return Ok(());
+            }
+            let limit = ruca_sessions::desktop::ANSWER_LIMIT;
             match single_instance::claim(store.profile_dir(), folder.as_deref(), limit) {
                 Ok(single_instance::Claim::Owner(instance)) => Some(instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
@@ -151,16 +159,17 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "macos")]
     {
-        lifecycle::run(|| run_desktop(store, instance, folder))
+        lifecycle::run(|| run_desktop(store, instance, folder, background))
     }
     #[cfg(not(target_os = "macos"))]
-    run_desktop(store, instance, folder)
+    run_desktop(store, instance, folder, background)
 }
 
 fn run_desktop(
     store: io::Result<Store>,
     instance: Option<single_instance::Instance>,
     folder: Option<PathBuf>,
+    background: bool,
 ) -> eframe::Result {
     #[cfg(target_os = "macos")]
     let icon_png = include_bytes!("../assets/ruca-macos.png");
@@ -185,6 +194,16 @@ fn run_desktop(
         let window = state::Saved::load(store.profile_dir()).0.window;
         window_bounds::install(&mut options, window);
     }
+    if background {
+        options.viewport = options.viewport.with_active(false);
+        #[cfg(target_os = "macos")]
+        {
+            use egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+            options.event_loop_builder = Some(Box::new(|builder| {
+                builder.with_activate_ignoring_other_apps(false);
+            }));
+        }
+    }
     eframe::run_native(
         "ruca",
         options,
@@ -195,6 +214,8 @@ fn run_desktop(
                 desktop.window_close = lifecycle::WindowClose::native();
                 desktop.mac_menu = mac_menu::Bar::install(&cc.egui_ctx);
             }
+            // Full screen would switch to the window's own space.
+            desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
@@ -3375,6 +3396,8 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
         self.poll_sessions(ctx);
+        // After the look at the terminals, which tells whether one is at work.
+        self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(

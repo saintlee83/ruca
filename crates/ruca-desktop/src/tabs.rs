@@ -729,6 +729,22 @@ impl Tabs {
         self.insert_at(tab, at, second, false)
     }
 
+    /// Add a tab at the end of the active group. The tabs on screen stay there.
+    pub(crate) fn insert_behind(&mut self, tab: Tab) -> usize {
+        if let Some(index) = self.list.iter().position(|open| open.same(&tab)) {
+            return index;
+        }
+        self.initial_shell = false;
+        self.closed.removed = None;
+        if self.in_group(self.front)
+            && let Some(group) = &mut self.group
+        {
+            group.members.push(tab.key());
+        }
+        self.list.push(tab);
+        self.list.len() - 1
+    }
+
     fn insert_at(&mut self, tab: Tab, index: usize, second: bool, pinned: bool) -> usize {
         self.initial_shell = false;
         self.closed.removed = None;
