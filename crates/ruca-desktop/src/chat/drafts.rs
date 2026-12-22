@@ -16,6 +16,7 @@ pub(crate) const LABEL: &str = "Remember unsent chat text";
 const UNAVAILABLE: &str = "Could not save drafts on this device. Previously saved text may remain.";
 const ERASE_FAILED: &str =
     "Could not delete saved drafts. Check access to this profile, then retry.";
+pub(crate) const CHANGED_FILES: &str = "File changes per turn";
 const ENABLE_HINT: &str = "Save text you type or paste in a private, unencrypted file on this device. Drafts expire after 30 days. Turning this off deletes saved drafts for this profile and keeps open text in memory.";
 const SKIPPED: &str =
     "This draft includes existing or generated text. Clear it to start a saved draft.";
@@ -156,6 +157,8 @@ impl Desktop {
     }
 
     pub(crate) fn chat_settings(&mut self, ui: &mut Ui) {
+        controls::switch_row(ui, &mut self.settings.chat_changed_files, CHANGED_FILES);
+        ui.label(RichText::new("List changed files and line counts below each reply.").weak());
         let now = controls::switch_row(ui, &mut self.settings.remember_chat_text, LABEL);
         if now.changed() {
             self.sync_chat_drafts(ui.ctx());

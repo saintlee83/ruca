@@ -60,6 +60,7 @@ impl Fixture {
                             crate::chat::Workspace {
                                 active: true,
                                 drafts: None,
+                                changed_files: true,
                                 cwd: &cwd,
                                 files: None,
                             },
