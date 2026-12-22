@@ -9,6 +9,7 @@ pub mod codex;
 mod completion;
 pub use completion::CompletionReader;
 pub mod config;
+pub mod context_usage;
 mod continuation;
 pub use continuation::InterruptedTurn;
 pub mod delegation;
@@ -1137,6 +1138,7 @@ impl Chats {
         let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
+        let mut context = context_usage::Tracker::new(&self.db, info.id);
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
@@ -1175,6 +1177,7 @@ impl Chats {
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
+                context.observe(provider, &e);
                 if steps::merge(&mut taken, steps::of(provider, &e)) {
                     store_steps(&taken)?;
                 }

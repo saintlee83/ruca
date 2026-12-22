@@ -488,7 +488,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
 - [L] Show subagent rows and a subagent sheet — `chat.rs`
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
-- [M] Show the context usage ring — `chat.rs`
+- ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
 - [L] Add Chat UI behavior settings — `settings.rs, chat.rs`
