@@ -427,6 +427,9 @@ struct Args {
     /// Permit exact stops of existing interactive PTYs in this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     stop_terminals: Vec<PathBuf>,
+    /// Share recovery status for one terminal, without its command or output.
+    #[arg(long,num_args=2,value_names=["WORKTREE","TERMINAL_UUID"],action=clap::ArgAction::Append)]
+    inspect_terminal_recovery: Vec<String>,
     /// Permit runtime clients to start the fixed program in this one registered worktree.
     #[arg(long, value_name = "WORKTREE", requires = "terminal_program")]
     start_terminal: Option<PathBuf>,
@@ -746,6 +749,7 @@ struct Host {
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
     terminal_stop_set: Option<terminals::stop_set::Grant>,
+    terminal_recovery: terminals::recovery::Grants,
     terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
     devices: Mutex<Devices>,
@@ -3453,6 +3457,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if method == "ruca.terminal.recoveryStatus" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.terminal_recovery.query(&worker.store, &params);
+                }
                 if matches!(
                     method.as_str(),
                     "ruca.terminal.stopPreview" | "terminal.stop"
@@ -4390,6 +4400,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 ruca_transport::catalog::APPROVED_TERMINAL_CREATE
                             }));
                     }
+                    if result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.terminal_recovery.enabled() {
+                            caps.push(json!(ruca_transport::catalog::TERMINAL_RECOVERY));
+                        }
+                    }
                     if worker.terminal_stop_set.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -5300,6 +5316,8 @@ async fn serve_with_token(
     )?;
     let terminal_stop_set =
         terminals::stop_set::Grant::open(&store, args.sessions.stop_terminal_set)?;
+    let terminal_recovery =
+        terminals::recovery::Grants::open(&store, &args.inspect_terminal_recovery, credentials)?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let server_allowance_edits = introductions::allowances::Edit::open(
         &store,
@@ -5604,6 +5622,7 @@ async fn serve_with_token(
         terminal_controls,
         terminal_stops,
         terminal_stop_set,
+        terminal_recovery,
         terminal_start,
         cleanup,
         share_activity: args.share_activity,

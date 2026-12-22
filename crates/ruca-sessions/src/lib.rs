@@ -11,6 +11,7 @@ pub use private::approved_installation;
 pub mod resources;
 pub mod stop;
 mod terminal_chat;
+pub mod terminal_recovery;
 pub use terminal_chat::TerminalChat;
 mod worker;
 #[cfg(windows)]
