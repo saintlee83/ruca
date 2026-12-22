@@ -23,6 +23,7 @@ pub mod groups;
 pub(crate) mod images;
 pub mod import;
 pub mod items;
+pub mod limits;
 pub mod mailbox;
 pub mod marks;
 pub mod memory;
@@ -152,6 +153,8 @@ enum Admission {
     Schedule(Uuid),
     Event,
 }
+/// Asks, under the write lock, whether the turn to continue is still the one that was offered.
+type StillCurrent<'a> = &'a dyn Fn(&Connection) -> io::Result<bool>;
 pub struct Chats {
     store: Store,
     db: Connection,
@@ -741,7 +744,7 @@ impl Chats {
         worker_exe: &Path,
         admission: Admission,
         images: &[Uuid],
-        interrupted: Option<&InterruptedTurn>,
+        still_current: Option<StillCurrent<'_>>,
     ) -> io::Result<Option<u64>> {
         if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
             return Err(invalid("send a nonempty prompt up to 128 KiB"));
@@ -770,15 +773,15 @@ impl Chats {
         let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
         let interactive = matches!(admission, Admission::InteractiveApprovals);
         let questions = matches!(admission, Admission::InteractiveQuestions);
-        let tx = (automatic || interactive || questions || interrupted.is_some())
+        let tx = (automatic || interactive || questions || still_current.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
         // A different client can finish a whole turn between the click and
-        // this insert. Check the exact interrupted turn under the write lock.
-        if let Some(cut) = interrupted
-            && !cut.current(db)?
+        // this insert. Check the exact turn to continue under the write lock.
+        if let Some(current) = still_current
+            && !current(db)?
         {
             return Ok(None);
         }
@@ -1146,6 +1149,7 @@ impl Chats {
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.db, info.id);
+        let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
@@ -1185,6 +1189,7 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
+                limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e) {
                     store_steps(&taken)?;
                 }
@@ -1217,6 +1222,8 @@ impl Chats {
                                 .unwrap_or("Codex turn failed"),
                         ));
                     }
+                    // Kept from the first response, so that a turn cut short can be continued.
+                    (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
                             return Err(io::Error::other(
@@ -1285,7 +1292,8 @@ impl Chats {
             }
             Ok(())
         })();
-        if parsed.is_err() {
+        if let Err(error) = &parsed {
+            limit.record(self, provider, sid, &error.to_string());
             let _ = child.kill();
         }
         let status = child.wait()?;

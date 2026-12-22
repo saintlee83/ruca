@@ -4,7 +4,7 @@ use super::{
     Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
     params, protocol, thread,
 };
-use crate::chat::{Conversation, RESULT_LIMIT, context_usage, steps, usage};
+use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, usage};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -234,6 +234,7 @@ impl Turn<'_> {
             "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
         let mut capture = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
+        let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
         loop {
             let frame = self.next()?;
@@ -257,6 +258,7 @@ impl Turn<'_> {
                 return Err(invalid("Claude frame belongs to another session"));
             }
             context.observe(Provider::Claude, &frame);
+            limit.observe(Provider::Claude, &frame);
             match kind {
                 "control_request" => self.request(&frame)?,
                 "control_cancel_request"
@@ -272,6 +274,8 @@ impl Turn<'_> {
                 "user" => self.result(&frame)?,
                 "result" => {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
+                        let text = frame["result"].as_str().unwrap_or("");
+                        limit.record(self.chats, Provider::Claude, self.sid, text);
                         return Err(io::Error::other(
                             "Claude did not complete the interactive turn",
                         ));

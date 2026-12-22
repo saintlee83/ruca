@@ -505,7 +505,7 @@ pub(super) fn timestamp(ui: &mut Ui, ms: u64, now: &jiff::Zoned) {
     }
 }
 
-fn local_time(ms: u64, now: &jiff::Zoned) -> Option<(String, String)> {
+pub(super) fn local_time(ms: u64, now: &jiff::Zoned) -> Option<(String, String)> {
     let stamp = jiff::Timestamp::from_millisecond(ms.try_into().ok()?).ok()?;
     let when = stamp.to_zoned(now.time_zone().clone());
     let pattern = if when.date() == now.date() {

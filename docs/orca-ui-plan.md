@@ -492,7 +492,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
 - [L] Add Chat UI behavior settings — `settings.rs, chat.rs`
-- [M] Parse usage limits and offer auto-continue at reset — `chat.rs`
+- ◐ [M] Parse usage limits and offer auto-continue at reset — `chat/usage_limit.rs`, `ruca-sessions chat/limits.rs` — Claude and Codex chats show when the limit resets. Continuing at the reset is chosen per chat and needs Ruca open. Gemini and OpenCode limits, and Orca's setting for every chat, are pending.
 
 ### 30. Skills and artifacts pages
 

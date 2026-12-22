@@ -34,6 +34,7 @@ mod reply;
 mod subagents;
 mod tabs;
 mod transcript;
+mod usage_limit;
 use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
@@ -99,6 +100,7 @@ pub(super) struct Chat {
     pending: Option<Pending>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
+    limit: usage_limit::Limit,
     replies: reply::Replies,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
@@ -211,7 +213,7 @@ impl Chat {
     }
 
     pub(crate) fn submitting(&self) -> bool {
-        self.pending.is_some() || self.continuation.waiting()
+        self.pending.is_some() || self.continuation.waiting() || self.limit.waiting()
     }
 
     pub(crate) fn focus_after_resume(&mut self) {
@@ -373,6 +375,7 @@ impl Default for Chat {
             pending: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
+            limit: Default::default(),
             replies: Default::default(),
             older_active: None,
             updated: None,
@@ -541,6 +544,7 @@ impl Chat {
             self.goal = options.goal;
             self.thread = chats.thread(id)?;
             self.context = chats.context_usage(id)?;
+            self.limit.shown = chats.usage_limit(id)?;
         } else {
             // A conversation not made yet has no goal, and no thread for its CLI to resume.
             (self.goal, self.thread) = (None, None);
@@ -731,7 +735,10 @@ impl Chat {
                 self.restarts = false;
             }
         }
-        let continuing = self.continuation.waiting();
+        if self.limit.poll() {
+            self.updated = None;
+        }
+        let continuing = self.continuation.waiting() || self.limit.waiting();
         let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current)
             || self
@@ -1030,6 +1037,10 @@ impl Chat {
                 controls::column(ui, content_width, |ui| {
                     if let Some(cut) = offer.as_ref() {
                         continue_turn = self.continuation.notice(ui, cut);
+                    }
+                    if live {
+                        self.limit
+                            .show(ui, sessions, self.current, agent, editable && !active);
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.

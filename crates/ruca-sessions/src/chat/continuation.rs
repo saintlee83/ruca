@@ -117,7 +117,7 @@ impl Chats {
             worker_exe,
             Admission::Manual,
             &[],
-            Some(cut),
+            Some(&|db| cut.current(db)),
         )
     }
 }

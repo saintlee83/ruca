@@ -968,11 +968,14 @@ impl Desktop {
             return;
         }
         self.dispatched_at = Some(Instant::now());
-        let sessions = self.sessions.clone();
+        let (sessions, store) = (self.sessions.clone(), self.store.clone());
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
             let worker = std::env::current_exe()?;
-            let runs = sessions.chats()?.dispatch_due(&worker)?;
-            Ok(runs.iter().any(|run| run.chat.is_some()))
+            let chats = sessions.chats()?;
+            let runs = chats.dispatch_due(&worker);
+            // A schedule that cannot start must not hold back a chat waiting for its usage limit.
+            chats.continue_due_limits(&worker, &store.archived_paths()?)?;
+            Ok(runs?.iter().any(|run| run.chat.is_some()))
         }));
         ctx.request_repaint_after(Duration::from_secs(30));
     }
