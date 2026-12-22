@@ -113,8 +113,8 @@ impl Drag {
     }
 }
 
-struct Band {
-    index: Option<usize>,
+pub(super) struct Band {
+    pub index: Option<usize>,
     rect: Rect,
     first: bool,
 }
@@ -144,6 +144,38 @@ impl Surface {
                 first,
             });
         }
+    }
+
+    /// The bands that start a line, without the rest of a wrapped one.
+    pub fn lines(&self) -> impl Iterator<Item = &Band> {
+        self.rows.iter().filter(|band| band.first)
+    }
+
+    /// The plus in the gutter, painted while its line or the button is pointed at.
+    pub fn add_button(
+        &self,
+        ui: &Ui,
+        band: &Band,
+        id: impl std::hash::Hash,
+        label: String,
+    ) -> egui::Response {
+        let p = theme::palette(ui.ctx());
+        let rect = self.gutter(band);
+        let response = ui.interact(rect, ui.id().with(id), egui::Sense::click_and_drag());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
+        });
+        if response.hovered() || response.has_focus() || ui.rect_contains_pointer(band.rect) {
+            let plus = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
+            ui.painter().rect_filled(plus, 2.0, p.primary);
+            icons::paint(
+                ui.painter(),
+                plus.shrink(1.0),
+                Icon::Plus,
+                p.primary_foreground,
+            );
+        }
+        response
     }
 
     fn hit(&self, pos: Pos2) -> Option<&Band> {
@@ -420,43 +452,21 @@ impl State {
         if self.points.is_empty() {
             self.points = index(text, kinds, files);
         }
-        let p = theme::palette(ui.ctx());
         let mut request = None;
-        for band in surface.rows.iter().filter(|band| band.first) {
+        for band in surface.lines() {
             let Some(at) = band.index else { continue };
             let Some(point) = self.points[at] else {
                 continue;
             };
-            let rect = surface.gutter(band);
-            let response = ui.interact(
-                rect,
-                ui.id().with(("add-diff-note", at)),
-                egui::Sense::click_and_drag(),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    true,
-                    format!("Add note on {}:{}", files[point.file].1, point.number),
-                )
-            });
-            if response.hovered() || response.has_focus() || ui.rect_contains_pointer(band.rect) {
-                let plus = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
-                ui.painter().rect_filled(plus, 2.0, p.primary);
-                icons::paint(
-                    ui.painter(),
-                    plus.shrink(1.0),
-                    Icon::Plus,
-                    p.primary_foreground,
-                );
-            }
+            let label = format!("Add note on {}:{}", files[point.file].1, point.number);
+            let response = surface.add_button(ui, band, ("add-diff-note", at), label);
             if response.clicked() && !ui.input(|i| i.pointer.primary_released()) {
                 request = Some((
                     Span {
                         first: at,
                         last: at,
                     },
-                    rect.right_bottom(),
+                    surface.gutter(band).right_bottom(),
                 ));
             }
             response.on_hover_text("Click or drag to add a review note");

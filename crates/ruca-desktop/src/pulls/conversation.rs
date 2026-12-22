@@ -135,6 +135,14 @@ impl Conversation {
         self.threads.collect(ctx, Collection::Threads);
     }
 
+    /// Shows a comment posted here. A read that returns it too keeps this one.
+    pub(super) fn add_thread(&mut self, comment: Value) {
+        let rows = &mut self.threads.rows;
+        if !rows.iter().any(|row| row["id"] == comment["id"]) {
+            rows.push(comment);
+        }
+    }
+
     pub(super) fn settled(&self) -> bool {
         self.comments.settled() && self.reviews.settled() && self.threads.settled()
     }

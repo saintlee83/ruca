@@ -3,6 +3,7 @@ mod badges;
 mod conversation;
 mod detail;
 mod files;
+mod line_comment;
 mod runs;
 
 use crate::controls::{self, RowFill};

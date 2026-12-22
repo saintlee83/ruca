@@ -1,0 +1,524 @@
+//! The composer for one review comment on a diff line. Its draft lives with the
+//! window, so neither a reload of the pull request nor leaving the pane drops the
+//! text or the answer to a comment already on its way.
+
+use crate::{
+    controls,
+    diff::Position,
+    icons::Icon,
+    job::Job,
+    theme::{self, Palette},
+    toast,
+};
+use eframe::egui::{self, Context, RichText, Ui};
+use ruca_workspace::github::{
+    MAX_REVIEW_BODY,
+    pull_details::{
+        Revision,
+        line_comment::{LineComment, Sent},
+    },
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+#[cfg(test)]
+type Fake = Arc<dyn Fn(&LineComment, Option<u64>, bool) -> Sent + Send + Sync>;
+
+/// One draft per pull request, by repository and number.
+#[derive(Default)]
+struct Drafts {
+    open: BTreeMap<(String, u64), Draft>,
+    #[cfg(test)]
+    github: Option<Fake>,
+}
+
+struct Draft {
+    /// The line numbers belong to this revision only.
+    revision: Revision,
+    comment: LineComment,
+    /// A new comment starts with a fresh undo stack.
+    id: egui::Id,
+    focus: bool,
+    /// Another line was chosen while this text was unfinished.
+    kept: bool,
+    pending: Option<Job<Sent>>,
+    problem: Option<String>,
+    /// GitHub reported another revision before the header here did.
+    changed: bool,
+    /// The newest comment before an attempt whose response was lost.
+    lost: Option<u64>,
+    /// Whether the lost comment still has to be looked for.
+    unconfirmed: bool,
+}
+
+fn drafts(ctx: &Context) -> Arc<Mutex<Drafts>> {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Arc<Mutex<Drafts>>>(egui::Id::new("pull-line-comments"))
+            .clone()
+    })
+}
+
+fn key(revision: &Revision) -> (String, u64) {
+    (revision.repo.clone(), revision.number)
+}
+
+/// Opens the composer for a line, unless another comment is unfinished.
+pub(super) fn start(ctx: &Context, revision: &Revision, file: &str, at: Position) {
+    let drafts = drafts(ctx);
+    let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
+    let open = &mut drafts.open;
+    if let Some(draft) = open.get_mut(&key(revision))
+        && (draft.pending.is_some() || !draft.comment.body.trim().is_empty())
+    {
+        let old = &draft.comment;
+        draft.kept = draft.revision != *revision
+            || (old.file.as_str(), old.line, old.left) != (file, at.line, at.left);
+        draft.focus = true;
+        return;
+    }
+    let draft = Draft {
+        revision: revision.clone(),
+        comment: LineComment {
+            file: file.to_owned(),
+            line: at.line,
+            left: at.left,
+            body: String::new(),
+        },
+        id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
+        focus: true,
+        kept: false,
+        pending: None,
+        problem: None,
+        changed: false,
+        lost: None,
+        unconfirmed: false,
+    };
+    open.insert(key(revision), draft);
+}
+
+/// Takes the answer to a comment on its way. Returns the comment once it is posted.
+pub(super) fn collect(ctx: &Context, revision: &Revision) -> Option<Value> {
+    let drafts = drafts(ctx);
+    let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
+    let draft = drafts.open.get_mut(&key(revision))?;
+    let sent = draft.pending.as_ref()?.poll()?;
+    draft.pending = None;
+    ctx.request_repaint();
+    // A worker that died may have sent the comment first.
+    let sent = sent.unwrap_or_else(|error| Sent::Unconfirmed {
+        after: draft.lost.unwrap_or(0),
+        reason: error.to_string(),
+    });
+    match sent {
+        Sent::Posted(item) => {
+            drafts.open.remove(&key(revision));
+            toast::info(ctx, "Review comment added.");
+            return Some(item);
+        }
+        Sent::Changed => draft.changed = true,
+        Sent::Refused(reason) => {
+            draft.problem = Some(format!("The comment was not posted. {reason}"));
+        }
+        Sent::Missing { after } => {
+            (draft.lost, draft.unconfirmed) = (Some(after), false);
+            draft.problem = Some(
+                "GitHub did not answer, and the pull request does not list this comment. You can post it again.".into(),
+            );
+        }
+        Sent::Unconfirmed { after, reason } => {
+            (draft.lost, draft.unconfirmed) = (Some(after), true);
+            draft.problem = Some(format!(
+                "GitHub did not answer, so this comment may already be posted. Check before posting it again. {reason}"
+            ));
+        }
+    }
+    None
+}
+
+/// The composer below the files. Nothing is shown without a draft.
+pub(super) fn show(ui: &mut Ui, path: &Path, revision: &Revision) {
+    let drafts = drafts(ui.ctx());
+    let mut drafts = drafts.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    let fake = drafts.github.clone();
+    let Some(draft) = drafts.open.get_mut(&key(revision)) else {
+        return;
+    };
+    let p = theme::palette(ui.ctx());
+    let mut discard = false;
+    let mut send = false;
+    egui::TopBottomPanel::bottom(ui.id().with("line-comment"))
+        .frame(egui::Frame::new().fill(p.card).inner_margin(10))
+        .show_inside(ui, |ui| (send, discard) = draft.form(ui, p, revision));
+    if send && draft.pending.is_none() {
+        let find = draft.unconfirmed;
+        let (revision, comment) = (draft.revision.clone(), draft.comment.clone());
+        let (path, lost) = (path.to_owned(), draft.lost);
+        draft.problem = None;
+        draft.kept = false;
+        draft.pending = Some(Job::start(ui.ctx(), move || {
+            #[cfg(test)]
+            if let Some(fake) = fake {
+                return Ok(fake(&comment, lost, find));
+            }
+            Ok(match lost {
+                Some(after) if find => revision.find_line_comment(&path, &comment, after),
+                _ => revision.comment_on_line(&path, &comment, lost),
+            })
+        }));
+    } else if discard {
+        drafts.open.remove(&key(revision));
+    }
+}
+
+impl Draft {
+    /// Reports whether to post (or look for a lost comment) and whether to discard.
+    fn form(&mut self, ui: &mut Ui, p: Palette, current: &Revision) -> (bool, bool) {
+        let comment = &mut self.comment;
+        let at = Position {
+            line: comment.line,
+            left: comment.left,
+        };
+        let name = at.name(&comment.file);
+        let changed = self.changed || self.revision != *current;
+        let busy = self.pending.is_some();
+        ui.horizontal(|ui| {
+            ui.label("Review comment on");
+            ui.add(egui::Label::new(RichText::new(&name).font(theme::mono(12.0))).truncate())
+                .on_hover_text(&name);
+        });
+        let field = ui.add_enabled(
+            !busy && !self.unconfirmed,
+            egui::TextEdit::multiline(&mut comment.body)
+                .id(ui.id().with(self.id))
+                .hint_text("Add a review comment")
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        if std::mem::take(&mut self.focus) {
+            field.request_focus();
+        }
+        let body = &comment.body;
+        let fits = body.len() <= MAX_REVIEW_BODY && !body.contains('\0');
+        if !fits {
+            ui.colored_label(
+                p.destructive,
+                "Use up to 64 KiB of Markdown without null characters.",
+            );
+        }
+        if self.kept {
+            ui.label("Post or discard this comment before starting another.");
+        }
+        if changed {
+            ui.colored_label(
+                p.destructive,
+                "The pull request changed, so this line may have moved. Copy the text or discard it, and refresh to comment on the new revision.",
+            );
+        }
+        if let Some(problem) = &self.problem {
+            ui.colored_label(p.destructive, problem);
+        }
+        let (mut send, mut discard) = (false, false);
+        ui.horizontal(|ui| {
+            if busy {
+                ui.spinner();
+                ui.weak(if self.unconfirmed {
+                    "Checking GitHub…"
+                } else {
+                    "Posting…"
+                });
+                return;
+            }
+            if self.unconfirmed {
+                send = controls::primary_button(ui, true, "Check GitHub").clicked();
+            } else if !changed {
+                let ready = fits && !body.trim().is_empty();
+                send = controls::primary_button(ui, ready, "Comment").clicked();
+            }
+            if (changed || self.unconfirmed)
+                && controls::icon_button(ui, Icon::Copy, "Copy comment text").clicked()
+            {
+                toast::copy(ui.ctx(), body, "comment text");
+            }
+            let label = if body.trim().is_empty() {
+                "Cancel"
+            } else {
+                "Discard"
+            };
+            discard = controls::ghost_button(ui, true, label).clicked();
+            ui.weak(format!("GitHub · {}#{}", current.repo, current.number));
+        });
+        (send, discard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        detail::{Detail, Tab, tests::sample},
+        files::{Files, Viewed},
+    };
+    use super::*;
+    use egui::{Event, PointerButton};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use ruca_workspace::github::pull_details::Header;
+    use serde_json::json;
+
+    const FIRST: &str = "Comment on src/a.rs:1";
+
+    /// Every call that would have reached GitHub: the comment, `lost`, and whether it only reads.
+    type Calls = Arc<Mutex<Vec<(LineComment, Option<u64>, bool)>>>;
+
+    fn answer(ctx: &Context, replies: Vec<Sent>) -> Calls {
+        let calls = Calls::default();
+        let (seen, replies) = (calls.clone(), Mutex::new(replies.into_iter()));
+        drafts(ctx).lock().unwrap().github = Some(Arc::new(move |comment, lost, find| {
+            seen.lock().unwrap().push((comment.clone(), lost, find));
+            replies.lock().unwrap().next().expect("an unexpected call")
+        }));
+        calls
+    }
+
+    fn wait<S>(h: &mut Harness<'static, S>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            h.run_steps(2);
+            let drafts = drafts(&h.ctx);
+            if (drafts.lock().unwrap().open.values()).all(|draft| draft.pending.is_none()) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no answer arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(3);
+    }
+
+    fn click<S>(h: &mut Harness<'static, S>, label: &str) {
+        let pos = h.get_by_label(label).rect().center();
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+    }
+
+    fn write<S>(h: &mut Harness<'static, S>, text: &str) {
+        h.input_mut().events.push(Event::Text(text.into()));
+        h.run_steps(2);
+    }
+
+    fn body(ctx: &Context) -> Option<String> {
+        let drafts = drafts(ctx);
+        let drafts = drafts.lock().unwrap();
+        drafts.open.values().next().map(|d| d.comment.body.clone())
+    }
+
+    fn window() -> Harness<'static, (Detail, Viewed)> {
+        let mut detail = sample('a');
+        detail.tab = Tab::Files;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960., 680.))
+            .build_ui_state(
+                |ui, (detail, viewed): &mut (Detail, Viewed)| {
+                    detail.show(ui, Path::new("offline"), None, viewed, None);
+                },
+                (detail, Viewed::default()),
+            );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn each_diff_line_is_addressed_by_its_own_side_and_number_in_both_views() {
+        let patch = "@@ -10,3 +20,3 @@ fn main() {\n same\n-gone\n+here\n last\n\\ No newline at end of file\n";
+        for split in [false, true] {
+            let header = Header {
+                revision: sample('a').revision().clone(),
+                item: json!({}),
+            };
+            let files = Files::fixture(vec![
+                json!({"filename":"new.rs","previous_filename":"old.rs","status":"renamed","patch":patch}),
+                json!({"filename":"z.png"}),
+            ]);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100., 700.))
+                .build_ui_state(
+                    move |ui, files: &mut Files| {
+                        collect(ui.ctx(), &header.revision);
+                        let mut viewed = Viewed::default();
+                        files.show(ui, Path::new("offline"), &header, Some(split), &mut viewed);
+                    },
+                    files,
+                );
+            h.run_steps(3);
+            // Nothing on the hunk header or the newline marker.
+            assert_eq!(h.get_all_by_label_contains("Comment on ").count(), 4);
+            let middle = h.get_by_label("Comment on new.rs:21").rect().left();
+            let old = h.get_by_label("Comment on new.rs:11 (deleted line)");
+            assert_eq!(old.rect().left() < middle, split);
+            let calls = answer(
+                &h.ctx,
+                (1..5).map(|id| Sent::Posted(json!({"id":id}))).collect(),
+            );
+            for (name, line, left) in [
+                ("new.rs:20", 20, false),
+                ("new.rs:11 (deleted line)", 11, true),
+                ("new.rs:21", 21, false),
+                ("new.rs:22", 22, false),
+            ] {
+                click(&mut h, &format!("Comment on {name}"));
+                h.get_by_label(name);
+                write(&mut h, "Why?");
+                click(&mut h, "Comment");
+                wait(&mut h);
+                let (sent, lost, find) = calls.lock().unwrap().last().unwrap().clone();
+                let expected = LineComment {
+                    file: "new.rs".into(),
+                    line,
+                    left,
+                    body: "Why?".into(),
+                };
+                assert_eq!((sent, lost, find), (expected, None, false));
+                assert!(h.query_by_label("Review comment on").is_none());
+            }
+            click(&mut h, "Next file");
+            assert!(h.query_by_label_contains("Comment on ").is_none());
+        }
+    }
+
+    #[test]
+    fn a_double_click_posts_once_and_the_conversation_shows_the_comment() {
+        let mut h = window();
+        click(&mut h, FIRST);
+        write(&mut h, "Name it.");
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let calls = Arc::new(Mutex::new(0));
+        let (seen, wait_for) = (calls.clone(), gate.clone());
+        drafts(&h.ctx).lock().unwrap().github = Some(Arc::new(move |comment, _, _| {
+            *seen.lock().unwrap() += 1;
+            drop(wait_for.lock());
+            Sent::Posted(json!({"id":90,"path":comment.file,"line":1,"body":comment.body}))
+        }));
+        let pos = h.get_by_label("Comment").rect().center();
+        for pressed in [true, false, true, false] {
+            h.input_mut().events.push(Event::PointerMoved(pos));
+            h.input_mut().events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        h.get_by_label("Posting…");
+        assert!(h.query_by_label("Discard").is_none());
+        click(&mut h, "Conversation");
+        drop(held);
+        wait(&mut h);
+        assert_eq!(*calls.lock().unwrap(), 1);
+        h.get_by_label("src/a.rs:1");
+        assert!(body(&h.ctx).is_none());
+    }
+
+    #[test]
+    fn unfinished_text_survives_tabs_files_another_line_and_a_refusal() {
+        let mut h = window();
+        let calls = answer(&h.ctx, vec![Sent::Refused("No access.".into())]);
+        click(&mut h, FIRST);
+        write(&mut h, "Keep me");
+        click(&mut h, "Conversation");
+        assert!(h.query_by_label("Review comment on").is_none());
+        click(&mut h, "Files");
+        click(&mut h, "Next file");
+        click(&mut h, "Comment on src/b.rs:1");
+        h.get_by_label("src/a.rs:1");
+        h.get_by_label("Post or discard this comment before starting another.");
+        click(&mut h, "Comment");
+        wait(&mut h);
+        h.get_by_label("The comment was not posted. No access.");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(body(&h.ctx).as_deref(), Some("Keep me"));
+        click(&mut h, "Discard");
+        assert!(body(&h.ctx).is_none());
+    }
+
+    #[test]
+    fn a_changed_pull_request_keeps_the_text_but_offers_no_post() {
+        // Known from a refreshed header, or only from the answer to the attempt.
+        for refreshed in [true, false] {
+            let mut h = window();
+            let calls = answer(&h.ctx, vec![Sent::Changed]);
+            click(&mut h, FIRST);
+            write(&mut h, "Keep me");
+            if refreshed {
+                h.state_mut().0 = sample('c');
+                h.state_mut().0.tab = Tab::Files;
+                h.run_steps(3);
+            } else {
+                click(&mut h, "Comment");
+                wait(&mut h);
+            }
+            h.get_by_label_contains("The pull request changed");
+            assert!(h.query_by_label("Comment").is_none());
+            assert_eq!(calls.lock().unwrap().len(), usize::from(!refreshed));
+            click(&mut h, "Copy comment text");
+            assert_eq!(body(&h.ctx).as_deref(), Some("Keep me"));
+            click(&mut h, "Discard");
+            assert!(h.query_by_label("Review comment on").is_none());
+        }
+    }
+
+    #[test]
+    fn a_lost_response_is_checked_before_another_post_is_offered() {
+        let mut h = window();
+        let lost = || Sent::Unconfirmed {
+            after: 40,
+            reason: "Offline.".into(),
+        };
+        let replies = vec![
+            lost(),
+            lost(),
+            Sent::Missing { after: 40 },
+            Sent::Posted(json!({"id":41})),
+        ];
+        let calls = answer(&h.ctx, replies);
+        click(&mut h, FIRST);
+        write(&mut h, "Once");
+        click(&mut h, "Comment");
+        wait(&mut h);
+        for _ in 0..2 {
+            assert!(h.query_by_label("Comment").is_none());
+            h.get_by_label_contains("may already be posted");
+            click(&mut h, "Check GitHub");
+            wait(&mut h);
+        }
+        h.get_by_label_contains("You can post it again.");
+        click(&mut h, "Comment");
+        wait(&mut h);
+        assert!(body(&h.ctx).is_none());
+        let calls = calls.lock().unwrap();
+        let kinds: Vec<_> = calls.iter().map(|(_, lost, find)| (*lost, *find)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (None, false),
+                (Some(40), true),
+                (Some(40), true),
+                (Some(40), false)
+            ]
+        );
+    }
+}

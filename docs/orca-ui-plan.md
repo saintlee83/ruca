@@ -541,7 +541,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
 - ◐ [M] Show PR description and review threads with reply — `pulls/conversation.rs` — Description and threads are readable. Replying to a thread remains.
 - ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
-- [M] Add review comments on diff lines — `pulls.rs, diff.rs note_menu`
+- ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
 - ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
 - [M] Request and remove reviewers — `pulls.rs`
 - [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls.rs`

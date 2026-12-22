@@ -2,10 +2,12 @@
 
 pub(crate) mod alignment;
 mod header;
+mod pick;
 #[cfg(test)]
 mod preference_tests;
 mod preferences;
 mod projection;
+pub(crate) use pick::Position;
 pub(crate) use preferences::{begin_frame, finish_frame, show_whitespace, whitespace_button};
 use projection::{Projection, Shown};
 mod ranges;
@@ -253,6 +255,8 @@ struct Sides {
     /// The reverse mapping for the modified column. Old-only changes
     /// introduce blank padding that cannot be a review note target.
     modified: Vec<Option<usize>>,
+    /// The same for the removed lines in the original column.
+    removed: Vec<Option<usize>>,
 }
 
 /// Sets removed lines beside the added lines that follow them; the shorter run is padded
@@ -280,6 +284,7 @@ fn sides(
                 }
                 let old = removed.get(row).map(|(_, line)| *line);
                 push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
+                out.removed.push(removed.get(row).map(|(at, _)| *at));
                 out.modified.push(added.get(row).map(|(at, _)| *at));
                 let new = added.get(row).map(|(_, line)| *line);
                 push(&mut out.right, &mut out.right_kinds, new, Line::Added);
@@ -295,6 +300,7 @@ fn sides(
                 flush(&mut out, &mut removed, &mut added);
                 out.rows[at] = out.left_kinds.len();
                 out.modified.push(Some(at));
+                out.removed.push(None);
                 let old = originals.get(&at).map(String::as_str).unwrap_or(line);
                 push(&mut out.left, &mut out.left_kinds, Some(old), *kind);
                 push(&mut out.right, &mut out.right_kinds, Some(line), *kind);
@@ -427,6 +433,9 @@ pub struct DiffView {
     /// it.
     pub previews: Option<std::path::PathBuf>,
     pub previewed: Option<String>,
+    /// Review comments on the lines of a pull request file, and the line asked for.
+    picker: Option<pick::Picker>,
+    pub(crate) picked: Option<Position>,
 }
 
 impl DiffView {
@@ -453,6 +462,8 @@ impl DiffView {
             shown: None,
             previews: None,
             previewed: None,
+            picker: None,
+            picked: None,
         }
         .indexed()
     }
@@ -638,7 +649,8 @@ impl DiffView {
             };
         }
         // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
-        let gutter = if self.notes { ranges::GUTTER } else { 12.0 };
+        let marked = self.notes || self.picker.is_some();
+        let gutter = if marked { ranges::GUTTER } else { 12.0 };
         let width = if wraps(ui.ctx()) {
             (ui.available_width() - gutter - 12.0).max(80.0)
         } else {
@@ -666,7 +678,7 @@ impl DiffView {
                     let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
                     let origin = response.rect.min;
                     let clip = ui.clip_rect();
-                    let mut surface = self.notes.then(|| ranges::Surface::new(clip, origin.x));
+                    let mut surface = marked.then(|| ranges::Surface::new(clip, origin.x));
                     let mut shapes = Vec::new();
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
@@ -722,7 +734,10 @@ impl DiffView {
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
-                    if let Some(surface) = surface {
+                    if let (Some(picker), Some(surface)) = (&self.picker, &surface) {
+                        self.picked = picker.show(ui, surface).or(self.picked);
+                    }
+                    if let Some(surface) = surface.filter(|_| self.notes) {
                         note = self.comments.interact(
                             ui,
                             surface,
@@ -788,7 +803,7 @@ impl DiffView {
             .filter_map(|file| Some((file, row(file.0)?)));
         let first = columns[0].0.clone();
         let mut origin_y = 0.0;
-        let mut surface = None;
+        let mut modified = None;
         let mut note = None;
         let mut action = None;
         // The parent clip still includes the tree panel. A file header
@@ -824,25 +839,24 @@ impl DiffView {
                                     let clip = ui.clip_rect();
                                     let tints = ui.painter().add(Shape::Noop);
                                     ui.horizontal(|ui| {
-                                        let modified = side == 1 && self.notes;
-                                        ui.add_space(if modified { ranges::GUTTER } else { 12.0 });
+                                        let marked =
+                                            self.picker.is_some() || side == 1 && self.notes;
+                                        ui.add_space(if marked { ranges::GUTTER } else { 12.0 });
                                         let label = egui::Label::new(galley.clone());
                                         let origin = ui.add(label.selectable(true)).rect.min;
                                         if side == 0 {
                                             origin_y = origin.y;
-                                        } else if modified {
-                                            surface = Some(ranges::Surface::new(
-                                                clip.intersect(column),
-                                                origin.x,
-                                            ));
                                         }
+                                        let mut surface = marked.then(|| {
+                                            ranges::Surface::new(clip.intersect(column), origin.x)
+                                        });
+                                        let lines = [&sides.removed, &sides.modified][side];
                                         let mut shapes = Vec::new();
                                         for (row, placed) in galley.rows.iter().enumerate() {
                                             let top = origin.y + placed.pos.y;
                                             let span = top..=top + placed.row.size.y;
                                             if let Some(surface) = &mut surface {
-                                                let raw = sides
-                                                    .modified
+                                                let raw = lines
                                                     .get(row)
                                                     .copied()
                                                     .flatten()
@@ -857,6 +871,14 @@ impl DiffView {
                                             }
                                         }
                                         ui.painter().set(tints, Shape::Vec(shapes));
+                                        if let (Some(picker), Some(surface)) =
+                                            (&self.picker, &surface)
+                                        {
+                                            self.picked = picker.show(ui, surface).or(self.picked);
+                                        }
+                                        if side == 1 {
+                                            modified = surface;
+                                        }
                                         ui.add_space(12.0);
                                     });
                                 });
@@ -892,7 +914,7 @@ impl DiffView {
                     .or(action.take());
                 }
             }
-            if let Some(surface) = surface {
+            if let Some(surface) = modified.filter(|_| self.notes) {
                 note = self.comments.interact(
                     ui,
                     surface,

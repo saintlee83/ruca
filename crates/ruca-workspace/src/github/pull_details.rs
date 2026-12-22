@@ -1,5 +1,7 @@
-//! Read-only pages for a pull request selected in the desktop app.
+//! Pages for a pull request selected in the desktop app. Only `line_comment` writes.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
+
+pub mod line_comment;
 
 use super::{
     PullAction, PullRequest, checks, invalid, pulls_at, read_json, repository_url, request, token,
