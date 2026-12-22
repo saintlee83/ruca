@@ -5,7 +5,9 @@ use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
-    chat::{Conversation, Provider, Turn, bots::Bot, queued::Queued, steps},
+    chat::{
+        Conversation, Provider, Turn, bots::Bot, context_usage::ContextUsage, queued::Queued, steps,
+    },
 };
 use std::{
     io,
@@ -15,10 +17,12 @@ use std::{
 
 pub(crate) mod appearance;
 mod composer;
+mod context_usage;
 mod continuation;
 mod creation;
 mod documents;
 pub(crate) mod drafts;
+mod edit_cards;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -110,6 +114,7 @@ pub(super) struct Chat {
     pub(crate) file_action: Option<FileAction>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
+    edit_cards: edit_cards::EditCards,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
     reasoning: model_choice::Reasoning,
@@ -164,6 +169,8 @@ pub(super) struct Chat {
     skill_names: Option<(Instant, PathBuf, Vec<String>)>,
     /// The provider's id for the conversation, and the CLI asked to resume it.
     thread: Option<String>,
+    /// How full its context window is, while that is known.
+    context: Option<ContextUsage>,
     pub(crate) continue_cli: Option<TerminalChat>,
     /// Orca's hidden-character warning: what was taken out of text added to the draft, and
     /// whether the draft has held text since, until dismissed or that draft empties.
@@ -376,6 +383,7 @@ impl Default for Chat {
             markdown: Default::default(),
             file_action: None,
             unfolded: Default::default(),
+            edit_cards: Default::default(),
             model: None,
             reasoning: Default::default(),
             // A new conversation starts in Full access, Orca's default.
@@ -408,6 +416,7 @@ impl Default for Chat {
             model_query: String::new(),
             skill_names: None,
             thread: None,
+            context: None,
             continue_cli: None,
             hidden: None,
         }
@@ -451,6 +460,7 @@ impl Chat {
         self.queue_state = Default::default();
         self.editing = None;
         self.hidden = None;
+        self.context = None;
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -527,6 +537,7 @@ impl Chat {
             self.permission = options.permission;
             self.goal = options.goal;
             self.thread = chats.thread(id)?;
+            self.context = chats.context_usage(id)?;
         } else {
             // A conversation not made yet has no goal, and no thread for its CLI to resume.
             (self.goal, self.thread) = (None, None);
@@ -1481,6 +1492,9 @@ impl Chat {
                                                 .clicked();
                                         }
                                         ui.add_space(6.0);
+                                        if let Some(usage) = self.context {
+                                            context_usage::ring(ui, usage);
+                                        }
                                         let codex = agent == Provider::Codex && self.bot.is_none();
                                         let compact = codex && ui.available_width() < 250.0;
                                         if submitting || active || self.bot.is_some()
@@ -1860,7 +1874,17 @@ impl Chat {
                                         for (index, step) in t.steps.iter().enumerate() {
                                             if listed(step, t) {
                                                 ui.push_id((t.number, index), |ui| {
-                                                    step_line(ui, step)
+                                                    match edit_cards::landed(step) {
+                                                        Some(edit) => {
+                                                            let card = ((t.number, index), false);
+                                                            let open = self
+                                                                .edit_cards
+                                                                .card(ui, card, edit, cwd);
+                                                            self.file_action =
+                                                                open.or(self.file_action.take());
+                                                        }
+                                                        None => step_line(ui, step),
+                                                    }
                                                 });
                                             }
                                         }
@@ -1947,6 +1971,10 @@ impl Chat {
                                             }
                                         });
                                     }
+                                }
+                                if !running {
+                                    let open = self.edit_cards.rollup(ui, t, cwd);
+                                    self.file_action = open.or(self.file_action.take());
                                 }
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
@@ -2474,7 +2502,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
             p.muted_foreground
         };
         ui.label(
-            RichText::new(&step.action)
+            RichText::new(edit_cards::verb(step))
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );

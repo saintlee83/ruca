@@ -1,6 +1,6 @@
 //! Render the PR description, ordinary comments, reviews and inline discussions.
 
-use super::detail::Pages;
+use super::{detail::Pages, replies};
 use crate::{controls, theme};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -135,6 +135,14 @@ impl Conversation {
         self.threads.collect(ctx, Collection::Threads);
     }
 
+    /// Shows a comment posted here. A read that returns it too keeps this one.
+    pub(super) fn add_thread(&mut self, comment: Value) {
+        let rows = &mut self.threads.rows;
+        if !rows.iter().any(|row| row["id"] == comment["id"]) {
+            rows.push(comment);
+        }
+    }
+
     pub(super) fn settled(&self) -> bool {
         self.comments.settled() && self.reviews.settled() && self.threads.settled()
     }
@@ -168,6 +176,11 @@ impl Conversation {
             (&mut self.threads, Collection::Threads),
         ] {
             page.poll(ui.ctx(), path, rev, kind);
+        }
+        let drafts = replies::drafts(ui.ctx(), path, rev);
+        let mut drafts = drafts.lock().unwrap();
+        for item in drafts.poll(ui.ctx()) {
+            self.add_thread(item);
         }
         let p = theme::palette(ui.ctx());
         let mut file = None;
@@ -204,6 +217,7 @@ impl Conversation {
                     {
                         ui.weak("No reviews or comments yet.");
                     }
+                    let mut shown = HashSet::new();
                     for entry in items {
                         let item = entry.item;
                         controls::card(p.card, p.border)
@@ -266,14 +280,36 @@ impl Conversation {
                                 {
                                     links.help = super::actions::Request::comment(header, item);
                                 }
-                                for reply in entry.replies {
+                                for reply in &entry.replies {
                                     ui.separator();
                                     ui.indent(("reply", reply["id"].as_u64()), |ui| {
                                         who(ui, reply, "replied");
                                         text(ui, &mut self.markdown, &reply["body"]);
                                     });
                                 }
+                                if entry.source == Collection::Threads
+                                    && item["in_reply_to_id"].is_null()
+                                    && let Some(root) = item["id"].as_u64()
+                                {
+                                    shown.insert(root);
+                                    let users = std::iter::once(item)
+                                        .chain(entry.replies)
+                                        .filter_map(|c| c["user"]["login"].as_str());
+                                    drafts.show(ui, &mut self.markdown, path, rev, root, users);
+                                }
                             });
+                    }
+                    if self.threads.pending.is_none() {
+                        for root in drafts.roots().filter(|id| !shown.contains(id)).collect::<Vec<_>>() {
+                            controls::card(p.card, p.border)
+                                .inner_margin(12)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.strong(format!("Unsent reply to comment #{root}"));
+                                    ui.weak("This review thread is not loaded.");
+                                    drafts.show(ui, &mut self.markdown, path, rev, root, std::iter::empty());
+                                });
+                        }
                     }
                     for (pages, kind) in [
                         (&mut self.comments, Collection::Comments),

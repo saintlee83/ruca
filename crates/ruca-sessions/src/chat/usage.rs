@@ -16,7 +16,7 @@ struct Counters {
     written: Option<u64>,
     reasoning: Option<u64>,
 }
-fn count(v: &Value) -> Option<u64> {
+pub(super) fn count(v: &Value) -> Option<u64> {
     v.as_u64().filter(|n| *n <= MAX)
 }
 impl Counters {

@@ -4,6 +4,8 @@
 use super::{
     conversation::Conversation,
     files::{Files, Viewed},
+    line_comment,
+    merge::Merge,
     runs::Runs,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
@@ -26,6 +28,7 @@ pub(super) struct Detail {
     conversation: Conversation,
     files: Files,
     runs: Runs,
+    pub merge: Merge,
 }
 
 impl Detail {
@@ -45,6 +48,7 @@ impl Detail {
             conversation: Conversation::default(),
             files: Files::default(),
             runs: Runs::default(),
+            merge: Merge::default(),
         }
     }
 
@@ -67,6 +71,7 @@ impl Detail {
         } else {
             self.files.for_new_revision()
         };
+        updated.merge = self.merge.on_return(same_revision);
         updated
     }
 
@@ -81,6 +86,9 @@ impl Detail {
         let p = theme::palette(ui.ctx());
         let rev = &self.header.revision;
         let item = &self.header.item;
+        if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
+            self.conversation.add_thread(comment);
+        }
         let mut url = None;
         let back = controls::toolbar(ui, p.card, |ui| {
             let back = controls::ghost_button(ui, true, "Pull requests").clicked();
@@ -179,7 +187,9 @@ impl Detail {
             ) {
                 self.tab = tab;
             }
+            self.merge.button(ui, &self.header);
         });
+        self.merge.show(ui, &self.header);
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
                 if let Some(file) = self.conversation.show(ui, path, &self.header, links) {
@@ -287,7 +297,7 @@ impl Pages {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
@@ -344,7 +354,7 @@ mod tests {
         url: Option<String>,
     }
 
-    fn sample(head: char) -> Detail {
+    pub(in crate::pulls) fn sample(head: char) -> Detail {
         let item = json!({
             "title":"Adjust the parser","number":7,"id":123,
             "body":"Read the parser changes.","user":{"login":"sam"},
@@ -364,11 +374,16 @@ mod tests {
         ]);
         let runs = Runs::fixture(&revision);
         Detail {
-            header: Header { item, revision },
+            header: Header {
+                item,
+                revision,
+                access: None,
+            },
             tab: Tab::Conversation,
             conversation,
             files,
             runs,
+            merge: Merge::default(),
         }
     }
 

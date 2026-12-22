@@ -10,6 +10,16 @@ use std::{
     path::PathBuf,
 };
 
+/// The `stop` that `--inspect` returned.
+#[derive(clap::Args)]
+struct RebaseStop {
+    #[arg(long)]
+    head: String,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    incarnation: String,
+}
 #[derive(clap::Args)]
 struct CommitActionArgs {
     #[arg(long)]
@@ -1004,6 +1014,46 @@ enum Action {
         worktree: String,
         #[arg(long, value_parser = ["cherry-pick", "revert"])]
         operation: String,
+    },
+    /// Abort the owner-approved merge and discard its conflict resolutions.
+    GitAbortMerge {
+        #[arg(long)]
+        worktree: String,
+        /// `operationRunIdentity` from the `git.status` reply you reviewed.
+        #[arg(long)]
+        expected_run_identity: Option<String>,
+    },
+    /// Abort the owner-approved cherry-pick or revert and discard its conflict resolutions.
+    GitSequencerAbort {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, value_parser = ["cherry-pick", "revert"])]
+        operation: String,
+        /// `operationRunIdentity` from the `git.status` reply you reviewed.
+        #[arg(long)]
+        expected_run_identity: Option<String>,
+    },
+    /// Abort the owner-approved rebase and return to the branch as it was before.
+    GitAbortRebase {
+        #[arg(long)]
+        worktree: String,
+        /// `operationRunIdentity` from the `git.status` reply you reviewed.
+        #[arg(long)]
+        expected_run_identity: Option<String>,
+    },
+    /// Inspect the owner-approved rebase, or continue it from exactly the stop you inspected.
+    GitContinueRebase {
+        #[arg(long)]
+        worktree: String,
+        /// Read the current stop without changing anything.
+        #[arg(
+            long,
+            conflicts_with = "RebaseStop",
+            required_unless_present = "RebaseStop"
+        )]
+        inspect: bool,
+        #[command(flatten)]
+        stop: Option<RebaseStop>,
     },
     /// Commit the exact staged snapshot that the owner approved.
     GitCommit {
@@ -2575,6 +2625,7 @@ async fn run(cli: Cli) -> Result<bool> {
         &cli.query,
         Action::GitCommit { .. } | Action::GitCompleteMerge { .. }
     );
+    let rebase_step = matches!(&cli.query, Action::GitContinueRebase { .. });
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let jira_output = match &cli.query {
         Action::JiraTasks(ruca_remote::jira_tasks::Request {
@@ -3000,6 +3051,47 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::SequencerContinue { operation },
+        },
+        Action::GitAbortMerge {
+            worktree,
+            expected_run_identity: expected_run,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::AbortMerge { expected_run },
+        },
+        Action::GitAbortRebase {
+            worktree,
+            expected_run_identity: expected_run,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::AbortRebase { expected_run },
+        },
+        Action::GitSequencerAbort {
+            worktree,
+            operation,
+            expected_run_identity: expected_run,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::SequencerAbort {
+                operation,
+                expected_run,
+            },
+        },
+        Action::GitContinueRebase {
+            worktree,
+            stop: Some(stop),
+            ..
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::ContinueRebase {
+                head: stop.head,
+                step: stop.step,
+                incarnation: stop.incarnation,
+            },
+        },
+        Action::GitContinueRebase { worktree, .. } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::InspectRebase,
         },
         Action::GitFastForward(args) => args.request(false),
         Action::GitPull(args) => args.request(true),
@@ -4751,7 +4843,12 @@ async fn run(cli: Cli) -> Result<bool> {
     Ok(reply["ok"] == true
         && reply["result"]["ok"] != false
         && (!repo_create || reply["result"]["repo"].is_object())
-        && (!git_commit || reply["result"]["success"] == true))
+        && (!git_commit || reply["result"]["success"] == true)
+        && (!rebase_step
+            || matches!(
+                reply["result"]["outcome"].as_str(),
+                Some("completed" | "inspected")
+            )))
 }
 
 #[derive(clap::Args)]

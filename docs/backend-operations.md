@@ -280,12 +280,21 @@ Use the original branch and full commit IDs. Keep the pairing file, identity dat
 | `--recover-git-operation WORKTREE BRANCH HEAD complete-merge SOURCE_OID` | `remote git-complete-merge --worktree WORKTREE` |
 | `--recover-git-operation WORKTREE BRANCH HEAD continue-cherry-pick SOURCE_OID` | `remote git-sequencer-continue --worktree WORKTREE --operation cherry-pick` |
 | `--recover-git-operation WORKTREE BRANCH HEAD continue-revert SOURCE_OID` | `remote git-sequencer-continue --worktree WORKTREE --operation revert` |
+| `--recover-git-operation WORKTREE BRANCH HEAD abort-merge SOURCE_OID` | `remote git-abort-merge --worktree WORKTREE` |
+| `--recover-git-operation WORKTREE BRANCH HEAD abort-cherry-pick SOURCE_OID` | `remote git-sequencer-abort --worktree WORKTREE --operation cherry-pick` |
+| `--recover-git-operation WORKTREE BRANCH HEAD abort-revert SOURCE_OID` | `remote git-sequencer-abort --worktree WORKTREE --operation revert` |
+| `--recover-git-operation WORKTREE BRANCH HEAD abort-rebase REBASE_HEAD` | `remote git-abort-rebase --worktree WORKTREE` |
+| `--recover-git-operation WORKTREE BRANCH HEAD continue-rebase REBASE_HEAD` | `remote git-continue-rebase --worktree WORKTREE --inspect`, then the same command with the returned `--head`, `--step` and `--incarnation` |
 | `--allow-local-base-sync WORKTREE BRANCH LOCAL_OID REMOTE_OID REF OPERATION_ID` with `--identity-file PATH` | Review an unused base and move it to an already present origin tracking ref, keeping a backup for undo. |
 | `--allow-auto-name WORKTREE PORT MODEL REVIEWED_TASK` | Use `remote auto-name availability ID`, `retry ID`, `wait ID ATTEMPT_ID` or `dismiss ID`. Only a newly recorded, automatically named local linked branch is eligible. |
 | `--share-review-provider REPO` | `remote detect-review-provider REPO` uses approved fetch URLs without contacting a service. |
 | `--share-github-issue-source REPO` | `remote github-repo-issue-source REPO --preference auto` selects a GitHub issue repository from approved local configuration. |
 
 Merge and sequencer recovery require a resolved, unchanged single operation. Multi-step sequences and unsupported index changes require local review.
+
+An abort discards conflict resolutions, so its approval binds the exact run, the index and every changed tracked file. Any later edit returns `git_sequence_changed` and nothing is aborted. Add `--expected-run-identity` with `operationRunIdentity` from `git.status` to bind the request to the run the client displayed. The abort is also refused while an agent works in the checkout or when it would replace a file the index does not track.
+
+For a rebase, `BRANCH` is the branch being rebased, and `HEAD` and `REBASE_HEAD` are the full IDs `git rev-parse` prints at the stop. One `continue-rebase` approval covers every stop of that rebase, and each step must name the stop that `--inspect` returned. The reply's `outcome` is `completed`, `conflicted` at the next stop, `stale` if the rebase moved on, `failed` with a message (for example while files are unresolved) or `not_rebasing`. Only `pick` steps of an ordinary `git rebase` without autostash are supported. Hooks, signing, custom merge drivers and filters, and the `--apply` backend need local Git.
 
 ```sh
 remote local-base-sync --worktree "$WORKTREE" --repo-id "$REPO_ID" --operation-id "$OPERATION_ID" sync --local-branch "$BRANCH" --local-oid "$LOCAL_OID" --remote-oid "$REMOTE_OID" --remote-tracking-ref "$REF"
