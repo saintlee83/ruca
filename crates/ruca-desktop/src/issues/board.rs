@@ -375,7 +375,8 @@ impl Pages {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.reading.is_some() || self.saving()
+        // One that is stale is read again in the next frame.
+        self.pending.is_some() || self.reading.is_some() || self.stale || self.saving()
     }
 
     fn saving(&self) -> bool {

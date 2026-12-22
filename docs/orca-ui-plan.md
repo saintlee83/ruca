@@ -455,8 +455,8 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
 - ✓ [M] Add the plugin page header and alerts — `plugins.rs`
 - ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
-- [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
-- [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
+- ✓ [L] Add the Adds to Orca section with Try it actions — `plugins/adds.rs` — themes can be used and commands run; the kinds Ruca has no use for are named as not supported.
+- ✓ [S] Ship VS Code default and GitHub themes as bundled theme packs — `ruca-workspace themes/` — app themes only: the GitHub pack's terminal palettes are left out, as Ruca's packs have no terminal themes.
 
 ### 28. Workspace lifecycle features that need new local backend
 

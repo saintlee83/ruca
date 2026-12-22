@@ -11,7 +11,7 @@ use std::path::Path;
 type Window = Harness<'static, Desktop>;
 
 const CODE: &str = "export default o => { o.commands.register('go', async () => {
-    if ((await o.settings.get('mode')) === 'last') throw Error('no'); }); }";
+    if ((await o.settings.get('mode')) === 'last') throw Error('no'); return 'went'; }); }";
 
 fn write(folder: &Path, code: &str) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;
@@ -19,7 +19,10 @@ fn write(folder: &Path, code: &str) -> io::Result<()> {
     "id":"counter","publisher":"acme","name":"Counter\u{202e}","version":"1.2","main":"main.mjs",
     "description":"Counts [things](https://example.invalid)",
     "capabilities":[{"kind":"settings:own"},{"kind":"workspace:read"}],
-    "contributes":{"commands":[{"id":"go","title":"Go"}],"settings":[
+    "contributes":{"commands":[{"id":"go","title":"Go"}],
+        "events":[{"on":"workspace.created"},{"on":"agent.status.changed"}],
+        "keybindings":[{"command":"go","key":"Mod+G"}],"skills":[{"path":"skills/a"}],
+        "sidebarCards":[{"id":"card\u{202e}"}],"panels":[],"settings":[
         {"key":"count","title":"Count","type":"integer","default":1,"maximum":9,
          "description":"How many\nto count"},
         {"key":"loud","title":"Loud","type":"boolean","default":false},
@@ -36,6 +39,8 @@ fn write(folder: &Path, code: &str) -> io::Result<()> {
 /// The Plugins page of a profile with the worker installed, and turned on when `enabled`.
 fn window(root: &Path, enabled: bool) -> io::Result<Window> {
     let mut h = crate::tests::window(root)?;
+    // Tall enough for a whole page: a row out of view takes no click.
+    h.set_size(egui::vec2(1200.0, 1600.0));
     write(&root.join("plugin"), CODE)?;
     let store = h.state().store.clone();
     ruca_plugins::install_folder(&store, &root.join("plugin"))?;
@@ -150,10 +155,96 @@ fn a_new_worker_needs_review_and_is_enabled_after_its_consent() -> io::Result<()
 }
 
 #[test]
+fn the_page_names_what_a_worker_adds_and_runs_its_command_once_it_is_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), false)?;
+    let store = h.state().store.clone();
+    open(&mut h);
+    h.get_by_label("Adds to Ruca");
+    h.get_by_label("When the ruca command creates a workspace");
+    h.get_by_label("agent.status.changed");
+    h.get_by_label("Event · Not supported in Ruca");
+    h.get_by_label("Keyboard shortcut");
+    h.get_by_label("Not supported in Ruca · Mod+G");
+    h.get_by_label("Agent skill");
+    h.get_by_label("sidebarCards");
+    h.get_by_label("Not supported in Ruca · card");
+    assert!(h.query_by_label("Sidebar panel").is_none());
+    // Nothing to run before its review.
+    h.get_by_label("Go");
+    assert!(h.query_by_label("Run Go").is_none());
+    enable(&store)?;
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| h.query_by_label("Run Go").is_some());
+    h.get_by_label("Run Go").click();
+    until(&mut h, |h| h.query_by_label("Ran Go").is_some());
+    h.get_by_label("went");
+    until(&mut h, |h| h.query_by_label("Last 1 lines").is_some());
+    setting(&store, "mode", Some("last".into()))?;
+    h.get_by_label("Run Go").click();
+    until(&mut h, |h| h.state().error.is_some());
+    let error = h.state().error.clone().unwrap();
+    assert!(error.starts_with("Go failed: "), "{error}");
+    // Turned off in another window: the run is refused even from a page that is behind.
+    let kind = Some(Kind::Worker);
+    ruca_plugins::manage(&store, "acme.counter", kind, Some(false), None)?;
+    h.state_mut().error = None;
+    until(&mut h, |h| h.query_by_label("Run Go").is_none());
+    let command = ("go".to_owned(), "Go".to_owned());
+    let run = adds::Run::start(&h.ctx, &store, "acme.counter".into(), command);
+    h.state_mut().plugins.running = Some(run);
+    until(&mut h, |h| h.state().error.is_some());
+    assert!(h.state().error.as_ref().unwrap().contains("disabled"));
+    Ok(())
+}
+
+#[test]
+fn a_bundled_theme_is_used_from_its_page_and_its_pack_is_only_turned_off() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    h.state_mut().settings.appearance = "dark".into();
+    h.get_by_label("GitHub Themes").click();
+    until(&mut h, |h| {
+        h.query_by_label("v1.0.0 · Bundled with Ruca").is_some()
+    });
+    h.get_by_label("Use for light: GitHub Light Default");
+    h.get_by_label("Use now: GitHub Dark Dimmed").click();
+    until(&mut h, |h| h.query_by_label("Your dark theme").is_some());
+    let app = h.state();
+    assert_eq!(
+        app.settings.dark_theme,
+        "ruca.github-themes/github-dark-dimmed"
+    );
+    assert_eq!(
+        theme::palette(&h.ctx).background,
+        egui::Color32::from_rgb(0x22, 0x27, 0x2e)
+    );
+    h.get_by_label("Use for light: GitHub Light Default")
+        .click();
+    until(&mut h, |h| {
+        h.query_by_label("GitHub Light Default set as your light theme")
+            .is_some()
+    });
+    h.get_by_label("More actions for GitHub Themes").click();
+    h.run_steps(2);
+    h.get_by_label("Copy plugin ID");
+    assert!(h.query_by_label("Remove…").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Disable GitHub Themes").click();
+    until(&mut h, |h| {
+        h.query_by_label("Enable GitHub Themes").is_some()
+            && theme::palette(&h.ctx).background != egui::Color32::from_rgb(0x22, 0x27, 0x2e)
+    });
+    assert!(h.query_by_label("Your dark theme").is_none());
+    Ok(())
+}
+
+#[test]
 fn a_failed_run_marks_the_card_and_shows_on_the_page_with_the_log() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), true)?;
-    h.get_by_label("On");
+    h.get_by_label("Disable Counter");
     let store = h.state().store.clone();
     setting(&store, "mode", Some("last".into()))?;
     assert!(go(&store).is_err());
@@ -276,7 +367,7 @@ fn a_worker_that_cannot_load_says_why_and_can_still_be_removed() -> io::Result<(
     let at = h.get_by_label("Remove").rect().center();
     press(&mut h, at);
     until(&mut h, |h| {
-        h.query_by_label("No plugins installed").is_some()
+        h.query_by_label("Installed").is_some() && h.query_by_label("Counter").is_none()
     });
     assert!(ruca_plugins::overview(&store)?.is_empty());
     Ok(())
