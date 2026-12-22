@@ -1,6 +1,8 @@
 //! Saved plain-folder metadata and bounded, local path-status reads.
 use crate::{Project, ProjectKind, Store, invalid, workspace_meta::Metadata};
 mod attachments;
+pub(crate) mod worktrees;
+pub use worktrees::{AttachedWorktree, WorktreeList};
 mod creation;
 mod relink;
 mod removal;
@@ -269,7 +271,7 @@ fn probe(path: &Path) -> io::Result<Option<&'static str>> {
 }
 
 impl crate::Catalog {
-    fn folder_id(&self, p: &Project) -> String {
+    pub(crate) fn folder_id(&self, p: &Project) -> String {
         self.folder_ids
             .get(&p.path)
             .cloned()

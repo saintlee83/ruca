@@ -1,4 +1,6 @@
-use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
+use crate::{
+    Project, ProjectKind, Store, Workspace, invalid, lineage::Checkout, project_index, workspaces,
+};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
@@ -192,7 +194,69 @@ pub struct Hit {
 }
 
 impl crate::Catalog {
-    fn workspace_references(&self, repo: &Path, workspace: &Path) -> Cow<'_, [Reference]> {
+    fn reference_checkout(&self, repo: &Path, workspace: &Path) -> Option<&Checkout> {
+        self.worktree_lineage
+            .get(repo)?
+            .reference_checkouts
+            .get(workspace)
+    }
+
+    /// Existing profiles can have unbound references. Bind on the next
+    /// write, and never merge a replacement checkout with its predecessor.
+    fn bind_references(
+        &mut self,
+        project: &Project,
+        workspace: &Path,
+        expected: Option<&Checkout>,
+    ) -> io::Result<()> {
+        if project.kind == ProjectKind::Folder && expected.is_none() {
+            return Ok(());
+        }
+        let checkout = Checkout::for_references(&project.path, workspace)?;
+        if expected.is_some_and(|old| old != &checkout) {
+            return Err(invalid(
+                "The checkout changed before the task could be linked.",
+            ));
+        }
+        if let Some(old) = self.reference_checkout(&project.path, workspace) {
+            if old == &checkout {
+                return Ok(());
+            }
+            if let Some(rows) = self.references.get_mut(&project.path) {
+                rows.remove(workspace);
+            }
+        }
+        self.worktree_lineage
+            .entry(project.path.clone())
+            .or_default()
+            .reference_checkouts
+            .insert(workspace.to_owned(), checkout);
+        Ok(())
+    }
+
+    pub(crate) fn workspace_references(
+        &self,
+        repo: &Path,
+        workspace: &Path,
+    ) -> Cow<'_, [Reference]> {
+        let checkout = self
+            .reference_checkout(repo, workspace)
+            .and_then(|_| Checkout::for_references(repo, workspace).ok());
+        self.references_at(repo, workspace, checkout.as_ref())
+    }
+
+    pub(crate) fn references_at(
+        &self,
+        repo: &Path,
+        workspace: &Path,
+        checkout: Option<&Checkout>,
+    ) -> Cow<'_, [Reference]> {
+        if self
+            .reference_checkout(repo, workspace)
+            .is_some_and(|saved| Some(saved) != checkout)
+        {
+            return Cow::Borrowed(&[]);
+        }
         let rows = self.references.get(repo).and_then(|all| all.get(workspace));
         let mut view = Cow::Borrowed(rows.map(Vec::as_slice).unwrap_or_default());
         for task in self
@@ -255,6 +319,8 @@ impl Store {
             {
                 return Err(invalid("Choose a uniquely registered active workspace"));
             }
+            let owner = owner.clone();
+            c.bind_references(&owner, &path, None)?;
             let items = c
                 .references
                 .entry(owner.path.clone())
@@ -303,12 +369,39 @@ impl Store {
         input: &str,
         edit: Edit,
     ) -> io::Result<Vec<Reference>> {
+        self.update_reference_at(project, ws, input, edit, None)
+    }
+
+    /// Select a task only on the checkout returned by this creation request.
+    pub fn link_created_task(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        input: &str,
+        checkout: &Checkout,
+    ) -> io::Result<()> {
+        self.update_reference_at(project, ws, input, Edit::Select, Some(checkout))
+            .map(drop)
+    }
+
+    fn update_reference_at(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        input: &str,
+        edit: Edit,
+        expected: Option<&Checkout>,
+    ) -> io::Result<Vec<Reference>> {
         let mut item = Reference::parse(input)?;
         self.change_catalog(|c| {
-            let p = &c.projects[project_index(&c.projects, &project.path)?];
-            if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
+            let p = c.projects[project_index(&c.projects, &project.path)?].clone();
+            if !workspaces(&p)?
+                .iter()
+                .any(|w| w.path == ws.path && (expected.is_none() || w == ws))
+            {
                 return Err(invalid("Unknown workspace for this project"));
             }
+            c.bind_references(&p, &ws.path, expected)?;
             let rows = c
                 .references
                 .entry(p.path.clone())

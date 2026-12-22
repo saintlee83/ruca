@@ -331,6 +331,15 @@ impl Store {
         }
         let result =
             self.create_worktree_parented(p, &name, Some(&dest), Some(&commit), preset, lineage);
+        let automatic = result
+            .as_ref()
+            .ok()
+            .filter(|row| {
+                row.path == dest
+                    && row.branch.as_deref() == Some(&name)
+                    && row.head.as_deref() == Some(&commit)
+            })
+            .and_then(|row| crate::lineage::Checkout::read(&p.path, &row.path).ok());
         if !same_parent() {
             return Err(invalid(format!(
                 "Managed checkout directory changed during creation; inspect the reserved name {name} and branch before retrying"
@@ -358,6 +367,9 @@ impl Store {
             if !untouched && canonical_tier(&name).is_none_or(|tier|tier>spent.tiers) {
                 spent.names.insert(name.clone());
                 spent.compact();
+            }
+            if let (Ok(row),Some(pin))=(&result,&automatic) {
+                crate::auto_name::remember(catalog,p,row,pin);
             }
             Ok(())
         })

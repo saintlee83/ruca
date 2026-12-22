@@ -1762,6 +1762,19 @@ fn run(cli: Cli) -> io::Result<i32> {
                             parent.as_ref(),
                         )?
                     };
+                    use ruca_workspace::lineage::{Checkout, CreationSource};
+                    if let Err(error) =
+                        Checkout::read(&project.path, &worktree.path).and_then(|pin| {
+                            store.record_workspace_creation(
+                                &project,
+                                &worktree,
+                                &pin,
+                                CreationSource::Cli,
+                            )
+                        })
+                    {
+                        eprintln!("ruca: worktree created, but its source was not saved: {error}");
+                    }
                     if let Err(e) = worker::workspace_created(&store, &project, &worktree) {
                         eprintln!("ruca: worktree created, plugin event delivery failed: {e}");
                     }

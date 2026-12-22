@@ -34,7 +34,7 @@ pub struct Checkout {
     admin: Option<FileId>,
 }
 
-fn pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
+fn pointer(base: &Path, raw: &str, separate: bool) -> io::Result<PathBuf> {
     let path = base.join(raw.strip_suffix('\n').unwrap_or(raw).trim_end_matches('\r'));
     let mut result = PathBuf::new();
     for component in path.components() {
@@ -48,8 +48,24 @@ fn pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
             other => result.push(other.as_os_str()),
         }
     }
+    // An external gitfile may use relative paths. Normalizing "link/.."
+    // lexically must never bind metadata to a different directory than Git.
+    if separate && crate::canonical_path(&path)? != result {
+        return Err(invalid("Redirected Git administration path"));
+    }
     Ok(result)
 }
+
+fn git_file(dir: &cap_std::fs::Dir, path: &Path, separate: bool) -> io::Result<PathBuf> {
+    let contents = crate::repo_hooks::read_single_config(dir, ".git", 8192)?
+        .ok_or_else(|| invalid("Missing Git worktree entry"))?;
+    let target = contents
+        .strip_prefix("gitdir: ")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("Expected a Git worktree pointer"))?;
+    pointer(path, target, separate)
+}
+
 impl Checkout {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn matches_dir(
@@ -70,27 +86,44 @@ impl Checkout {
         git::root(path)
     }
     pub fn read(project: &Path, path: &Path) -> io::Result<Self> {
+        Self::identify(project, path, false)
+    }
+
+    /// Reference metadata can describe a separate Git directory. It cannot
+    /// authorize moving, restoring or otherwise managing that directory.
+    pub(crate) fn for_references(project: &Path, path: &Path) -> io::Result<Self> {
+        Self::identify(project, path, true)
+    }
+
+    fn identify(project: &Path, path: &Path, references: bool) -> io::Result<Self> {
         let dir = crate::index::scoped::root(path)?;
         let primary = crate::index::scoped::root(project)?;
-        if primary.symlink_metadata(".git")?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "The primary Git directory is stored separately",
-            ));
-        }
-        let common = primary.open_dir_nofollow(".git")?;
+        let separate = primary.symlink_metadata(".git")?.is_file();
+        let (common, common_path) = if separate {
+            if !references {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The primary Git directory is stored separately",
+                ));
+            }
+            let location = git_file(&primary, project, true)?;
+            let common = crate::index::scoped::root(&location)?;
+            // A pointer to another linked worktree's private admin area
+            // must not stand in for the registered primary.
+            match common.symlink_metadata("commondir") {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => return Err(invalid("Expected the primary Git directory")),
+            }
+            (common, location)
+        } else {
+            (primary.open_dir_nofollow(".git")?, project.join(".git"))
+        };
         let admin = if path == project {
             None
         } else {
-            let contents = crate::repo_hooks::read_single_config(&dir, ".git", 8192)?
-                .ok_or_else(|| invalid("Missing linked Git worktree entry"))?;
-            let admin = pointer(
-                path,
-                contents
-                    .strip_prefix("gitdir: ")
-                    .ok_or_else(|| invalid("Expected a Git worktree pointer"))?,
-            )?;
-            if admin.parent() != Some(project.join(".git/worktrees").as_path()) {
+            let admin = git_file(&dir, path, separate)?;
+            if admin.parent() != Some(common_path.join("worktrees").as_path()) {
                 return Err(invalid(
                     "Expected a worktree in the registered Git administration directory",
                 ));
@@ -103,8 +136,15 @@ impl Checkout {
                 .open_dir_nofollow(leaf)?;
             let back = crate::repo_hooks::read_single_config(&handle, "gitdir", 8192)?
                 .ok_or_else(|| invalid("Missing Git worktree backpointer"))?;
-            if pointer(&admin, &back)? != path.join(".git") {
+            if pointer(&admin, &back, separate)? != path.join(".git") {
                 return Err(invalid("Git worktree backpointer changed"));
+            }
+            if separate {
+                let shared = crate::repo_hooks::read_single_config(&handle, "commondir", 8192)?
+                    .ok_or_else(|| invalid("Missing Git common directory pointer"))?;
+                if pointer(&admin, &shared, true)? != common_path {
+                    return Err(invalid("Git worktree belongs to a different repository"));
+                }
             }
             Some(FileId::from(handle.dir_metadata()?)?)
         };
@@ -131,6 +171,12 @@ struct Edge {
 }
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Registry {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) folders: BTreeMap<PathBuf, crate::folders::worktrees::Attachment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) origins: BTreeMap<PathBuf, super::origins::Origin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) reference_checkouts: BTreeMap<PathBuf, Checkout>,
     nodes: BTreeMap<PathBuf, Instance>,
     edges: BTreeMap<PathBuf, Edge>,
 }
@@ -138,6 +184,21 @@ pub(crate) struct Registry {
 impl Registry {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn restore_node(&mut self, path: &Path, original: &Checkout, restored: Checkout) {
+        if let Some(owner) = self.reference_checkouts.get_mut(path)
+            && owner == original
+        {
+            *owner = restored.clone();
+        }
+        if let Some(attachment) = self.folders.get_mut(path)
+            && &attachment.checkout == original
+        {
+            attachment.checkout = restored.clone();
+        }
+        if let Some(origin) = self.origins.get_mut(path)
+            && &origin.checkout == original
+        {
+            origin.checkout = restored.clone();
+        }
         let Some(node) = self.nodes.get(path) else {
             return;
         };
@@ -284,6 +345,9 @@ impl Registry {
         }
     }
     pub(super) fn forget(&mut self, path: &Path) {
+        self.reference_checkouts.remove(path);
+        self.folders.remove(path);
+        self.origins.remove(path);
         self.nodes.remove(path);
         self.edges.remove(path);
     }
