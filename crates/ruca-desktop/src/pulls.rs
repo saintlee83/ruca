@@ -7,6 +7,7 @@ mod files;
 mod lifecycle;
 mod line_comment;
 mod merge;
+mod people;
 mod replies;
 mod runs;
 
