@@ -1,7 +1,11 @@
 //! Review local owner requests in a side popover. A reply writes one item
 //! event using the revision on display. The bot panel shares the item detail
-//! and adds closing and reopening. It never starts a bot or posts to a connector.
-use super::{Ask, Desktop, controls, theme};
+//! and adds moving, snoozing and editing. It never starts a bot or posts to a connector.
+use super::{
+    Ask, Desktop, controls,
+    manage::{self, Edit},
+    theme,
+};
 use crate::job::Job;
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use ruca_sessions::{
@@ -25,8 +29,13 @@ pub(super) struct Selected {
     read: Option<Job<Detail>>,
     detail: Option<io::Result<Detail>>,
     draft: String,
+    edit: Option<Edit>,
+    /// The time being typed to snooze until.
+    picking: Option<String>,
     request: Uuid,
     saving: Option<Job<()>>,
+    /// The write under way leaves the reply unsent.
+    keeps_draft: bool,
     error: Option<String>,
 }
 
@@ -37,14 +46,17 @@ impl Selected {
             read: None,
             detail: None,
             draft: String::new(),
+            edit: None,
+            picking: None,
             request: Uuid::new_v4(),
             saving: None,
+            keeps_draft: false,
             error: None,
         }
     }
 
     pub(super) fn idle(&self) -> bool {
-        self.draft.is_empty() && self.saving.is_none()
+        self.draft.is_empty() && self.edit.is_none() && self.saving.is_none()
     }
 
     /// A write is under way or has failed: reading again now would hide its outcome.
@@ -55,7 +67,12 @@ impl Selected {
     /// Shows the item again after a write, ready for the next one.
     pub(super) fn saved(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
         let number = self.number;
+        let draft = std::mem::take(&mut self.draft);
+        let kept = self.keeps_draft;
         *self = Self::new(number);
+        if kept {
+            self.draft = draft;
+        }
         self.load(ctx, sessions, bot, 0);
     }
 
@@ -92,7 +109,7 @@ impl Selected {
     }
 
     /// `room` is the height of the scrolling history. `manage` is the bot panel's view:
-    /// any item takes a reply there, and can be closed or reopened.
+    /// any item takes a reply there, and can be moved, snoozed and edited.
     pub(super) fn body(
         &mut self,
         ui: &mut Ui,
@@ -117,6 +134,9 @@ impl Selected {
             }
         };
         let item = &detail.item;
+        let snoozed = item
+            .snoozed_until_ms
+            .filter(|until| *until > crate::sidebar::now_ms());
         // Keep the composer and its actions outside the scrollable history.
         // Reloading a competing comment must never move Save under the cursor.
         egui::ScrollArea::vertical()
@@ -127,6 +147,18 @@ impl Selected {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("#{} · {}", item.number, item.title)).strong());
+                if manage {
+                    let mut line = manage::STATUSES
+                        .iter()
+                        .find(|(_, key, _)| *key == item.status)
+                        .map_or(item.status.as_str(), |(_, _, name)| *name)
+                        .to_owned();
+                    if let Some(until) = snoozed {
+                        let until = manage::wake_time(until, &jiff::Zoned::now());
+                        line.push_str(&format!(" · Snoozed until {until}"));
+                    }
+                    ui.weak(line);
+                }
                 if !item.description.is_empty() {
                     ui.label(&item.description);
                 }
@@ -152,11 +184,44 @@ impl Selected {
                 }
             });
         ui.separator();
-        let actionable = manage
-            || item.status == "needs_you"
-                && item
-                    .snoozed_until_ms
-                    .is_none_or(|until| until <= crate::sidebar::now_ms());
+        let revision = item.revision;
+        let number = self.number;
+        if let Some(edit) = &mut self.edit {
+            let free = self.saving.is_none();
+            edit.ui(ui, free);
+            if !free {
+                ui.spinner();
+                return;
+            }
+            let ready = edit.change(number);
+            let mut change = None;
+            let (reload, discard) = ui
+                .horizontal_wrapped(|ui| {
+                    if controls::primary_button(ui, ready.is_some(), "Save changes").clicked() {
+                        change = ready;
+                    }
+                    let reload = ui
+                        .button("Reload item")
+                        .on_hover_text("Keep your changes and review the latest version.");
+                    let discard = controls::ghost_button(ui, true, "Discard changes");
+                    (reload.clicked(), discard.clicked())
+                })
+                .inner;
+            if let Some(change) = change {
+                self.send(ui.ctx(), bot, sessions, revision, change, true);
+            } else if reload {
+                self.request = Uuid::new_v4();
+                self.load(ui.ctx(), sessions, bot, revision);
+            } else if discard {
+                self.edit = None;
+                self.error = None;
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(p.destructive, error);
+            }
+            return;
+        }
+        let actionable = manage || item.status == "needs_you" && snoozed.is_none();
         if !actionable {
             ui.weak("This item is no longer waiting for a reply.");
         }
@@ -184,9 +249,8 @@ impl Selected {
             ui.spinner();
             return;
         }
-        let revision = item.revision;
         let text = self.draft.trim();
-        let fits = text.encode_utf16().count() <= 8000;
+        let fits = manage::fits(text, 8000);
         let valid = actionable && !text.is_empty() && fits;
         let (save, reload) = ui
             .horizontal(|ui| {
@@ -198,61 +262,70 @@ impl Selected {
                 (save, reload)
             })
             .inner;
-        let number = self.number;
+        let mut keeps_draft = false;
         let mut change = save.then(|| Change::OwnerComment {
             number,
             text: text.to_owned(),
         });
         if manage {
-            let closed = matches!(item.status.as_str(), "done" | "canceled");
+            let closed = manage::closed(&item.status);
+            let mut snooze = None;
+            let mut edit = false;
             // The typed text goes along as the closing note, so no write drops a draft.
             let status = ui.horizontal_wrapped(|ui| {
                 let hint = "The text above is saved with it as a note.";
+                let mut chosen = None;
                 if closed {
                     let reopen = ui.add_enabled(fits, egui::Button::new("Reopen"));
-                    return reopen
-                        .on_hover_text(hint)
-                        .clicked()
-                        .then_some(Status::Planned);
-                }
-                let done = ui.add_enabled(fits, egui::Button::new("Mark done"));
-                let cancel = controls::ghost_button(ui, valid, "Cancel item")
-                    .on_hover_text("The text above is saved as the reason.")
-                    .on_disabled_hover_text("Write the reason in the reply box first.");
-                if done.on_hover_text(hint).clicked() {
-                    Some(Status::Done)
+                    if reopen.on_hover_text(hint).clicked() {
+                        chosen = Some(Status::Planned);
+                    }
                 } else {
-                    cancel.clicked().then_some(Status::Canceled)
+                    let done = ui.add_enabled(fits, egui::Button::new("Mark done"));
+                    if done.on_hover_text(hint).clicked() {
+                        chosen = Some(Status::Done);
+                    }
+                    let cancel = controls::ghost_button(ui, valid, "Cancel item")
+                        .on_hover_text("The text above is saved as the reason.")
+                        .on_disabled_hover_text("Write the reason in the reply box first.");
+                    if cancel.clicked() {
+                        chosen = Some(Status::Canceled);
+                    }
                 }
+                ui.menu_button("Move to", |ui| {
+                    // A closed item opens as Planned or In progress. Waiting again rewords the wait.
+                    for (status, key, name) in &manage::STATUSES[..if closed { 2 } else { 4 }] {
+                        if (*key != item.status || *status == Status::Waiting)
+                            && manage::status_choice(ui, *status, name, text)
+                        {
+                            chosen = Some(*status);
+                            ui.close();
+                        }
+                    }
+                });
+                if !closed {
+                    snooze = manage::snooze_menu(ui, snoozed.is_some(), &mut self.picking);
+                    edit = ui.button("Edit").clicked();
+                }
+                chosen
             });
             if let Some(status) = status.inner {
-                let typed = (!text.is_empty()).then(|| text.to_owned());
-                let (note, reason) = if status == Status::Canceled {
-                    (None, typed)
-                } else {
-                    (typed, None)
-                };
-                change = Some(Change::Set {
-                    number,
-                    title: None,
-                    description: None,
-                    done_means: None,
-                    status: Some(status),
-                    note,
-                    reason,
-                });
+                change = Some(manage::set_status(number, status, text));
+            }
+            if let Some(until) = manage::snooze_picker(ui, &mut self.picking) {
+                snooze = Some(Some(until));
+            }
+            if let Some(until) = snooze {
+                change = Some(Change::Snooze { number, until });
+                keeps_draft = true;
+            }
+            if edit {
+                self.edit = Some(Edit::new(&item.title, &item.description, &item.done_means));
+                self.error = None;
             }
         }
         if let Some(change) = change {
-            let request = self.request;
-            let store = sessions.clone();
-            self.error = None;
-            self.saving = Some(Job::start(ui.ctx(), move || {
-                store
-                    .chats()?
-                    .change_item(bot, request, Some(revision), change)
-                    .map(drop)
-            }));
+            self.send(ui.ctx(), bot, sessions, revision, change, keeps_draft);
         } else if reload {
             self.request = Uuid::new_v4();
             self.load(ui.ctx(), sessions, bot, revision);
@@ -260,6 +333,27 @@ impl Selected {
         if let Some(error) = &self.error {
             ui.colored_label(p.destructive, error);
         }
+    }
+
+    fn send(
+        &mut self,
+        ctx: &Context,
+        bot: Uuid,
+        sessions: &Store,
+        revision: u64,
+        change: Change,
+        keeps_draft: bool,
+    ) {
+        let request = self.request;
+        let store = sessions.clone();
+        self.error = None;
+        self.keeps_draft = keeps_draft;
+        self.saving = Some(Job::start(ctx, move || {
+            store
+                .chats()?
+                .change_item(bot, request, Some(revision), change)
+                .map(drop)
+        }));
     }
 }
 

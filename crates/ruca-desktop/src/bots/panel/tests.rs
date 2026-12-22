@@ -254,7 +254,15 @@ fn the_narrowest_panel_searches_chats_and_opens_an_automation() -> io::Result<()
     wait(&mut h, |h| h.query_by_label("Mark done").is_some());
     inside(
         &h,
-        &["Save reply", "Reload item", "Mark done", "Cancel item"],
+        &[
+            "Save reply",
+            "Reload item",
+            "Mark done",
+            "Cancel item",
+            "Move to",
+            "Snooze",
+            "Edit",
+        ],
     );
     button(&mut h, "Back");
 

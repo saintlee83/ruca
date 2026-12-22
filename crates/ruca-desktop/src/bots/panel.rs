@@ -6,6 +6,7 @@ use super::{
     catalog::{Listed, POLL},
     controls,
     history::History,
+    manage::{Bulk, Row},
     needs::Selected,
     theme,
 };
@@ -47,12 +48,6 @@ pub(super) struct Panel {
     chats: HashMap<Uuid, History>,
 }
 
-struct Row {
-    number: u64,
-    title: String,
-    group: &'static str,
-}
-
 struct Board {
     items: Vec<Row>,
     /// More open items, and more closed ones, than were read.
@@ -70,6 +65,7 @@ struct Home {
     /// Items opened here that still hold a draft or an unfinished write, and the one on show.
     opened: HashMap<u64, Selected>,
     shown: Option<u64>,
+    bulk: Bulk,
 }
 
 fn rows(
@@ -93,7 +89,9 @@ fn rows(
             };
             items.push(Row {
                 number: item["item"].as_u64().unwrap_or_default(),
+                revision: item["revision"].as_u64().unwrap_or_default(),
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
+                status: item["status"].as_str().unwrap_or_default().to_owned(),
                 group,
             });
         }
@@ -131,6 +129,7 @@ impl Home {
             error: None,
             opened: HashMap::new(),
             shown: None,
+            bulk: Bulk::default(),
         }
     }
 
@@ -142,7 +141,7 @@ impl Home {
 
     /// True after a write, so the counts elsewhere can follow it.
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
-        let mut wrote = false;
+        let mut wrote = self.bulk.poll();
         for item in self.opened.values_mut() {
             if item.poll(ctx) {
                 item.saved(ctx, sessions, bot);
@@ -160,6 +159,7 @@ impl Home {
             self.read = Some(Instant::now());
             match result {
                 Ok(board) => {
+                    self.bulk.keep_listed(&board.items);
                     self.board = Some(board);
                     self.error = None;
                 }
@@ -206,6 +206,9 @@ impl Home {
                 self.shown = None;
             }
             return None;
+        }
+        if let Some(board) = &self.board {
+            self.bulk.bar(ui, bot, sessions, &board.items);
         }
         egui::ScrollArea::vertical()
             .id_salt(("bot-home", bot))
@@ -254,10 +257,13 @@ impl Home {
                         let draft = self.opened.contains_key(&item.number);
                         let draft = if draft { " · Draft" } else { "" };
                         let title = format!("#{} · {}{draft}", item.number, item.title);
-                        let row = egui::Button::new(&title).frame(false).truncate();
-                        if ui.add(row).on_hover_text(&title).clicked() {
-                            open = Some(item.number);
-                        }
+                        ui.horizontal(|ui| {
+                            self.bulk.checkbox(ui, item);
+                            let row = egui::Button::new(&title).frame(false).truncate();
+                            if ui.add(row).on_hover_text(&title).clicked() {
+                                open = Some(item.number);
+                            }
+                        });
                     }
                     if part == 1 && board.more[1] && ui.button("Show more closed").clicked() {
                         more = Some(1);
