@@ -149,7 +149,10 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut app = Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
         let ctx = egui::Context::default();
+        let mut unfinished = vec![];
         for name in ["merged", "other"] {
+            let (reading, read) = std::sync::mpsc::channel::<()>();
+            unfinished.push(reading);
             app.listings.insert(
                 name.into(),
                 Listing {
@@ -163,7 +166,10 @@ mod tests {
                     details: Default::default(),
                     failed: None,
                     pulls: Default::default(),
-                    pulls_job: Some(Job::start(&ctx, || Ok(Default::default()))),
+                    pulls_job: Some(Job::start(&ctx, move || {
+                        let _ = read.recv();
+                        Ok(Default::default())
+                    })),
                     pulls_at: Some(Instant::now()),
                     with_history: false,
                 },
