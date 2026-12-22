@@ -40,7 +40,7 @@ pub(in crate::chat) fn start_wait(own_worktree: bool) -> u64 {
 /// An earlier Ruca knows only `bot_schedules`. There a new-run schedule stays
 /// disabled and the trigger refuses to enable it, so it never runs in the
 /// project's own folder. Its real state is in `schedule_worktrees`.
-pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
+pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS schedule_worktrees(
             schedule TEXT PRIMARY KEY, base TEXT, enabled INTEGER NOT NULL);

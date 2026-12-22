@@ -57,6 +57,26 @@ struct Claim {
     precheck: bool,
 }
 
+/// What automations gained without a new schema version, which would lock out an earlier Ruca.
+pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
+    let ready = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ended_unstarted_runs')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if ready {
+        return Ok(());
+    }
+    // One commit for all of it: each waits for the disk.
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    new_run::schema(&tx)?;
+    options::schema(&tx)?;
+    tx.commit().map_err(db_err)
+}
+
 pub(super) fn initialize(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     let (legacy,current) = tx.query_row(
         "SELECT count(*),count(*) FILTER (WHERE name='expression') FROM pragma_table_info('bot_schedules')",

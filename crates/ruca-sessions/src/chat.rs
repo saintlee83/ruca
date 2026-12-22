@@ -172,8 +172,7 @@ impl Store {
                 prepare_chat_database(&mut db)?;
             }
         }
-        schedule::new_run::schema(&db)?;
-        schedule::options::schema(&db)?;
+        schedule::added_schema(&db)?;
         Ok(Chats {
             db,
             store: self.clone(),

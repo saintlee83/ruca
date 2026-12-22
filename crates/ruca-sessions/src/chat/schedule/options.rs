@@ -73,7 +73,7 @@ impl Options {
 /// they stay disabled in both tables it knows, and the triggers refuse to enable them, as for
 /// New run mode. `schedule_options.enabled` then has the real state; otherwise it is NULL.
 /// `schedule_settings` is a new view because an earlier Ruca reads its own `schedule_states`.
-pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
+pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS schedule_options(
             schedule TEXT PRIMARY KEY, grace_minutes INTEGER, precheck TEXT, precheck_seconds INTEGER,
