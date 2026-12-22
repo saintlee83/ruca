@@ -183,6 +183,7 @@ fn parse_detail(issue: &Value, site: &str) -> io::Result<Detail> {
         description: body(&fields["description"]),
         comments,
         more_comments,
+        linear: None,
     })
 }
 
