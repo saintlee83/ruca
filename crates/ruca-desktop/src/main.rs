@@ -127,6 +127,11 @@ fn main() -> eframe::Result {
             match single_instance::claim(store.profile_dir(), folder.as_deref(), limit) {
                 Ok(Some(instance)) => Some(instance),
                 Ok(None) => return Ok(()),
+                // Nothing says that another window has the profile, so open it as before.
+                Err(e) if e.kind() != io::ErrorKind::TimedOut => {
+                    eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
+                    None
+                }
                 Err(e) => {
                     eprintln!("ruca-desktop: {e}");
                     // A Windows GUI program has no console to print to.
