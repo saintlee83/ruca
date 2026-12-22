@@ -155,6 +155,29 @@ fn a_chosen_link_opens_behind_its_page_and_a_search_in_front() -> io::Result<()>
 }
 
 #[test]
+fn a_link_opened_behind_a_page_keeps_it_beside_the_front_tab() -> io::Result<()> {
+    use page_menu::Choice;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, original, tx) = page(&mut h, "https://example.org/home");
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.show_beside(tabs.front);
+    let front = tabs.front().unwrap().key();
+    h.run_steps(3);
+    let count = h.state().benches[&path].list.len();
+    let url = "https://other.example/link".to_owned();
+    tx.send(Told::Chosen(Choice::Open { url, front: false }))
+        .unwrap();
+    h.run_steps(3);
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.list.len(), count + 1);
+    assert_eq!(tabs.front().unwrap().key(), front);
+    let beside = tabs.beside().map(|at| &tabs.list[at]);
+    assert!(matches!(beside, Some(Tab::BrowserPage(id)) if *id == original));
+    Ok(())
+}
+
+#[test]
 fn local_hidden_and_moved_views_cannot_request_a_new_tab_or_steal_find() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("readme.html");

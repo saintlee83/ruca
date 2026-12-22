@@ -453,15 +453,18 @@ impl RucaBrowserMenus {
             let menu = build(&web, &proposed, sections(&target, &sink.engine()), &sink);
             done.call((Retained::as_ptr(&menu).cast_mut(),));
         };
-        if !selected
-            || !view.respondsToSelector(sel!(
+        let readable = selected
+            && view.respondsToSelector(sel!(
                 evaluateJavaScript:inFrame:inContentWorld:completionHandler:
-            ))
-        {
+            ));
+        // Without the frame, the main frame would answer for a selection in another one.
+        let Some(frame) = object(&hit, sel!(frameInfo))
+            .and_then(|frame| frame.downcast::<WKFrameInfo>().ok())
+            .filter(|_| readable)
+        else {
             show(None);
             return;
-        }
-        let frame = object(&hit, sel!(frameInfo)).and_then(|f| f.downcast::<WKFrameInfo>().ok());
+        };
         let query = NSString::from_str(&format!(
             "(() => {{ const text = getSelection().toString(); return text.length <= {SELECTION} ? text : null; }})()"
         ));
@@ -480,7 +483,7 @@ impl RucaBrowserMenus {
             let world = WKContentWorld::defaultClientWorld(self.mtm());
             view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
                 &query,
-                frame.as_deref(),
+                Some(&frame),
                 &world,
                 Some(&read),
             );

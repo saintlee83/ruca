@@ -436,12 +436,19 @@ impl Desktop {
                 tabs.focus(index);
             }
             if let Some((url, front)) = popup {
+                let shown = tabs.front().map(Tab::key);
                 let id = tabs
                     .browser_pages
                     .restore(super::Uuid::new_v4(), Some(url.as_str()));
                 tabs.insert_in_group(Tab::BrowserPage(id), tabs.in_group(index), Some(index));
                 if !front {
-                    tabs.focus(index);
+                    // The page stays in view: in front of its group, or beside the front tab.
+                    if tabs.group.is_some() {
+                        tabs.focus(index);
+                    }
+                    if let Some(at) = shown.and_then(|key| tabs.index_of(&key)) {
+                        tabs.focus(at);
+                    }
                 }
                 ctx.request_repaint();
                 break;
