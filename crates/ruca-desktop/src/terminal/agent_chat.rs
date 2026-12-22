@@ -270,7 +270,9 @@ impl Terminal {
             })
             .response;
         if !sent.is_empty() {
-            self.note_input(format!("{sent}\r").as_bytes());
+            let mut message = super::paste(&sent, true);
+            message.push(b'\r');
+            self.note_input(&message);
         }
         self.focused = ui.memory(|m| m.has_focus(id));
         if self.focused {

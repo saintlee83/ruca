@@ -356,9 +356,11 @@ impl Follow {
         let sent = String::from_utf8_lossy(bytes);
         let mut chars = sent.chars();
         let mut text = String::new();
+        let mut pasted = false;
         while let Some(c) = chars.next() {
             if c != '\u{1b}' {
-                text.push(c);
+                // A pasted line break submits nothing.
+                text.push(if pasted && c.is_control() { ' ' } else { c });
                 continue;
             }
             let Some(rest) = chars.as_str().strip_prefix('[') else {
@@ -368,7 +370,11 @@ impl Follow {
             let end = rest
                 .find(|c: char| ('\u{40}'..='\u{7e}').contains(&c))
                 .map_or(rest.len(), |end| end + 1);
-            text.extend(reported(&rest[..end]));
+            match &rest[..end] {
+                "200~" => pasted = true,
+                "201~" => pasted = false,
+                report => text.extend(reported(report)),
+            }
             chars = rest[end..].chars();
         }
         for c in text.chars() {

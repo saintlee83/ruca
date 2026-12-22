@@ -224,6 +224,13 @@ fn a_command_that_leaves_the_conversation_is_noticed() {
         "\u{1b}[13;2u"
     ]));
     assert!(!left(&["/new", "\u{1b}[99;5u", "\u{1b}[13u"]));
+    // Line breaks inside a paste belong to the message.
+    assert!(!left(&[
+        "\u{1b}[200~Explain:\n/new\r/clear\u{3}\n\u{1b}[201~",
+        "\r"
+    ]));
+    assert!(left(&["\u{1b}[200~/new\n\u{1b}[201~", "\r"]));
+    assert!(left(&["Explain:\n/new\r"]));
     assert!(!left(&["/clear"]));
     assert!(!left(&[
         "/rename Parser\r",
