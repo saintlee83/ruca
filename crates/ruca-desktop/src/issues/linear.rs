@@ -5,7 +5,10 @@ use super::{
     board::{Card, Detail, Page, Pages, field, link, text},
 };
 use eframe::egui::{self, Ui};
-use ruca_workspace::linear::{Filter, Linear};
+use ruca_workspace::{
+    linear::{Filter, Linear},
+    references::Reference,
+};
 use serde_json::Value;
 use std::{io, path::Path};
 
@@ -77,6 +80,13 @@ fn card(v: &Value) -> io::Result<Card> {
     })
 }
 
+fn card_page(list: &Value) -> io::Result<Page> {
+    Ok(Page {
+        cards: nodes(list)?.iter().map(card).collect::<io::Result<_>>()?,
+        next: cursor(list)?,
+    })
+}
+
 fn detail(path: &Path, id: &str) -> io::Result<Detail> {
     parse_detail(&Linear::for_path(path)?.issue(id, true)?)
 }
@@ -97,6 +107,42 @@ fn parse_detail(issue: &Value) -> io::Result<Detail> {
         comments,
         more_comments: issue["comments"]["pageInfo"]["hasNextPage"] == true,
     })
+}
+
+pub(super) fn issue(path: &Path, id: &str) -> io::Result<Detail> {
+    detail(path, id)
+}
+
+/// The user's open issues until something is typed, as in Orca's create dialog.
+pub(super) fn find(path: &Path, query: &str) -> io::Result<Vec<Card>> {
+    let client = Linear::for_path(path)?;
+    let link = Reference::parse(query)
+        .ok()
+        .filter(|link| link.provider == "linear");
+    if let Some(link) = link {
+        return linked(card(&client.issue(&link.url, false)?)?, &link).map(|card| vec![card]);
+    }
+    let list = if query.is_empty() {
+        client.list(Filter::Assigned, None, 36, None)?
+    } else {
+        client.search(query, 36, None)?
+    };
+    Ok(card_page(&list)?.cards)
+}
+
+/// Another organization can have an issue with the same key.
+fn linked(card: Card, link: &Reference) -> io::Result<Card> {
+    let same = card
+        .url
+        .as_deref()
+        .and_then(|url| Reference::parse(url).ok())
+        .is_some_and(|found| found.url == link.url);
+    if !same {
+        return Err(io::Error::other(
+            "This Linear URL is for an issue the connected account cannot read.",
+        ));
+    }
+    Ok(card)
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +315,15 @@ mod tests {
         assert!(page.more_comments);
         issue["comments"]["pageInfo"]["hasNextPage"] = json!(false);
         assert!(!parse_detail(&issue)?.more_comments);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pasted_url_never_opens_the_same_key_of_another_organization() -> io::Result<()> {
+        let data = json!({"id":"a1","identifier":"ENG-1","url":"https://linear.app/acme/issue/ENG-1/meet"});
+        let link = |org| Reference::parse(&format!("https://linear.app/{org}/issue/eng-1/old"));
+        assert_eq!(linked(card(&data)?, &link("acme")?)?.key, "ENG-1");
+        assert!(linked(card(&data)?, &link("other")?).is_err());
         Ok(())
     }
 

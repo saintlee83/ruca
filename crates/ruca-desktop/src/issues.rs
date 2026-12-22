@@ -5,6 +5,7 @@ mod gitlab;
 mod jira;
 pub(crate) mod jump;
 mod linear;
+pub(crate) mod pick;
 mod projects;
 pub(crate) mod scope;
 pub(crate) mod search;
@@ -85,7 +86,7 @@ impl Issue {
 }
 
 /// What a worktree for an issue starts with.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Start {
     pub(crate) task: Option<workspaces::Task>,
     pub branch: String,
@@ -165,7 +166,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::GitHub => "GitHub",
             Self::Linear => "Linear",
