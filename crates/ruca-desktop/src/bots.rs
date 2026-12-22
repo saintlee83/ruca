@@ -65,7 +65,7 @@ enum Ask {
 
 impl Desktop {
     /// The agents a bot may use: those installed.
-    fn bot_providers(&self) -> Vec<Provider> {
+    pub(crate) fn bot_providers(&self) -> Vec<Provider> {
         let mut providers = vec![];
         for agent in &self.installed_agents {
             if let Some(provider) = crate::chat::provider_of(agent.id)
@@ -408,3 +408,5 @@ impl Desktop {
         }
     }
 }
+
+mod visit;
