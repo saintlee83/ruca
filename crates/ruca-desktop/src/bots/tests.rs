@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Window = Harness<'static, Desktop>;
+pub(super) type Window = Harness<'static, Desktop>;
 
 fn register(app: &Desktop, dir: &Path, name: &str) -> io::Result<Uuid> {
     app.sessions.chats()?.register_bot(
@@ -43,7 +43,7 @@ fn paint(app: Desktop) -> Window {
 }
 
 #[track_caller]
-fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
+pub(super) fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !condition(h) {
         assert!(
@@ -62,7 +62,7 @@ fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
     h.run_steps(2);
 }
 
-fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf, Uuid, Uuid)> {
+pub(super) fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf, Uuid, Uuid)> {
     let store = Store::new(root.join("profile"));
     let mut paths = vec![];
     for folder in ["alpha", "beta"] {
@@ -87,7 +87,7 @@ fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf, Uuid, Uuid)> {
     Ok((h, paths[0].clone(), paths[1].clone(), one, two))
 }
 
-fn pressed(h: &mut Window, label: &str) {
+pub(super) fn pressed(h: &mut Window, label: &str) {
     h.run_steps(2);
     let pos = h.get_by_label(label).rect().center();
     for pressed in [true, false] {
@@ -572,7 +572,7 @@ fn older_and_future_view_preferences_do_not_overwrite_unrelated_settings() -> io
     Ok(())
 }
 
-fn needs_item(
+pub(super) fn needs_item(
     chats: &ruca_sessions::chat::Chats,
     one: Uuid,
 ) -> io::Result<ruca_sessions::chat::items::Receipt> {

@@ -4,6 +4,7 @@ mod editor;
 mod history;
 mod needs;
 mod order;
+mod panel;
 mod picture;
 mod preferences;
 mod settings;
@@ -78,6 +79,7 @@ enum Ask {
     Picture(Uuid),
     History(Uuid),
     Automation(Uuid),
+    OpenAutomation(Uuid),
     Needs(Uuid, egui::Pos2),
     Hide(Uuid),
     Show(Uuid),
@@ -150,6 +152,7 @@ impl Desktop {
                     &self.sessions.chats()?.bot(id)?,
                 ),
                 Ask::Automation(id) => self.automation_for_bot(id),
+                Ask::OpenAutomation(id) => self.open_automation(id),
                 Ask::History(id) => {
                     self.bot_list.history = Some(history::History::open(
                         &self.sessions.chats()?.bot(id)?,
