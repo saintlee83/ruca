@@ -6,7 +6,7 @@ mod setup;
 pub(crate) use composer::Composer;
 pub(crate) use setup::{Opening, Waiting, chat_by_default};
 mod source;
-pub(crate) use source::Source;
+pub(crate) use source::{Source, jira_name};
 mod progress;
 use crate::{
     Creation, Desktop, NewWorktree, Project, REOPEN_DRAFT, Workspace, controls, egui, job,

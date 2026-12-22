@@ -573,7 +573,7 @@ Other read/write sources on existing github::projects and gitlab clients — 10 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
 - ◐ [L] Add the Projects table view with cell editors — `issues/projects.rs` — The table is read-only. Cell editors remain.
 - ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
-- ◐ [M] Add the GitLab source views in Tasks and the create dialog — `issues.rs, issues/gitlab.rs` — The source picker and item views are in Tasks. A source picker within New workspace remains.
+- ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
 - ✓ [S] Add GitLab My Todos — `issues/gitlab.rs` — My Todos covers the account, including projects outside the current workspace.
 - ✓ [M] Add the GitLab item dialog header — `issues/gitlab/detail.rs` — The detail view identifies the item and links to GitLab.
@@ -590,12 +590,12 @@ Last task sources; clients exist, connection by environment-variable accounts un
 - ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
 - ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
-- ◐ [M] Create from a Linear issue in the dialog — `issues/linear.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Linear issue inside New workspace remains.
+- ✓ [M] Create from a Linear issue in the dialog — `issues/linear.rs, issues/pick.rs` — Choose an assigned issue, search, or paste an issue URL. The form is filled as Start workspace fills it.
 - ✓ [L] Add Jira scope, presets and saved JQL filters — `issues/jira.rs` — Enter a project key, select a preset or run a favorite or custom JQL query.
 - ✓ [L] Add Jira list and board with transitions — `issues/board/status.rs` — Choose and confirm a transition from the issue. Use Jira for transitions requiring another screen.
 - ✓ [L] Add the Jira issue page — `issues/jira.rs` — Read Cloud and Data Center descriptions and the available comments.
 - ✓ [M] Add the New Jira issue dialog — `issues/jira/create.rs` — Choose a project and issue type, review the required fields and submit once.
-- ◐ [M] Create from a Jira issue in the dialog — `issues/jira.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Jira issue inside New workspace remains.
+- ✓ [M] Create from a Jira issue in the dialog — `issues/jira.rs, issues/pick.rs` — Search by key or text, or paste an issue URL. The form is filled as Start workspace fills it.
 - ✓ [M] Add Task Sources settings cards and Jira key casing — `settings/integrations.rs, issues/jira.rs` — Integrations lists task sources. Project keys are normalized to uppercase.
 
 ### 36. App and window behavior
