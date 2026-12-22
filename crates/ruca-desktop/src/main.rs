@@ -1003,7 +1003,7 @@ struct Desktop {
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
-    dispatching: Option<job::Job<()>>,
+    dispatching: Option<job::Job<bool>>,
     dispatched_at: Option<std::time::Instant>,
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.

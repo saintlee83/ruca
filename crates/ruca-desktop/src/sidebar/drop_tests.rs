@@ -719,6 +719,35 @@ fn manual_drag_restores_recent_and_filtered_views_never_reorder_hidden_cards() -
 }
 
 #[test]
+fn worktrees_made_by_automations_have_their_own_source_filter() -> io::Result<()> {
+    use ruca_workspace::lineage::{Checkout, CreationSource};
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    let project = app.project.clone().unwrap();
+    let mut row = listing(&app, &project)?;
+    let find = |name: &str| {
+        let mut rows = row.workspaces.iter();
+        rows.find(|w| w.branch.as_deref() == Some(name))
+            .unwrap()
+            .clone()
+    };
+    let (side, review) = (find("side"), find("review"));
+    let pin = Checkout::read(&project.path, &side.path)?;
+    app.store
+        .record_workspace_creation(&project, &side, &pin, CreationSource::Automation)?;
+    row.details = app.store.workspace_details(&project, &row.workspaces)?;
+    app.listings.insert(project.path.clone(), row);
+    assert!(!app.hidden_by_source(&project, &side));
+    app.settings.hide_automation_workspaces = true;
+    assert!(app.hidden_by_source(&project, &side));
+    assert!(!app.hidden_by_source(&project, &review));
+    assert_eq!(app.active_filters(), 1);
+    app.clear_workspace_filters();
+    assert!(!app.hidden_by_source(&project, &side));
+    Ok(())
+}
+
+#[test]
 fn source_filters_and_the_visibility_dialog_keep_choices_scoped_to_each_project() -> io::Result<()>
 {
     use ruca_workspace::lineage::{Checkout, CreationSource};
