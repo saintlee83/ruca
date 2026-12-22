@@ -258,6 +258,7 @@ mod disk_change;
 mod preview_find;
 mod preview_notes;
 
+mod folding;
 mod front_matter;
 
 mod brackets;
