@@ -98,6 +98,63 @@ fn guest_links_open_next_to_the_origin_in_its_own_group_and_leave_its_page_alive
 }
 
 #[test]
+fn a_chosen_link_opens_behind_its_page_and_a_search_in_front() -> io::Result<()> {
+    use egui::OutputCommand::{CopyText, OpenUrl};
+    use page_menu::Choice;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, original, tx) = page(&mut h, "https://example.org/home");
+    let count = h.state().benches[&path].list.len();
+    let open = |url: &str, front| {
+        let url = url.to_owned();
+        tx.send(Told::Chosen(Choice::Open { url, front })).unwrap();
+    };
+    open("ruca-file://workspace/a.html", true);
+    h.run_steps(2);
+    assert_eq!(h.state().benches[&path].list.len(), count);
+    open("https://other.example/link", false);
+    h.run_steps(3);
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.list.len(), count + 1);
+    assert!(matches!(tabs.front(), Some(Tab::BrowserPage(id)) if *id == original));
+    let Tab::BrowserPage(behind) = tabs.list[tabs.front + 1] else {
+        panic!("expected a browser beside its origin")
+    };
+    let saved = |h: &Window, id| {
+        let pages = &h.state().benches[&path].browser_pages;
+        pages.saved_address(id).map(str::to_owned)
+    };
+    assert_eq!(
+        saved(&h, behind).as_deref(),
+        Some("https://other.example/link")
+    );
+    for (choice, command) in [
+        (
+            Choice::Copy("https://a.example/".into(), "link address"),
+            CopyText("https://a.example/".into()),
+        ),
+        (
+            Choice::External("https://b.example/".into()),
+            OpenUrl(egui::OpenUrl::new_tab("https://b.example/")),
+        ),
+    ] {
+        tx.send(Told::Chosen(choice)).unwrap();
+        h.step();
+        assert!(h.output().platform_output.commands.contains(&command));
+    }
+    open("https://search.example/?q=a", true);
+    h.run_steps(3);
+    let Some(Tab::BrowserPage(front)) = h.state().front_tab() else {
+        panic!("expected the search in front")
+    };
+    assert_eq!(
+        saved(&h, *front).as_deref(),
+        Some("https://search.example/?q=a")
+    );
+    Ok(())
+}
+
+#[test]
 fn local_hidden_and_moved_views_cannot_request_a_new_tab_or_steal_find() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("readme.html");
