@@ -1,6 +1,9 @@
 use super::read_prompt;
 use clap::Subcommand;
-use ruca_sessions::{Uuid, chat::Chats};
+use ruca_sessions::{
+    Uuid,
+    chat::{Chats, queued::BatchItem},
+};
 use serde_json::json;
 use std::io;
 
@@ -83,6 +86,28 @@ pub enum Action {
         #[arg(long)]
         revision: u32,
     },
+    /// Send all reviewed text messages in order as one provider turn.
+    SendAll {
+        chat: Uuid,
+        /// The batchVersion returned by queue review.
+        #[arg(long)]
+        version: String,
+        /// Use the same UUID for retries of exactly this send.
+        #[arg(long)]
+        request_id: Uuid,
+        /// Repeat for every displayed card, in order.
+        #[arg(long = "item", required = true, value_name = "UUID:REVISION")]
+        items: Vec<BatchItem>,
+    },
+    /// Restore pending originals after making room in a paused queue.
+    RecoverBatch {
+        chat: Uuid,
+        #[arg(long)]
+        request_id: Uuid,
+        /// The current delivery.version returned by queue review.
+        #[arg(long)]
+        version: String,
+    },
 }
 pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
     let result = match a {
@@ -141,6 +166,23 @@ pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
         Action::Send { chat, id, revision } => {
             json!({"turn":chats.queue_send(chat,id,revision,&std::env::current_exe()?)?})
         }
+        Action::SendAll {
+            chat,
+            version,
+            request_id,
+            items,
+        } => json!(chats.queue_send_all(
+            chat,
+            &version,
+            &items,
+            request_id,
+            &std::env::current_exe()?
+        )?),
+        Action::RecoverBatch {
+            chat,
+            version,
+            request_id,
+        } => json!(chats.queue_recover_batch(chat, request_id, &version)?),
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

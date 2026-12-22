@@ -5,6 +5,7 @@ pub const CONTEXT: &str = "ruca.agentChat.commands.v1";
 pub const CLOSE: &str = "ruca.agentChat.closeTurn.v1";
 pub const TITLE: &str = "ruca.agentChat.title.v1";
 pub const QUEUE_DELIVERY: &str = "ruca.agentChat.queueDelivery.v1";
+pub const QUEUE_BATCH: &str = "ruca.agentChat.queueSendAll.v1";
 pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
@@ -12,6 +13,29 @@ pub const CAPABILITY: &str = "ruca.agentChat.v1";
 pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
 pub const FIND: &str = "ruca.agentChat.find.v1";
 pub const FIND_VARIANTS: &str = "agent-session.find-search-variants.v1";
+
+/// Keep the wire request independent of the desktop session store. The
+/// host converts these selectors into its local, fully validated queue rows.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchItem {
+    pub id: Uuid,
+    pub revision: u32,
+}
+
+impl std::str::FromStr for BatchItem {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = "Specify a queued message as UUID:REVISION";
+        let (id, revision) = value.split_once(':').ok_or(invalid)?;
+        let id = id.parse::<Uuid>().map_err(|_| invalid)?;
+        let revision = revision.parse::<u32>().map_err(|_| invalid)?;
+        if id.is_nil() || revision == 0 {
+            return Err(invalid);
+        }
+        Ok(Self { id, revision })
+    }
+}
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,6 +251,16 @@ crate::rpc_commands::rpc_commands! {
         id:Uuid,
         #[arg(long)] revision:u32,
     }
+    /// Submit all reviewed text cards in order as a single turn. Retry with the same UUID.
+    SendAll => "agentSession.queuedMessagesSendAll" {
+        /// The batchVersion shared by every reviewed page of the queue.
+        #[arg(long)] version:String,
+        /// A new UUID for this batch, distinct from all message IDs.
+        #[arg(long)] request_id:Uuid,
+        /// Repeat for every message in display order, including the last page.
+        #[arg(long="item",required=true,value_name="UUID:REVISION")]
+        items:Vec<BatchItem>,
+    }
     /// Stop this exact turn. Never cancels a newer one.
     Cancel => "agentSession.cancel" {turn:u64}
 }
@@ -245,6 +279,42 @@ mod tests {
         #[command(flatten)]
         chat: Request,
     }
+
+    #[test]
+    fn sending_the_reviewed_queue_preserves_order_and_versions() {
+        let chat = Uuid::new_v4().to_string();
+        let request = Uuid::new_v4().to_string();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let args = [
+            "chat",
+            &chat,
+            "send-all",
+            "--version",
+            "snapshot",
+            "--request-id",
+            &request,
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--item", "unknown:9"])).is_err());
+        let cli = Cli::try_parse_from(args.into_iter().chain([
+            "--item",
+            &format!("{b}:5"),
+            "--item",
+            &format!("{a}:2"),
+        ]))
+        .unwrap();
+        let (method, payload) = cli.chat.into_rpc();
+        assert_eq!(method, "agentSession.queuedMessagesSendAll");
+        assert_eq!(
+            payload,
+            Some(
+                json!({"sessionId":chat,"version":"snapshot","requestId":request,
+            "items":[{"id":b,"revision":5},{"id":a,"revision":2}]})
+            )
+        );
+    }
+
     #[test]
     fn chat_find_wire_omits_unset_fields_and_requires_true_flags() {
         let id = Uuid::new_v4().to_string();

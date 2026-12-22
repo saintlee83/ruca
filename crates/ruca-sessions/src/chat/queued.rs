@@ -2,12 +2,36 @@ use super::{
     Admission, Chats, Connection, OptionalExtension, PROMPT_LIMIT, Uuid, db_err, invalid, now,
     params,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+mod batch;
+pub use batch::BatchReceipt;
 mod delivery;
 pub use delivery::{Change as DeliveryChange, Delivery, Review as QueueReview, is_delivery_paused};
 mod holds;
 pub use holds::{EditAction, EditHold, is_edit_held};
 use std::{io, path::Path};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchItem {
+    pub id: Uuid,
+    pub revision: u32,
+}
+
+impl std::str::FromStr for BatchItem {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let error = "Specify a queued message as UUID:REVISION";
+        let (id, revision) = value.split_once(':').ok_or(error)?;
+        let id = id.parse::<Uuid>().map_err(|_| error)?;
+        let revision = revision.parse::<u32>().map_err(|_| error)?;
+        if id.is_nil() || revision == 0 {
+            return Err(error);
+        }
+        Ok(Self { id, revision })
+    }
+}
 
 #[derive(Serialize)]
 pub struct Queued {
@@ -43,6 +67,47 @@ fn validate(s: &str) -> io::Result<()> {
     Ok(())
 }
 impl Chats {
+    /// Publish a new local conversation and all prompts collected during
+    /// checkout in a single transaction. Normal queue delivery owns dispatch.
+    pub fn create_queued_workspace(
+        &self,
+        cwd: &Path,
+        provider: super::Provider,
+        permission: &str,
+        prompts: Vec<String>,
+    ) -> io::Result<Uuid> {
+        if !super::options::PERMISSIONS.contains(&permission) {
+            return Err(invalid("Choose ask, accept-edits or full-access"));
+        }
+        if !(1..=128).contains(&prompts.len()) {
+            return Err(invalid("Choose between 1 and 128 queued prompts"));
+        }
+        for text in &prompts {
+            validate(text)?;
+        }
+        let cwd = cwd.canonicalize()?;
+        if !cwd.is_dir() {
+            return Err(invalid("Chat workspace must be a directory"));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        let id = if provider == super::Provider::Codex {
+            self.insert_codex_chat(&cwd, None, Some(permission))?
+        } else {
+            let id = self.insert_chat(&cwd, provider)?;
+            self.set_permission(id, Some(permission))?;
+            id
+        };
+        for text in prompts {
+            self.insert_queued(id, text, &[])?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(id)
+    }
+
     pub fn queue_add(&self, chat: Uuid, prompt: String) -> io::Result<Queued> {
         self.queue_add_with_images(chat, prompt, &[])
     }
@@ -109,6 +174,9 @@ impl Chats {
         if let Some(id) = recorded()? {
             return Ok(id);
         }
+        if batch::request_used(&self.db, request)? {
+            return Err(invalid("Request ID belongs to a queued batch"));
+        }
         let id = self.insert_queued(chat, prompt, images)?.id;
         tx.execute(
             "INSERT INTO paired_queue_receipts(chat,request,item,fingerprint) VALUES(?,?,?,?)",
@@ -161,6 +229,11 @@ impl Chats {
     }
 
     pub fn queue_list(&self, chat: Uuid) -> io::Result<Vec<Queued>> {
+        // A standalone list may be the first read after a detached worker died.
+        // queue_review already reconciled before opening its read snapshot.
+        if self.db.is_autocommit() {
+            self.reconcile_queue_batch(chat)?;
+        }
         self.info(chat)?;
         let mut stmt = self
             .db
@@ -188,6 +261,18 @@ impl Chats {
             rusqlite::TransactionBehavior::Immediate,
         )
         .map_err(db_err)?;
+        let next = Self::move_in(&tx, chat, id, revision, before)?;
+        tx.commit().map_err(holds::edit_error)?;
+        Ok(next)
+    }
+
+    fn move_in(
+        tx: &rusqlite::Transaction<'_>,
+        chat: Uuid,
+        id: Uuid,
+        revision: u32,
+        before: Option<Uuid>,
+    ) -> io::Result<u32> {
         let mut q = tx
             .prepare(
                 "SELECT id,revision,created FROM chat_prompts WHERE chat=? ORDER BY created,id",
@@ -238,9 +323,7 @@ impl Chats {
             )
             .map_err(holds::edit_error)?;
         }
-        let next = revision.checked_add(1).ok_or_else(changed)?;
-        tx.commit().map_err(holds::edit_error)?;
-        Ok(next)
+        revision.checked_add(1).ok_or_else(changed)
     }
 
     pub fn queue_edit(
@@ -264,14 +347,19 @@ impl Chats {
         Ok(())
     }
     pub(super) fn queue_receipt(&self, chat: Uuid, id: Uuid) -> io::Result<Option<u64>> {
-        self.db
+        let direct = self
+            .db
             .query_row(
                 "SELECT number FROM turns WHERE chat=?1 AND session=?2",
                 params![chat.to_string(), id.to_string()],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(db_err)
+            .map_err(db_err)?;
+        match direct {
+            Some(number) => Ok(Some(number)),
+            None => batch::item_receipt(&self.db, chat, id),
+        }
     }
     pub fn queue_send(
         &self,
@@ -326,5 +414,78 @@ impl Chats {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    use crate::{Store, chat::Provider};
+
+    #[test]
+    fn creating_a_chat_publishes_the_queue_in_order_without_sending_anything() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let sessions = Store::at(&tmp.path().join("store"))?;
+        let chats = sessions.chats()?;
+        for provider in [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Gemini,
+            Provider::OpenCode,
+        ] {
+            let messages = vec!["첫째".to_owned(), "second".to_owned()];
+            let id =
+                chats.create_queued_workspace(tmp.path(), provider, "ask", messages.clone())?;
+            let conversation = chats.info(id)?;
+            assert_eq!(conversation.cwd, tmp.path().canonicalize()?);
+            assert_eq!(conversation.provider, provider);
+            assert_eq!(
+                chats
+                    .queue_list(id)?
+                    .into_iter()
+                    .map(|row| row.prompt)
+                    .collect::<Vec<_>>(),
+                messages
+            );
+            let permission: String = chats
+                .db
+                .query_row(
+                    "SELECT permission FROM chat_options WHERE chat=?1",
+                    [id.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(permission, "ask");
+        }
+        assert!(sessions.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_queue_insert_rolls_back_the_conversation_and_earlier_messages() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let sessions = Store::at(tmp.path())?;
+        let chats = sessions.chats()?;
+        chats.db.execute_batch("CREATE TEMP TRIGGER reject_second BEFORE INSERT ON chat_prompts WHEN NEW.prompt='reject' BEGIN SELECT RAISE(ABORT,'queue unavailable'); END;").unwrap();
+        for prompts in [
+            vec![],
+            vec!["a".to_owned(), "".to_owned()],
+            vec!["a".to_owned(), "reject".to_owned()],
+            vec!["a".to_owned(); 129],
+        ] {
+            assert!(
+                chats
+                    .create_queued_workspace(tmp.path(), Provider::Codex, "ask", prompts)
+                    .is_err()
+            );
+        }
+        for table in ["chats", "chat_options", "chat_prompts"] {
+            let n: i64 = chats
+                .db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0);
+        }
+        Ok(())
     }
 }

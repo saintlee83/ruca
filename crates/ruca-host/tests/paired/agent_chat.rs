@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "agent_chat/batch.rs"]
+mod batch;
 #[path = "agent_chat/find.rs"]
 mod find;
 use super::{bots::result, peer::Peer, *};
@@ -144,16 +147,10 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Result<()> {
+fn install_chat_worker(bin: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempdir()?;
-    let profile = tmp.path().join("profile");
-    let root = tmp.path().join("project");
-    let bin = tmp.path().join("bin");
-    fs::create_dir(&root)?;
-    fs::create_dir(&bin)?;
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    fs::create_dir(bin)?;
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o700))?;
     let worker = bin.join("ruca-session");
     fs::copy(std::env::current_exe()?, &worker)?;
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
@@ -169,21 +166,39 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
 "#,
     )?;
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn control_chat_command(bin: &Path, chat: Uuid) -> Result<Command> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .env(
+            "PATH",
+            std::env::join_paths([bin, Path::new("/bin"), Path::new("/usr/bin")])?,
+        )
+        .arg("--control-agent-chat")
+        .arg(chat.to_string())
+        .arg("--chat-session-worker")
+        .arg(bin.join("ruca-session"));
+    Ok(command)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let root = tmp.path().join("project");
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&root)?;
+    install_chat_worker(&bin)?;
     let catalog = Store::new(profile.clone());
     catalog.add_as(&root, ProjectKind::Folder)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;
     let chat = chats.create(&root, Provider::Claude)?;
     let runtime = profile.join("runtime");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
-    command
-        .env(
-            "PATH",
-            std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
-        )
-        .arg("--control-agent-chat")
-        .arg(chat.to_string())
-        .arg("--chat-session-worker")
-        .arg(&worker);
+    let command = control_chat_command(&bin, chat)?;
     let _host = start_command(command, &profile, "127.0.0.1:0", &runtime, None, &[])?;
     let mut peer = Peer::open(&runtime).await?;
     let base = json!({"sessionId":chat});

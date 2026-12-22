@@ -3892,6 +3892,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ))
             }
             RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::SendAll { .. }) =>
+            {
+                Some((
+                    agent_chat::QUEUE_BATCH,
+                    "Host does not support sending a reviewed queue as one turn",
+                ))
+            }
+            RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
                     agent_chat::Command::Approvals {}
