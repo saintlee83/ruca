@@ -1,5 +1,5 @@
 //! Preview, plan and inspect one time-based job without advancing the scheduler.
-use super::{Calendar, Chats, Schedule, Uuid, db_err, invalid, io, now, params};
+use super::{Calendar, Chats, Schedule, Uuid, cancel, db_err, invalid, io, now, params};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +41,7 @@ pub struct Run {
 }
 struct Recorded {
     run: Run,
+    canceled_at: Option<u64>,
 }
 
 pub struct SchedulePlan<'a> {
@@ -166,7 +167,14 @@ impl Chats {
             .into_iter()
             .map(|record| {
                 let run = record.run;
-                json!({"slotMs":run.slot_ms,"chat":run.chat,"turn":run.turn,"state":run.state})
+                cancel::card(
+                    id,
+                    run.chat,
+                    run.slot_ms,
+                    run.turn,
+                    &run.state,
+                    record.canceled_at,
+                )
             })
             .collect::<Vec<_>>();
         Ok(json!({"runs":rows,"nextBefore":next}))
@@ -219,8 +227,16 @@ impl Chats {
         for (slot_ms, chat, error, created_ms, bot, cwd) in
             entries.into_iter().take(usize::from(limit))
         {
+            let canceled = self.schedule_cancellation(&id.to_string(), &chat)?;
             let chat = chat.parse().map_err(io::Error::other)?;
-            let (turn, state, error) = {
+            let (turn, state, error, canceled_at) = if let Some(stamp) = canceled {
+                (
+                    Some(stamp.turn),
+                    "canceled".to_owned(),
+                    Some(cancel::MESSAGE.to_owned()),
+                    Some(stamp.at),
+                )
+            } else {
                 self.reconcile(chat)?;
                 let turn: Option<(u64, String, Option<String>)> = self
                     .db
@@ -232,18 +248,10 @@ impl Chats {
                     .optional()
                     .map_err(db_err)?;
                 if let Some((number, state, why)) = turn {
-                    (Some(number), state, why)
+                    (Some(number), state, why, None)
                 } else {
-                    let state = if error.is_some() {
-                        "failed"
-                    } else if now().saturating_sub(created_ms)
-                        > crate::START_WAIT.as_millis() as u64
-                    {
-                        "interrupted"
-                    } else {
-                        "queued"
-                    };
-                    (None, state.to_owned(), error)
+                    let state = cancel::unstarted(created_ms, error.is_some());
+                    (None, state.to_owned(), error, None)
                 }
             };
             rows.push(Recorded {
@@ -257,6 +265,7 @@ impl Chats {
                     bot: bot.parse().map_err(io::Error::other)?,
                     workspace: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),
                 },
+                canceled_at,
             });
         }
         Ok((rows, more))

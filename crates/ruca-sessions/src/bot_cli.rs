@@ -243,6 +243,8 @@ pub enum BotAction {
         #[arg(long, default_value_t = 25)]
         limit: u16,
     },
+    /// Cancel tracking for one started run by chat UUID. Its agent keeps running and future slots stay scheduled.
+    ScheduleCancelRun { schedule: Uuid, run: Uuid },
     /// Show schedules, next due times, exact prompts and most recent chat IDs.
     Schedules {
         #[arg(long)]
@@ -467,6 +469,9 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&chats.schedule_runs(schedule, before, limit)?)?
             );
+        }
+        BotAction::ScheduleCancelRun { schedule, run } => {
+            println!("{:#}", chats.cancel_schedule_run(schedule, run)?);
         }
         BotAction::Schedules { bot } => {
             println!("{}", serde_json::to_string_pretty(&chats.schedules(bot)?)?)

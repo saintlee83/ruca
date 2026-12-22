@@ -3974,11 +3974,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .extend(runs.capabilities());
                     }
-                    if worker.schedules.is_some() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!(ruca_remote::schedules::CAPABILITY));
+                    if let Some(schedules) = &worker.schedules
+                        && result["deviceScope"] == "runtime"
+                    {
+                        let capabilities = result["capabilities"].as_array_mut().unwrap();
+                        capabilities.push(json!(ruca_remote::schedules::CAPABILITY));
+                        if schedules.can_cancel() {
+                            capabilities.push(json!(ruca_remote::schedules::CANCEL_RUN));
+                        }
                     }
                     if let Some(bots) = &worker.bots
                         && result["deviceScope"] == "runtime"

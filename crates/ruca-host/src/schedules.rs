@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use ruca_remote::schedules::Command::{self, *};
-use ruca_sessions::chat::schedule::{Schedule, SchedulePlan};
+use ruca_sessions::chat::schedule::{Schedule, SchedulePlan, cancel};
 use ruca_workspace::Store;
 use serde_json::{Value, json};
 use std::{
@@ -32,6 +32,9 @@ pub(super) struct ScheduleOptions {
     /// Share this enabled schedule and permit immediate execution with a retry UUID.
     #[arg(long, value_name = "ID", requires = "schedule_worker")]
     run_schedule: Vec<Uuid>,
+    /// Cancel tracking for this exact started run. Its agent continues and later slots stay scheduled.
+    #[arg(long,num_args=2,value_names=["SCHEDULE_UUID","RUN_CHAT_UUID"],action=clap::ArgAction::Append)]
+    cancel_schedule_run: Vec<Uuid>,
     /// Installed ruca-session for approved on-demand runs.
     #[arg(long, value_name = "PATH", requires = "run_schedule")]
     schedule_worker: Option<PathBuf>,
@@ -44,6 +47,7 @@ pub(super) struct Grants {
     targets: Vec<Grant>,
     options: ScheduleOptions,
     selected: BTreeMap<Uuid, Schedule>,
+    cancellations: BTreeMap<(Uuid, Uuid), cancel::Review>,
     plans: BTreeMap<(Uuid, String), String>,
     worker: Option<Executable>,
 }
@@ -71,6 +75,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "automation.update"
             | "automation.delete"
             | "automation.runNow"
+            | "automation.cancelRun"
     )
 }
 impl Grants {
@@ -88,12 +93,16 @@ impl Grants {
             .chain(&options.run_schedule)
             .copied()
             .collect::<BTreeSet<_>>();
-        if ids.is_empty() && options.plan_schedule.is_empty() {
+        if ids.is_empty()
+            && options.plan_schedule.is_empty()
+            && options.cancel_schedule_run.is_empty()
+        {
             return Ok(None);
         }
         ensure!(
-            ids.len() + options.plan_schedule.len() / 2 <= 128,
-            "Select at most 128 time schedules and plans"
+            ids.len() + options.plan_schedule.len() / 2 + options.cancel_schedule_run.len() / 2
+                <= 128,
+            "Select at most 128 time schedules, runs and plans"
         );
         let mut db = Pinned::open(store.profile_dir())?;
         let chats = db.initial();
@@ -103,6 +112,19 @@ impl Grants {
             let job = chats.schedule_by_id(id)?;
             paths.insert(chats.bot(job.bot)?.cwd);
             selected.insert(id, job);
+        }
+        // Cancellation alone does not expose a schedule's other run IDs,
+        // saved task, management rights, or future executions.
+        let mut cancellations = BTreeMap::new();
+        for spec in options.cancel_schedule_run.chunks_exact(2) {
+            let review = chats
+                .review_schedule_run(spec[0], spec[1])
+                .context("Select an existing run by schedule UUID and run chat UUID")?;
+            paths.insert(review.directory().to_owned());
+            ensure!(
+                cancellations.insert((spec[0], spec[1]), review).is_none(),
+                "Select each schedule run only once"
+            );
         }
         let mut plans = BTreeMap::new();
         for spec in options.plan_schedule.chunks_exact(2) {
@@ -129,11 +151,16 @@ impl Grants {
         Ok(Some(Self {
             db,
             selected,
+            cancellations,
             plans,
             worker,
             options,
             targets,
         }))
+    }
+
+    pub(super) fn can_cancel(&self) -> bool {
+        !self.cancellations.is_empty()
     }
 
     fn card(&self, job: &Schedule) -> Value {
@@ -145,9 +172,22 @@ impl Grants {
                "canRun":self.options.run_schedule.contains(&job.id)})
     }
 
-    pub(super) fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
+    pub(super) fn query(
+        &self,
+        store: &Store,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, Fault> {
         if !params.is_object() {
             return Err(INVALID);
+        }
+        if method == "automation.cancelRun"
+            && let Some(owner) = params
+                .as_object_mut()
+                .and_then(|p| p.remove("expectedOwner"))
+            && owner != json!({"selector":{"kind":"self"}})
+        {
+            return Err(DENIED);
         }
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
         let chats = self.db.lock(FAILED)?;
@@ -171,6 +211,32 @@ impl Grants {
             Ok(job)
         };
         let id = match &cmd {
+            CancelRun {
+                automation_id,
+                run_id,
+            } => {
+                let review = self
+                    .cancellations
+                    .get(&(*automation_id, *run_id))
+                    .ok_or(DENIED)?;
+                let grant = self
+                    .targets
+                    .iter()
+                    .find(|g| g.share.session_cwd == review.directory())
+                    .ok_or(DENIED)?;
+                let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
+                grant.active(store)?;
+                return chats.cancel_reviewed_schedule_run(review).map_err(|err| {
+                    match err.kind() {
+                        io::ErrorKind::WouldBlock => (
+                            "schedule_run_starting",
+                            "Wait for this exact run to start before canceling its tracking",
+                        ),
+                        io::ErrorKind::AlreadyExists => DENIED,
+                        _ => fault(err),
+                    }
+                });
+            }
             List {} => {
                 let mut rows = Vec::new();
                 for &id in self.selected.keys() {

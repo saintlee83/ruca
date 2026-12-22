@@ -1,3 +1,5 @@
+#[path = "schedules/cancel.rs"]
+mod cancel;
 use super::{
     bots::{register, result},
     peer::Peer,

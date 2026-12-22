@@ -2,6 +2,7 @@
 //! separate operator grant on the exact saved time schedule.
 use uuid::Uuid;
 pub const CAPABILITY: &str = "ruca.schedules.v1";
+pub const CANCEL_RUN: &str = "ruca.schedules.cancelRun.v1";
 fn page() -> u16 {
     25
 }
@@ -35,5 +36,43 @@ crate::rpc_commands::rpc_commands! {
     RunNow => "automation.runNow" {
         id:Uuid,
         #[arg(long)] request_id:Uuid,
+    }
+    /// Cancel completion tracking for one started run. Its agent keeps running and future slots stay scheduled.
+    CancelRun => "automation.cancelRun" { automation_id:Uuid,run_id:Uuid }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn schedule_cancel_run_requires_both_ids_and_has_no_stop_flag() {
+        let job = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        let args = ["schedule", "cancel-run", &job, &run];
+        let cmd = Cli::try_parse_from(args).unwrap().command;
+        assert_eq!(
+            cmd.rpc(),
+            (
+                "automation.cancelRun",
+                Some(json!({"automationId":job,"runId":run}))
+            )
+        );
+        assert!(Cli::try_parse_from(["schedule", "cancel-run", &job]).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--stop-agent"])).is_err());
+        assert!(
+            serde_json::from_value::<Command>(json!({"automation.cancelRun":{
+                "automationId":job,"runId":run,"stopAgent":true
+            }}))
+            .is_err()
+        );
     }
 }

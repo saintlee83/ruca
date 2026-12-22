@@ -1,6 +1,7 @@
 //! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
 use super::*;
 mod calendar;
+pub mod cancel;
 pub mod local;
 mod management;
 pub use management::{Run, SchedulePlan, preview_calendar};
@@ -311,6 +312,20 @@ impl Chats {
         let Some((id, created, error)) = latest else {
             return Ok(false);
         };
+        if let Some(canceled) = self.schedule_cancellation(schedule, &id)?
+            && !self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=? AND number>?)",
+                    params![id, canceled.turn],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(db_err)?
+        {
+            // The run no longer owns a completion watch. Never treat a
+            // newer manual follow-up in that chat as part of this cancel.
+            return Ok(false);
+        }
         self.reconcile(id.parse().map_err(io::Error::other)?)?;
         let state = self
             .db
