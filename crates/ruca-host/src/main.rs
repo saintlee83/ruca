@@ -2034,6 +2034,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if method == "orchestration.run" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return orchestration::coordinate(&worker, params);
+                }
                 if orchestration::handles(&method) {
                     if caller.is_some() {
                         return Err(shares::DENIED);

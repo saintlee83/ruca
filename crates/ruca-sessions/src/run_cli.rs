@@ -39,6 +39,26 @@ impl RunRef {
 }
 #[derive(Subcommand)]
 pub enum RunCommand {
+    /// Inspect every task, dependency and effective prompt before approving this run.
+    Review {
+        run: RunRef,
+        #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=8))]
+        max_concurrent: u8,
+    },
+    /// Run an approved plan in the foreground. Repeat the same command to resume.
+    Coordinate {
+        run: RunRef,
+        #[arg(long)]
+        version: String,
+        #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=8))]
+        max_concurrent: u8,
+        #[arg(long,default_value_t=250,value_parser=clap::value_parser!(u64).range(100..=5000))]
+        poll_interval_ms: u64,
+    },
+    /// Inspect the last durable coordinator status without starting work.
+    CoordinatorStatus {
+        run: RunRef,
+    },
     /// Create and select a new local run for this workspace.
     Create {
         #[arg(long)]
@@ -150,8 +170,50 @@ pub enum RunCommand {
     },
 }
 pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
+    use ruca_sessions::chat::runs::coordinator::{Progress, Ticket};
     let runs = chats.runs(cwd)?;
     match cmd {
+        RunCommand::Review {
+            run,
+            max_concurrent,
+        } => {
+            let review = runs.review_coordinator(run.resolve(&runs)?, max_concurrent)?;
+            println!("{}", serde_json::to_string_pretty(&review)?);
+        }
+        RunCommand::CoordinatorStatus { run } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&runs.coordinator_status(run.resolve(&runs)?)?)?
+            );
+        }
+        RunCommand::Coordinate {
+            run,
+            version,
+            max_concurrent,
+            poll_interval_ms,
+        } => {
+            let run = run.resolve(&runs)?;
+            let ticket = Ticket::new(run, &version, max_concurrent, poll_interval_ms)?;
+            let exe = env::current_exe()?;
+            let receipt = runs.begin_coordinator(&ticket, &runs.show(run)?.objective)?;
+            if receipt["status"] == "running" {
+                loop {
+                    match runs.advance_coordinator(&ticket, &exe) {
+                        Ok(Progress::Admitted(_)) => continue,
+                        Ok(Progress::Waiting) => std::thread::sleep(ticket.interval()),
+                        Ok(Progress::Finished) => break,
+                        Err(error) => {
+                            chats.pause_coordinator_ticket(&ticket)?;
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&runs.coordinator_status(run)?)?
+            );
+        }
         RunCommand::Create { objective, id } => println!(
             "{}",
             serde_json::to_string_pretty(

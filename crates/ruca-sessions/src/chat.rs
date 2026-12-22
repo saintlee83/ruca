@@ -892,6 +892,14 @@ impl Chats {
             prompt
         };
         let options = self.stored_options(info.id)?;
+        self.check_coordinator_input(
+            sid,
+            &info,
+            &prompt,
+            previous.is_some(),
+            &options,
+            &image_ids,
+        )?;
         let prompt = if let Some(goal) = options.goal {
             format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
         } else {

@@ -1,4 +1,5 @@
 //! Owner-directed runs of named bot tasks within one local workspace.
+pub mod coordinator;
 mod dock;
 mod lifecycle;
 mod location;
@@ -280,6 +281,7 @@ impl Runs<'_> {
         if row.state != "active" {
             return Err(invalid("Cannot add work to a stopped run"));
         }
+        self.require_manual_plan(run)?;
         let bot = self.chats.bot(plan.bot)?;
         if bot.cwd != self.cwd {
             return Err(invalid("Select a bot registered in this run's workspace"));
@@ -338,6 +340,21 @@ impl Runs<'_> {
             tx.commit().map_err(db_err)?;
             return self.worker(run, id);
         }
+        self.require_manual_plan(run)?;
+        let (sid, provider) = self.admit_worker(&tx, run, id, &task)?;
+        tx.commit().map_err(db_err)?;
+        self.chats
+            .start_provider_turn(sid, &self.cwd, provider, worker)?;
+        self.worker(run, id)
+    }
+
+    fn admit_worker(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        id: Uuid,
+        task: &Task,
+    ) -> io::Result<(Uuid, Provider)> {
         if task.state != "ready" {
             return Err(invalid(
                 "The run must be active and all predecessor workers must have completed",
@@ -360,16 +377,14 @@ impl Runs<'_> {
             return Err(invalid("The saved task changed. Review and add a new task"));
         }
         bot.provider.executable()?;
-        let (chat, sid, turn) = self.chats.reserve_task(&tx, &bot, &task.saved, &prompt)?;
+        let (chat, sid, turn) = self.chats.reserve_task(tx, &bot, &task.saved, &prompt)?;
         tx.execute(
             "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,?)",
             params![id.to_string(), chat.to_string(), turn, now()],
         )
         .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
-        self.chats
-            .start_provider_turn(sid, &bot.cwd, bot.provider, worker)?;
-        self.worker(run, id)
+        self.read_task(run, id)?;
+        Ok((sid, bot.provider))
     }
     pub fn stop_worker(&self, run: Uuid, id: Uuid) -> io::Result<Worker> {
         self.reconcile_worker(run, id)?;
@@ -417,11 +432,13 @@ impl Runs<'_> {
                 active.push(id);
             }
         }
+        self.mark_coordinator_stop(run, "stopping")?;
         tx.commit().map_err(db_err)?;
         self.stop_claimed(run, active.into_iter())?;
         self.reconcile_run(run)?;
         let tx = self.write()?;
         tx.execute("UPDATE local_runs SET state='stopped',stopped=coalesce(stopped,?) WHERE id=? AND state='stopping'",params![now(),run.to_string()]).map_err(db_err)?;
+        self.mark_coordinator_stop(run, "stopped")?;
         tx.commit().map_err(db_err)?;
         self.show(run)
     }

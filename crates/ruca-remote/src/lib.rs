@@ -3896,6 +3896,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         | SessionWorkers { .. }
                         | Outcome { .. } => orchestration::HANDOFF,
                         Transcript { .. } => orchestration::TRANSCRIPT,
+                        Coordinate { .. } => orchestration::COORDINATE,
+                        CoordinatorStatus { .. } => orchestration::COORDINATOR_STATUS,
                         Brief { .. } => orchestration::BRIEF,
                         PartyLocation { .. } => orchestration::LOCATION,
                         WorkerAutoClose { .. }
