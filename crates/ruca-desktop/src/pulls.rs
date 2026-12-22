@@ -4,6 +4,7 @@ mod conversation;
 mod create;
 mod detail;
 mod files;
+mod lifecycle;
 mod line_comment;
 mod merge;
 mod people;
@@ -178,10 +179,12 @@ pub(super) struct Pulls {
     error: Option<std::io::Error>,
     /// Only reads can be repeated after an error. In particular, never replay Create.
     read: Option<Read>,
-    /// The rows were not read, or not since a pull request was created or merged here.
+    /// The rows were not read, or not since a pull request was created, merged or changed here.
     list_stale: bool,
     #[cfg(test)]
     sender: Option<merge::Sender>,
+    #[cfg(test)]
+    change_sender: Option<lifecycle::Sender>,
 }
 
 #[derive(Clone, Copy)]
@@ -199,7 +202,7 @@ enum Reply {
     Draft(Draft),
     Start(ruca_workspace::github::push_create::Start),
     Created(u64),
-    /// The outcome of a merge, which is never sent again from here.
+    /// The outcome of a merge or state change, which is never sent again from here.
     Merge(std::io::Result<()>),
 }
 
@@ -529,6 +532,10 @@ impl Pulls {
             );
             if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
                 self.merge(reviewed, strategy, ui.ctx());
+                return page;
+            }
+            if let Some((shown, change)) = detail.lifecycle.confirmed.take() {
+                self.change(shown, change, ui.ctx());
                 return page;
             }
             if back {

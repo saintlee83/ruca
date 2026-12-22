@@ -65,6 +65,16 @@ impl WindowClose {
     }
 }
 
+/// Show the app again after it was hidden to the Dock. winit focuses only a visible window.
+pub(super) fn bring_forward() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        app.unhide(None);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
 pub(super) fn record(event: &CStr) {
     // SAFETY: the fixed format has one %s and both C strings live through the call.
     unsafe {

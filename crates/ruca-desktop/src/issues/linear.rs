@@ -1,8 +1,10 @@
+mod collections;
 mod create;
 
 use super::{
     Job, Start,
     board::{Card, Detail, Page, Pages, field, link, text},
+    controls,
 };
 use eframe::egui::{self, Ui};
 use ruca_workspace::linear::{Filter, Linear};
@@ -77,6 +79,13 @@ fn card(v: &Value) -> io::Result<Card> {
     })
 }
 
+fn card_page(list: &Value) -> io::Result<Page> {
+    Ok(Page {
+        cards: nodes(list)?.iter().map(card).collect::<io::Result<_>>()?,
+        next: cursor(list)?,
+    })
+}
+
 fn detail(path: &Path, id: &str) -> io::Result<Detail> {
     parse_detail(&Linear::for_path(path)?.issue(id, true)?)
 }
@@ -130,8 +139,19 @@ impl Mode {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum List {
+    #[default]
+    Issues,
+    Projects,
+    Views,
+}
+
 #[derive(Default)]
 pub(super) struct Tasks {
+    list: List,
+    projects: collections::Browser,
+    views: collections::Browser,
     teams: Vec<Team>,
     team: Option<String>,
     next_team: Option<String>,
@@ -152,6 +172,23 @@ impl Tasks {
         self.loading = Some(Job::start(ui.ctx(), move || teams(&path, after.as_deref())));
     }
 
+    pub(super) fn jump_to(&mut self, id: &str) -> bool {
+        let found = self.pages.jump_to(id);
+        if found {
+            self.list = List::Issues;
+        }
+        found
+    }
+
+    /// The issue pages on screen: the issue list, or an open project or view.
+    fn shown_pages(&mut self) -> Option<&mut Pages> {
+        match self.list {
+            List::Issues => Some(&mut self.pages),
+            List::Projects => self.projects.pages(),
+            List::Views => self.views.pages(),
+        }
+    }
+
     pub(super) fn toolbar(&mut self, ui: &mut Ui, path: &Path) {
         if !self.initialized {
             self.load_teams(ui, path);
@@ -166,7 +203,25 @@ impl Tasks {
                 Err(error) => self.error = Some(error),
             }
         }
-        if !self.pages.reading() {
+        if let Some(list) = controls::segmented(
+            ui,
+            self.list,
+            &[
+                (List::Issues, "Issues"),
+                (List::Projects, "Projects"),
+                (List::Views, "Views"),
+            ],
+        ) {
+            self.list = list;
+        }
+        let reading = self.shown_pages().is_some_and(|pages| pages.reading());
+        // An open project or view shows all its issues, whatever the team.
+        let scoped = match self.list {
+            List::Issues => !reading,
+            List::Projects => !self.projects.is_open(),
+            List::Views => !self.views.is_open(),
+        };
+        if scoped {
             let mut changed = false;
             let current = self
                 .teams
@@ -196,30 +251,52 @@ impl Tasks {
                         self.load_teams(ui, path);
                     }
                 });
-            egui::ComboBox::from_id_salt("linear-mode")
-                .width(116.0)
-                .selected_text(self.mode.name())
-                .show_ui(ui, |ui| {
-                    for mode in [
-                        Mode::Assigned,
-                        Mode::Created,
-                        Mode::Open,
-                        Mode::Done,
-                        Mode::All,
-                    ] {
-                        changed |= ui
-                            .selectable_value(&mut self.mode, mode, mode.name())
-                            .changed();
-                    }
-                });
             if changed {
-                self.pages.reset();
+                self.projects.restart();
+                self.views.restart();
             }
-            self.pages.layout.picker(ui);
+            if self.list == List::Issues {
+                egui::ComboBox::from_id_salt("linear-mode")
+                    .width(116.0)
+                    .selected_text(self.mode.name())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            Mode::Assigned,
+                            Mode::Created,
+                            Mode::Open,
+                            Mode::Done,
+                            Mode::All,
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut self.mode, mode, mode.name())
+                                .changed();
+                        }
+                    });
+            }
+            if changed {
+                self.pages.restart();
+            }
+            if self.list == List::Projects {
+                self.projects.search(ui);
+            }
+        }
+        if !reading {
+            if let Some(pages) = self.shown_pages() {
+                pages.layout.picker(ui);
+            }
             self.creation.toolbar(ui, self.team.as_deref());
         }
-        if super::refresh(ui, !self.pages.busy()) {
-            self.pages.refresh();
+        let busy = match self.list {
+            List::Issues => self.pages.busy(),
+            List::Projects => self.projects.busy(),
+            List::Views => self.views.busy(),
+        };
+        if super::refresh(ui, !busy) {
+            match self.list {
+                List::Issues => self.pages.refresh(),
+                List::Projects => self.projects.refresh(),
+                List::Views => self.views.refresh(),
+            }
         }
     }
     pub(super) fn show(
@@ -228,11 +305,26 @@ impl Tasks {
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> (Option<Start>, Option<String>) {
-        let (created_issue, opened) = self.creation.show(ui.ctx(), path);
-        if created_issue {
-            self.pages.reset();
+        let (created, opened) = self.creation.show(ui.ctx(), path);
+        match created {
+            Some(create::Kind::Issue) => self.pages.restart(),
+            Some(create::Kind::Project) => self.projects.restart(),
+            None => {}
         }
         let team = self.team.clone();
+        let browser = match self.list {
+            List::Issues => None,
+            List::Projects => Some((&mut self.projects, collections::Source::Projects)),
+            List::Views => Some((&mut self.views, collections::Source::Views)),
+        };
+        if let Some((browser, source)) = browser {
+            let (start, link) = ui
+                .push_id(source.title(), |ui| {
+                    browser.show(ui, path, markdown, &source, team, collections::LINEAR)
+                })
+                .inner;
+            return (start, opened.or(link));
+        }
         let mode = self.mode;
         let (start, link) = self.pages.show(
             ui,
@@ -240,15 +332,12 @@ impl Tasks {
             markdown,
             "Linear",
             move |path, after| {
-                let result =
-                    Linear::for_path(path)?.list(mode.filter(), team.as_deref(), 36, after)?;
-                Ok(Page {
-                    cards: nodes(&result)?
-                        .iter()
-                        .map(card)
-                        .collect::<io::Result<_>>()?,
-                    next: cursor(&result)?,
-                })
+                card_page(&Linear::for_path(path)?.list(
+                    mode.filter(),
+                    team.as_deref(),
+                    36,
+                    after,
+                )?)
             },
             detail,
         );
@@ -287,5 +376,21 @@ mod tests {
         assert!(card(&data)?.finished);
         assert!(cursor(&json!({"pageInfo":{"hasNextPage":true}})).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_palette_jump_returns_to_the_issue_list_and_a_team_change_keeps_an_open_issue() {
+        let mut tasks = Tasks {
+            list: List::Views,
+            ..Default::default()
+        };
+        assert!(!tasks.jump_to("one"));
+        assert!(tasks.list == List::Views);
+        let issue = json!({"nodes":[{"id":"one","identifier":"ENG-1"}]});
+        tasks.pages.set_page(card_page(&issue).unwrap());
+        assert!(tasks.jump_to("one"));
+        assert!(tasks.list == List::Issues);
+        tasks.pages.restart();
+        assert!(tasks.pages.reading() && tasks.pages.palette_rows().is_empty());
     }
 }

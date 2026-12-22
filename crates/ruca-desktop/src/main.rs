@@ -52,6 +52,7 @@ mod search;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod single_instance;
 mod skills;
 mod split;
 mod startup;
@@ -63,6 +64,7 @@ mod terminal;
 mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
+mod text_menu;
 mod theme;
 mod toast;
 mod updates;
@@ -97,7 +99,7 @@ fn main() -> eframe::Result {
     // Command-line probes must not restore a window, a terminal, or a
     // profile. Worker and browser entry points are handled above.
     if let Some(arg) = std::env::args_os().nth(1) {
-        const USAGE: &str = "Usage: ruca-desktop [--help | --version]";
+        const USAGE: &str = "Usage: ruca-desktop [--help | --version | FOLDER]";
         match arg.to_str() {
             Some("--version" | "-V") => {
                 println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -115,15 +117,51 @@ fn main() -> eframe::Result {
             _ => (),
         }
     }
+    let folder = std::env::args_os()
+        .nth(1)
+        .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
+        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| arg.into()));
+    let store = Store::open_default();
+    let instance = match &store {
+        Ok(store) => {
+            let limit = single_instance::ANSWER_LIMIT;
+            match single_instance::claim(store.profile_dir(), folder.as_deref(), limit) {
+                Ok(single_instance::Claim::Owner(instance)) => Some(instance),
+                Ok(single_instance::Claim::HandedOver) => return Ok(()),
+                Ok(single_instance::Claim::Unguarded(e)) => {
+                    eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
+                    None
+                }
+                Err(e) => {
+                    eprintln!("ruca-desktop: {e}");
+                    // A Windows GUI program has no console to print to.
+                    if cfg!(windows) {
+                        rfd::MessageDialog::new()
+                            .set_level(rfd::MessageLevel::Error)
+                            .set_title("Ruca")
+                            .set_description(e.to_string())
+                            .show();
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        // Reported when the window is made.
+        Err(_) => None,
+    };
     #[cfg(target_os = "macos")]
     {
-        lifecycle::run(run_desktop)
+        lifecycle::run(|| run_desktop(store, instance, folder))
     }
     #[cfg(not(target_os = "macos"))]
-    run_desktop()
+    run_desktop(store, instance, folder)
 }
 
-fn run_desktop() -> eframe::Result {
+fn run_desktop(
+    store: io::Result<Store>,
+    instance: Option<single_instance::Instance>,
+    folder: Option<PathBuf>,
+) -> eframe::Result {
     #[cfg(target_os = "macos")]
     let icon_png = include_bytes!("../assets/ruca-macos.png");
     #[cfg(not(target_os = "macos"))]
@@ -143,7 +181,6 @@ fn run_desktop() -> eframe::Result {
         ..Default::default()
     };
     // The window comes back as it was left, so the profile it opens is read before it is made.
-    let store = Store::open_default();
     if let Ok(store) = &store {
         let window = state::Saved::load(store.profile_dir()).0.window;
         window_bounds::install(&mut options, window);
@@ -159,6 +196,15 @@ fn run_desktop() -> eframe::Result {
                 desktop.mac_menu = mac_menu::Bar::install(&cc.egui_ctx);
             }
             desktop.prepare_window(&cc.egui_ctx);
+            desktop.instance = instance;
+            if let Some(instance) = &mut desktop.instance {
+                #[cfg(windows)]
+                instance.publish_window(cc);
+                instance.listen(&cc.egui_ctx);
+            }
+            if let Some(folder) = folder {
+                desktop.open_launched(folder);
+            }
             Ok(Box::new(desktop))
         }),
     )
@@ -248,6 +294,7 @@ fn configure_style(ctx: &egui::Context) {
 
 fn configure_shared_style(ctx: &egui::Context) {
     terminal::install_image_paste(ctx);
+    text_menu::install(ctx);
     egui_extras::install_image_loaders(ctx);
     image_decode::install(ctx);
     theme::apply(ctx, None, None);
@@ -774,6 +821,8 @@ struct Desktop {
     save_locked: bool,
     restore_notice: bool,
     window_writes: state::WindowWrites,
+    /// This process's hold on the profile; absent in tests.
+    instance: Option<single_instance::Instance>,
     saved_at: std::time::Instant,
     settings: state::Settings,
     /// Native full screen waits until the first window has appeared.
@@ -1101,6 +1150,7 @@ impl Desktop {
             save_locked,
             restore_notice: save_locked,
             window_writes,
+            instance: None,
             saved_at: std::time::Instant::now(),
             review: {
                 let mut review = review::Review::default();
@@ -1973,6 +2023,18 @@ impl Desktop {
             Ok(project) => {
                 self.form = None;
                 self.refresh(Some(&project.path));
+                // A folder inside a linked worktree opens that worktree, not the main one.
+                let inside = ruca_workspace::canonical_path(path).ok().and_then(|path| {
+                    self.workspaces
+                        .iter()
+                        .map(|w| &w.path)
+                        .filter(|root| path.starts_with(root))
+                        .max_by_key(|root| root.components().count())
+                        .cloned()
+                });
+                if let Some(root) = inside.filter(|root| self.workspace.as_ref() != Some(root)) {
+                    self.select_workspace(root);
+                }
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -3280,6 +3342,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.later_launches(ctx);
         self.poll_keybindings(ctx);
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);

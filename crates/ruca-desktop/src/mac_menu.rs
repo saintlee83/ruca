@@ -419,17 +419,8 @@ impl Desktop {
             Action::Paste if state.tree_paste => self.paste_from_tree_menu(ctx),
             Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Action::SelectAll => {
-                // TextEdit clamps the endpoints to its current galley. A
-                // synthesized key here could trigger a remapped app shortcut.
-                if let Some(id) = ctx.memory(|m| m.focused())
-                    && let Some(mut edit) = egui::TextEdit::load_state(ctx, id)
-                {
-                    use egui::text::{CCursor, CCursorRange};
-                    edit.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(0),
-                        CCursor::new(usize::MAX),
-                    )));
-                    edit.store(ctx, id);
+                if let Some(id) = ctx.memory(|m| m.focused()) {
+                    crate::text_menu::select_all(ctx, id);
                 }
             }
             Action::Setup => self.open_checklist(ctx),

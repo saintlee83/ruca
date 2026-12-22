@@ -643,3 +643,35 @@ fn consecutive_ime_in_a_split_keeps_the_saved_draft_and_paste_target_scoped() ->
     assert!(h.state().sessions.chats()?.list()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn the_right_click_menu_pastes_an_image_and_cleans_pasted_text() -> io::Result<()> {
+    use crate::text_menu::tests::{asked_to_paste, choose, empty_clipboard, right_click};
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let field = draft(&h, 0).composer_input.unwrap();
+    let at = h.ctx.read_response(field).unwrap().rect.center();
+    right_click(&mut h, at);
+    choose(&mut h, "Paste");
+    assert!(asked_to_paste(&h));
+    h.input_mut()
+        .events
+        .push(Event::Paste("one\u{200b}\ntwo".into()));
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "one\ntwo");
+    assert!(draft(&h, 0).hidden.is_some());
+
+    // An image alone leaves Paste available, and goes through the image route.
+    right_click(&mut h, at);
+    empty_clipboard(&h.ctx);
+    h.run_steps(2);
+    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
+    choose(&mut h, "Paste");
+    assert!(!asked_to_paste(&h));
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    assert_eq!(draft(&h, 0).composer(), "one\ntwo");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+    Ok(())
+}

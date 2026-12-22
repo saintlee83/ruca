@@ -23,12 +23,17 @@ If Wayland has no native file clipboard backend, an explicit Explorer
 copy requests a single keyed fingerprint of the text already on the
 clipboard. Only the fingerprint survives the platform frame. A later
 text paste can invalidate the in-window file reference without retaining
-the previous text or polling the clipboard.
+the previous text or polling the clipboard. On every platform, opening a
+text field's menu asks for the same single read, to tell whether there is
+text to paste.
 
 The desktop can register a one-time window initializer for its application
 ID. It runs on the window thread after the standard viewport attributes are
 applied. Ruca checks the saved bounds against the connected displays before
 the first frame. Other windows keep their normal initialization.
+
+The Menu key of Windows and Linux keyboards has no egui key. In a focused
+text field it arrives as Shift+F10, which opens the field's menu.
 
 The local edits are in src/clipboard.rs, src/lib.rs and the license paths in
 Cargo.toml. Cargo excludes this dependency from the workspace. The hooks
