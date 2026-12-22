@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "preflight/models.rs"]
+mod models;
 use super::{peer::Peer, *};
 use serde_json::json;
 

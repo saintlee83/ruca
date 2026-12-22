@@ -909,6 +909,10 @@ fn execute(
                         .collect::<Vec<_>>();
                     models.push(json!({"id":key,"name":name,"efforts":levels}));
                 }
+            } else if provider == Provider::Claude {
+                for &(key, name) in ruca_sessions::chat::CLAUDE_MODELS {
+                    models.push(json!({"id":key,"name":name,"efforts":[]}));
+                }
             }
             json!({"provider":provider,"source":"built-in","models":models})
         }

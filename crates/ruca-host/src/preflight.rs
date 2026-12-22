@@ -1,4 +1,5 @@
 //! Check installed tools without returning paths, credentials, user names or CLI output.
+mod models;
 use crate::{
     child_tree,
     executable::Executable,
@@ -19,6 +20,7 @@ const UNAVAILABLE: Fault = ("preflight_unavailable", "Host tool checks are unava
 pub(super) struct Checks {
     gh: Option<Executable>,
     glab: Option<Executable>,
+    models: models::Grants,
     cache: Mutex<Option<(Instant, Value)>>,
 }
 
@@ -47,6 +49,7 @@ impl Checks {
         Ok(Self {
             gh: gh.map(capture).transpose()?,
             glab: glab.map(capture).transpose()?,
+            models: models::Grants::default(),
             cache: Mutex::default(),
         })
     }
