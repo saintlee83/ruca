@@ -4,7 +4,7 @@ use super::{
     Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
     params, protocol, thread,
 };
-use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, usage};
+use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, stopped, usage};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -385,6 +385,7 @@ impl Chats {
             let _ = child.kill();
         }
         let status = child.wait()?;
+        stopped::check(status, outcome.is_err())?;
         let usage = outcome?;
         if !status.success() {
             return Err(io::Error::other("Claude exited before the turn finished"));

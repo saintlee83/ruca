@@ -41,6 +41,7 @@ pub mod runs;
 pub mod schedule;
 pub mod sleep;
 pub mod steps;
+pub mod stopped;
 pub mod subagents;
 pub mod titles;
 pub mod usage;
@@ -61,6 +62,7 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
 ];
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
+const WORKER_DIED: &str = "Session ended before the provider completed";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -537,14 +539,20 @@ impl Chats {
             .map_err(db_err)?;
         if let Some((sid, created)) = active {
             let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
-                Ok(s) => !matches!(s.info()?.state, State::Starting | State::Running),
+                Ok(s) => {
+                    let ended = !matches!(s.info()?.state, State::Starting | State::Running);
+                    if ended && !s.stop_requested()? {
+                        stopped::record(&self.db, &sid)?;
+                    }
+                    ended
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     now().saturating_sub(created) > START_WAIT.as_millis() as u64
                 }
                 Err(e) => return Err(e),
             };
             if ended {
-                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[&sid]).map_err(db_err)?;
+                self.db.execute("UPDATE turns SET state='interrupted',error=? WHERE session=? AND state IN ('queued','running')",[WORKER_DIED,&sid]).map_err(db_err)?;
                 let _ = images::cleanup(&self.store.root.join(sid));
             }
         }
@@ -932,6 +940,10 @@ pub(super) fn run_turn_if_requested() -> bool {
                     .unwrap_or(false);
                 let (state, error) = if stopping {
                     ("interrupted", "Session stopped by owner".to_owned())
+                } else if e.kind() == io::ErrorKind::Interrupted {
+                    // The turn has to end even if its offer cannot be kept.
+                    let _ = stopped::record(&chats.db, &sid.to_string());
+                    ("interrupted", WORKER_DIED.to_owned())
                 } else {
                     ("failed", e.to_string())
                 };
@@ -1304,6 +1316,7 @@ impl Chats {
         if answer_dirty {
             store_answer(&answer)?;
         }
+        stopped::check(status, parsed.is_err())?;
         parsed?;
         if !status.success() {
             return Err(io::Error::other(format!(
