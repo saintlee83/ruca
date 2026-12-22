@@ -360,11 +360,11 @@ fn a_refresh_the_board_and_an_opened_item_finish_the_editor() {
         leave(&mut ui);
         ui.run_steps(2);
         assert!(!ui.state().cells.editing());
-        let edits = sent.lock().unwrap().clone();
-        assert_eq!(edits.len(), 1);
-        assert_eq!(value(&edits[0]), json!({"number":8.0}));
         reply.send(Ok(())).unwrap();
         settled(&mut ui);
+        let edits = sent.lock().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(value(&edits[0]), json!({"number":8.0}));
     }
 }
 
