@@ -1894,6 +1894,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "orchestration.peerMailDeliver"
+                        | "orchestration.peerMailPull"
+                        | "orchestration.peerMailAck"
+                        | "orchestration.peerMailReturn"
+                ) {
+                    if caller.is_some() || !worker.persistent_identity {
+                        return Err(shares::DENIED);
+                    }
+                    return peer_mail::dialog::receive(&worker, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
                     "pairedServerAsks.introduce" | "ruca.peerMail"
                 ) {
                     if caller.is_some() || !worker.persistent_identity {
@@ -3795,6 +3807,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.persistent_identity {
                             caps.push(json!("ruca.peerIntroductions.v1"));
+                            caps.push(json!(ruca_remote::PEER_MAIL_REPLIES));
                         }
                         if worker.persistent_identity
                             && !worker.require_server_introductions.is_empty()

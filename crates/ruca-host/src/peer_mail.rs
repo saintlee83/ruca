@@ -1,4 +1,5 @@
 //! Local operator mail between reciprocally pinned hosts.
+pub(super) mod dialog;
 use crate::{Devices, Host, peer_box, shares};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
@@ -10,7 +11,7 @@ use uuid::Uuid;
 
 pub(super) const DOMAIN: &[u8] = b"ruca/paired-host-mail/v1\0";
 
-#[derive(Args, Serialize, Deserialize)]
+#[derive(Args, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Address {
     /// Registered bot on the receiving host.
@@ -32,6 +33,39 @@ pub struct Remote {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    /// Deliver a question and authorize one answer from this bot and peer.
+    Ask {
+        #[command(flatten)]
+        remote: Remote,
+        #[arg(long)]
+        subject: String,
+        #[command(flatten)]
+        message: dialog::Text,
+    },
+    /// Record one answer on the receiving host. Retry with the same reply ID.
+    Answer {
+        #[command(flatten)]
+        remote: Remote,
+        #[arg(long)]
+        reply_id: Uuid,
+        #[command(flatten)]
+        message: dialog::Text,
+    },
+    /// Fetch a reply, save it locally and acknowledge it to the answering host.
+    Pull {
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Send the recorded answer to the original asking host.
+    Return {
+        #[command(flatten)]
+        remote: Remote,
+    },
+    /// Read a saved answer locally, without contacting the peer.
+    Response {
+        #[command(flatten)]
+        remote: Remote,
+    },
     /// Deliver text to the peer's local inbox.
     Send {
         #[command(flatten)]
@@ -214,6 +248,19 @@ pub(super) fn receipt_value(address: &Address, sequence: i64, through: i64) -> V
 
 pub(super) async fn run(command: Command, mut devices: Devices) -> Result<Value> {
     match command {
+        Command::Ask {
+            remote,
+            subject,
+            message,
+        } => dialog::ask(&mut devices, remote, subject, message.read()?).await,
+        Command::Answer {
+            remote,
+            reply_id,
+            message,
+        } => dialog::answer(&mut devices, remote, reply_id, message.read()?),
+        Command::Pull { remote } => dialog::pull(&mut devices, remote).await,
+        Command::Return { remote } => dialog::send_back(&mut devices, remote).await,
+        Command::Response { remote } => dialog::response(&devices, remote),
         Command::Send {
             remote,
             subject,
