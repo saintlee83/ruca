@@ -1,0 +1,543 @@
+use super::*;
+use crate::review::{PanelTarget, Review};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::Store;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read as _, Write},
+    net::TcpListener,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+pub(super) static SERVER: OnceLock<String> = OnceLock::new();
+/// Only the form has this. The list has a button named like the form's title.
+const FORM: &str = "Open as a draft";
+const ISOLATED: &str = "RUCA_PUSH_CREATE_TEST";
+
+/// Runs the named test again in a process with its own profile and no way to reach GitHub.
+/// True inside that process.
+fn isolated(name: &str) -> bool {
+    if std::env::var_os(ISOLATED).is_some() {
+        return true;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([&format!("pulls::create::tests::{name}"), "--exact"])
+        .env(ISOLATED, "1")
+        .env("RUCA_HOME", profile.path())
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("ALL_PROXY")
+        .env_remove("all_proxy")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(path)
+        .args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgSign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+#[derive(Clone, Copy)]
+enum OnCreate {
+    Refuse,
+    /// Creates it, then hangs up without a reply.
+    LoseReply,
+}
+
+#[derive(Default)]
+struct GitHub {
+    next: Option<OnCreate>,
+    /// Every request to create, and the pull requests that are open.
+    sent: Vec<Value>,
+    open: Vec<Value>,
+}
+
+/// Answers for `acme/app` from the branches of the bare repository.
+fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
+    let state = Arc::new(Mutex::new(GitHub::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    SERVER
+        .set(format!("http://{address}/repos/acme/app"))
+        .unwrap();
+    let shared = state.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let (mut first, mut line, mut length) = (String::new(), String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let target = first.split(' ').nth(1).unwrap();
+            let mut github = shared.lock().unwrap();
+            let (status, reply) = if first.starts_with("POST") {
+                let asked: Value = serde_json::from_slice(&body).unwrap();
+                github.sent.push(asked.clone());
+                let next = github.next.take();
+                if matches!(next, Some(OnCreate::Refuse)) {
+                    (422, json!({}))
+                } else {
+                    let repo = json!({"full_name": "acme/app"});
+                    let pull = json!({
+                        "number": 7, "title": asked["title"],
+                        "head": {"ref": asked["head"], "repo": repo},
+                        "base": {"ref": asked["base"], "repo": repo},
+                    });
+                    github.open.push(pull.clone());
+                    if next.is_some() {
+                        continue;
+                    }
+                    (201, pull)
+                }
+            } else if target.contains("/pulls?") {
+                (200, json!(github.open))
+            } else if let Some((_, branch)) = target.split_once("/git/ref/") {
+                let name = format!("refs/{branch}");
+                let out = Command::new("git")
+                    .arg("--git-dir")
+                    .arg(&bare)
+                    .args(["rev-parse", "--verify", "--quiet", &name])
+                    .output()
+                    .unwrap();
+                let sha = String::from_utf8(out.stdout).unwrap();
+                if sha.is_empty() {
+                    (404, json!({}))
+                } else {
+                    (200, json!({"ref": name, "object": {"sha": sha.trim()}}))
+                }
+            } else {
+                (200, json!({"default_branch": "main"}))
+            };
+            drop(github);
+            let reply = reply.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} R\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    state
+}
+
+struct App {
+    review: Review,
+    store: Store,
+    repo: PathBuf,
+}
+
+struct Fixture {
+    window: Harness<'static, App>,
+    github: Arc<Mutex<GitHub>>,
+    repo: PathBuf,
+    bare: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// `feature` holds one commit that `origin` does not have.
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, bare) = (root.path().join("repo"), root.path().join("bare.git"));
+        std::fs::create_dir(&repo).unwrap();
+        git(
+            root.path(),
+            &["init", "-q", "--bare", bare.to_str().unwrap()],
+        );
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("file"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        // Pushes stay on this machine, and nothing here fetches.
+        git(
+            &repo,
+            &["config", "remote.origin.pushurl", bare.to_str().unwrap()],
+        );
+        git(&repo, &["push", "-q", "origin", "main"]);
+        git(&repo, &["switch", "-qc", "feature"]);
+        let github = serve(bare.clone());
+        let app = App {
+            review: Review::default(),
+            store: Store::new(root.path().join("state")),
+            repo: repo.clone(),
+        };
+        let window = Harness::builder()
+            .with_size(egui::vec2(1200.0, 900.0))
+            .build_state(
+                |ctx, app: &mut App| {
+                    egui::SidePanel::right("source")
+                        .exact_width(420.0)
+                        .show(ctx, |ui| {
+                            let target = PanelTarget::Direct(&app.repo);
+                            app.review.panel(ui, target, &app.store, &mut false, None);
+                        });
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.review.show(ui, &app.repo, &[], false);
+                    });
+                },
+                app,
+            );
+        let mut fixture = Self {
+            window,
+            github,
+            repo,
+            bare,
+            _root: root,
+        };
+        fixture.commit("Count to two");
+        fixture
+    }
+
+    fn commit(&mut self, message: &str) {
+        std::fs::write(self.repo.join("file"), message).unwrap();
+        git(&self.repo, &["commit", "-qam", message]);
+        self.window.state_mut().review.invalidate();
+    }
+
+    fn wait(&mut self, label: &str) {
+        for _ in 0..1000 {
+            self.window.run_steps(2);
+            if self.window.query_by_label_contains(label).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the window never showed {label:?}");
+    }
+
+    /// Source Control offers exactly this, its status read again.
+    fn wait_offer(&mut self, label: &str) {
+        for _ in 0..1000 {
+            self.window.run_steps(2);
+            if self.window.query_by_label(label).is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Source Control never offered {label:?}");
+    }
+
+    /// Opens the form from Source Control and writes a title and a description.
+    fn compose(&mut self, button: &str) {
+        self.wait(button);
+        self.window.get_by_label(button).click();
+        self.wait(FORM);
+        use egui::accesskit::Role;
+        for (role, label, text) in [
+            (Role::TextInput, "Title", " by hand"),
+            (Role::MultilineTextInput, "Description", "Because."),
+        ] {
+            let field = self.window.get_by_role_and_label(role, label);
+            field.focus();
+            field.type_text(text);
+            self.window.run_steps(2);
+        }
+    }
+
+    /// Presses the form's button, which stands left of Source Control's.
+    fn confirm(&mut self, label: &str, clicks: usize) {
+        self.window.state_mut().review.pulls_changed = None;
+        self.window.run_steps(2);
+        let at = self
+            .window
+            .query_all_by_label(label)
+            .map(|node| node.rect().center())
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        self.window
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        for _ in 0..clicks {
+            for pressed in [true, false] {
+                self.window
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                self.window.step();
+            }
+        }
+    }
+
+    fn remote_head(&self) -> String {
+        git(
+            &self.bare,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/heads/feature",
+            ],
+        )
+    }
+
+    fn head(&self) -> String {
+        git(&self.repo, &["rev-parse", "HEAD"])
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.github.lock().unwrap().sent.clone()
+    }
+
+    /// The pane went on to read the pull request that was created.
+    fn wait_created(&mut self) {
+        for _ in 0..1000 {
+            self.window.run_steps(2);
+            if self.window.state().review.pulls_changed.is_some()
+                && self.window.query_by_label(FORM).is_none()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the form never finished");
+    }
+}
+
+const PUSH: &str = "Push & Create PR";
+
+#[test]
+fn an_unpublished_branch_is_pushed_and_created_once_on_a_double_click() {
+    if !isolated("an_unpublished_branch_is_pushed_and_created_once_on_a_double_click") {
+        return;
+    }
+    let mut f = Fixture::new();
+    std::fs::write(f.repo.join("loose"), "not committed").unwrap();
+    f.compose(PUSH);
+    f.window
+        .get_by_label_contains("Uncommitted changes are not included.");
+    f.confirm(PUSH, 2);
+    f.wait_created();
+    assert_eq!(f.remote_head(), f.head());
+    let sent = f.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        json!({"head": "feature", "base": "main", "title": "Count to two by hand",
+               "body": "Because.", "draft": false})
+    );
+}
+
+#[test]
+fn unpushed_commits_are_pushed_before_creating_even_when_the_form_is_left() {
+    if !isolated("unpushed_commits_are_pushed_before_creating_even_when_the_form_is_left") {
+        return;
+    }
+    let mut f = Fixture::new();
+    git(&f.repo, &["push", "-qu", "origin", "feature"]);
+    f.window.state_mut().review.invalidate();
+    f.wait_offer("Create PR");
+    f.commit("Count to three");
+    f.compose(PUSH);
+    // The text is still there after a look at the staged changes.
+    f.window.get_by_label("Unstaged").click();
+    f.window.run_steps(3);
+    assert!(f.window.query_by_label(FORM).is_none());
+    f.window.get_by_label(PUSH).click();
+    f.wait(FORM);
+    f.confirm(PUSH, 1);
+    f.window.get_by_label("Unstaged").click();
+    f.wait_created();
+    assert_eq!(f.remote_head(), f.head());
+    assert_eq!(f.sent().len(), 1);
+    assert_eq!(f.sent()[0]["title"], "Count to three by hand");
+}
+
+#[test]
+fn a_diverged_branch_sends_nothing() {
+    if !isolated("a_diverged_branch_sends_nothing") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.compose(PUSH);
+    // Someone publishes other work under the same name while the form is open.
+    let mine = f.head();
+    git(&f.repo, &["switch", "-q", "--detach", "main"]);
+    git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    let theirs = f.head();
+    git(
+        &f.repo,
+        &["push", "-q", "origin", "HEAD:refs/heads/feature"],
+    );
+    git(&f.repo, &["switch", "-q", "feature"]);
+    assert_eq!(f.head(), mine);
+    f.confirm(PUSH, 1);
+    f.wait("Use Pull or Sync in Source Control");
+    assert_eq!(f.remote_head(), theirs);
+    assert!(f.sent().is_empty());
+    // Once the tracking ref knows, Source Control says so instead of offering it.
+    git(&f.repo, &["branch", "-u", "origin/feature"]);
+    f.window.state_mut().review.invalidate();
+    f.wait("have diverged");
+}
+
+#[test]
+fn a_rejected_push_creates_nothing_and_keeps_the_text() {
+    if !isolated("a_rejected_push_creates_nothing_and_keeps_the_text") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.compose(PUSH);
+    // Git refuses a branch below a name that is already a branch.
+    git(&f.bare, &["update-ref", "refs/heads/feature/x", "main"]);
+    f.confirm(PUSH, 1);
+    f.wait("Git push failed");
+    assert!(f.sent().is_empty());
+    f.window.get_by_label_contains("Pushes feature to origin");
+    git(&f.bare, &["update-ref", "-d", "refs/heads/feature/x"]);
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    assert_eq!(f.sent()[0]["title"], "Count to two by hand");
+    assert_eq!(f.sent()[0]["body"], "Because.");
+}
+
+#[test]
+fn a_refused_creation_after_the_push_retries_only_the_creation() {
+    if !isolated("a_refused_creation_after_the_push_retries_only_the_creation") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.github.lock().unwrap().next = Some(OnCreate::Refuse);
+    f.compose(PUSH);
+    f.confirm(PUSH, 1);
+    f.wait("Push succeeded, but PR creation failed: GitHub refused it.");
+    assert_eq!(f.remote_head(), f.head());
+    // A second push would fail now.
+    git(&f.repo, &["config", "remote.origin.receivepack", "false"]);
+    f.confirm("Create PR", 1);
+    f.wait_created();
+    let sent = f.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+}
+
+#[test]
+fn a_lost_reply_finds_the_pull_request_instead_of_creating_a_second() {
+    if !isolated("a_lost_reply_finds_the_pull_request_instead_of_creating_a_second") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.github.lock().unwrap().next = Some(OnCreate::LoseReply);
+    f.compose(PUSH);
+    f.confirm(PUSH, 1);
+    f.wait_created();
+    assert_eq!(f.sent().len(), 1);
+    // Asked again before the list is read again, it opens that one.
+    f.wait_offer("Create PR");
+    f.window.get_by_label("Create PR").click();
+    for _ in 0..50 {
+        f.window.run_steps(2);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(f.window.query_by_label(FORM).is_none());
+    }
+    assert_eq!(f.sent().len(), 1);
+}
+
+#[test]
+fn a_branch_or_origin_switched_before_confirming_is_asked_again() {
+    if !isolated("a_branch_or_origin_switched_before_confirming_is_asked_again") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.compose(PUSH);
+    git(&f.repo, &["switch", "-qc", "other"]);
+    f.confirm(PUSH, 1);
+    f.wait("The checked-out branch changed from feature to other. Nothing was sent.");
+    assert!(f.remote_head().is_empty() && f.sent().is_empty());
+    git(&f.repo, &["switch", "-q", "feature"]);
+    f.confirm(PUSH, 1);
+    f.wait("changed from other to feature");
+    let moved = f.bare.with_file_name("moved.git");
+    git(&f.repo, &["init", "-q", "--bare", moved.to_str().unwrap()]);
+    git(
+        &f.repo,
+        &["config", "remote.origin.pushurl", moved.to_str().unwrap()],
+    );
+    f.confirm(PUSH, 1);
+    f.wait("feature or its origin changed. Nothing was sent.");
+    assert!(git(&moved, &["for-each-ref"]).is_empty() && f.sent().is_empty());
+}
+
+#[test]
+fn it_is_not_offered_on_the_default_branch_a_detached_head_or_without_github() {
+    if !isolated("it_is_not_offered_on_the_default_branch_a_detached_head_or_without_github") {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.wait(PUSH);
+    let prepare = [
+        &["switch", "-q", "main"][..],
+        &["switch", "-q", "--detach", "feature"],
+        &["switch", "-q", "feature"],
+        &["remote", "set-url", "origin", "https://example.invalid/a/b"],
+    ];
+    for (args, offered) in prepare.into_iter().zip([false, false, true, false]) {
+        git(&f.repo, args);
+        f.window.state_mut().review.invalidate();
+        let shown = (0..500).any(|_| {
+            f.window.run_steps(2);
+            std::thread::sleep(Duration::from_millis(10));
+            f.window.query_by_label(PUSH).is_some() == offered
+        });
+        assert!(shown, "{args:?}");
+    }
+}
+
+#[test]
+fn a_known_open_pull_request_is_opened_instead() {
+    if !isolated("a_known_open_pull_request_is_opened_instead") {
+        return;
+    }
+    let mut f = Fixture::new();
+    let mut known = ruca_workspace::github::sidebar::Reviews::default();
+    known.open.push(ruca_workspace::github::PullRequest {
+        number: 12,
+        title: "Count".into(),
+        head_ref_name: "feature".into(),
+        base_ref_name: "main".into(),
+        is_draft: false,
+    });
+    f.window.state_mut().review.known_pulls = known.into();
+    f.wait("Open PR #12");
+    assert!(f.window.query_by_label(PUSH).is_none());
+}

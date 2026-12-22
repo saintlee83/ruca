@@ -14,7 +14,32 @@ impl Desktop {
         }
     }
 
+    /// Reads a project's pull requests and checks again after one was sent for `worktree`.
+    fn follow_sent_pull(&mut self) {
+        let Some(worktree) = self.review.pulls_changed.take() else {
+            return;
+        };
+        self.checks = Default::default();
+        for row in self.listings.values_mut() {
+            if row.workspaces.iter().any(|w| w.path == worktree) {
+                row.pulls_at = None;
+                row.pulls_job = None;
+            }
+        }
+    }
+
+    /// The open pull requests Source Control can offer to open for this checkout.
+    pub(crate) fn share_known_pulls(&mut self, worktree: &std::path::Path) {
+        self.review.known_pulls = self
+            .listings
+            .values()
+            .find(|row| row.workspaces.iter().any(|w| w.path == worktree))
+            .map(|row| row.pulls.clone())
+            .unwrap_or_default();
+    }
+
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
+        self.follow_sent_pull();
         if let Some(result) = self.listings_job.as_ref().and_then(Job::poll) {
             self.listings_job = None;
             match result {
@@ -110,5 +135,41 @@ impl Desktop {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sent_pull_request_makes_only_its_own_project_read_again() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().join("state")))?;
+        for name in ["sent", "other"] {
+            let path = root.path().join(name);
+            let listing = Listing {
+                workspaces: vec![ruca_workspace::Workspace {
+                    path: path.clone(),
+                    branch: Some("feature".into()),
+                    head: None,
+                    is_main: false,
+                }],
+                metadata: Default::default(),
+                details: Default::default(),
+                failed: None,
+                pulls: Default::default(),
+                pulls_job: None,
+                pulls_at: Some(Instant::now()),
+                with_history: false,
+            };
+            app.listings.insert(path, listing);
+        }
+        app.review.pulls_changed = Some(root.path().join("sent"));
+        app.follow_sent_pull();
+        let fresh = |name: &str| app.listings[&root.path().join(name)].pulls_at.is_some();
+        assert!(!fresh("sent") && fresh("other"));
+        assert!(app.review.pulls_changed.is_none());
+        Ok(())
     }
 }

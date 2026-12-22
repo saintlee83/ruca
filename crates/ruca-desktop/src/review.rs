@@ -1,4 +1,5 @@
 mod base_ref;
+mod create_pull;
 pub(crate) mod file;
 mod pull_policy;
 mod recovery;
@@ -733,6 +734,13 @@ pub struct Review {
     /// The worktree everything below was read, chosen or asked for.
     worktree: Option<PathBuf>,
     github: Option<Pulls>,
+    /// Forms for a new pull request left before they were done, by worktree.
+    unfinished_pulls: HashMap<PathBuf, Pulls>,
+    offer: create_pull::Offer,
+    /// The project's open pull requests, as the workspace list last read them.
+    pub(crate) known_pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
+    /// The worktree whose pull request was just sent, for the window to read again.
+    pub(crate) pulls_changed: Option<PathBuf>,
     history: Option<History>,
     view: ChangeView,
     status: Load,
@@ -880,6 +888,10 @@ impl Default for Review {
         Self {
             worktree: None,
             github: None,
+            unfinished_pulls: HashMap::new(),
+            offer: Default::default(),
+            known_pulls: Default::default(),
+            pulls_changed: None,
             history: None,
             view: ChangeView::Unstaged,
             status: Load::default(),
@@ -952,6 +964,7 @@ impl Review {
         if self.worktree.as_deref() == Some(worktree) {
             return;
         }
+        self.leave_pulls();
         if let Some(owner) = self.worktree.take() {
             self.actions.park();
             if !self.actions.is_empty() {
@@ -962,6 +975,9 @@ impl Review {
             worktree: Some(worktree.to_owned()),
             actions: self.parked.remove(worktree).unwrap_or_default(),
             parked: std::mem::take(&mut self.parked),
+            unfinished_pulls: std::mem::take(&mut self.unfinished_pulls),
+            known_pulls: std::mem::take(&mut self.known_pulls),
+            pulls_changed: self.pulls_changed.take(),
             notes: std::mem::take(&mut self.notes),
             comparisons: std::mem::take(&mut self.comparisons),
             file_generation: self.file_generation.wrapping_add(1),
@@ -979,7 +995,8 @@ impl Review {
         let notes = self.notes.get(worktree);
         let unsent = notes.is_some_and(|notes| notes.iter().any(|note| !note.sent));
         if unsent {
-            (self.github, self.history) = (None, None);
+            self.leave_pulls();
+            self.history = None;
         }
         unsent
     }
@@ -1200,7 +1217,9 @@ impl Review {
             }
             self.invalidate();
         }
-        let working = self.actions.busy();
+        self.poll_pull(ui.ctx(), worktree);
+        let working = self.actions.busy() || self.submitting_pull(worktree);
+        let mut ask_pull = None;
         let mut request = None;
         let mut draft = false;
         let busy = self.status.busy();
@@ -1484,6 +1503,7 @@ impl Review {
                         }
                     });
                 });
+                ask_pull = self.pull_offer(ui, worktree, !working);
                 if let Some((name, kind)) = self.stopped {
                     // Orca's operation row: what is under way, its conflicts, and the way on.
                     let doing = match name {
@@ -2348,7 +2368,8 @@ impl Review {
         }
         if committed_all {
             self.committed_only = true;
-            (self.github, self.history) = (None, None);
+            self.leave_pulls();
+            self.history = None;
             self.view = ChangeView::Branch;
         }
         if retry {
@@ -2382,13 +2403,26 @@ impl Review {
             }
         }
         if open_pulls {
-            self.history = None;
-            self.github = Some(Pulls::open(worktree, ui.ctx()));
+            self.enter_pulls(worktree, || Pulls::open(worktree, ui.ctx()));
             activation = Some(Activation::Changes);
+        }
+        match ask_pull {
+            Some(create_pull::Ask::Compose) => {
+                self.enter_pulls(worktree, || Pulls::compose(worktree, ui.ctx()));
+                activation = Some(Activation::Changes);
+            }
+            Some(create_pull::Ask::Open(number)) => {
+                self.leave_pulls();
+                self.history = None;
+                self.github = Some(Pulls::opened(worktree, number, ui.ctx()));
+                activation = Some(Activation::Changes);
+            }
+            None => {}
         }
         if let Some(view) = open_view {
             self.committed_only = false;
-            (self.github, self.history) = (None, None);
+            self.leave_pulls();
+            self.history = None;
             self.view = view;
             activation = Some(Activation::Changes);
         }
@@ -2409,6 +2443,7 @@ impl Review {
         focused: bool,
     ) -> Option<Ask> {
         self.enter(worktree);
+        self.poll_pull(ui.ctx(), worktree);
         let p = theme::palette(ui.ctx());
         let current = match (&self.github, &self.history, self.view) {
             (Some(_), ..) => Tab::Pulls,
@@ -2456,10 +2491,11 @@ impl Review {
         });
         if chosen.is_some() {
             self.committed_only = false;
-            (self.github, self.history) = (None, None);
+            self.leave_pulls();
+            self.history = None;
         }
         match chosen {
-            Some(Tab::Pulls) => self.github = Some(Pulls::open(worktree, ui.ctx())),
+            Some(Tab::Pulls) => self.enter_pulls(worktree, || Pulls::open(worktree, ui.ctx())),
             Some(Tab::History) => self.history = Some(History::open(worktree, ui.ctx())),
             Some(Tab::Staged) => self.view = ChangeView::Staged,
             Some(Tab::Unstaged) => self.view = ChangeView::Unstaged,
