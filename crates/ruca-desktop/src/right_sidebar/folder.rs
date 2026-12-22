@@ -457,6 +457,7 @@ impl Desktop {
             }
             return;
         }
+        self.share_known_pulls(&item.workspace.path);
         let activation = ui
             .push_id(&item.workspace.path, |ui| {
                 self.review.panel(

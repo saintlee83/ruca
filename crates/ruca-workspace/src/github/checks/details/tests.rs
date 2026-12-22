@@ -157,8 +157,8 @@ fn fallback_checks_permissions_and_caps_log_reads_per_report() {
     steps.extend([
         (200, "".into()),
         (410, "expired".into()),
-        (200, "x".into()),
-        (200, "y".into()),
+        (403, "{}".into()),
+        (500, "{}".into()),
         (200, "z".into()),
         ok(pr()),
     ]);
@@ -171,12 +171,20 @@ fn fallback_checks_permissions_and_caps_log_reads_per_report() {
         [
             "empty",
             "error",
-            "available",
-            "available",
+            "error",
+            "error",
             "available",
             "not_requested",
             "not_requested"
         ]
+    );
+    // Each reason has its own message. A server error has no reason to give.
+    assert_eq!(
+        rows[1..4]
+            .iter()
+            .map(|r| r["logError"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("expired"), Some("denied"), None]
     );
     assert!(!requests.iter().any(|r| r.target.contains("annotations")));
     let (r, calls) = serve(
@@ -322,4 +330,33 @@ fn enterprise_log_redirects_and_inferred_workflows_use_exact_https_authorities()
         ),
         None
     );
+}
+
+#[test]
+fn a_log_redirect_to_an_unknown_host_is_not_followed_and_the_token_stays_with_the_api() {
+    let mut selected = check();
+    selected["output"]["annotations_count"] = json!(0);
+    let (out, calls) = crate::github::service_test::serve_at(
+        |origin| {
+            let body = |v: Value| (200, vec![], v.to_string().into_bytes());
+            vec![
+                body(pr()),
+                body(selected),
+                body(workflow()),
+                body(json!({"jobs":[job(41,"build",true)]})),
+                (
+                    302,
+                    vec![("Location".into(), format!("{origin}/elsewhere?sig=1"))],
+                    vec![],
+                ),
+                body(pr()),
+            ]
+        },
+        |base| read_fixture(base, selection()),
+    );
+    let job = &out.unwrap()["jobs"][0];
+    assert_eq!(job["logState"], "error");
+    assert!(job["logTail"].is_null() && job.get("logError").is_none());
+    assert_eq!(calls.len(), 6);
+    assert!(!calls.iter().any(|r| r.target.contains("elsewhere")));
 }

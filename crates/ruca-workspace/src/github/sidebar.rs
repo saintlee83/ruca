@@ -26,7 +26,7 @@ pub fn reviews(path: &Path, include_finished: bool, branches: &[String]) -> io::
     )
 }
 
-fn same_repository(pull: &ApiPull) -> bool {
+pub(super) fn same_repository(pull: &ApiPull) -> bool {
     let Some(head) = &pull.head.repo else {
         return false;
     };
