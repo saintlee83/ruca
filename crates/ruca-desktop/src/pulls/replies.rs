@@ -1,0 +1,377 @@
+//! Unsent replies to review threads. They live in the window's memory rather than
+//! the PR page, which every refresh and navigation replaces, until posted or cancelled.
+
+use crate::{controls, issues::details::Editor, job::Job, theme, toast};
+use eframe::egui::{self, Ui};
+use egui_commonmark::CommonMarkCache;
+use ruca_workspace::github::pull_details::{
+    Revision,
+    reply::{Attempt, Outcome},
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+struct Draft {
+    editor: Editor,
+    focus: bool,
+    pending: Option<Job<Outcome>>,
+    /// A send GitHub never confirmed. The next send looks for it first.
+    attempt: Option<Attempt>,
+    error: Option<String>,
+}
+
+/// The drafts of one pull request by the root comment of their thread.
+#[derive(Default)]
+pub(super) struct Drafts(BTreeMap<u64, Draft>);
+
+pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Drafts>> {
+    let id = egui::Id::new(("pr-replies", path, &rev.repo, rev.number));
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Drafts>>>(id).clone())
+}
+
+impl Drafts {
+    pub fn roots(&self) -> impl Iterator<Item = u64> {
+        self.0.keys().copied()
+    }
+
+    /// Collects finished sends and returns the replies GitHub confirmed.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Value> {
+        let mut posted = vec![];
+        self.0.retain(|_, draft| {
+            let Some(result) = draft.pending.as_ref().and_then(Job::poll) else {
+                return true;
+            };
+            draft.pending = None;
+            ctx.request_repaint();
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    draft.error = Some(format!("{error} Check GitHub before replying again."));
+                    return true;
+                }
+            };
+            match outcome {
+                Outcome::Posted(item) => {
+                    toast::info(ctx, "Reply posted");
+                    posted.push(item);
+                    return false;
+                }
+                Outcome::Earlier(item) => {
+                    posted.push(item);
+                    let sent = draft.attempt.take();
+                    if sent.is_none_or(|sent| sent.body == draft.editor.text) {
+                        toast::info(ctx, "Reply posted");
+                        return false;
+                    }
+                    draft.error = Some(
+                        "Your earlier reply was posted. This changed text has not been sent."
+                            .into(),
+                    );
+                }
+                Outcome::Refused(error) => {
+                    draft.error = Some(format!("The reply was not posted. {error}"));
+                }
+                Outcome::Unconfirmed(attempt, message) => {
+                    draft.attempt = Some(attempt);
+                    draft.error = Some(message);
+                }
+            }
+            true
+        });
+        posted
+    }
+
+    /// The Reply action of one thread, or its composer once opened.
+    pub fn show<'a>(
+        &mut self,
+        ui: &mut Ui,
+        markdown: &mut CommonMarkCache,
+        path: &Path,
+        rev: &Revision,
+        root: u64,
+        users: impl Iterator<Item = &'a str>,
+    ) {
+        let Some(draft) = self.0.get_mut(&root) else {
+            if ui.small_button("Reply").clicked() {
+                let draft = Draft {
+                    focus: true,
+                    ..Default::default()
+                };
+                self.0.insert(root, draft);
+            }
+            return;
+        };
+        ui.separator();
+        let busy = draft.pending.is_some();
+        let field = ui
+            .push_id(("reply-composer", root), |ui| {
+                draft
+                    .editor
+                    .show(ui, markdown, busy, "Reply in this review thread")
+            })
+            .inner;
+        if let Some(field) = field
+            && std::mem::take(&mut draft.focus)
+        {
+            field.request_focus();
+        }
+        if let Some(error) = &draft.error {
+            ui.colored_label(theme::palette(ui.ctx()).destructive, error);
+            if draft.attempt.is_some() {
+                ui.weak("Your text is still here. Ruca checks the thread again before sending it.");
+            }
+        }
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            let label = match (busy, &draft.attempt) {
+                (true, _) => "Posting…",
+                (_, Some(_)) => "Check and reply",
+                _ => "Reply",
+            };
+            if controls::primary_button(ui, !busy && draft.editor.valid(false), label).clicked() {
+                draft.send(ui.ctx(), path, rev, root);
+            }
+            cancel = controls::ghost_button(ui, !busy, "Cancel").clicked();
+            draft.editor.mention(ui, !busy, users);
+            ui.weak(format!("GitHub · {}#{}", rev.repo, rev.number));
+        });
+        if cancel {
+            self.0.remove(&root);
+        }
+    }
+}
+
+impl Draft {
+    fn send(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, root: u64) {
+        let (path, rev) = (path.to_owned(), rev.clone());
+        let (body, attempt) = (self.editor.text.clone(), self.attempt.clone());
+        self.error = None;
+        self.pending = Some(Job::start(ctx, move || {
+            Ok(rev.reply(&path, root, &body, attempt.as_ref()))
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pulls::{
+        conversation::Conversation,
+        detail::{Detail, Tab},
+        files::Viewed,
+    };
+    use egui_kittest::{Harness, kittest::Queryable};
+    use ruca_workspace::github::pull_details::Header;
+    use serde_json::json;
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    const PATH: &str = "missing-checkout";
+
+    fn header(number: u64, head: &str) -> Header {
+        let item = json!({"title":"Adjust the parser","number":number,"id":number,"body":"",
+            "base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40)},
+            "head":{"sha":head.repeat(40)}});
+        let revision = Revision::from_item("owner/repo", number, &item).unwrap();
+        Header { item, revision }
+    }
+
+    fn comment(id: u64, root: Option<u64>, body: &str) -> Value {
+        json!({"id":id,"in_reply_to_id":root,"body":body,"user":{"login":"ada"}})
+    }
+
+    struct Page {
+        header: Header,
+        conversation: Conversation,
+    }
+
+    fn page(number: u64, head: &str) -> Page {
+        Page {
+            header: header(number, head),
+            conversation: Conversation::fixture(vec![
+                comment(11, None, "First thread"),
+                comment(12, None, "Second thread"),
+            ]),
+        }
+    }
+
+    fn window() -> Harness<'static, Page> {
+        let mut ui = Harness::builder()
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(
+                |ui, page: &mut Page| {
+                    page.conversation
+                        .show(ui, Path::new(PATH), &page.header, None);
+                },
+                page(7, "a"),
+            );
+        ui.run_steps(3);
+        ui
+    }
+
+    fn with<T>(ctx: &egui::Context, number: u64, look: impl FnOnce(&mut Drafts) -> T) -> T {
+        let drafts = drafts(ctx, Path::new(PATH), &header(number, "a").revision);
+        let mut drafts = drafts.lock().unwrap();
+        look(&mut drafts)
+    }
+
+    /// Opens the composer of the second thread and types into it.
+    fn write(ui: &mut Harness<'static, Page>) {
+        ui.get_all_by_label("Reply").last().unwrap().click();
+        ui.run_steps(3);
+        ui.input_mut().events.push(egui::Event::Text("Done".into()));
+        ui.run_steps(3);
+        with(&ui.ctx, 7, |d| {
+            assert_eq!(d.roots().collect::<Vec<_>>(), [12]);
+            assert_eq!(d.0[&12].editor.text, "Done");
+        });
+    }
+
+    fn settle(ui: &mut Harness<'static, Page>) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while with(&ui.ctx, 7, |d| d.0.values().any(|d| d.pending.is_some())) {
+            assert!(Instant::now() < until);
+            ui.run_steps(1);
+            std::thread::yield_now();
+        }
+        ui.run_steps(3);
+    }
+
+    fn attempt(body: &str) -> Attempt {
+        Attempt {
+            comment: 12,
+            body: body.into(),
+            author: 9,
+            after: 20,
+        }
+    }
+
+    fn answer(ui: &Harness<'static, Page>, outcome: Outcome) {
+        let job = Job::start(&ui.ctx, move || Ok(outcome));
+        with(&ui.ctx, 7, |d| {
+            d.0.get_mut(&12).unwrap().pending = Some(job)
+        });
+    }
+
+    #[test]
+    fn a_failed_reply_keeps_its_text_until_an_explicit_cancel() {
+        let mut ui = window();
+        write(&mut ui);
+        // The thread above still offers Reply. The composer's button is the later one.
+        ui.get_all_by_label("Reply").last().unwrap().click();
+        ui.run_steps(1);
+        settle(&mut ui);
+        with(&ui.ctx, 7, |d| {
+            let draft = &d.0[&12];
+            assert_eq!(draft.editor.text, "Done");
+            assert!(
+                draft
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("The reply was not posted.")
+            );
+        });
+        ui.get_by_label("Cancel").click();
+        ui.run_steps(3);
+        with(&ui.ctx, 7, |d| assert_eq!(d.roots().count(), 0));
+        assert_eq!(ui.get_all_by_label("Reply").count(), 2);
+    }
+
+    #[test]
+    fn a_draft_survives_a_new_revision_and_stays_on_its_pull_request() {
+        let mut ui = window();
+        write(&mut ui);
+        *ui.state_mut() = page(8, "a");
+        ui.run_steps(3);
+        assert_eq!(ui.get_all_by_label("Reply").count(), 2);
+        assert!(ui.query_by_label("Cancel").is_none());
+        *ui.state_mut() = page(7, "c");
+        ui.run_steps(3);
+        ui.get_by_label("Cancel");
+        with(&ui.ctx, 7, |d| assert_eq!(d.0[&12].editor.text, "Done"));
+    }
+
+    #[test]
+    fn returning_to_the_window_keeps_a_draft_whose_thread_is_not_loaded() {
+        let mut viewed = Viewed::default();
+        let mut ui = Harness::builder()
+            .with_size(egui::vec2(900.0, 900.0))
+            .build_ui_state(
+                move |ui, detail: &mut Option<Detail>| {
+                    let detail = detail.as_mut().unwrap();
+                    detail.show(ui, Path::new(PATH), None, &mut viewed, None);
+                },
+                Some(Detail::new(header(7, "a"), Tab::Conversation)),
+            );
+        with(&ui.ctx, 7, |d| {
+            d.0.entry(12).or_default().editor.text = "Done".into()
+        });
+        let previous = ui.state_mut().take().unwrap();
+        *ui.state_mut() = Some(previous.on_return(header(7, "c")));
+        let until = Instant::now() + Duration::from_secs(10);
+        while ui.query_by_label("Unsent reply to comment #12").is_none() {
+            assert!(Instant::now() < until);
+            ui.run_steps(1);
+            std::thread::yield_now();
+        }
+        with(&ui.ctx, 7, |d| assert_eq!(d.0[&12].editor.text, "Done"));
+    }
+
+    #[test]
+    fn a_second_click_while_posting_sends_nothing_and_success_shows_the_reply() {
+        let mut ui = window();
+        write(&mut ui);
+        let (tx, rx) = mpsc::channel::<()>();
+        let job = Job::start(&ui.ctx, move || {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+            Ok(Outcome::Posted(comment(30, Some(12), "Done")))
+        });
+        with(&ui.ctx, 7, |d| {
+            d.0.get_mut(&12).unwrap().pending = Some(job)
+        });
+        ui.run_steps(2);
+        for _ in 0..2 {
+            ui.get_by_label("Posting…").click();
+            ui.run_steps(2);
+        }
+        // A second send would have replaced this job and its answer.
+        tx.send(()).unwrap();
+        settle(&mut ui);
+        with(&ui.ctx, 7, |d| assert_eq!(d.roots().count(), 0));
+        ui.get_by_label("replied");
+        ui.get_by_label("First thread");
+        assert_eq!(ui.get_all_by_label("Reply").count(), 2);
+    }
+
+    #[test]
+    fn an_earlier_reply_that_arrived_never_discards_text_changed_since() {
+        let mut ui = window();
+        write(&mut ui);
+        with(&ui.ctx, 7, |d| {
+            d.0.get_mut(&12).unwrap().attempt = Some(attempt("Do"))
+        });
+        ui.run_steps(2);
+        ui.get_by_label("Check and reply");
+        answer(&ui, Outcome::Earlier(comment(30, Some(12), "Do")));
+        settle(&mut ui);
+        ui.get_by_label("replied");
+        ui.get_by_label("Your earlier reply was posted. This changed text has not been sent.");
+        with(&ui.ctx, 7, |d| {
+            let draft = d.0.get_mut(&12).unwrap();
+            assert_eq!(draft.editor.text, "Done");
+            assert!(draft.attempt.is_none());
+            draft.attempt = Some(attempt("Done"));
+        });
+        answer(&ui, Outcome::Earlier(comment(31, Some(12), "Done")));
+        settle(&mut ui);
+        with(&ui.ctx, 7, |d| assert_eq!(d.roots().count(), 0));
+    }
+}

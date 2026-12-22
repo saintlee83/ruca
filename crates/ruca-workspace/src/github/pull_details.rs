@@ -1,6 +1,8 @@
 //! Read-only pages for a pull request selected in the desktop app.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
 
+pub mod reply;
+
 use super::{
     PullAction, PullRequest, checks, invalid, pulls_at, read_json, repository_url, request, token,
 };
