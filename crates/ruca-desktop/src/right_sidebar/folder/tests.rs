@@ -133,7 +133,9 @@ fn refreshing_a_folder_preserves_its_second_selection_until_navigation_or_replac
     h.state_mut()
         .select_project(Some(owner), Some(folder.clone()));
     select_web(&mut h);
-    // Replacing the outer directory must clear even a same-spelling choice.
+    // Release the Explorer's directory lock before replacing the folder on
+    // Windows. Keep the panel's identity handle and selection for the refresh.
+    h.state_mut().explorer = None;
     fs::rename(&folder, tmp.path().join("previous"))?;
     fs::create_dir(&folder)?;
     h.state_mut().refresh(Some(&folder));
