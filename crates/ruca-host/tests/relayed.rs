@@ -129,7 +129,8 @@ async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
         Ok(Process(cmd.spawn()?))
     };
     let mut host = start(true)?;
-    let until = Instant::now() + Duration::from_secs(15);
+    // A host that exits fails at once. Only a slow runner waits this long.
+    let until = Instant::now() + Duration::from_secs(60);
     while !link.is_file() {
         ensure!(
             host.0.try_wait()?.is_none() && Instant::now() < until,
