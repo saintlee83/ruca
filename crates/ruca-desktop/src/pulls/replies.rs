@@ -180,7 +180,11 @@ mod tests {
             "base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40)},
             "head":{"sha":head.repeat(40)}});
         let revision = Revision::from_item("owner/repo", number, &item).unwrap();
-        Header { item, revision }
+        Header {
+            item,
+            revision,
+            access: None,
+        }
     }
 
     fn comment(id: u64, root: Option<u64>, body: &str) -> Value {

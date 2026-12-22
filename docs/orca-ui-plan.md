@@ -544,7 +544,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - [M] Add review comments on diff lines — `pulls.rs, diff.rs note_menu`
 - ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
 - [M] Request and remove reviewers — `pulls.rs`
-- [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls.rs`
+- ◐ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. Merge state before the attempt, close, reopen, ready and auto-merge remain.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs

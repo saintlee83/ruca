@@ -104,7 +104,11 @@ fn repository(path: &Path) -> io::Result<String> {
 }
 
 fn token(path: &Path) -> io::Result<Option<String>> {
-    crate::accounts::token(
+    Ok(access(path)?.token)
+}
+
+fn access(path: &Path) -> io::Result<crate::accounts::Access> {
+    crate::accounts::access(
         crate::accounts::Service::Github,
         path,
         &["GH_TOKEN", "GITHUB_TOKEN"],
@@ -431,7 +435,7 @@ pub enum PullAction<'a> {
         strategy: MergeStrategy,
     },
 }
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MergeStrategy {
     Merge,
