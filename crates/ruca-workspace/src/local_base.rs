@@ -498,12 +498,7 @@ fn backup_name(repo: &Path, branch: &str) -> io::Result<String> {
         .map(|name| name.trim().to_lowercase())
         .filter(|name| !name.is_empty())
         .collect();
-    for attempt in 1..=MAX_BACKUP_SUFFIX {
-        let name = if attempt == 1 {
-            format!("{branch}-backup")
-        } else {
-            format!("{branch}-backup-{attempt}")
-        };
+    for name in backup_candidates(branch) {
         let folded = name.to_lowercase();
         let folder = format!("{folded}/");
         if !taken.iter().any(|t| *t == folded || t.starts_with(&folder)) {
@@ -513,6 +508,18 @@ fn backup_name(repo: &Path, branch: &str) -> io::Result<String> {
     Err(io::Error::other(format!(
         "No free backup branch name for {branch}"
     )))
+}
+
+/// Both owner and paired operations choose a backup from this bounded sequence.
+/// The caller must reserve its candidate in the same transaction as the move.
+pub fn backup_candidates(branch: &str) -> impl Iterator<Item = String> + '_ {
+    (1..=MAX_BACKUP_SUFFIX).map(move |attempt| {
+        if attempt == 1 {
+            format!("{branch}-backup")
+        } else {
+            format!("{branch}-backup-{attempt}")
+        }
+    })
 }
 
 /// The write landed, saying so when a checkout claimed the branch in the instant before it:

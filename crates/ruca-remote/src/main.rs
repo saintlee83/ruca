@@ -917,6 +917,8 @@ enum Action {
     GitCherryPick(CommitActionArgs),
     /// Preview or revert a single approved commit with a new commit.
     GitRevert(CommitActionArgs),
+    /// Apply, inspect or undo one explicitly approved local base sync.
+    LocalBaseSync(ruca_remote::local_base_sync::Request),
     /// Fetch the reviewed origin branch and fast-forward only to the exact approved commit.
     GitPull(AdvanceArgs),
     /// Switch the approved worktree to an existing local branch.
@@ -2860,6 +2862,7 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::GitCherryPick(args) => args.request(false),
         Action::GitRevert(args) => args.request(true),
+        Action::LocalBaseSync(request) => RuntimeRequest::LocalBaseSync(request),
         Action::GitCompleteMerge { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::CompleteMerge,

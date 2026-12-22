@@ -17,6 +17,7 @@ pub mod jira_stream;
 pub mod linear_change;
 mod linear_task;
 pub mod linear_views;
+pub mod local_base_sync;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
@@ -474,6 +475,7 @@ pub enum TerminalFileView {
 
 /// One-shot operations available to directly paired runtime clients.
 pub enum RuntimeRequest {
+    LocalBaseSync(local_base_sync::Request),
     JiraConnection(JiraConnection),
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
@@ -1708,6 +1710,7 @@ impl RuntimeRequest {
         if matches!(
             self,
             Self::GitCommitAction { .. }
+                | Self::LocalBaseSync(_)
                 | Self::GitAdvance { .. }
                 | Self::Git {
                     operation: GitOperation::Checkout { .. }
@@ -1920,6 +1923,7 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::LocalBaseSync(request) => request.into_rpc(),
             Self::GitCommitAction {
                 worktree,
                 commit_id,
@@ -3588,6 +3592,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => Some((
                 ruca_transport::catalog::GIT_SEQUENCE,
                 "Host did not approve completing this Git operation",
+            )),
+            RuntimeRequest::LocalBaseSync(_) => Some((
+                local_base_sync::CAPABILITY,
+                "Host did not approve local base branch sync",
             )),
             RuntimeRequest::GitCommitAction { .. } => Some((
                 ruca_transport::catalog::APPROVED_COMMIT_ACTION,

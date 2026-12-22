@@ -19,6 +19,7 @@ pub(crate) mod fetch;
 mod history;
 mod index_edit;
 mod local;
+pub(crate) mod local_base_sync;
 mod lockfile;
 mod objects;
 pub(crate) mod sequence;
