@@ -13,7 +13,7 @@ use std::{io, path::Path};
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Issue,
     Project,
 }
@@ -321,7 +321,7 @@ impl Dialog {
             match result {
                 Ok(receipt) => {
                     self.created = Some(receipt);
-                    return self.draft.kind == Kind::Issue;
+                    return true;
                 }
                 Err(error) => self.draft.error = Some(error.to_string()),
             }
@@ -381,7 +381,11 @@ impl Creation {
         }
     }
 
-    pub(super) fn show(&mut self, ctx: &egui::Context, path: &Path) -> (bool, Option<String>) {
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+    ) -> (Option<Kind>, Option<String>) {
         self.render(ctx, path, |request| {
             let root = path.to_owned();
             Job::start(ctx, move || request.submit(&root))
@@ -393,11 +397,11 @@ impl Creation {
         ctx: &egui::Context,
         path: &Path,
         dispatch: impl FnOnce(Draft) -> Job<Receipt>,
-    ) -> (bool, Option<String>) {
+    ) -> (Option<Kind>, Option<String>) {
         let Some(dialog) = &mut self.dialog else {
-            return (false, None);
+            return (None, None);
         };
-        let created_issue = dialog.poll();
+        let created = dialog.poll().then_some(dialog.draft.kind);
         if dialog.directory.is_none() && dialog.loading.is_none() && dialog.read_error.is_none() {
             dialog.load(ctx, path);
         }
@@ -479,7 +483,7 @@ impl Creation {
         } else if !busy && (discard || close || modal.should_close()) {
             self.close(discard);
         }
-        (created_issue, open)
+        (created, open)
     }
 }
 

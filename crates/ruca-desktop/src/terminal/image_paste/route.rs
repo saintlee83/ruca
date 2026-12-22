@@ -179,9 +179,16 @@ pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
     request(ctx, Target { input, draft: None }).map_or(Ok(None), |read| read())
 }
 
+/// Whether `input` is a chat's message field that takes a pasted image.
+pub(crate) fn takes_images(ctx: &Context, input: Id) -> bool {
+    state(ctx, |s| {
+        s.target
+            .is_some_and(|t| t.input == input && t.draft.is_some())
+    })
+}
+
 /// eframe's RequestPaste handles text alone. Give an armed editor an image
 /// marker only if the explicit menu command actually holds an image.
-#[cfg(target_os = "macos")]
 pub(crate) fn menu_image(ctx: &Context) -> bool {
     if !state(ctx, |s| s.target.is_some_and(|t| t.draft.is_some())) {
         return false;

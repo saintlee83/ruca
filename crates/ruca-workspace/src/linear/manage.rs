@@ -1,6 +1,6 @@
 //! Workspace-selected Linear issue, project, view, relationship, comment and link operations.
 //! Creation supplies a UUID. If a reply is inconclusive, one read can verify the exact record.
-use super::{Linear, Value, invalid, io, issue_id, json, uuid};
+use super::{Linear, Value, invalid, io, issue_id, json, team_filter, uuid};
 
 fn valid_id(id: &str) -> io::Result<&str> {
     if uuid(id) {
@@ -33,6 +33,14 @@ fn unknown(id: &str, e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!(
         "Linear write for {id} is unverified ({e}). Inspect that ID before retrying."
     ))
+}
+/// Linear reports a deleted record as a GraphQL error, not as null.
+fn missing(e: io::Error) -> io::Error {
+    if e.to_string().starts_with("Linear: Entity not found") {
+        io::Error::new(io::ErrorKind::NotFound, e)
+    } else {
+        e
+    }
 }
 #[derive(Default)]
 pub struct IssueFields {
@@ -288,19 +296,39 @@ impl Linear {
             },
         )
     }
+    /// The page carries the project's `archivedAt`, as an archived project still answers.
     pub fn project_issues(&self, id: &str, limit: u32, cursor: Option<&str>) -> io::Result<Value> {
-        let row = self.query(
-            "ProjectIssues",
-            json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
-            "project",
-        )?;
+        let mut row = self
+            .query(
+                "ProjectIssues",
+                json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
+                "project",
+            )
+            .map_err(missing)?;
         if row["id"] != id || !row["issues"]["nodes"].is_array() {
             return Err(invalid("Invalid project issue page"));
         }
-        Ok(row["issues"].clone())
+        row["issues"]["archivedAt"] = row["archivedAt"].take();
+        Ok(row["issues"].take())
     }
-    pub fn views(&self, model: ViewModel, limit: u32, cursor: Option<&str>) -> io::Result<Value> {
-        self.query("ProjectViews",json!({"filter":{"modelName":{"eq":model.name()}},"first":limit.clamp(1,100),"after":cursor}),"customViews")
+    /// Without a model, both issue and project views are listed.
+    pub fn views(
+        &self,
+        model: Option<ViewModel>,
+        team: Option<&str>,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> io::Result<Value> {
+        let models = model.map_or(vec!["Issue", "Project"], |m| vec![m.name()]);
+        let mut filter = json!({"modelName":{"in":models}});
+        if let Some(team) = team {
+            filter["team"] = team_filter(team);
+        }
+        self.query(
+            "ProjectViews",
+            json!({"filter":filter,"first":limit.clamp(1,100),"after":cursor}),
+            "customViews",
+        )
     }
     pub fn view(&self, id: &str) -> io::Result<Value> {
         let r = self.query("ViewById", json!({"id":valid_id(id)?}), "customView")?;
@@ -309,6 +337,7 @@ impl Linear {
         }
         Ok(r)
     }
+    /// The page carries the view's `archivedAt`, as an archived view still answers.
     pub fn view_items(
         &self,
         id: &str,
@@ -320,17 +349,20 @@ impl Linear {
             ViewModel::Issue => ("ViewIssues", "issues"),
             ViewModel::Project => ("ViewProjects", "projects"),
         };
-        let r = self.query(
-            operation,
-            json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
-            "customView",
-        )?;
+        let mut r = self
+            .query(
+                operation,
+                json!({"id":valid_id(id)?,"first":limit.clamp(1,100),"after":cursor}),
+                "customView",
+            )
+            .map_err(missing)?;
         if r["id"] != id || r["modelName"] != model.name() || !r[field]["nodes"].is_array() {
             return Err(invalid(
                 "Selected custom view or item kind differs from the response",
             ));
         }
-        Ok(r[field].clone())
+        r[field]["archivedAt"] = r["archivedAt"].take();
+        Ok(r[field].take())
     }
     pub fn add_relation(
         &self,

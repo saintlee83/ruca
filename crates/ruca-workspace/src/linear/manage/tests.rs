@@ -271,3 +271,52 @@ fn issue_and_project_creation_confirm_the_team_and_reconcile_one_uuid_without_re
     assert_eq!(requests[1].payload["operationName"], "ProjectById");
     assert_eq!(requests[1].payload["variables"]["id"], WRITE);
 }
+
+#[test]
+fn project_and_view_lists_send_the_team_and_report_archived_or_missing_ones() {
+    let empty = json!({"nodes":[],"pageInfo":{"hasNextPage":false}});
+    let (_, req) = local(
+        vec![
+            json!({"data":{"projects":empty}}),
+            json!({"data":{"customViews":empty}}),
+            json!({"data":{"customViews":empty}}),
+        ],
+        |l| {
+            l.projects(Some("app"), Some(TEAM), 36, Some("next"))
+                .unwrap();
+            l.views(None, Some(TEAM), 36, None).unwrap();
+            l.views(Some(ViewModel::Project), None, 36, None).unwrap();
+        },
+    );
+    assert_eq!(
+        req[0].payload["variables"],
+        json!({"first":36,"after":"next","filter":{
+            "name":{"containsIgnoreCase":"app"},"accessibleTeams":{"some":{"id":{"eq":TEAM}}}}})
+    );
+    assert_eq!(
+        req[1].payload["variables"]["filter"],
+        json!({"modelName":{"in":["Issue","Project"]},"team":{"id":{"eq":TEAM}}})
+    );
+    assert_eq!(
+        req[2].payload["variables"]["filter"],
+        json!({"modelName":{"in":["Project"]}})
+    );
+    let when = "2026-12-01T00:00:00Z";
+    let (_, _) = local(
+        vec![
+            json!({"data":{"project":{"id":WRITE,"archivedAt":when,"issues":empty}}}),
+            json!({"data":{"customView":{"id":WRITE,"modelName":"Project","archivedAt":when,"projects":empty}}}),
+            json!({"errors":[{"message":"Entity not found: Project"}]}),
+        ],
+        |l| {
+            assert_eq!(
+                l.project_issues(WRITE, 36, None).unwrap()["archivedAt"],
+                when
+            );
+            let page = l.view_items(WRITE, ViewModel::Project, 36, None).unwrap();
+            assert_eq!(page["archivedAt"], when);
+            let error = l.project_issues(WRITE, 36, None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        },
+    );
+}

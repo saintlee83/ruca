@@ -16,9 +16,7 @@ use image::{ImageEncoder, ImageFormat};
 pub(super) use route::arm;
 #[cfg(test)]
 pub(crate) use route::inject;
-#[cfg(target_os = "macos")]
-pub(crate) use route::menu_image;
-pub(crate) use route::{arm_chat, chat_request};
+pub(crate) use route::{arm_chat, chat_request, menu_image, takes_images};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
 use std::{io, path::Path};
 use tempfile::TempPath;

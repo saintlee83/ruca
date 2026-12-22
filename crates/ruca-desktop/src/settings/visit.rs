@@ -148,6 +148,7 @@ impl Desktop {
             self.settings_pane = target.unwrap_or_default();
             self.settings_project = None;
             self.settings_sub = None;
+            self.plugins.close_page();
             self.settings_target = None;
             self.rebinding = None;
         }
