@@ -131,6 +131,14 @@ impl Revision {
         format!("https://github.com/{}/pull/{}", self.repo, self.number)
     }
 
+    /// The same pull request, at any head or base.
+    pub(super) fn check_pull(&self, item: &Value) -> io::Result<()> {
+        if Self::from_item(&self.repo, self.number, item)?.id != self.id {
+            return Err(invalid("GitHub returned a different pull request."));
+        }
+        Ok(())
+    }
+
     fn origin(&self, path: &Path) -> io::Result<String> {
         let base = repository_url(path)?;
         if !repository(&base)?.eq_ignore_ascii_case(&self.repo) {

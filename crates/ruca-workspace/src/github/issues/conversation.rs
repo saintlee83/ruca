@@ -11,7 +11,7 @@ pub const COMMENTS_PER_PAGE: u16 = 30;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     repo: String,
-    number: u64,
+    pub(in crate::github) number: u64,
     id: u64,
 }
 
@@ -44,7 +44,7 @@ impl Target {
         format!("https://github.com/{}/issues/{}", self.repo, self.number)
     }
 
-    pub(super) fn check_issue(&self, item: &Value) -> io::Result<()> {
+    pub(in crate::github) fn check_issue(&self, item: &Value) -> io::Result<()> {
         if !Self::from_item(item).is_some_and(|other| {
             self.id == other.id
                 && self.number == other.number

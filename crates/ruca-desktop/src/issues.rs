@@ -405,6 +405,7 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
 
 mod create;
 pub(crate) mod details;
+pub(crate) mod people;
 #[cfg(test)]
 mod remote_tests;
 

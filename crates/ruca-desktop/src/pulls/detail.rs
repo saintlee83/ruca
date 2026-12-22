@@ -6,6 +6,7 @@ use super::{
     files::{Files, Viewed},
     line_comment,
     merge::Merge,
+    people,
     runs::Runs,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
@@ -84,6 +85,7 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
+        people::apply(ui.ctx(), &mut self.header);
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {

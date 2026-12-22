@@ -5,6 +5,7 @@ mod detail;
 mod files;
 mod line_comment;
 mod merge;
+mod people;
 mod replies;
 mod runs;
 
