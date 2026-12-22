@@ -281,3 +281,20 @@ fn a_refresh_reads_the_status_again_and_withdraws_a_question_about_an_older_page
     ui.get_by_label("The pull request changed. Review it again before changing its state.");
     assert!(sent.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_merge_that_turns_out_blocked_withdraws_its_open_question() {
+    let (mut ui, sent, _reply) = window(header(&[]), status(MergeState::Ready));
+    ui.state_mut().detail.as_mut().unwrap().lifecycle.status = None;
+    click(&mut ui, "Merge pull request");
+    ui.get_by_label("Confirm merge");
+    let detail = ui.state_mut().detail.as_mut().unwrap();
+    detail.lifecycle.reading = None;
+    detail.lifecycle.status = Some(Ok(status(MergeState::Blocked)));
+    ui.run_steps(3);
+    assert!(ui.query_by_label("Confirm merge").is_none());
+    ui.get_by_label_contains(
+        "The merge was not sent. GitHub reports this pull request is blocked.",
+    );
+    assert!(sent.lock().unwrap().is_empty());
+}

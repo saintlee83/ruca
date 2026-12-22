@@ -51,6 +51,9 @@ impl Merge {
             self.asking = None;
             return;
         };
+        if !enabled && self.asking.take().is_some() {
+            self.notice = Some(format!("The merge was not sent. {why}"));
+        }
         if controls::primary_button(ui, enabled, "Merge pull request")
             .on_disabled_hover_text(why)
             .clicked()
