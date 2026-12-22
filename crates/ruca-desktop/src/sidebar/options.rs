@@ -12,6 +12,7 @@ impl Desktop {
             s.hide_detached_workspaces,
             s.hide_cli_workspaces,
             s.hide_paired_workspaces,
+            s.hide_automation_workspaces,
         ]
         .into_iter()
         .filter(|enabled| *enabled)
@@ -25,6 +26,7 @@ impl Desktop {
         self.settings.hide_detached_workspaces = false;
         self.settings.hide_cli_workspaces = false;
         self.settings.hide_paired_workspaces = false;
+        self.settings.hide_automation_workspaces = false;
         self.reset_sleeping_filter();
         self.scroll_to_current = true;
     }
@@ -153,6 +155,7 @@ impl Desktop {
                     &mut s.hide_paired_workspaces,
                     "Hide paired-client workspaces",
                 );
+                ui.checkbox(&mut s.hide_automation_workspaces, "Hide automation-created");
                 if count > 0 {
                     ui.separator();
                     if ui.button("Reset filters").clicked() {

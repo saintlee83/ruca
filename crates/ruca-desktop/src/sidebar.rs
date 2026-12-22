@@ -2894,6 +2894,7 @@ impl Desktop {
                             CreationSource::Desktop => "Created in Ruca",
                             CreationSource::Cli => "Created with the Ruca CLI",
                             CreationSource::Paired => "Created by a paired client",
+                            CreationSource::Automation => "Created by an automation",
                             CreationSource::Unknown => "Source unavailable",
                         });
                     }

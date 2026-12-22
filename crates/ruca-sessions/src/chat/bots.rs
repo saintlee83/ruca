@@ -352,7 +352,8 @@ impl Chats {
 
     pub fn work(&self, bot: Uuid, limit: u16) -> io::Result<Vec<Task>> {
         self.bot(bot)?;
-        let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent
+        let mut q=self.db.prepare("SELECT w.chat,w.title,w.created,w.error,sw.schedule,sw.slot,h.id,h.parent,
+            EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=w.bot WHERE c.id=w.chat AND c.cwd<>b.cwd)
             FROM bot_work w LEFT JOIN scheduled_work sw ON sw.chat=w.chat LEFT JOIN bot_handoffs h ON h.child=w.chat
             WHERE w.bot=? ORDER BY w.created DESC,w.chat LIMIT ?").map_err(db_err)?;
         let mut rows = q
@@ -380,12 +381,11 @@ impl Chats {
             } else {
                 None
             };
+            let start_wait = schedule::new_run::start_wait(row.get(8).map_err(db_err)?);
             let (state, error) = latest.unwrap_or_else(|| {
                 let fallback = if startup_error.is_some() {
                     "failed"
-                } else if event.is_none()
-                    && now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64
-                {
+                } else if event.is_none() && now().saturating_sub(created_ms) > start_wait {
                     "interrupted"
                 } else {
                     "queued"

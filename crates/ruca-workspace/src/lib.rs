@@ -397,6 +397,23 @@ impl Store {
         self.add_worktree(project, branch, destination, None, preset, None, true)
     }
 
+    /// Where a new worktree goes when no destination is chosen, unless that name is taken.
+    pub fn default_worktree_path(&self, project: &Path, branch: &str) -> io::Result<PathBuf> {
+        let directory =
+            self.directory
+                .join("worktrees")
+                .join(project.file_name().ok_or_else(|| {
+                    invalid("A filesystem-root checkout needs an explicit destination")
+                })?);
+        let leaf = branch.replace('/', "-");
+        if Path::new(&leaf).file_name() != Some(std::ffi::OsStr::new(&leaf)) {
+            return Err(invalid(
+                "Expected a branch name suitable for a worktree directory",
+            ));
+        }
+        Ok(directory.join(leaf))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn add_worktree(
         &self,
@@ -436,24 +453,13 @@ impl Store {
             if project.kind != ProjectKind::Git {
                 return Err(invalid("Worktree creation requires a Git project"));
             }
-            let directory =
-                self.directory
-                    .join("worktrees")
-                    .join(project.path.file_name().ok_or_else(|| {
-                        invalid("A filesystem-root checkout needs an explicit destination")
-                    })?);
-            let leaf = branch.replace('/', "-");
-            if Path::new(&leaf).file_name() != Some(std::ffi::OsStr::new(&leaf)) {
-                return Err(invalid(
-                    "Expected a branch name suitable for a worktree directory",
-                ));
-            }
-            fs::create_dir_all(&directory)?;
+            let path = self.default_worktree_path(&project.path, branch)?;
+            fs::create_dir_all(path.parent().expect("a directory for worktrees"))?;
             git::add_worktree(
                 self.profile_dir(),
                 project,
                 branch,
-                &directory.join(leaf),
+                &path,
                 true,
                 base,
                 parent,
