@@ -121,8 +121,13 @@ async fn storage_scan_counts_only_the_approved_tree_and_drops_stale_results() ->
         peer.call(CANCEL, json!({})).await?["result"]["cancelled"],
         false
     );
-    fs::rename(&root, temp.path().join("moved"))?;
-    fs::create_dir(&root)?;
+    if root_pin::try_move_pinned_root(&root, &temp.path().join("moved"))? {
+        fs::create_dir(&root)?;
+    } else {
+        // A pinned Windows root can still be revoked and registered anew.
+        store.remove(&root)?;
+        store.add_as(&root, ProjectKind::Folder)?;
+    }
     for method in [ANALYZE, STREAM, CACHED, PAGE, CANCEL] {
         assert_eq!(
             peer.call(method, json!({})).await?["error"]["code"],
