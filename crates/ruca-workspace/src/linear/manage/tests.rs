@@ -101,7 +101,10 @@ fn estimates_and_dates_require_the_requested_value_in_the_write_reply() {
             vec![
                 selected(A, "QA-1"),
                 json!({"data":{"issueUpdate":{"success":true,"issue":reply}}}),
-            ],
+            ]
+            .into_iter()
+            .chain((!confirmed).then(|| selected(A, "QA-1")))
+            .collect(),
             |client| client.update_issue("QA-1", &clear),
         );
         assert_eq!(r.is_ok(), confirmed);
@@ -319,4 +322,66 @@ fn project_and_view_lists_send_the_team_and_report_archived_or_missing_ones() {
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
         },
     );
+}
+
+#[test]
+fn an_edit_is_checked_before_and_sent_once_even_when_its_reply_is_lost() {
+    let issue = |labels: Value| json!({"data":{"issue":{"id":A,"identifier":"QA-1","title":"Old","labelIds":labels}}});
+    let add = IssueFields {
+        added_labels: vec![B.into()],
+        removed_labels: vec![TEAM.into()],
+        ..Default::default()
+    };
+    // The label someone else added (WRITE) stays, and the lost reply is looked up, not resent.
+    for (now, confirmed) in [(json!([B, WRITE]), true), (json!([TEAM, B]), false)] {
+        let (result, req) = local(
+            vec![
+                issue(json!([TEAM, WRITE])),
+                json!({"errors":[{"message":"Gateway timeout"}]}),
+                issue(now),
+            ],
+            |l| l.update_issue(A, &add),
+        );
+        assert_eq!(result.is_ok(), confirmed);
+        assert_eq!(
+            req.iter()
+                .map(|r| r.payload["operationName"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["SelectedIssue", "UpdateIssue", "SelectedIssue"]
+        );
+        assert_eq!(
+            req[1].payload["variables"]["input"],
+            json!({"addedLabelIds":[B],"removedLabelIds":[TEAM]})
+        );
+    }
+    let (result, req) = local(vec![issue(json!([]))], |l| {
+        l.update_checked_issue(A, &add, |now| {
+            assert_eq!(now["title"], "Old");
+            Err(invalid("changed"))
+        })
+    });
+    assert_eq!(result.unwrap_err().to_string(), "changed");
+    assert_eq!(req.len(), 1);
+}
+
+#[test]
+fn a_saved_description_can_come_back_with_other_markdown() {
+    let issue = |body: &str| json!({"id":A,"identifier":"QA-1","description":body});
+    let fields = IssueFields {
+        description: Some("- one".into()),
+        ..Default::default()
+    };
+    for (reply, confirmed) in [("* one", true), ("old", false)] {
+        let (result, _) = local(
+            vec![
+                json!({"data":{"issue":issue("old")}}),
+                json!({"data":{"issueUpdate":{"success":true,"issue":issue(reply)}}}),
+            ]
+            .into_iter()
+            .chain((!confirmed).then(|| json!({"data":{"issue":issue("old")}})))
+            .collect(),
+            |l| l.update_issue(A, &fields),
+        );
+        assert_eq!(result.is_ok(), confirmed);
+    }
 }

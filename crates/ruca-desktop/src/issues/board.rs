@@ -1,5 +1,6 @@
 //! Shared presentation for issue trackers. The list and board use the same page of results.
 mod status;
+use super::linear::edit;
 use super::{Job, RowFill, Start, controls, theme};
 use eframe::egui::{self, Margin, RichText, Ui, pos2};
 use jiff::civil::Date;
@@ -269,6 +270,8 @@ pub(super) struct Detail {
     pub description: String,
     pub comments: Vec<(String, String)>,
     pub more_comments: bool,
+    /// What Linear had when the page was read, for its edits.
+    pub linear: Option<edit::Shown>,
 }
 
 impl Card {
@@ -338,6 +341,10 @@ pub(super) struct Pages {
     detail: Option<io::Result<Detail>>,
     reading: Option<Job<Detail>>,
     editor: status::Editor,
+    /// The issue is read again while what was read before stays on screen.
+    stale: bool,
+    unread: Option<io::Error>,
+    edit: edit::Shared,
 }
 
 impl Pages {
@@ -357,7 +364,7 @@ impl Pages {
     }
 
     pub(super) fn jump_to(&mut self, id: &str) -> bool {
-        if self.editor.saving() || !self.palette_rows().iter().any(|card| card.id == id) {
+        if self.saving() || !self.palette_rows().iter().any(|card| card.id == id) {
             return false;
         }
         if self.selected.as_deref() != Some(id) {
@@ -368,7 +375,11 @@ impl Pages {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.reading.is_some() || self.editor.saving()
+        self.pending.is_some() || self.reading.is_some() || self.saving()
+    }
+
+    fn saving(&self) -> bool {
+        self.editor.saving() || self.edit.lock().unwrap().sending()
     }
 
     pub fn reading(&self) -> bool {
@@ -390,12 +401,12 @@ impl Pages {
     }
 
     pub fn refresh(&mut self) {
-        if self.editor.saving() {
+        if self.saving() {
             return;
         }
         self.editor = Default::default();
         if self.reading() {
-            self.detail = None;
+            self.stale = true;
         } else {
             self.page = None;
         }
@@ -406,6 +417,9 @@ impl Pages {
         self.detail = None;
         self.selected = None;
         self.reading = None;
+        self.stale = false;
+        self.unread = None;
+        self.edit = Default::default();
     }
 
     pub fn show(
@@ -420,15 +434,23 @@ impl Pages {
         if let Some(id) = &self.selected {
             if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
                 self.reading = None;
-                self.detail = Some(result.and_then(|entry| {
+                let result = result.and_then(|entry| {
                     if entry.card.id == *id {
                         Ok(entry)
                     } else {
                         Err(io::Error::other("The issue changed. Refresh the list."))
                     }
-                }));
+                });
+                match result {
+                    Err(error) if matches!(self.detail, Some(Ok(_))) => self.unread = Some(error),
+                    result => {
+                        self.unread = None;
+                        self.detail = Some(result);
+                    }
+                }
             }
-            if self.detail.is_none() && self.reading.is_none() {
+            if (self.detail.is_none() || self.stale) && self.reading.is_none() {
+                self.stale = false;
                 let id = id.clone();
                 let path = path.to_owned();
                 self.reading = Some(Job::start(ui.ctx(), move || get(&path, &id)));
@@ -516,8 +538,16 @@ impl Pages {
     ) -> (Option<Start>, Option<String>) {
         let mut start = None;
         let mut page = None;
+        if let Some(id) = &self.selected {
+            self.edit = edit::shared(ui.ctx(), path, id);
+        }
+        if self.edit.lock().unwrap().poll(ui.ctx()) {
+            self.stale = true;
+            self.page = None;
+        }
+        let saving = self.saving();
         let back = controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
-            let back = controls::ghost_button(ui, !self.editor.saving(), "Back").clicked();
+            let back = controls::ghost_button(ui, !saving, "Back").clicked();
             if let Some(Ok(entry)) = &self.detail {
                 ui.label(&entry.card.key);
                 if let Some(url) = &entry.card.url
@@ -535,7 +565,16 @@ impl Pages {
             self.back();
             return (None, None);
         }
+        if let Some(error) = &self.unread
+            && read_error(ui, error)
+        {
+            self.unread = None;
+            self.stale = true;
+            ui.ctx().request_repaint();
+        }
         let mut reload = false;
+        let busy = self.reading.is_some() || self.stale;
+        let mut edit = self.edit.lock().unwrap();
         match &self.detail {
             None => controls::empty_state(ui, "Loading issue…"),
             Some(Err(error)) => {
@@ -550,10 +589,22 @@ impl Pages {
                     .show(ui, |ui| {
                         controls::column(ui, 820.0, |ui| {
                             ui.add_space(16.0);
-                            ui.heading(&entry.card.title);
+                            match &entry.linear {
+                                Some(shown) => edit.title(ui, path, shown, busy),
+                                None => {
+                                    ui.heading(&entry.card.title);
+                                }
+                            }
                             entry.card.facts(ui);
+                            if let Some(shown) = &entry.linear {
+                                edit.properties(ui, path, shown, busy);
+                            }
                             reload=self.editor.show(ui,path,provider,&entry.card);
                             ui.separator();
+                            let editing = entry
+                                .linear
+                                .as_ref()
+                                .is_some_and(|shown| edit.description(ui, path, shown, markdown, busy));
                             let mut render = |ui:&mut Ui, body:&str| {
                                 if provider == "Jira" {
                                     // Jira sends structured documents or plain text, not Markdown.
@@ -562,7 +613,9 @@ impl Pages {
                                     egui_commonmark::CommonMarkViewer::new().show(ui, markdown,body);
                                 }
                             };
-                            if entry.description.is_empty() {
+                            if editing {
+                                // The editor stands in for the text.
+                            } else if entry.description.is_empty() {
                                 ui.weak("No description.");
                             } else {
                                 render(ui, &entry.description);
@@ -575,6 +628,9 @@ impl Pages {
                                 ui.separator();
                                 ui.strong(author);
                                 ui.push_id(at, |ui| render(ui, body));
+                            }
+                            if let Some(shown) = &entry.linear {
+                                edit.comment(ui, path, shown, markdown, busy);
                             }
                         });
                     });
@@ -671,6 +727,7 @@ mod interactions {
             description: "Issue text".into(),
             comments: vec![("Reviewer".into(), "Thank you".into())],
             more_comments: true,
+            linear: None,
         })
     }
 

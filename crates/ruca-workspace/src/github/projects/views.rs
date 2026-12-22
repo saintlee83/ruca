@@ -1,4 +1,5 @@
 //! Project reference resolution and ordered view summaries for one selected instance and project.
+mod cell;
 pub mod fields;
 mod request;
 pub mod table;
@@ -9,6 +10,7 @@ use super::super::{
     invalid,
     manage::{GraphFailure, graph_operation, node_id},
 };
+pub use cell::CellEdit;
 pub use request::Request;
 use serde_json::{Value, json};
 use std::{

@@ -33,6 +33,7 @@ mod queue;
 mod reply;
 mod subagents;
 mod tabs;
+mod timing;
 mod transcript;
 use ruca_sessions::chat::reply::Quote;
 
@@ -70,6 +71,8 @@ pub(crate) struct Workspace<'a> {
     /// Only the selected surface may claim an unowned keyboard command.
     pub active: bool,
     pub drafts: Option<drafts::Host<'a>>,
+    /// Whether a reply lists the files its turn changed.
+    pub changed_files: bool,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
 }
@@ -699,6 +702,7 @@ impl Chat {
                 cwd,
                 files: None,
                 drafts: None,
+                changed_files: true,
             },
             width,
             &mut appearance::Preferences::default(),
@@ -1883,7 +1887,7 @@ impl Chat {
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
                                         };
-                                        steps.show(ui, &t.steps, &mut vec![]);
+                                        steps.show(ui, &t.steps, &mut vec![], running);
                                         // The store keeps a turn's first steps only.
                                         if t.steps.len() >= steps::LIMIT {
                                             ui.label(
@@ -1968,7 +1972,7 @@ impl Chat {
                                         });
                                     }
                                 }
-                                if !running {
+                                if !running && workspace.changed_files {
                                     let open = self.edit_cards.rollup(ui, t, cwd);
                                     self.file_action = open.or(self.file_action.take());
                                 }
@@ -2013,6 +2017,9 @@ impl Chat {
                                             self.continuation.row(ui, t, last, offer.as_ref());
                                     }
                                     _ => {}
+                                }
+                                if t.context_cleared {
+                                    transcript::divider(ui, "Context cleared");
                                 }
                             }
                             self.transcript.later(ui, &mut geometry);
@@ -2415,7 +2422,7 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
 }
 
 /// One tool call: what was done, then to what, in code type.
-fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
+fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
     let p = appearance::palette(ui);
     // Orca's compaction row, with the sizes Claude gave, or the compaction that failed and why.
     match step.action.as_str() {
@@ -2438,7 +2445,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
     // Orca's Thought: folded, opened to what was thought.
     if let Some(detail) = &step.detail {
         egui::CollapsingHeader::new(
-            RichText::new("Thought")
+            RichText::new(timing::thought(step))
                 .size(14.0)
                 .color(p.muted_foreground),
         )
@@ -2480,6 +2487,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
         "Ran" => Icon::Terminal,
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
+        ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
         _ => Icon::File,
     };
     ui.horizontal(|ui| {
@@ -2498,25 +2506,32 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
             p.muted_foreground
         };
         ui.label(
-            RichText::new(edit_cards::verb(step))
+            RichText::new(timing::verb(step, live))
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let clock = timing::clock(step, live, now_ms);
         if !step.target.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&step.target)
-                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
-                        .color(p.foreground),
-                )
-                .truncate(),
-            );
+            // Room for the exit code and the time after a long target.
+            let beside = [(step.failed, 60.0), (clock.is_some(), 80.0)];
+            let beside: f32 = beside.iter().filter(|b| b.0).map(|b| b.1).sum();
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let room = (ui.available_width() - beside).max(40.0);
+            let target = controls::truncated(ui, &step.target, font, p.foreground, room);
+            ui.add(egui::Label::new(target));
         }
         if step.failed {
             let said = step
                 .exit
                 .map_or_else(|| "Failed".to_owned(), |code| format!("exit {code}"));
             ui.label(RichText::new(said).size(12.0).color(p.destructive));
+        }
+        // The turn's own clock repaints while it runs, and so moves this one.
+        if let Some(clock) = clock {
+            ui.label(RichText::new(clock).size(12.0).color(p.muted_foreground));
         }
     });
     // What the tool gave back, folded under its line.
@@ -2635,13 +2650,16 @@ pub(crate) fn quote(text: &str) -> String {
     text.lines().map(|line| format!("> {line}\n")).collect()
 }
 
-/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m 0s`.
 fn span(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+        _ => {
+            let minutes = seconds % 3600 / 60;
+            format!("{}h {minutes}m {}s", seconds / 3600, seconds % 60)
+        }
     }
 }
 
@@ -2740,7 +2758,7 @@ mod tests {
     fn a_turn_says_how_long_it_worked_as_orca_does() {
         assert_eq!(span(4_400), "4s");
         assert_eq!(span(72_000), "1m 12s");
-        assert_eq!(span(7_380_000), "2h 3m");
+        assert_eq!(span(7_380_000), "2h 3m 0s");
     }
 
     #[test]
@@ -2794,7 +2812,7 @@ mod tests {
         ];
         let mut harness = egui_kittest::Harness::new_ui(move |ui| {
             for (index, step) in steps.iter().enumerate() {
-                ui.push_id(index, |ui| step_line(ui, step));
+                ui.push_id(index, |ui| step_line(ui, step, false));
             }
         });
         harness.run();
@@ -2832,6 +2850,7 @@ mod tests {
             created_ms: 0,
             steps: vec![],
             finished_ms: None,
+            context_cleared: false,
         };
         let step = |action: &str| steps::Step {
             action: action.into(),

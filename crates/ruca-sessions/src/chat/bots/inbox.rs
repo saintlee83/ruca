@@ -323,6 +323,14 @@ mod tests {
         let thread = chats.open_bot_thread(bot, "thread")?;
         let task = chats.insert_task(&chats.bot(bot)?, "task")?;
         let foreign = chats.open_bot_thread(other, "private")?;
+        for (chat, owner) in [
+            (thread, Some(bot)),
+            (task, Some(bot)),
+            (foreign, Some(other)),
+            (Uuid::new_v4(), None),
+        ] {
+            assert_eq!(chats.bot_of_chat(chat)?, owner);
+        }
         for (chat, state) in [(thread, "running"), (task, "queued"), (foreign, "running")] {
             chats.db.execute("INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'private',?)",
                 params![chat.to_string(),Uuid::new_v4().to_string(),state,now()]).map_err(db_err)?;

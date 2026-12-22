@@ -301,14 +301,17 @@ fn target_label(row: &Row) -> String {
     )
 }
 fn next_run(row: &Row, now: u64) -> String {
-    if !row.schedule.enabled {
+    next_run_of(&row.schedule, now)
+}
+pub(crate) fn next_run_of(schedule: &Schedule, now: u64) -> String {
+    if !schedule.enabled {
         "Paused".into()
-    } else if row.schedule.next_ms <= now {
+    } else if schedule.next_ms <= now {
         "Due".into()
-    } else if row.schedule.next_ms - now < 60_000 {
+    } else if schedule.next_ms - now < 60_000 {
         "In <1m".into()
     } else {
-        format!("in {}", crate::chat::ago(0, row.schedule.next_ms - now))
+        format!("in {}", crate::chat::ago(0, schedule.next_ms - now))
     }
 }
 
@@ -318,6 +321,17 @@ impl Desktop {
             self.page = crate::Page::Automations;
             self.automations.view = View::Automations;
             self.automations.requested_bot = Some(bot);
+            self.automations.listed = None;
+        }
+    }
+
+    /// Shows one automation's details. An open editor keeps its unsaved changes.
+    pub(crate) fn open_automation(&mut self, id: Uuid) {
+        self.page = crate::Page::Automations;
+        if self.automations.editor.is_none() {
+            self.automations.view = View::Automations;
+            self.automations.dashboard.leave();
+            self.automations.selected = Some(id);
             self.automations.listed = None;
         }
     }

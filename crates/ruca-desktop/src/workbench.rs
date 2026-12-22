@@ -1499,6 +1499,7 @@ impl Desktop {
                 place,
                 editable_file,
                 &self.settings.shortcuts,
+                &self.browser,
             ) {
                 menu_action = Some((i, action));
             }
@@ -2040,6 +2041,7 @@ impl Desktop {
             }),
             cwd: &path,
             files: links,
+            changed_files: self.settings.chat_changed_files,
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
