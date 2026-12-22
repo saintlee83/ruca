@@ -1509,6 +1509,8 @@ mod schedules;
 #[path = "paired/skills.rs"]
 mod skills;
 
+#[path = "paired/activity_marks.rs"]
+mod activity_marks;
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
 #[cfg(unix)]

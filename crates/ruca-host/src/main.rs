@@ -416,6 +416,8 @@ struct Args {
     /// Share changed-file previews for exactly one attached Git member.
     #[arg(long,num_args=2,value_names=["FOLDER","MEMBER"],action=clap::ArgAction::Append)]
     share_task_folder_diff: Vec<PathBuf>,
+    #[command(flatten)]
+    activity_marks: worktree_ps::marks::Options,
     /// Allow paired runtime clients to resolve the selected local Linear issue for this worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_linear_context: Vec<PathBuf>,
@@ -736,6 +738,7 @@ struct Host {
     workspace_space: workspace_space::Grants,
     auto_name: auto_name::Grants,
     host_paths: files::host_paths::Grants,
+    activity_marks: Option<worktree_ps::marks::Grants>,
     usage: Option<usage::Grants>,
     agent_settings: settings::AgentAccess,
     quick: Option<settings::quick::Grants>,
@@ -3160,11 +3163,25 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .ok_or(shares::DENIED)?
                         .query(&worker.store, params);
                 }
+                if worktree_ps::marks::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.activity_marks.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "worktree.ps" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
                     }
-                    return worker.worktree_ps.query(&worker.store, &params);
+                    return worker.worktree_ps.query(
+                        &worker.store,
+                        &params,
+                        worker.activity_marks.as_ref(),
+                    );
                 }
                 if method == "worktree.previewNestedRemoval" {
                     if caller.is_some() {
@@ -3749,6 +3766,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if let Some(mail) = &worker.run_mail {
                             caps.extend(mail.capabilities());
+                        }
+                        if let Some(marks) = &worker.activity_marks {
+                            caps.extend(marks.capabilities());
                         }
                         if worker.commit_action.is_some() {
                             caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
@@ -5255,6 +5275,8 @@ async fn serve_with_token(
     )?;
     let workspace_space =
         workspace_space::Grants::open(&store, &args.share_workspace_space, credentials)?;
+    let activity_marks =
+        worktree_ps::marks::Grants::open(&store, args.activity_marks, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let active_terminals =
@@ -5570,6 +5592,7 @@ async fn serve_with_token(
         chat_history_usage,
         auto_name,
         host_paths,
+        activity_marks,
         usage,
         quick,
         agent_settings: settings::AgentAccess::new(

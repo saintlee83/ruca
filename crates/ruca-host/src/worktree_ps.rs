@@ -1,4 +1,5 @@
 //! The paired worktree.ps catalog is restricted to explicitly granted launch directories.
+pub(crate) mod marks;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -100,7 +101,12 @@ impl Grants {
             recent: Mutex::default(),
         })
     }
-    pub fn query(&self, store: &Store, params: &Value) -> Result<Value, Fault> {
+    pub fn query(
+        &self,
+        store: &Store,
+        params: &Value,
+        marks: Option<&marks::Grants>,
+    ) -> Result<Value, Fault> {
         if !self.enabled() {
             return Err(DENIED);
         }
@@ -167,9 +173,16 @@ impl Grants {
                 "isArchived":false,"isMainWorktree":workspace.is_main,"parentWorktreeId":parent,"childWorktreeIds":[],"displayName":name,
                 "workspaceStatus":m.status.as_deref().unwrap_or("in-progress"),"sortOrder":m.runtime_sort_order.or(m.order).unwrap_or(0),"linkedIssue":null,"linkedPR":null,
                 "linkedLinearIssue":null,"linkedGitLabMR":null,"linkedGitLabIssue":null,"comment":m.comment,"isPinned":m.pinned,"unread":m.unread,"isActive":is_active});
+            let state = marks
+                .map(|m| m.for_row(store, grant, &activity.agents))
+                .transpose()?
+                .flatten();
             let has_activity = activity.live_terminals > 0
                 || activity.unverifiable_terminals > 0
-                || !activity.agents.is_empty();
+                || activity
+                    .agents
+                    .iter()
+                    .any(|a| state.as_ref().is_none_or(|s| !s.flags(a).1));
             let priority = Reverse((
                 m.pinned,
                 m.unread,
@@ -201,7 +214,7 @@ impl Grants {
                     };
                 }
             }
-            add_activity(&mut row, activity, has_activity);
+            add_activity(&mut row, activity, has_activity, state.as_ref());
             rows.push((priority, &workspace.path, &grant.share.id, row));
         }
         rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
@@ -277,7 +290,12 @@ fn content_hash(value: &Value) -> String {
     let hash = digest::digest(&digest::SHA256, value.to_string().as_bytes());
     URL_SAFE_NO_PAD.encode(&hash.as_ref()[..24])
 }
-fn add_activity(row: &mut Value, a: Activity, has_activity: bool) {
+fn add_activity(
+    row: &mut Value,
+    a: Activity,
+    has_activity: bool,
+    marks: Option<&ruca_sessions::chat::marks::Patch>,
+) {
     let status = if a.agents.iter().any(|x| x.working) {
         "working"
     } else if a.agents.iter().any(|x| !x.interrupted) {
@@ -300,6 +318,11 @@ fn add_activity(row: &mut Value, a: Activity, has_activity: bool) {
             "lastAssistantMessage":null,"toolName":null,"toolInput":null,"interrupted":a.interrupted,
             "stateStartedAt":a.created,"updatedAt":a.updated});
         if a.working {agent["structuredHostOwned"]=true.into();}
+        if let Some(marks) = marks {
+            let (unread, cleared) = marks.flags(&a);
+            agent["unread"]=unread.into();
+            agent["activityCleared"]=cleared.into();
+        }
         agent
     }).collect());
 }

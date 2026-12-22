@@ -592,6 +592,9 @@ enum Action {
     /// Exchange questions and answers with a specific local run.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     RunMail(ruca_remote::run_mail::Request),
+    /// Read or update native chat activity for one approved workspace.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    AgentActivity(ruca_remote::agent_activity::Request),
     /// Review and manage selected time schedules for local bots.
     Schedule {
         #[command(subcommand)]
@@ -3502,6 +3505,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::RunMail(request) => RuntimeRequest::RunMail(Box::new(request)),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::AgentActivity(request) => RuntimeRequest::AgentActivity(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
         Action::Google(command) => RuntimeRequest::Google(Box::new(command)),
         Action::ManagedRuntime(command) => RuntimeRequest::Managed(Box::new(command)),
