@@ -125,11 +125,7 @@ impl Linear {
     ) -> io::Result<Value> {
         let mut filter = json!({});
         if let Some(key) = team {
-            filter["team"] = if uuid(key) {
-                json!({"id":{"eq":key}})
-            } else {
-                json!({"key":{"eq":key}})
-            };
+            filter["team"] = team_filter(key);
         }
         match which {
             Filter::Assigned | Filter::Created => {
@@ -171,10 +167,17 @@ impl Linear {
     pub fn projects(
         &self,
         term: Option<&str>,
+        team: Option<&str>,
         limit: u32,
         after: Option<&str>,
     ) -> io::Result<Value> {
-        let filter = term.map(|t| json!({"name":{"containsIgnoreCase":t}}));
+        let mut filter = json!({});
+        if let Some(term) = term {
+            filter["name"] = json!({"containsIgnoreCase":term});
+        }
+        if let Some(team) = team {
+            filter["accessibleTeams"] = json!({"some":team_filter(team)});
+        }
         self.query(
             "Projects",
             json!({"filter":filter,"first":limit,"after":after}),
@@ -334,6 +337,13 @@ fn comment_result(value: Value) -> io::Result<Value> {
         ));
     }
     Ok(value["comment"].clone())
+}
+fn team_filter(team: &str) -> Value {
+    if uuid(team) {
+        json!({"id":{"eq":team}})
+    } else {
+        json!({"key":{"eq":team}})
+    }
 }
 fn uuid(value: &str) -> bool {
     value.len() == 36
