@@ -1,7 +1,9 @@
 //! Public bot activity contains names and lifecycle state, never message text,
 //! private workspace paths, handoff senders, worker errors or provider output.
+mod tree;
 use super::*;
 use rusqlite::Transaction;
+pub use tree::TreeQuery;
 
 pub enum Filter<'a> {
     All,

@@ -3,7 +3,10 @@ mod inbox;
 use clap::Subcommand;
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Provider, bots::Role},
+    chat::{
+        Provider,
+        bots::{Role, inbox::TreeQuery},
+    },
 };
 use std::{env, io, path::PathBuf};
 
@@ -260,6 +263,20 @@ pub enum BotAction {
         #[arg(long, default_value_t = 25)]
         limit: u16,
     },
+    /// List this bot's chats, read marks and the workers started in each task.
+    ChatTree {
+        id: Uuid,
+        #[arg(long, conflicts_with = "after")]
+        chat_id: Option<Uuid>,
+        #[arg(long)]
+        after: Option<Uuid>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+        #[arg(long,requires="chat_id",value_name="AT_MS:KEY_UUID",value_parser=worker_cursor)]
+        finished_after: Option<(u64, Uuid)>,
+        #[arg(long, requires = "chat_id")]
+        running_after: Option<Uuid>,
+    },
     /// Send a scheduled task that failed before its first turn, once in its original chat.
     SendRunAgain {
         id: Uuid,
@@ -268,6 +285,15 @@ pub enum BotAction {
         #[arg(long)]
         run_id: Uuid,
     },
+}
+
+fn worker_cursor(raw: &str) -> Result<(u64, Uuid), &'static str> {
+    let error = "Use the worker cursor as AT_MS:KEY_UUID";
+    let (at, key) = raw.split_once(':').ok_or(error)?;
+    Ok((
+        at.parse().map_err(|_| error)?,
+        key.parse().map_err(|_| error)?,
+    ))
 }
 
 fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io::Result<String> {
@@ -542,6 +568,26 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
         }
         BotAction::Work { id, limit } => {
             println!("{}", serde_json::to_string_pretty(&chats.work(id, limit)?)?)
+        }
+        BotAction::ChatTree {
+            id,
+            chat_id,
+            after,
+            limit,
+            finished_after,
+            running_after,
+        } => {
+            let query = TreeQuery {
+                chat_id,
+                after,
+                limit,
+                finished_after,
+                running_after,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.bot_chat_tree(id, query, None)?)?
+            )
         }
         BotAction::SendRunAgain {
             id,

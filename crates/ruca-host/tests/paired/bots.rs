@@ -7,6 +7,9 @@ use uuid::Uuid;
 #[path = "bots/resend.rs"]
 mod resend;
 
+#[path = "bots/discussion.rs"]
+mod discussion;
+
 pub(super) fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
     Ok(chats.register_bot(
         root,

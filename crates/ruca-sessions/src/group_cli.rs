@@ -64,6 +64,27 @@ pub enum GroupCommand {
         #[arg(long)]
         title: String,
     },
+    /// Change only the selected thread's title at the displayed thread revision.
+    RenameThread {
+        group: Uuid,
+        #[arg(long)]
+        thread: Uuid,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        title: String,
+    },
+    /// Read a single member's full reply and turn status by the operation ID from read.
+    TurnRows {
+        #[command(flatten)]
+        room: Room,
+        #[arg(long)]
+        operation_id: Uuid,
+        #[arg(long)]
+        after: Option<u32>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
     /// List rooms by UUID.
     Threads {
         group: Uuid,
@@ -155,6 +176,35 @@ pub fn run(chats: &Chats, cmd: GroupCommand) -> io::Result<()> {
         GroupCommand::NewThread { group, title } => {
             println!("{}", chats.new_group_room(group, &title)?)
         }
+        GroupCommand::RenameThread {
+            group,
+            thread,
+            expected_revision,
+            title,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.rename_group_thread(
+                group,
+                thread,
+                expected_revision,
+                &title
+            )?)?
+        ),
+        GroupCommand::TurnRows {
+            room,
+            operation_id,
+            after,
+            limit,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.group_turn_rows(
+                room.group,
+                room.thread,
+                operation_id,
+                after,
+                limit
+            )?)?
+        ),
         GroupCommand::Threads {
             group,
             after,

@@ -3954,6 +3954,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "Host did not approve sending this bot run again",
                 ))
             }
+            RuntimeRequest::Bot(request)
+                if matches!(**request, bots::Command::RenameThread { .. }) =>
+            {
+                Some((
+                    bots::RENAME_THREAD,
+                    "Host did not approve this bot thread rename",
+                ))
+            }
+            RuntimeRequest::Bot(request) if matches!(**request, bots::Command::TurnRows { .. }) => {
+                Some((bots::TURN_ROWS, "Host did not share group delivery rows"))
+            }
+            RuntimeRequest::Bot(request) if matches!(**request, bots::Command::ChatTree { .. }) => {
+                Some((
+                    bots::CHAT_TREE,
+                    "Host did not share the selected bot's chat tree",
+                ))
+            }
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
             }
