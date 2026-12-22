@@ -13,6 +13,8 @@ query Issue($id: String!, $comments: Boolean!) {
   issue(id: $id) {
     ...IssueSummary
     description
+    project { id name }
+    labelIds labels(first: 50) { nodes { id name } }
     comments(first: 100) @include(if: $comments) {
       nodes { id body createdAt user { id name } }
       pageInfo { ...Cursor }
@@ -85,7 +87,7 @@ mutation Edit($id: String!, $input: CommentUpdateInput!) {
 
 fragment WrittenIssue on Issue {
   ...IssueSummary
-  description
+  description labelIds
   project { id }
 }
 fragment ProjectSummary on Project {

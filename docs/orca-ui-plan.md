@@ -587,7 +587,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 - ✓ [M] Add Linear scope picker and modes — `issues/linear.rs` — Choose a team and a preset for assigned, created, active, completed or all issues.
 - ✓ [L] Add Linear issue list and board — `issues/board.rs` — List and board show the current page. Local calendar dates drive overdue warnings.
-- ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
+- ✓ [L] Add the Linear issue preview with edits — `issues/board/status.rs, issues/linear/edit.rs` — Open an issue, change its status, priority, assignee, estimate, due date, project, labels, title or description, and add a comment.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
 - ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
 - ✓ [M] Create from a Linear issue in the dialog — `issues/linear.rs, issues/pick.rs` — Choose an assigned issue, search, or paste an issue URL. The form is filled as Start workspace fills it.
