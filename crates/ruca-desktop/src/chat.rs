@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) mod appearance;
+pub(crate) mod behavior;
 mod commands;
 mod composer;
 mod context_usage;
@@ -75,6 +76,7 @@ pub(crate) struct Workspace<'a> {
     pub drafts: Option<drafts::Host<'a>>,
     /// Whether a reply lists the files its turn changed.
     pub changed_files: bool,
+    pub behavior: behavior::Behavior,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
 }
@@ -134,6 +136,9 @@ pub(super) struct Chat {
     documents: documents::Documents,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
+    /// A new conversation follows Permissions for new chats until a mode is picked for it.
+    default_permission: bool,
+    behavior: behavior::Behavior,
     /// Orca's transcript: the long prompts unfolded, Jump to latest asked, and the turn
     /// Scroll to top goes to.
     long_prompts: std::collections::HashSet<u64>,
@@ -239,12 +244,8 @@ impl Chat {
 
     /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
     pub(crate) fn start_new(&mut self, provider: Provider) {
-        self.start_with(
-            provider,
-            None,
-            Some("full-access".to_owned()),
-            String::new(),
-        );
+        self.start_with(provider, None, None, String::new());
+        self.default_permission = true;
     }
 
     /// A new conversation with a bot: its home chat, the first message going to the bot.
@@ -293,6 +294,7 @@ impl Chat {
         self.loaded = true;
         self.model = model;
         self.permission = permission;
+        self.default_permission = false;
         if !prompt.is_empty() {
             self.prompt = prompt;
             self.recovery.injected();
@@ -403,7 +405,9 @@ impl Default for Chat {
             model: None,
             reasoning: Default::default(),
             // A new conversation starts in Full access, Orca's default.
-            permission: Some("full-access".to_owned()),
+            permission: None,
+            default_permission: true,
+            behavior: Default::default(),
             long_prompts: Default::default(),
             jump_latest: false,
             scroll_target: None,
@@ -606,7 +610,8 @@ impl Chat {
         self.replies.sent(token);
         self.recovery.clear();
         self.prompt.clear();
-        if self.before.is_some() || !self.transcript.follows() {
+        // An older page is always left: the composer takes no other message there.
+        if self.before.is_some() || (self.behavior.scroll_on_send && !self.transcript.follows()) {
             self.go_latest();
         }
         self.stalled = false;
@@ -680,7 +685,11 @@ impl Chat {
                             self.recovery = Default::default();
                         }
                         self.error = None;
-                        if self.before.is_some() || (sent.typed && !self.transcript.follows()) {
+                        if self.before.is_some()
+                            || (sent.typed
+                                && self.behavior.scroll_on_send
+                                && !self.transcript.follows())
+                        {
                             self.go_latest();
                         }
                     } else if sent.typed {
@@ -714,6 +723,7 @@ impl Chat {
                 files: None,
                 drafts: None,
                 changed_files: true,
+                behavior: Default::default(),
             },
             width,
             &mut appearance::Preferences::default(),
@@ -739,7 +749,11 @@ impl Chat {
             self.transcript.reflow();
             self.appearance = Some(style.clone());
         }
+        self.behavior = workspace.behavior;
         self.poll_send();
+        if self.current.is_none() && self.default_permission {
+            self.permission = Some(self.behavior.permission.mode().to_owned());
+        }
         if let Some(accepted) = self.continuation.poll(self.current) {
             self.updated = None;
             if accepted {
@@ -933,7 +947,8 @@ impl Chat {
                     }
                 }
                 // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
-                if !submitting
+                if self.behavior.continue_button
+                    && !submitting
                     && let Some(owner) = selected
                     && self.current == Some(owner.id)
                     && owner.account.is_none()
@@ -972,10 +987,11 @@ impl Chat {
             self.switch_draft(previous);
             self.restarts = false;
             // The next conversation's own settings are read with it; a new one starts on the
-            // defaults, Full access among them as in Orca.
+            // defaults, Permissions for new chats among them.
             self.model = None;
             self.reasoning = Default::default();
-            self.permission = self.current.is_none().then(|| "full-access".to_owned());
+            self.permission = None;
+            self.default_permission = true;
             self.stalled = false;
             self.before = None;
             self.updated = None;
@@ -1110,6 +1126,9 @@ impl Chat {
                         if dismissed {
                             self.hidden = None;
                         }
+                    }
+                    if let Some(edit) = &mut self.editing {
+                        edit.markdown = self.behavior.markdown;
                     }
                     queue_action = self.queue_state.show(
                         ui,
@@ -1394,6 +1413,7 @@ impl Chat {
                             self.recovery.before(&self.prompt);
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
+                                self.behavior.markdown,
                             );
                             self.recovery.edited(ui, field_id, &self.prompt);
                             if can_paste && let Some(owner)=paste_owner
@@ -1777,7 +1797,10 @@ impl Chat {
                                 .last()
                                 .filter(|_| self.before.is_none() && !self.transcript.off_tail())
                                 .map(|t| t.number);
-                            let new = self.transcript.marker(self.current);
+                            let new = self
+                                .transcript
+                                .marker(self.current)
+                                .filter(|_| self.behavior.mark_new);
                             for t in &self.turns {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
@@ -2159,6 +2182,7 @@ impl Chat {
                 Ok(()) => {
                     self.restarts = self.current.is_some();
                     self.permission = permission;
+                    self.default_permission = false;
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }

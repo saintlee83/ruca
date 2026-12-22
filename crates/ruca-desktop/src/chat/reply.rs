@@ -254,6 +254,7 @@ pub(super) struct Edit {
     pub lease: Option<super::queue::Lease>,
     words: String,
     quote: Option<Quote>,
+    pub markdown: bool,
 }
 impl Edit {
     pub fn new(queued: &Queued) -> Self {
@@ -264,6 +265,7 @@ impl Edit {
             lease: None,
             words: text.to_owned(),
             quote,
+            markdown: true,
         }
     }
 
@@ -282,6 +284,7 @@ impl Edit {
             true,
             super::composer::Field::QueueEdit,
             ime,
+            self.markdown,
         );
         ui.horizontal(|ui| {
             let save = ui

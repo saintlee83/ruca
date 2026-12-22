@@ -2042,6 +2042,7 @@ impl Desktop {
             cwd: &path,
             files: links,
             changed_files: self.settings.chat_changed_files,
+            behavior: self.settings.chat_behavior,
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(

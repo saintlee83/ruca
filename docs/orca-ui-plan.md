@@ -491,7 +491,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ✓ [M] Add the / command and skills picker — `chat/commands.rs`, `ruca-sessions chat.rs` — Only commands that work in a chat are listed. Ruca answers `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume` itself. Claude also runs `/compact`, `/init`, `/review` and `/context`; the other providers' one-shot runs read commands as text.
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
-- [L] Add Chat UI behavior settings — `settings.rs, chat.rs`
+- ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type and Show Continue in CLI button. The settings of features Ruca's chat does not have yet are pending: queue or steer, link previews, spellcheck, suggested prompts, idle stop, compaction, shell variables, opened pull requests, CI results and inline visuals.
 - [M] Parse usage limits and offer auto-continue at reset — `chat.rs`
 
 ### 30. Skills and artifacts pages
