@@ -1,7 +1,10 @@
 //! The tool calls a provider reports during a turn, kept so the conversation can show what
 //! the agent did, as Orca's "Read CHANGELOG.md" lines do.
 
-use super::Provider;
+use super::{
+    Provider,
+    edits::{self, Edit},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,7 +33,14 @@ pub struct Step {
     pub failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
+    /// The file an edit changed, or was to change until its result says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
 }
+
+/// A tool's result: the id of the call it answers, what came back, whether it was an error, and
+/// what it says about an edit.
+type Answer = (String, Option<String>, bool, edits::Outcome);
 
 /// The most of a tool's output that is kept.
 const OUTPUT_LIMIT: usize = 4 * 1024;
@@ -47,17 +57,24 @@ fn output(text: &str) -> Option<String> {
     })
 }
 
-/// The tool results an event reports, by the id of the call each answers: what came back,
-/// and whether it was an error. Claude reports them apart from the call.
-pub(super) fn results(provider: Provider, event: &Value) -> Vec<(String, Option<String>, bool)> {
+/// The tool results an event reports. Claude reports them apart from the call.
+pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
     if provider != Provider::Claude || event["type"] != "user" {
         return vec![];
     }
-    event["message"]["content"]
+    let blocks: Vec<_> = event["message"]["content"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|block| block["type"] == "tool_result")
+        .collect();
+    // One structured result comes with the event, so it says which call it is for only alone.
+    let structured = match blocks.len() {
+        1 => &event["tool_use_result"],
+        _ => &Value::Null,
+    };
+    blocks
+        .into_iter()
         .filter_map(|block| {
             let id = block["tool_use_id"].as_str()?.to_owned();
             // The content is text, or a list of parts of which the text ones count.
@@ -70,7 +87,8 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<(String, Option<
                     .join("\n"),
                 _ => String::new(),
             };
-            Some((id, output(&text), block["is_error"] == true))
+            let outcome = edits::outcome(structured, &text);
+            Some((id, output(&text), block["is_error"] == true, outcome))
         })
         .collect()
 }
@@ -167,14 +185,21 @@ pub fn tokens(count: u64) -> String {
 }
 
 /// Puts each result on the step of the call it answers.
-pub(super) fn answer(steps: &mut [Step], results: Vec<(String, Option<String>, bool)>) -> bool {
+pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>) -> bool {
     let mut changed = false;
-    for (id, text, failed) in results {
+    for (id, text, failed, outcome) in results {
         if let Some(step) = steps
             .iter_mut()
             .find(|s| s.id.as_deref() == Some(id.as_str()))
         {
             (step.output, step.failed, changed) = (text, failed, true);
+            if let Some(edit) = &mut step.edit {
+                edit.settle(outcome, failed);
+                // The card says it; Claude's words only repeat the lines.
+                if edit.landed {
+                    step.output = None;
+                }
+            }
         }
     }
     changed
@@ -214,7 +239,9 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             .flatten()
             .filter_map(|block| match block["type"].as_str() {
                 Some("tool_use") => {
-                    let mut call = tool(block["name"].as_str().unwrap_or("Tool"), &block["input"]);
+                    let name = block["name"].as_str().unwrap_or("Tool");
+                    let mut call = tool(name, &block["input"]);
+                    call.edit = edits::claude(name, &block["input"]);
                     call.id = block["id"].as_str().map(str::to_owned);
                     Some(call)
                 }
@@ -272,19 +299,32 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         ..step("Ran", item["command"].as_str().unwrap_or(""))
                     }]
                 }
-                "file_change" => item["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|change| {
-                        let action = match change["kind"].as_str() {
-                            Some("add") => "Created",
-                            Some("delete") => "Deleted",
-                            _ => "Edited",
-                        };
-                        step(action, file_name(change["path"].as_str().unwrap_or("")))
-                    })
-                    .collect(),
+                // Codex names the files and how each changed, not the lines, and says for all of
+                // them at once whether the patch was applied.
+                "file_change" => {
+                    let landed = item["status"].as_str().is_none_or(|s| s == "completed");
+                    item["changes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|change| {
+                            let (action, kind) = match change["kind"].as_str() {
+                                Some("add") => ("Created", edits::Kind::Added),
+                                Some("delete") => ("Deleted", edits::Kind::Deleted),
+                                _ => ("Edited", edits::Kind::Edited),
+                            };
+                            let path = change["path"].as_str().unwrap_or("");
+                            Step {
+                                failed: !landed,
+                                edit: Some(Edit {
+                                    landed,
+                                    ..Edit::of(path, kind, String::new())
+                                }),
+                                ..step(action, file_name(path))
+                            }
+                        })
+                        .collect()
+                }
                 "web_search" => vec![step("Searched", item["query"].as_str().unwrap_or(""))],
                 "reasoning" => item["text"]
                     .as_str()

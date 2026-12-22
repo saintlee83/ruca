@@ -13,6 +13,7 @@ pub mod context_usage;
 mod continuation;
 pub use continuation::InterruptedTurn;
 pub mod delegation;
+pub mod edits;
 pub mod events;
 pub mod external;
 pub mod find;
