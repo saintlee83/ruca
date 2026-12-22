@@ -572,7 +572,7 @@ Other read/write sources on existing github::projects and gitlab clients — 10 
 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
 - ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it.
-- ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
+- ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available, and a card moves to another column by drag and drop or from its menu. Roadmaps use the table with a link to GitHub.
 - ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
 - ✓ [S] Add GitLab My Todos — `issues/gitlab.rs` — My Todos covers the account, including projects outside the current workspace.
@@ -702,7 +702,7 @@ Choose a source in **Tasks**. The selection survives a restart. **Settings → I
 
 | Source | What you can do |
 | --- | --- |
-| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Projects tables and boards are read-only. |
+| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Edit text, number, date, select and iteration cells in a Projects table. Drag a board card to another column, or use the menu on the card. |
 | GitLab | Search issues and merge requests or look up `#123` or `!123`. Read descriptions, discussions, changes and available pipeline details. My Todos covers the selected account. |
 | Linear | Pick a team and filter by assignment, creator or status. Use list or board view, read the issue and check its due date. Create an issue or project for a team. |
 | Jira | Filter by project or preset, run JQL and choose a saved Jira filter. Read Cloud and Data Center issues and available comments. Create issues using the selected project’s supported fields. |

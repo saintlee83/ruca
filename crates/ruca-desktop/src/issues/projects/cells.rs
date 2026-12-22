@@ -138,7 +138,7 @@ impl Cells {
         self.editor.is_some()
     }
 
-    fn saving(&self, item: &str) -> Option<&Write> {
+    pub(super) fn saving(&self, item: &str) -> Option<&Write> {
         self.writes.iter().find(|write| write.edit.item == item)
     }
 
@@ -264,21 +264,9 @@ impl Cells {
         } else {
             render::cell(ui, width, &text, &name, Look::Editable)
         };
-        let edit = || CellEdit {
-            host: place.project.host.clone(),
-            owner: place.project.owner.clone(),
-            owner_type: place.project.owner_type.clone(),
-            number: place.project.number,
-            project: project.clone(),
-            item: row.id.clone(),
-            field: field.id.clone(),
-            seen: row.raw(field),
-            value: None,
-        };
-        let target = format!("{} of {}", field.name, row.title());
         if !matches!(property, "optionId" | "iterationId") {
             if response.clicked() {
-                let edit = edit();
+                let edit = edit(place, project, row, field, None);
                 self.leave(ui.ctx(), place.path);
                 let original = match &edit.seen {
                     Value::String(text) => text.clone(),
@@ -286,7 +274,7 @@ impl Cells {
                 };
                 self.editor = Some(Editor {
                     edit,
-                    name: target,
+                    name: target(field, row),
                     property,
                     draft: original.clone(),
                     original,
@@ -307,9 +295,27 @@ impl Cells {
                     .inner
             })
             .and_then(|shown| shown.inner);
-        let Some(value) = picked else {
+        if let Some(value) = picked {
+            self.choose(ui.ctx(), place, row, field, value);
+        }
+    }
+
+    /// Saves an option or iteration, or clears the field, unless the item already has it.
+    pub(super) fn choose(
+        &mut self,
+        ctx: &egui::Context,
+        place: Place<'_>,
+        row: &Row,
+        field: &Field,
+        value: Option<FieldValue>,
+    ) {
+        let (Some(property), Some(project)) = (field.property(), &place.table.project_id) else {
             return;
         };
+        if self.saving(&row.id).is_some() {
+            return;
+        }
+        let seen = row.raw(field);
         let cell = value
             .as_ref()
             .and_then(|value| stored(field.choices(), value));
@@ -321,14 +327,9 @@ impl Cells {
             let title = cell.get("name").or_else(|| cell.get("title"));
             title.and_then(Value::as_str)
         });
-        let label = label(&target, shown);
-        self.send(
-            ui.ctx(),
-            place.path,
-            CellEdit { value, ..edit() },
-            cell,
-            label,
-        );
+        let label = label(&target(field, row), shown);
+        let edit = edit(place, project, row, field, value);
+        self.send(ctx, place.path, edit, cell, label);
     }
 
     fn edit(&mut self, ui: &mut Ui, path: &Path, width: f32) {
@@ -369,6 +370,30 @@ impl Cells {
             response.request_focus();
         }
     }
+}
+
+fn edit(
+    place: Place<'_>,
+    project: &str,
+    row: &Row,
+    field: &Field,
+    value: Option<FieldValue>,
+) -> CellEdit {
+    CellEdit {
+        host: place.project.host.clone(),
+        owner: place.project.owner.clone(),
+        owner_type: place.project.owner_type.clone(),
+        number: place.project.number,
+        project: project.to_owned(),
+        item: row.id.clone(),
+        field: field.id.clone(),
+        seen: row.raw(field),
+        value,
+    }
+}
+
+fn target(field: &Field, row: &Row) -> String {
+    format!("{} of {}", field.name, row.title())
 }
 
 fn label(target: &str, value: Option<&str>) -> String {
