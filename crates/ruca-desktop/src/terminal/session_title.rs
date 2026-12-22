@@ -26,6 +26,16 @@ const MAX_PROJECTS: usize = 4096;
 /// The conversation a launch command names, when it names exactly one.
 fn launched(argv: &[OsString]) -> Option<(Provider, Uuid)> {
     let program = ruca_terminal::agents::program(argv)?;
+    // These point the agent at another history than the one read here.
+    const MOVES: [&str; 4] = ["HOME=", "USERPROFILE=", "CLAUDE_CONFIG_DIR=", "CODEX_HOME="];
+    let mut set = argv.iter().take_while(|word| *word != program);
+    if set.any(|word| {
+        MOVES
+            .iter()
+            .any(|name| word.to_string_lossy().starts_with(name))
+    }) {
+        return None;
+    }
     let words: Vec<&str> = argv
         .iter()
         .skip_while(|word| *word != program)
@@ -253,6 +263,40 @@ fn switches(line: &str) -> bool {
     })
 }
 
+/// What a Kitty key report types: text, Enter, Backspace, Ctrl+C or Ctrl+U.
+fn reported(report: &str) -> Option<String> {
+    let character = |code: &str| code.parse().ok().and_then(char::from_u32);
+    let mut fields = report.strip_suffix('u')?.split(';');
+    let mut codes = fields.next()?.split(':').map(character);
+    let mut state = fields.next().unwrap_or_default().split(':');
+    let modifiers = state.next()?.parse::<u32>().unwrap_or(1).saturating_sub(1) & 0b1111;
+    if state.next() == Some("3") {
+        return None; // The key was let go.
+    }
+    let text: String = fields
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .filter_map(character)
+        .collect();
+    if !text.is_empty() {
+        return Some(text);
+    }
+    let (key, shifted) = (codes.next()??, codes.next().flatten());
+    let typed = match (key, modifiers) {
+        ('c', 4) => '\u{3}',
+        ('u', 4) => '\u{15}',
+        ('\r' | '\u{7f}', 0) => key,
+        // Kitty numbers keys without a character from U+E000.
+        _ if modifiers > 1 || key.is_control() || ('\u{e000}'..='\u{f8ff}').contains(&key) => {
+            return None;
+        }
+        (_, 1) => shifted.unwrap_or(key),
+        _ => key,
+    };
+    Some(typed.into())
+}
+
 pub(super) struct Follow {
     /// Away while a job reads it.
     history: Option<History>,
@@ -309,25 +353,26 @@ impl Follow {
     // shortcut: a command recalled with the arrow keys or typed in another client is not seen;
     // read the session ID from an agent status hook once Ruca has one.
     fn left(&mut self, bytes: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(bytes);
-        let mut chars = text.chars();
+        let sent = String::from_utf8_lossy(bytes);
+        let mut chars = sent.chars();
+        let mut text = String::new();
         while let Some(c) = chars.next() {
+            if c != '\u{1b}' {
+                text.push(c);
+                continue;
+            }
+            let Some(rest) = chars.as_str().strip_prefix('[') else {
+                chars.next();
+                continue;
+            };
+            let end = rest
+                .find(|c: char| ('\u{40}'..='\u{7e}').contains(&c))
+                .map_or(rest.len(), |end| end + 1);
+            text.extend(reported(&rest[..end]));
+            chars = rest[end..].chars();
+        }
+        for c in text.chars() {
             match c {
-                '\u{1b}' => {
-                    let rest = chars.as_str();
-                    let Some(rest) = rest.strip_prefix('[') else {
-                        chars.next();
-                        continue;
-                    };
-                    let end = rest
-                        .find(|c: char| ('\u{40}'..='\u{7e}').contains(&c))
-                        .map_or(rest.len(), |end| end + 1);
-                    // Ctrl+C and Ctrl+U while the agent uses the Kitty keyboard protocol.
-                    if matches!(&rest[..end], "99;5u" | "99;5:1u" | "117;5u" | "117;5:1u") {
-                        self.typed.clear();
-                    }
-                    chars = rest[end..].chars();
-                }
                 '\r' | '\n' => {
                     let line = std::mem::take(&mut self.typed);
                     if switches(&line) {

@@ -87,6 +87,9 @@ fn only_a_command_naming_one_conversation_selects_a_history() {
         format!("codex fork {id}"),
         format!("gemini --resume {id}"),
         format!("zsh -c claude --resume {id}"),
+        format!("env HOME=/other claude --resume {id}"),
+        format!("env A=1 CLAUDE_CONFIG_DIR=/other claude --resume {id}"),
+        format!("env CODEX_HOME=/other codex resume {id}"),
     ] {
         assert_eq!(launched(&argv(&line)), None, "{line}");
     }
@@ -200,6 +203,27 @@ fn a_command_that_leaves_the_conversation_is_noticed() {
     assert!(left(&["\u{1b}[200~/resume other\u{1b}[201~", "\r"]));
     assert!(left(&["hello", "\u{3}", "/newx", "\u{7f}", "\r"]));
     assert!(left(&["hello", "\u{1b}[99;5u", "/\u{1b}[47;1:3u", "new\r"]));
+    // Every key as a Kitty report, with and without alternate keys, events and text.
+    assert!(left(&[
+        "\u{1b}[47u",
+        "\u{1b}[110;1:1u",
+        "\u{1b}[110;1:3u",
+        "\u{1b}[101u",
+        "\u{1b}[119;;119u",
+        "\u{1b}[120u",
+        "\u{1b}[127u",
+        "\u{1b}[57441;2u",
+        "\u{1b}[13u"
+    ]));
+    assert!(left(&["\u{1b}[55:47;2u", "new", "\u{1b}[13;1:1u"]));
+    assert!(left(&["\u{1b}[0;;47:110:101:119u", "\u{1b}[13u"]));
+    assert!(!left(&[
+        "\u{1b}[47u",
+        "new",
+        "\u{1b}[13;1:3u",
+        "\u{1b}[13;2u"
+    ]));
+    assert!(!left(&["/new", "\u{1b}[99;5u", "\u{1b}[13u"]));
     assert!(!left(&["/clear"]));
     assert!(!left(&[
         "/rename Parser\r",
