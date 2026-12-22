@@ -896,6 +896,7 @@ struct Desktop {
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
+    chat_naming: chat::naming::Naming,
     chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
@@ -1052,7 +1053,7 @@ struct Desktop {
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
-    dispatching: Option<job::Job<bool>>,
+    dispatching: Option<job::Job<automations::Pass>>,
     dispatched_at: Option<std::time::Instant>,
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
@@ -1204,6 +1205,7 @@ impl Desktop {
             updates: Default::default(),
             next: None,
             chat_panes: HashMap::new(),
+            chat_naming: Default::default(),
             chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
@@ -3568,6 +3570,7 @@ impl Desktop {
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
+        self.name_chats(ctx);
         self.finish_terminal_keys(ctx);
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);

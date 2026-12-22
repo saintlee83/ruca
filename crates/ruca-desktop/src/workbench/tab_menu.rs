@@ -20,6 +20,7 @@ pub(super) enum Action {
     Close,
     CloseScope(Scope),
     Rename,
+    RegenerateName,
     Preview,
     Browser,
     Beside(bool),
@@ -435,6 +436,12 @@ pub(super) fn show(
                         action = Some(Action::Rename);
                     }
                 }
+                if matches!(tab, Tab::Conversation(..) | Tab::Chat)
+                    && controls::menu_item(ui, Icon::Refresh, crate::chat::naming::REGENERATE)
+                        .clicked()
+                {
+                    action = Some(Action::RegenerateName);
+                }
                 ui.separator();
                 action = moves(ui, tabs, strip, place).or(action);
                 ui.separator();
@@ -449,7 +456,13 @@ pub(super) fn show(
     let ctx = &response.ctx;
     let passive = matches!(
         reply.inner,
-        Some(Action::Pin(_) | Action::CopyId | Action::Color(_) | Action::Move(_))
+        Some(
+            Action::Pin(_)
+                | Action::CopyId
+                | Action::RegenerateName
+                | Action::Color(_)
+                | Action::Move(_)
+        )
     ) || (reply.inner.is_none()
         && reply.response.should_close()
         && ctx.input(|i| {
@@ -561,6 +574,16 @@ impl Desktop {
             Action::Close => self.close_or_ask(workspace, index),
             Action::CloseScope(scope) => self.close_scope(workspace, scope, strip),
             Action::Rename => self.rename_menu_tab(workspace, index),
+            Action::RegenerateName => {
+                let chat = match &tabs.list[index] {
+                    Tab::Conversation(id, _) => Some(*id),
+                    _ => self
+                        .chat_panes
+                        .get(workspace)
+                        .and_then(|chat| chat.conversation()),
+                };
+                self.regenerate_chat_name(ctx, chat);
+            }
             Action::Preview => {
                 if let Tab::File(path) = &tabs.list[index] {
                     self.previews.insert(path.clone());

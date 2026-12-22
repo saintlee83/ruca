@@ -10,17 +10,42 @@ pub struct Title {
     pub title: Option<String>,
     pub revision: u64,
     pub editable: bool,
+    /// A name someone typed, which naming by an agent leaves alone. Clients need no new field.
+    #[serde(skip)]
+    pub typed: bool,
 }
 
 pub enum Change {
     Rename(String),
+    /// A name an agent wrote. It never takes the place of a typed one.
+    Generated(String),
     Regenerate,
     Clear,
 }
 
+fn has(db: &Connection, table: &str) -> io::Result<bool> {
+    db.prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)")
+        .and_then(|mut q| q.query_row([table], |r| r.get(0)))
+        .map_err(db_err)
+}
+
 fn present(db: &Connection) -> io::Result<bool> {
-    db.prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_chat_titles')")
-        .and_then(|mut q|q.query_row([],|r|r.get(0))).map_err(db_err)
+    has(db, "native_chat_titles")
+}
+
+/// The revision whose label was generated. An older client that renames the chat only moves
+/// the label's revision, so its name still counts as typed.
+fn generated(db: &Connection, id: Uuid) -> io::Result<Option<u64>> {
+    if !has(db, "native_chat_generated_titles")? {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT revision FROM native_chat_generated_titles WHERE chat=?",
+        [id.to_string()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(db_err)
 }
 
 /// All read paths use the same optional projection against the chats alias c.
@@ -65,20 +90,21 @@ fn read(db: &Connection, id: Uuid) -> io::Result<Title> {
     } else {
         None
     };
-    let (title, revision) = label.unwrap_or((None, 0));
+    let (title, revision): (Option<String>, u64) = label.unwrap_or((None, 0));
     Ok(Title {
+        typed: title.is_some() && generated(db, id)? != Some(revision),
         title,
         revision,
         editable,
     })
 }
 
-fn derive(db: &Connection, id: Uuid) -> io::Result<String> {
+fn first_prompt(db: &Connection, id: Uuid, max: usize) -> io::Result<String> {
     let mut q=db.prepare("SELECT substr(prompt,1,65536) FROM turns WHERE chat=?1 AND prompt!='' ORDER BY number LIMIT 16").map_err(db_err)?;
     let mut prompts = q.query([id.to_string()]).map_err(db_err)?;
     while let Some(row) = prompts.next().map_err(db_err)? {
         let text: String = row.get(0).map_err(db_err)?;
-        if let Some(title) = vault_titles::display_title(&text) {
+        if let Some(title) = vault_titles::display_text(&text, max) {
             return Ok(title);
         }
     }
@@ -92,6 +118,22 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         read(&tx, id)
     }
+    /// What an agent names the chat from, as in Orca its first message alone, and the title's
+    /// revision to give the name with. `first` asks for a chat never named, on its first
+    /// message, and finds none otherwise.
+    pub fn naming_prompt(&self, id: Uuid, first: bool) -> io::Result<Option<(String, u64)>> {
+        let title = self.chat_title(id)?;
+        if first {
+            if !title.editable || title.revision != 0 || self.history(id, None, 2)?.len() != 1 {
+                return Ok(None);
+            }
+        } else if !title.editable {
+            return Err(invalid("This chat's name comes from its source."));
+        } else if title.typed {
+            return Err(invalid("You named this chat, so its name was kept."));
+        }
+        Ok(Some((first_prompt(&self.db, id, 4000)?, title.revision)))
+    }
     pub fn change_title(&self, id: Uuid, expected: u64, change: Change) -> io::Result<Title> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -99,15 +141,19 @@ impl Chats {
         if !old.editable {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if old.revision != expected {
-            return Err(invalid(
-                "The conversation title changed. Read its revision again.",
-            ));
+        let written = matches!(change, Change::Generated(_));
+        if old.revision != expected || (written && old.typed) {
+            return Err(invalid(if written {
+                "The chat was renamed meanwhile, so its new name was kept."
+            } else {
+                "The conversation title changed. Read its revision again."
+            }));
         }
+        let generated = written || matches!(change, Change::Regenerate);
         let title = match change {
             Change::Clear => None,
-            Change::Regenerate => Some(derive(&tx, id)?),
-            Change::Rename(name) => {
+            Change::Regenerate => Some(first_prompt(&tx, id, 96)?),
+            Change::Rename(name) | Change::Generated(name) => {
                 if name.chars().any(char::is_control) || name.encode_utf16().count() > 96 {
                     return Err(invalid("Use a single-line title of up to 96 UTF-16 units"));
                 }
@@ -120,7 +166,8 @@ impl Chats {
                 Some(clean)
             }
         };
-        if old.title == title {
+        // Typing the very name an agent gave still makes it the user's.
+        if old.title == title && (old.typed || generated || title.is_none()) {
             return Ok(old);
         }
         let revision = old
@@ -139,11 +186,26 @@ impl Chats {
             params![id.to_string(), title, revision],
         )
         .map_err(db_err)?;
+        if generated {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS native_chat_generated_titles(
+                    chat TEXT PRIMARY KEY,revision INTEGER NOT NULL
+                 )",
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO native_chat_generated_titles(chat,revision) VALUES(?1,?2)
+                 ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision",
+                params![id.to_string(), revision],
+            )
+            .map_err(db_err)?;
+        }
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_search_control')",[],|row|row.get::<_,bool>(0)).map_err(db_err)?{
             tx.execute("UPDATE chat_search_control SET generation=generation+1 WHERE enabled=1",[]).map_err(db_err)?;
         }
         tx.commit().map_err(db_err)?;
         Ok(Title {
+            typed: title.is_some() && !generated,
             title,
             revision,
             editable: true,
