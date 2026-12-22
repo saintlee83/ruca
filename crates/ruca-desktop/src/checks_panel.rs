@@ -341,6 +341,12 @@ impl Checks {
         }
     }
 
+    /// Read again now, without the answer to an earlier question.
+    pub(crate) fn restart(&mut self, ctx: &egui::Context) {
+        self.job = None;
+        self.start(ctx);
+    }
+
     /// Switching branches drops the old worker's receiver before it can
     /// publish. Only a known open PR can trigger a read from another tab.
     fn update(&mut self, ctx: &egui::Context, branch: Option<Branch>, active: bool) {

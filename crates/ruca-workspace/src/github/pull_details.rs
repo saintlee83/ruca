@@ -1,9 +1,15 @@
 //! Read-only pages for a pull request selected in the desktop app.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
 
+mod merge;
+pub use merge::Reviewed;
+pub mod reply;
+
 use super::{
-    PullAction, PullRequest, checks, invalid, pulls_at, read_json, repository_url, request, token,
+    PullAction, PullRequest, access, checks, invalid, pulls_at, read_json, repository_url, request,
+    token,
 };
+use crate::accounts::Access;
 use reqwest::{Method, header::LINK};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
@@ -20,6 +26,8 @@ pub struct Revision {
 pub struct Header {
     pub revision: Revision,
     pub item: Value,
+    /// The account that read this page. Without it the pull request cannot be merged.
+    pub access: Option<Access>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,13 +78,21 @@ impl Header {
                 "The GitHub origin changed. Refresh the pull requests list.",
             ));
         }
-        Self::read_at(&base, number, token(path)?.as_deref())
+        let access = access(path)?;
+        Ok(Self {
+            access: Some(access.clone()),
+            ..Self::read_at(&base, number, access.token.as_deref())?
+        })
     }
 
     fn read_at(base: &str, number: u64, token: Option<&str>) -> io::Result<Self> {
         let item = PullAction::Show(number).send(&format!("{base}/pulls"), token)?;
         let revision = Revision::from_item(repository(base)?, number, &item)?;
-        Ok(Self { revision, item })
+        Ok(Self {
+            revision,
+            item,
+            access: None,
+        })
     }
 }
 

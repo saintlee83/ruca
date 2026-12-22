@@ -3,6 +3,8 @@ mod badges;
 mod conversation;
 mod detail;
 mod files;
+mod merge;
+mod replies;
 mod runs;
 
 use crate::controls::{self, RowFill};
@@ -170,6 +172,10 @@ pub(super) struct Pulls {
     error: Option<std::io::Error>,
     /// Only reads can be repeated after an error. In particular, never replay Create.
     read: Option<Read>,
+    /// A merge was sent from the open detail, so the rows behind it may be out of date.
+    list_stale: bool,
+    #[cfg(test)]
+    sender: Option<merge::Sender>,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +192,8 @@ enum Reply {
     /// The branch and the subject of its last commit, to start a pull request from.
     Draft(Draft),
     Created(u64),
+    /// The outcome of a merge, which is never sent again from here.
+    Merge(std::io::Result<()>),
 }
 
 impl Pulls {
@@ -214,6 +222,9 @@ impl Pulls {
     pub(crate) fn back_to_list(&self) -> bool {
         self.detail.is_none() && self.pending.is_none() && self.error.is_none()
     }
+    pub(crate) fn list_stale(&self) -> bool {
+        self.list_stale
+    }
 
     pub(crate) fn unloaded_tasks(path: &Path) -> Self {
         Self {
@@ -223,7 +234,8 @@ impl Pulls {
         }
     }
     pub(crate) fn submit_palette(&mut self, ctx: &egui::Context, text: String) -> bool {
-        if self.draft.is_some() {
+        // Only reads can be replaced. A write in progress still has to report.
+        if self.draft.is_some() || self.pending.is_some() && self.read.is_none() {
             return false;
         }
         self.detail = None;
@@ -274,6 +286,7 @@ impl Pulls {
         if matches!(read, Read::List) {
             self.badges = Default::default();
             self.open_checks = None;
+            self.list_stale = false;
         }
         self.on_return.started(ctx);
         self.error = None;
@@ -410,6 +423,9 @@ impl Pulls {
             self.badges = old;
             self.quiet = self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
         }
+        if self.list_stale && self.detail.is_none() && self.can_refresh() {
+            self.load(Read::List, ui.ctx());
+        }
         let p = theme::palette(ui.ctx());
         if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
@@ -453,6 +469,10 @@ impl Pulls {
                     self.load(Read::Pull(number), ui.ctx());
                     return None;
                 }
+                Ok(Reply::Merge(result)) => {
+                    self.merge_finished(result, ui.ctx());
+                    return None;
+                }
                 Err(e) => {
                     if self.search.is_some() && matches!(self.read, Some(Read::List)) {
                         self.rows.clear();
@@ -494,6 +514,10 @@ impl Pulls {
                 &mut self.viewed,
                 links,
             );
+            if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
+                self.merge(reviewed, strategy, ui.ctx());
+                return page;
+            }
             if back {
                 if self.quiet {
                     self.pending = None;
