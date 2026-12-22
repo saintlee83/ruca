@@ -93,6 +93,27 @@ fn main() -> eframe::Result {
     if ruca_sessions::run_worker_if_requested() {
         return Ok(());
     }
+    // Command-line probes must not restore a window, a terminal, or a
+    // profile. Worker and browser entry points are handled above.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        const USAGE: &str = "Usage: ruca-desktop [--help | --version]";
+        match arg.to_str() {
+            Some("--version" | "-V") => {
+                println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("--help" | "-h") => {
+                println!("Open the Ruca desktop application.\n\n{USAGE}");
+                return Ok(());
+            }
+            Some(option) if option.starts_with("--") => {
+                eprintln!("Unsupported desktop option. {USAGE}");
+                std::process::exit(2);
+            }
+            // Preserve native launch arguments such as macOS -psn_*.
+            _ => (),
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         lifecycle::run(run_desktop)
@@ -766,6 +787,7 @@ struct Desktop {
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
     rebinding: Option<(shortcuts::Command, Option<usize>)>,
+    keybindings: shortcuts::Keybindings,
     /// Orca's shortcut search and status filter on the shortcuts page.
     shortcut_search: String,
     shortcut_filter: &'static str,
@@ -1011,8 +1033,12 @@ impl Desktop {
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
+        let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+        let mut settings = saved.settings.clone();
+        let keybindings =
+            shortcuts::Keybindings::open(store.profile_dir(), &mut settings.shortcuts);
         let mut app = Self {
-            sessions: ruca_sessions::Store::at(store.profile_dir())?,
+            sessions,
             store,
             appearance: None,
             projects: vec![],
@@ -1033,7 +1059,8 @@ impl Desktop {
             } else {
                 right_sidebar::Activity::Explorer
             },
-            settings: saved.settings.clone(),
+            settings,
+            keybindings,
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !save_locked && !saved.settings.onboarded)
@@ -3288,6 +3315,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.poll_keybindings(ctx);
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);

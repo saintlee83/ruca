@@ -94,7 +94,9 @@ pub struct Settings {
     /// variables it is started with, by agent.
     pub agent_paths: BTreeMap<String, String>,
     pub agent_env: BTreeMap<String, Vec<(String, String)>>,
-    /// The keys the user chose for commands, in place of the usual ones.
+    /// The active shortcuts. Older profiles read these from desktop.json
+    /// until they have migrated to keybindings.json.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shortcuts: crate::shortcuts::Chords,
     /// Workspaces, by path, whose quiet terminals raise no notification.
     pub muted_workspaces: Vec<String>,
