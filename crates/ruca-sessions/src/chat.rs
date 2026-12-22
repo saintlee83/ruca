@@ -40,6 +40,7 @@ pub mod runs;
 pub mod schedule;
 pub mod sleep;
 pub mod steps;
+pub mod subagents;
 pub mod titles;
 pub mod usage;
 pub mod vault;
@@ -587,6 +588,10 @@ impl Chats {
             .map_err(db_err)?;
         let mut turns = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
+            let state: String = row.get(2).map_err(db_err)?;
+            let mut steps: Vec<steps::Step> =
+                serde_json::from_str(&row.get::<_, String>(8).map_err(db_err)?)?;
+            subagents::ended(&mut steps, &state);
             turns.push(Turn {
                 number: row.get(0).map_err(db_err)?,
                 session: row
@@ -594,13 +599,13 @@ impl Chats {
                     .map_err(db_err)?
                     .parse()
                     .map_err(io::Error::other)?,
-                state: row.get(2).map_err(db_err)?,
+                state,
                 prompt: row.get(3).map_err(db_err)?,
                 image_attachments: serde_json::from_str(&row.get::<_, String>(7).map_err(db_err)?)?,
                 answer: row.get(4).map_err(db_err)?,
                 error: row.get(5).map_err(db_err)?,
                 created_ms: row.get(6).map_err(db_err)?,
-                steps: serde_json::from_str(&row.get::<_, String>(8).map_err(db_err)?)?,
+                steps,
                 finished_ms: row.get(9).map_err(db_err)?,
             });
         }
@@ -1179,11 +1184,7 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
-                if steps::merge(&mut taken, steps::of(provider, &e)) {
-                    store_steps(&taken)?;
-                }
-                // A tool's result goes onto the step of its call.
-                if steps::answer(&mut taken, steps::results(provider, &e)) {
+                if steps::observe(&mut taken, provider, &e) {
                     store_steps(&taken)?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");

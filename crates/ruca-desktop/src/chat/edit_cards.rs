@@ -14,8 +14,11 @@ use std::{
 /// The files of a turn listed before Show more.
 const SHOWN_FILES: usize = 5;
 
+/// Where a step stands: its index in the turn, then in each subagent it is inside of.
+pub(super) type Place = Vec<usize>;
+
 /// A turn's number and one of its steps.
-type Key = (u64, usize);
+type Key = (u64, Place);
 
 /// A card, and whether it stands under a file of the turn's list rather than among the steps.
 type Card = (Key, bool);
@@ -50,12 +53,42 @@ struct Changed {
     removed: usize,
     deleted: bool,
     diff: bool,
-    steps: Vec<usize>,
+    steps: Vec<Place>,
 }
 
 /// The edit a step made. One that waits, failed or was denied keeps its plain line.
 pub(super) fn landed(step: &Step) -> Option<&Edit> {
     step.edit.as_ref().filter(|edit| edit.landed)
+}
+
+/// Visits the edits that were made, a subagent's among them, as Orca counts them.
+fn edits<'a>(steps: &'a [Step], place: &mut Place, visit: &mut impl FnMut(&Place, &'a Edit)) {
+    for (index, step) in steps.iter().enumerate() {
+        place.push(index);
+        if let Some(edit) = landed(step) {
+            visit(place, edit);
+        }
+        if let Some(agent) = &step.agent {
+            edits(&agent.steps, place, visit);
+        }
+        place.pop();
+    }
+}
+
+/// The edit made at a place.
+fn at<'a>(steps: &'a [Step], place: &[usize]) -> Option<&'a Edit> {
+    let (index, rest) = place.split_first()?;
+    let step = steps.get(*index)?;
+    match &step.agent {
+        Some(agent) if !rest.is_empty() => at(&agent.steps, rest),
+        _ => landed(step),
+    }
+}
+
+/// Whether some of the steps, or of a subagent's among them, were not kept.
+fn omitted(steps: &[Step]) -> bool {
+    let mut agents = steps.iter().filter_map(|step| step.agent.as_ref());
+    agents.any(|agent| agent.omitted || omitted(&agent.steps))
 }
 
 /// A step's first word, which must not claim an edit that was not made.
@@ -138,7 +171,7 @@ fn chevron(ui: &mut Ui, path: &str, open: bool) -> bool {
     controls::small_icon_button(ui, icon, &label).clicked()
 }
 
-fn flip<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
+pub(super) fn flip<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
     }
@@ -192,7 +225,7 @@ impl EditCards {
         if shown {
             let diff = self
                 .diffs
-                .entry(card)
+                .entry(card.clone())
                 .and_modify(|diff| {
                     if !diff.matches_patch(&edit.patch) {
                         *diff = Hunks::new(&edit.patch);
@@ -211,8 +244,8 @@ impl EditCards {
                 .show(ui, |ui| diff.show(ui, p));
         }
         if toggle {
-            flip(&mut self.toggled, card);
             self.diffs.remove(&card);
+            flip(&mut self.toggled, card);
         }
         opened.then(|| open(&within(&edit.path, &resolved(cwd))))
     }
@@ -220,8 +253,9 @@ impl EditCards {
     /// The files a finished turn changed, each once however often it was edited. Reports the
     /// file asked for.
     pub(super) fn rollup(&mut self, ui: &mut Ui, turn: &Turn, cwd: &Path) -> Option<FileAction> {
-        let edits = turn.steps.iter().filter_map(landed).count();
-        if edits == 0 {
+        let mut count = 0;
+        edits(&turn.steps, &mut vec![], &mut |_, _| count += 1);
+        if count == 0 {
             return None;
         }
         let number = turn.number;
@@ -229,7 +263,7 @@ impl EditCards {
         let rollup = self
             .rollups
             .remove(&number)
-            .filter(|rollup| rollup.edits == edits)
+            .filter(|rollup| rollup.edits == count)
             .unwrap_or_else(|| Rollup::of(turn, &resolved(cwd)));
         let p = appearance::palette(ui);
         let mut action = None;
@@ -278,7 +312,7 @@ impl EditCards {
 
     fn file(&mut self, ui: &mut Ui, turn: &Turn, file: &Changed, cwd: &Path) -> Option<FileAction> {
         let p = appearance::palette(ui);
-        let key = (turn.number, file.steps[0]);
+        let key = (turn.number, file.steps[0].clone());
         let shown = self.files.contains(&key);
         let mut opened = false;
         ui.horizontal(|ui| {
@@ -306,10 +340,10 @@ impl EditCards {
         });
         let mut action = opened.then(|| open(&file.path));
         if shown {
-            for &index in &file.steps {
-                if let Some(edit) = turn.steps.get(index).and_then(landed) {
-                    let asked = ui.push_id(index, |ui| {
-                        self.card(ui, ((turn.number, index), true), edit, cwd)
+            for place in &file.steps {
+                if let Some(edit) = at(&turn.steps, place) {
+                    let asked = ui.push_id(place, |ui| {
+                        self.card(ui, ((turn.number, place.clone()), true), edit, cwd)
                     });
                     action = asked.inner.or(action.take());
                 }
@@ -326,11 +360,10 @@ impl Rollup {
             added: 0,
             removed: 0,
             // The store keeps a turn's first steps only, so later edits are missing.
-            partial: turn.steps.len() >= super::steps::LIMIT,
+            partial: turn.steps.len() >= super::steps::LIMIT || omitted(&turn.steps),
             files: vec![],
         };
-        for (index, step) in turn.steps.iter().enumerate() {
-            let Some(edit) = landed(step) else { continue };
+        edits(&turn.steps, &mut vec![], &mut |place, edit| {
             all.edits += 1;
             all.added += edit.added;
             all.removed += edit.removed;
@@ -355,11 +388,11 @@ impl Rollup {
             file.removed += edit.removed;
             file.deleted = edit.kind == Kind::Deleted;
             file.diff |= !edit.patch.is_empty();
-            file.steps.push(index);
-        }
+            file.steps.push(place.clone());
+        });
         all
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

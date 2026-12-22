@@ -31,6 +31,7 @@ pub(crate) mod model_choice;
 mod pictures;
 mod queue;
 mod reply;
+mod subagents;
 mod tabs;
 mod transcript;
 use ruca_sessions::chat::reply::Quote;
@@ -115,6 +116,7 @@ pub(super) struct Chat {
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
+    subagents: subagents::Folds,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
     reasoning: model_choice::Reasoning,
@@ -384,6 +386,7 @@ impl Default for Chat {
             file_action: None,
             unfolded: Default::default(),
             edit_cards: Default::default(),
+            subagents: Default::default(),
             model: None,
             reasoning: Default::default(),
             // A new conversation starts in Full access, Orca's default.
@@ -1871,23 +1874,16 @@ impl Chat {
                                         self.unfolded.insert(t.number);
                                     }
                                     if open {
-                                        for (index, step) in t.steps.iter().enumerate() {
-                                            if listed(step, t) {
-                                                ui.push_id((t.number, index), |ui| {
-                                                    match edit_cards::landed(step) {
-                                                        Some(edit) => {
-                                                            let card = ((t.number, index), false);
-                                                            let open = self
-                                                                .edit_cards
-                                                                .card(ui, card, edit, cwd);
-                                                            self.file_action =
-                                                                open.or(self.file_action.take());
-                                                        }
-                                                        None => step_line(ui, step),
-                                                    }
-                                                });
-                                            }
-                                        }
+                                        let mut steps = subagents::Steps {
+                                            turn: t,
+                                            cwd,
+                                            leading: style.leading,
+                                            folds: &mut self.subagents,
+                                            cards: &mut self.edit_cards,
+                                            markdown: &mut self.markdown,
+                                            action: &mut self.file_action,
+                                        };
+                                        steps.show(ui, &t.steps, &mut vec![]);
                                         // The store keeps a turn's first steps only.
                                         if t.steps.len() >= steps::LIMIT {
                                             ui.label(

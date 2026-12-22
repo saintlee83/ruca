@@ -486,7 +486,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. Gemini and OpenCode cards and the setting to hide the rollup are pending.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
-- [L] Show subagent rows and a subagent sheet — `chat.rs`
+- ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
