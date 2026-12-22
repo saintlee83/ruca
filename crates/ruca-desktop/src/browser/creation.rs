@@ -3,6 +3,30 @@ use super::{Browser, Uuid};
 use crate::tabs::{Tab, Tabs};
 
 impl Tabs {
+    /// A published snapshot is never opened via its filename or a network
+    /// URL. A duplicate or restored tab has no right to recover its bytes.
+    pub(crate) fn open_artifact(&mut self, reader: crate::artifacts::Reader) {
+        let id = self
+            .browser_pages
+            .open
+            .iter()
+            .find(|(_, browser)| {
+                browser
+                    .artifact
+                    .as_ref()
+                    .is_some_and(|current| current.same(&reader))
+            })
+            .map_or_else(Uuid::new_v4, |(id, _)| *id);
+        self.browser_pages.open.insert(
+            id,
+            Browser {
+                artifact: Some(reader),
+                ..Default::default()
+            },
+        );
+        self.reveal(Tab::BrowserPage(id));
+    }
+
     pub(crate) fn new_browser_split_right(&mut self) {
         // Preserve a Show Beside pair when upgrading it to two full strips.
         if self.group.is_none()

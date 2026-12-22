@@ -19,7 +19,7 @@ pub(crate) fn open_external(ctx: &egui::Context, raw: &str) {
 
 impl Browser {
     pub(super) fn external_address(&self) -> Option<&str> {
-        if self.local_root.is_some() {
+        if self.artifact.is_some() || self.local_root.is_some() {
             return None;
         }
         let raw = self.address()?;

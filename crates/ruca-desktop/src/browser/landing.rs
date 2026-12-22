@@ -86,9 +86,11 @@ impl Desktop {
                 .and_then(|tabs| tabs.browser_pages.open.get(&id)),
             None => Some(&self.browser),
         };
-        if browser
-            .is_some_and(|browser| browser.committed.is_some() || browser.local_root.is_some())
-        {
+        if browser.is_some_and(|browser| {
+            browser.committed.is_some()
+                || browser.local_root.is_some()
+                || browser.artifact.is_some()
+        }) {
             return Landing::default();
         }
         let Some(project) = &self.project else {
@@ -123,6 +125,18 @@ impl Desktop {
                 .open(id),
             None => &mut self.browser,
         };
+        if let Some(reader) = &mut browser.artifact {
+            if ui
+                .push_id(("artifact-tab", workspace, id), |ui| {
+                    reader.tab(ui, workspace)
+                })
+                .inner
+            {
+                self.page = crate::Page::Artifacts;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         browser.engine = self.settings.search_engine.clone();
         #[cfg(target_os = "macos")]
         if browser.watch_servers() {

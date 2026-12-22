@@ -591,6 +591,9 @@ impl Pages {
 
     pub fn title(&self, id: Uuid) -> Option<String> {
         let browser = self.open.get(&id)?;
+        if let Some(reader) = &browser.artifact {
+            return Some(reader.title());
+        }
         if let Some(url) = &browser.committed
             && url.scheme() == LOCAL
         {
@@ -628,6 +631,9 @@ impl Pages {
 
 #[derive(Default)]
 pub struct Browser {
+    /// An artifact reader is a static, in-process document with no page
+    /// URL, file grant, network handler or script engine.
+    artifact: Option<crate::artifacts::Reader>,
     /// Address bar text can differ from what the user actually opened.
     url: String,
     committed: Option<Url>,
