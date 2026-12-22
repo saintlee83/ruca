@@ -272,7 +272,7 @@ pub(super) struct Detail {
 }
 
 impl Card {
-    fn start(&self, provider: &str, description: &str) -> Start {
+    pub(super) fn start(&self, provider: &str, description: &str) -> Start {
         let mut branch = String::new();
         if provider == super::Source::Jira.name() && self.key.is_ascii() && self.key.len() <= 141 {
             // The Jira reader already validated the project key and issue
@@ -351,6 +351,11 @@ impl Pages {
             .map_or(&[], |p| p.cards.as_slice())
     }
 
+    #[cfg(test)]
+    pub(super) fn set_page(&mut self, page: Page) {
+        self.page = Some(Ok(page));
+    }
+
     pub(super) fn jump_to(&mut self, id: &str) -> bool {
         if self.editor.saving() || !self.palette_rows().iter().any(|card| card.id == id) {
             return false;
@@ -374,6 +379,14 @@ impl Pages {
         let board = self.layout.board;
         *self = Self::default();
         self.layout.board = board;
+    }
+
+    /// Reload the list from its first page, keeping an open issue and any status being saved.
+    pub fn restart(&mut self) {
+        self.layout.filter.clear();
+        self.cursors.clear();
+        self.page = None;
+        self.pending = None;
     }
 
     pub fn refresh(&mut self) {

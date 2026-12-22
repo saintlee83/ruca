@@ -17,7 +17,7 @@ pub struct Reviewed {
 }
 
 impl Header {
-    fn merged(&self) -> bool {
+    pub(super) fn merged(&self) -> bool {
         self.item["merged"] == true || self.item["merged_at"].is_string()
     }
 

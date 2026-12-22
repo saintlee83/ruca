@@ -39,8 +39,8 @@ query Teams($first: Int!, $after: String) {
 }
 
 query Projects($filter: ProjectFilter, $first: Int!, $after: String) {
-  projects(filter: $filter, first: $first, after: $after) {
-    nodes { id name url updatedAt status { id name } }
+  projects(filter: $filter, first: $first, after: $after, orderBy: updatedAt) {
+    nodes { ...ProjectSummary }
     pageInfo { ...Cursor }
   }
 }
@@ -88,13 +88,17 @@ fragment WrittenIssue on Issue {
   description
   project { id }
 }
+fragment ProjectSummary on Project {
+  id name url updatedAt color health priorityLabel targetDate progress scope issueCountHistory
+  status {id name} lead {id displayName} labels(first:2) { nodes {id name} }
+}
 fragment ProjectInfo on Project {
   id name description url updatedAt status {id name}
   teams(first:100) { nodes {id key name} pageInfo { ...Cursor } }
 }
 fragment ViewInfo on CustomView {
   id name description modelName color icon shared slugId createdAt updatedAt
-  team {id key name} owner {id displayName} creator {id displayName}
+  team {id key name} owner {id displayName} creator {id displayName} organization {id urlKey}
 }
 fragment RelationInfo on IssueRelation { id type issue {id identifier} relatedIssue {id identifier} }
 fragment LinkInfo on Attachment { id title url issue { id } }
@@ -103,11 +107,11 @@ mutation CreateIssue($input:IssueCreateInput!){issueCreate(input:$input){success
 mutation UpdateIssue($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,input:$input){success issue{...WrittenIssue}}}
 mutation CreateProject($input:ProjectCreateInput!){projectCreate(input:$input){success project{...ProjectInfo}}}
 query ProjectById($id:String!){project(id:$id){...ProjectInfo}}
-query ProjectIssues($id:String!, $first:Int!, $after:String){project(id:$id){id issues(first:$first,after:$after){nodes{...IssueSummary} pageInfo{...Cursor}}}}
-query ProjectViews($filter:CustomViewFilter!, $first:Int!, $after:String){customViews(first:$first,after:$after,filter:$filter){nodes{...ViewInfo} pageInfo{...Cursor}}}
+query ProjectIssues($id:String!, $first:Int!, $after:String){project(id:$id){id archivedAt issues(first:$first,after:$after,orderBy:updatedAt){nodes{...IssueSummary} pageInfo{...Cursor}}}}
+query ProjectViews($filter:CustomViewFilter!, $first:Int!, $after:String){customViews(first:$first,after:$after,filter:$filter,orderBy:updatedAt){nodes{...ViewInfo} pageInfo{...Cursor}}}
 query ViewById($id:String!){customView(id:$id){...ViewInfo}}
-query ViewIssues($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName issues(first:$first,after:$after){nodes{...IssueSummary} pageInfo{...Cursor}}}}
-query ViewProjects($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName projects(first:$first,after:$after){nodes{id name url updatedAt status{id name}} pageInfo{...Cursor}}}}
+query ViewIssues($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName archivedAt issues(first:$first,after:$after,orderBy:updatedAt){nodes{...IssueSummary} pageInfo{...Cursor}}}}
+query ViewProjects($id:String!, $first:Int!, $after:String){customView(id:$id){id modelName archivedAt projects(first:$first,after:$after,orderBy:updatedAt){nodes{...ProjectSummary} pageInfo{...Cursor}}}}
 mutation CreateRelation($input:IssueRelationCreateInput!){issueRelationCreate(input:$input){success issueRelation{...RelationInfo}}}
 query RelationById($id:String!){issueRelation(id:$id){...RelationInfo}}
 mutation DeleteRelation($id:String!){issueRelationDelete(id:$id){success entityId}}

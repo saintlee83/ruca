@@ -1,9 +1,16 @@
 //! Project issues and merge requests, plus the selected account's To-Do List.
 mod detail;
 
-use super::{Icon, Job, RowFill, Start, controls, icons, theme};
+use super::{
+    Icon, Job, RowFill, Start, controls, icons,
+    pick::{Hit, Next},
+    theme,
+};
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::gitlab::{GitLab, Page, Resource};
+use ruca_workspace::{
+    gitlab::{GitLab, Page, Resource},
+    references::Reference,
+};
 use serde_json::Value;
 use std::{
     io,
@@ -12,6 +19,15 @@ use std::{
 };
 
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
+
+pub(super) const SETUP: &str = "Choose a workspace with a GitLab origin. For private projects, configure a GitLab account or GITLAB_TOKEN.";
+
+pub(super) const STATES: &[(&str, &str)] = &[
+    ("Open", "opened"),
+    ("Merged", "merged"),
+    ("Closed", "closed"),
+    ("All", "all"),
+];
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 enum Kind {
@@ -24,12 +40,7 @@ enum Kind {
 impl Kind {
     fn filters(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::MergeRequests => &[
-                ("Open", "opened"),
-                ("Merged", "merged"),
-                ("Closed", "closed"),
-                ("All", "all"),
-            ],
+            Self::MergeRequests => STATES,
             Self::Issues => &[("Open", "opened"), ("Closed", "closed"), ("All", "all")],
             Self::Todos => &[("Pending", "pending"), ("Done", "done")],
         }
@@ -67,6 +78,7 @@ struct Item {
     reference: String,
     iid: Option<u64>,
     head: Option<String>,
+    updated: Option<jiff::Timestamp>,
     meta: String,
     url: Option<String>,
 }
@@ -146,6 +158,7 @@ fn parse(kind: Kind, item: &Value) -> io::Result<Item> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        updated: string(&item["updated_at"]).parse().ok(),
         meta: meta.join("  ·  "),
         url,
     })
@@ -203,6 +216,69 @@ fn fetch(path: &Path, kind: Kind, state: &str, page: u32, query: &str) -> io::Re
         api.todos(state == "done", paging)?
     };
     Listing::read(kind, page, &data)
+}
+
+/// Merge requests and issues together, the latest first. A number or URL finds its item in any state.
+pub(super) fn find(path: &Path, state: &str, query: &str) -> io::Result<Vec<Hit>> {
+    if let Some(link) = Reference::parse(query)
+        .ok()
+        .filter(|link| link.provider == "gitlab")
+    {
+        let (kind, resource) = if link.kind == "mr" {
+            (Kind::MergeRequests, Resource::MergeRequest)
+        } else {
+            (Kind::Issues, Resource::Issue)
+        };
+        let item = GitLab::for_worktree(path)?.show(resource, &link.url)?;
+        return Ok(hits(vec![(kind, parse(kind, &item)?)]));
+    }
+    both(state, query, |kind, state| {
+        fetch(path, kind, state, 1, query)
+    })
+}
+
+fn both(
+    state: &str,
+    query: &str,
+    read: impl Fn(Kind, &str) -> io::Result<Listing>,
+) -> io::Result<Vec<Hit>> {
+    let kinds = [Kind::MergeRequests, Kind::Issues];
+    if let Some(kind) = kinds.into_iter().find(|kind| kind.lookup(query).is_some()) {
+        let rows = read(kind, "all")?.rows;
+        return Ok(hits(rows.into_iter().map(|item| (kind, item)).collect()));
+    }
+    let mut rows = Vec::new();
+    let mut failed = None;
+    for kind in kinds {
+        // GitLab has no merged issues.
+        if !kind.filters().iter().any(|(_, filter)| *filter == state) {
+            continue;
+        }
+        match read(kind, state) {
+            Ok(list) => rows.extend(list.rows.into_iter().map(|item| (kind, item))),
+            Err(error) => failed = Some(error),
+        }
+    }
+    // A project can turn off its issues or merge requests: the other list still counts.
+    if rows.is_empty()
+        && let Some(error) = failed
+    {
+        return Err(error);
+    }
+    rows.sort_by_key(|(_, item)| std::cmp::Reverse(item.updated));
+    Ok(hits(rows))
+}
+
+fn hits(rows: Vec<(Kind, Item)>) -> Vec<Hit> {
+    rows.into_iter()
+        .filter_map(|(kind, item)| {
+            Some(Hit {
+                label: format!("{} {}", item.reference, item.title),
+                detail: item.meta.clone(),
+                next: Next::Ready(item.start(kind, item.iid?)),
+            })
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -414,9 +490,9 @@ impl List {
                 let message = error.to_string();
                 egui::Frame::new().inner_margin(12).show(ui, |ui| {
                     ui.colored_label(p.destructive, message);
-                    ui.label("Choose a workspace with a GitLab origin. For private projects, configure a GitLab account or GITLAB_TOKEN.");
+                    ui.label(SETUP);
                     if controls::ghost_button(ui, true, "Retry").clicked() {
-                        self.load(ui.ctx(),path,kind,self.page);
+                        self.load(ui.ctx(), path, kind, self.page);
                     }
                 });
                 return (None, None);
@@ -608,6 +684,38 @@ mod tests {
                 .next
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_dialog_merges_both_lists_and_keeps_one_when_the_other_is_off() -> io::Result<()> {
+        let read = |kind: Kind, state: &str| {
+            let (iid, day) = if kind == Kind::Issues {
+                (18, 20)
+            } else {
+                (34, 10)
+            };
+            Listing::read(
+                kind,
+                1,
+                &json!({"items":[{"iid":iid,"title":state,"updated_at":format!("2026-12-{day}T08:00:00Z")}]}),
+            )
+        };
+        let labels = |state, query| {
+            both(state, query, read)
+                .map(|hits| hits.into_iter().map(|hit| hit.label).collect::<Vec<_>>())
+        };
+        assert_eq!(labels("opened", "fix")?, ["#18 opened", "!34 opened"]);
+        assert_eq!(labels("merged", "")?, ["!34 merged"]);
+        // A number names one item, whatever the state chosen.
+        assert_eq!(labels("opened", "#18")?, ["#18 all"]);
+        assert_eq!(labels("merged", "!34")?, ["!34 all"]);
+        let issues_off = |kind, state: &str| match kind {
+            Kind::Issues => Err(io::Error::other("GitLab returned HTTP 403")),
+            _ => read(kind, state),
+        };
+        assert_eq!(both("opened", "", issues_off)?.len(), 1);
+        assert!(both("opened", "", |_, _| Err(io::Error::other("offline"))).is_err());
         Ok(())
     }
 

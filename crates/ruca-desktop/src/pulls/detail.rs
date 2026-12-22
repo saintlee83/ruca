@@ -4,15 +4,17 @@
 use super::{
     conversation::Conversation,
     files::{Files, Viewed},
+    lifecycle::Lifecycle,
     line_comment,
     merge::Merge,
+    people,
     runs::Runs,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::pull_details::{Collection, Header, Page, Revision};
 use serde_json::Value;
-use std::{io, path::Path};
+use std::{io, path::Path, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum Tab {
@@ -29,6 +31,8 @@ pub(super) struct Detail {
     files: Files,
     runs: Runs,
     pub merge: Merge,
+    pub lifecycle: Lifecycle,
+    loaded: Instant,
 }
 
 impl Detail {
@@ -49,6 +53,8 @@ impl Detail {
             files: Files::default(),
             runs: Runs::default(),
             merge: Merge::default(),
+            lifecycle: Lifecycle::default(),
+            loaded: Instant::now(),
         }
     }
 
@@ -72,6 +78,9 @@ impl Detail {
             self.files.for_new_revision()
         };
         updated.merge = self.merge.on_return(same_revision);
+        updated.lifecycle = self
+            .lifecycle
+            .on_return(&updated.header, &mut updated.merge);
         updated
     }
 
@@ -84,6 +93,7 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
@@ -95,7 +105,7 @@ impl Detail {
             let label = format!("{} #{}", rev.repo, rev.number);
             ui.add_sized(
                 [
-                    (ui.available_width() - if links.is_some() { 240. } else { 100. })
+                    (ui.available_width() - if links.is_some() { 270. } else { 130. })
                         .clamp(60.0, 320.0),
                     24.0,
                 ],
@@ -103,6 +113,7 @@ impl Detail {
             )
             .on_hover_text(label);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.lifecycle.more(ui, &self.header);
                 if let Some(links) = links.as_deref_mut()
                     && links.button(ui, Some(&rev.url()), true)
                 {
@@ -187,8 +198,8 @@ impl Detail {
             ) {
                 self.tab = tab;
             }
-            self.merge.button(ui, &self.header);
         });
+        self.lifecycle.show(ui, path, &self.header, &mut self.merge);
         self.merge.show(ui, &self.header);
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
@@ -384,6 +395,8 @@ pub(super) mod tests {
             files,
             runs,
             merge: Merge::default(),
+            lifecycle: Lifecycle::default(),
+            loaded: Instant::now(),
         }
     }
 

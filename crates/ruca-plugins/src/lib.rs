@@ -6,11 +6,14 @@ pub mod catalogs;
 mod engine;
 mod lifecycle;
 mod logs;
+mod overview;
 pub use lifecycle::{Kind, manage, status};
 pub use logs::owner_logs;
+pub use overview::{Overview, Problem, Review, overview};
 mod package;
 pub mod paired;
 mod settings;
+pub use settings::{Setting, SettingKind};
 
 use ruca_workspace::{
     ProjectKind, Store, canonical_path,
@@ -187,6 +190,9 @@ fn database(profile: &Path) -> io::Result<Connection> {
         CREATE TABLE IF NOT EXISTS disabled_workers (
             worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS worker_approvals (
+            worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, snapshot_id TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS worker_settings (
             worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE, overrides TEXT NOT NULL
         );").map_err(io::Error::other)?;
@@ -261,6 +267,10 @@ fn install(
             ));
         }
     }
+    if off {
+        // While its approved snapshot is still the installed one.
+        lifecycle::turn_off(&tx, &id)?;
+    }
     let changed = tx
         .execute(
             "INSERT INTO workers(id,origin,manifest,source) VALUES(?1,?2,?3,?4)
@@ -280,6 +290,12 @@ fn install(
     )
     .map_err(io::Error::other)?;
     if off {
+        // No snapshot of a new worker was approved yet.
+        tx.execute(
+            "INSERT OR IGNORE INTO worker_approvals(worker_id,snapshot_id) VALUES(?1,'')",
+            [&id],
+        )
+        .map_err(io::Error::other)?;
         tx.execute(
             "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?1)",
             [&id],
