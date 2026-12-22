@@ -153,8 +153,8 @@ fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
     assert!(!old.exists());
     assert!(first.opening.is_empty());
     let long = root.path().join("x".repeat(REQUEST_LIMIT as usize));
-    let error = claim(&profile, Some(&long), SHORT).err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(claim(&profile, Some(&long), SHORT).is_err());
+    assert_eq!(waiting(&profile), 0);
     Ok(())
 }
 
