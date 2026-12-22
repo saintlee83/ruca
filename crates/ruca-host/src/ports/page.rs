@@ -123,9 +123,14 @@ impl Endpoint {
         url: &Url,
         limit: usize,
     ) -> Result<Option<http::Response>, Fault> {
-        let deadline = Instant::now() + REQUEST_TIME;
-        let addresses = self.addresses(grants, store, deadline).await?;
+        // Local process snapshots can take appreciable time on a busy host.
+        // Bound the checks before opening and after closing the socket
+        // separately, so they cannot consume the connection's deadline.
+        let addresses = self
+            .addresses(grants, store, Instant::now() + REQUEST_TIME)
+            .await?;
         let port = self.origin.port_or_known_default().ok_or(INVALID)?;
+        let deadline = Instant::now() + REQUEST_TIME;
         let request = async {
             for (ip, cwd) in addresses {
                 let addr = SocketAddr::new(ip, port);
@@ -152,16 +157,23 @@ impl Endpoint {
                     return Err(DENIED);
                 }
                 let response = http::get(socket, url, self.cert, limit).await.ok();
-                if self.addresses(grants, store, deadline).await?.get(&ip) != Some(&cwd) {
-                    return Err(DENIED);
-                }
-                return Ok(response);
+                return Ok(Some((ip, cwd, response)));
             }
             Ok(None)
         };
-        tokio::time::timeout_at(deadline.into(), request)
+        let Some((ip, cwd, response)) = tokio::time::timeout_at(deadline.into(), request)
             .await
-            .unwrap_or(Ok(None))
+            .unwrap_or(Ok(None))?
+        else {
+            return Ok(None);
+        };
+        let checked = self
+            .addresses(grants, store, Instant::now() + REQUEST_TIME)
+            .await?;
+        if checked.get(&ip) != Some(&cwd) {
+            return Err(DENIED);
+        }
+        Ok(response)
     }
     async fn page(&self, grants: &Grants, store: &Store) -> Result<Value, Fault> {
         let none = json!({"kind":"not-page"});
