@@ -1523,6 +1523,8 @@ mod orchestration;
 #[cfg(unix)]
 #[path = "paired/terminal_mux.rs"]
 mod terminal_mux;
+#[path = "paired/workspace_space.rs"]
+mod workspace_space;
 
 #[cfg(unix)]
 #[path = "paired/terminal_stop_set.rs"]
