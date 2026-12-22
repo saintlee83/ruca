@@ -5,7 +5,10 @@ use super::{
     controls, theme,
 };
 use eframe::egui::{self, Ui};
-use ruca_workspace::jira::{self, Filter, Jira};
+use ruca_workspace::{
+    jira::{self, Filter, Jira},
+    references::Reference,
+};
 use serde_json::Value;
 use std::{io, path::Path};
 
@@ -154,7 +157,7 @@ fn body(data: &Value) -> String {
     out.trim_end().to_owned()
 }
 
-fn detail(path: &Path, identity: &str) -> io::Result<Detail> {
+pub(super) fn detail(path: &Path, identity: &str) -> io::Result<Detail> {
     let (site, key, _id): (String, String, String) = serde_json::from_str(identity)?;
     let client = Jira::for_path(path, Some(&site))?;
     let issue = client.issue(&key)?;
@@ -185,6 +188,68 @@ fn parse_detail(issue: &Value, site: &str) -> io::Result<Detail> {
         more_comments,
         linear: None,
     })
+}
+
+/// An issue URL, an issue key, or words in the issue's text.
+pub(super) fn find(path: &Path, query: &str) -> io::Result<Vec<Card>> {
+    let client = Jira::for_path(path, None)?;
+    let site = field(&client.connection()["site"])?;
+    let link = Reference::parse(query)
+        .ok()
+        .filter(|link| link.provider == "jira");
+    if let Some(link) = link {
+        return Ok(vec![card(
+            &client.issue(&linked_key(&link, &site)?)?,
+            &site,
+        )?]);
+    }
+    let search =
+        |jql: &str| Ok::<_, io::Error>(parse_page(&client.search(jql, SIZE, None)?, &site)?.cards);
+    // Jira rejects a key it does not have. Such text, `utf-8` for one, can still match as words,
+    // and any other failure comes back from that search.
+    if let Some(jql) = key_jql(query)
+        && let Ok(cards) = search(&jql)
+        && !cards.is_empty()
+    {
+        return Ok(cards);
+    }
+    text_jql(query).map_or(Ok(vec![]), |jql| search(&jql))
+}
+
+fn linked_key(link: &Reference, site: &str) -> io::Result<String> {
+    link.url
+        .strip_prefix(site)
+        .and_then(|path| path.strip_prefix("/browse/"))
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("This Jira site is not connected."))
+}
+
+fn key_jql(query: &str) -> Option<String> {
+    let (project, number) = query.split_once('-')?;
+    let project = jira::project(project).ok()?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| format!("key = \"{project}-{number}\""))
+}
+
+/// Jira's text index drops this punctuation, and a quote must not end the JQL string.
+fn text_jql(query: &str) -> Option<String> {
+    let words = query
+        .replace(
+            |c: char| c.is_control() || r#"+-&|!(){}[]^"~*?:\/"#.contains(c),
+            " ",
+        )
+        .to_lowercase();
+    let words: Vec<_> = words.split_whitespace().collect();
+    // Jira does not split a term with a wildcard: `c#*` would match nothing.
+    let plain = words
+        .last()?
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '\'');
+    Some(format!(
+        "text ~ \"{}{}\"",
+        words.join(" "),
+        if plain { "*" } else { "" }
+    ))
 }
 
 struct Saved {
@@ -419,6 +484,24 @@ mod tests {
             Some("https://app.atlassian.net")
         );
         assert_eq!(tasks.applied.jql, "project = R");
+    }
+
+    #[test]
+    fn a_dialog_search_cannot_leave_its_jql_string_or_the_connected_site() -> io::Result<()> {
+        assert_eq!(key_jql("dev-31").as_deref(), Some("key = \"DEV-31\""));
+        for text in ["dev", "dev-31 fix", "dev-", "a\"b-1"] {
+            assert!(key_jql(text).is_none(), "{text}");
+        }
+        assert_eq!(
+            text_jql(r#"Log in" OR project = "X\"#).as_deref(),
+            Some(r#"text ~ "log in or project = x*""#)
+        );
+        assert_eq!(text_jql("use c#").as_deref(), Some(r#"text ~ "use c#""#));
+        assert!(text_jql(" \"* ").is_none());
+        let link = Reference::parse("https://team.atlassian.net/browse/dev-31?focused=1")?;
+        assert_eq!(linked_key(&link, "https://team.atlassian.net")?, "DEV-31");
+        assert!(linked_key(&link, "https://other.atlassian.net").is_err());
+        Ok(())
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub(super) struct Detail {
 }
 
 impl Card {
-    fn start(&self, provider: &str, description: &str) -> Start {
+    pub(super) fn start(&self, provider: &str, description: &str) -> Start {
         let mut branch = String::new();
         if provider == super::Source::Jira.name() && self.key.is_ascii() && self.key.len() <= 141 {
             // The Jira reader already validated the project key and issue

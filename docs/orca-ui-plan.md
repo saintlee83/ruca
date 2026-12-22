@@ -451,10 +451,10 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 - ✓ [M] Move the worker plugin module into a library and add the Plugins pane with system switch — `settings.rs, main.rs Page`
 - ✓ [S] Add a plugin from a folder after a trust confirmation — `settings.rs`
-- ◐ [M] List installed plugins as cards with enable switch and status — `new plugins.rs` — Runtime status and error indicators are pending.
+- ✓ [M] List installed plugins as cards with enable switch and status — `new plugins.rs`
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
-- [M] Add the plugin page header and alerts — `plugins.rs`
-- ◐ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs` — Covers consent to enable the plugin and the access list. Settings and logs sections are pending.
+- ✓ [M] Add the plugin page header and alerts — `plugins.rs`
+- ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
 - [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
 - [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
 
@@ -536,15 +536,15 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
 - ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
 - [S] Add reactions on PR comments — `pulls.rs`
-- [M] Edit status, labels and assignees on pages and rows — `issues.rs`
+- ◐ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages have searchable pickers, and an issue can be closed as completed or not planned and reopened. Editing on list rows and closing as a duplicate remain.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
 - ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
 - ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
-- [M] Request and remove reviewers — `pulls.rs`
-- ◐ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. Merge state before the attempt, close, reopen, ready and auto-merge remain.
+- ✓ [M] Request and remove reviewers — `pulls/people.rs` — The Conversation tab shows each reviewer with their review state. Requested teams can be removed but not added.
+- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. Adding a PR to a merge queue still happens on GitHub.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
@@ -573,7 +573,7 @@ Other read/write sources on existing github::projects and gitlab clients — 10 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
 - ◐ [L] Add the Projects table view with cell editors — `issues/projects.rs` — The table is read-only. Cell editors remain.
 - ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
-- ◐ [M] Add the GitLab source views in Tasks and the create dialog — `issues.rs, issues/gitlab.rs` — The source picker and item views are in Tasks. A source picker within New workspace remains.
+- ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
 - ✓ [S] Add GitLab My Todos — `issues/gitlab.rs` — My Todos covers the account, including projects outside the current workspace.
 - ✓ [M] Add the GitLab item dialog header — `issues/gitlab/detail.rs` — The detail view identifies the item and links to GitLab.
@@ -590,12 +590,12 @@ Last task sources; clients exist, connection by environment-variable accounts un
 - ✓ [L] Add the Linear issue preview with edits — `issues/board/status.rs, issues/linear/edit.rs` — Open an issue, change its status, priority, assignee, estimate, due date, project, labels, title or description, and add a comment.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
 - ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
-- ◐ [M] Create from a Linear issue in the dialog — `issues/linear.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Linear issue inside New workspace remains.
+- ✓ [M] Create from a Linear issue in the dialog — `issues/linear.rs, issues/pick.rs` — Choose an assigned issue, search, or paste an issue URL. The form is filled as Start workspace fills it.
 - ✓ [L] Add Jira scope, presets and saved JQL filters — `issues/jira.rs` — Enter a project key, select a preset or run a favorite or custom JQL query.
 - ✓ [L] Add Jira list and board with transitions — `issues/board/status.rs` — Choose and confirm a transition from the issue. Use Jira for transitions requiring another screen.
 - ✓ [L] Add the Jira issue page — `issues/jira.rs` — Read Cloud and Data Center descriptions and the available comments.
 - ✓ [M] Add the New Jira issue dialog — `issues/jira/create.rs` — Choose a project and issue type, review the required fields and submit once.
-- ◐ [M] Create from a Jira issue in the dialog — `issues/jira.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Jira issue inside New workspace remains.
+- ✓ [M] Create from a Jira issue in the dialog — `issues/jira.rs, issues/pick.rs` — Search by key or text, or paste an issue URL. The form is filled as Start workspace fills it.
 - ✓ [M] Add Task Sources settings cards and Jira key casing — `settings/integrations.rs, issues/jira.rs` — Integrations lists task sources. Project keys are normalized to uppercase.
 
 ### 36. App and window behavior
@@ -625,7 +625,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — The CLI cannot open tabs or act on panes in the desktop window.
 - ◐ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs` — Every text field offers Cut, Copy, Paste and Select All. Spelling suggestions, Add to Dictionary and the rich Markdown Format and Insert submenus remain.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
-- [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — Ruca does not look up the provider session's own title.
+- ◐ [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — `terminal/session_title.rs` — Works for a conversation continued in the CLI and for a launch command that names a session ID. An agent started without one keeps the title its program sets until Ruca can learn its session ID.
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
 - [S] A copied webhook key leaves the clipboard after a minute unless something else replaced it — There is no secret copy and no timed clear.
 

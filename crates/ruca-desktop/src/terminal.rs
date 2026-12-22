@@ -11,6 +11,7 @@ mod ligatures;
 mod links;
 pub(crate) mod preview;
 mod search;
+mod session_title;
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
@@ -55,6 +56,7 @@ pub struct Terminal {
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
     claude_panel: Option<Box<claude_panel::Notice>>,
+    session_title: Option<Box<session_title::Follow>>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -217,6 +219,7 @@ impl Terminal {
             scrollback,
         )?;
         terminal.argv = Some(argv.to_vec());
+        terminal.session_title = session_title::Follow::launched(argv);
         Ok(terminal)
     }
 
@@ -254,6 +257,8 @@ impl Terminal {
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
             claude_panel: None,
+            session_title: source
+                .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
             argv: None,
             ended: false,
             working: false,
@@ -322,10 +327,15 @@ impl Terminal {
     }
 
     /// What the pane is called: the name it was given, or else its program.
-    /// The name the user gave the pane, else the title its program set, else the program.
+    /// The name the user gave the pane, else the conversation's own title, else the title its
+    /// program set, else the program.
     pub fn label(&self) -> &str {
         let set = Some(self.session.window_title()).filter(|title| !title.is_empty());
-        self.name.as_deref().or(set).unwrap_or(&self.title)
+        self.name
+            .as_deref()
+            .or(self.session_title())
+            .or(set)
+            .unwrap_or(&self.title)
     }
 
     /// Orca's pane header: the pane's title and the line beside it.
@@ -336,7 +346,7 @@ impl Terminal {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         header_title(
-            self.name.as_deref(),
+            self.name.as_deref().or(self.session_title()),
             self.session.window_title(),
             self.agent(),
             &folder,
@@ -392,6 +402,7 @@ impl Terminal {
     }
 
     fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.note_input(bytes);
         if let Some(images) = &mut self.pasted
             && let Some(result) = images.defer(bytes)
         {

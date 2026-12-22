@@ -8,6 +8,7 @@ pub(crate) use stack_api::ReviewStackApi;
 pub mod issues;
 pub mod lookup;
 pub mod manage;
+pub mod people;
 pub mod projects;
 pub mod pull_details;
 pub mod push_create;

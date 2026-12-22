@@ -1,13 +1,14 @@
 //! GitHub issue conversation. Only the two submit buttons can queue a write.
 //! Reading another page or refreshing an issue leaves unsent text alone.
 
-use super::{Issue, Job, Start, controls, start, theme};
+use super::{Issue, Job, Start, controls, people, start, theme};
 use crate::{icons::Icon, toast};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     issues::{COMMENTS_PER_PAGE, Operation, Remote},
+    people::{Item, Kind},
 };
 use serde_json::Value;
 use std::{io, path::Path};
@@ -228,6 +229,26 @@ impl Details {
         ctx.request_repaint();
     }
 
+    /// Shows a label, assignee or state changed here before the page is read again.
+    fn apply_people(&self, issue: &mut Issue, ctx: &egui::Context) {
+        let Some(item) = self.item(issue) else { return };
+        let shared = people::editor(ctx, &item);
+        let mut editor = shared.lock().unwrap();
+        if let Some(item) = editor
+            .confirmed(ctx, &issue.updated, issue.loaded)
+            .and_then(Issue::from_item)
+        {
+            issue.state = item.state;
+            issue.labels = item.labels;
+            issue.assignees = item.assignees;
+            issue.updated = item.updated;
+        }
+    }
+
+    fn item(&self, issue: &Issue) -> Option<Item> {
+        Some(Item::Issue(issue.target.clone()?, self.remote))
+    }
+
     fn dirty(&self) -> bool {
         !self.comment.text.is_empty()
             || self
@@ -290,6 +311,7 @@ impl Details {
         links: &mut super::workspaces::Links,
     ) -> Outcome {
         self.poll(issue, ui.ctx());
+        self.apply_people(issue, ui.ctx());
         if self.refresh_on_resume && !self.busy() {
             self.refresh_on_resume = false;
             if self.error.is_none() {
@@ -369,6 +391,11 @@ impl Details {
                 });
             }
         }
+        let item = self.item(issue);
+        let editor = item.as_ref().map(|item| people::editor(ui.ctx(), item));
+        let mut editing = item
+            .as_ref()
+            .zip(editor.as_ref().map(|editor| editor.lock().unwrap()));
         let repo = issue.target.as_ref().map(|t| t.repository());
         ui.push_id(("github-issue", path, repo, issue.number), |ui| {
             egui::ScrollArea::vertical()
@@ -384,13 +411,11 @@ impl Details {
                             } else {
                                 p.muted_foreground
                             };
-                            egui::Frame::new()
-                                .corner_radius(10)
-                                .fill(p.secondary)
-                                .inner_margin(egui::Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(issue.state).color(color).size(12.0));
-                                });
+                            if let Some((item, editor)) = &mut editing {
+                                editor.state(ui, path, item, issue.state, color);
+                            } else {
+                                ui.label(RichText::new(issue.state).color(color).size(12.0));
+                            }
                             if !issue.author.is_empty() {
                                 ui.label(format!("@{} opened this issue", issue.author));
                             }
@@ -398,11 +423,16 @@ impl Details {
                                 ui.weak(format!("Updated {}", timestamp(&issue.updated)));
                             }
                         });
-                        if !issue.labels.is_empty() {
-                            ui.label(format!("Labels  {}", issue.labels.join(" · ")));
-                        }
-                        if !issue.assignees.is_empty() {
-                            ui.label(format!("Assignees  @{}", issue.assignees.join("  @")));
+                        if let Some((item, editor)) = &mut editing {
+                            editor.field(ui, path, item, Kind::Label, &issue.labels);
+                            editor.field(ui, path, item, Kind::Assignee, &issue.assignees);
+                            editor.problem(ui);
+                        } else {
+                            for names in [&issue.labels, &issue.assignees] {
+                                if !names.is_empty() {
+                                    ui.label(names.join(" · "));
+                                }
+                            }
                         }
                         ui.separator();
                         if self.description(ui, issue, markdown) {
@@ -836,6 +866,76 @@ mod tests {
         ui.run_steps(2);
         assert!(ui.state().detail.dirty());
         assert!(!ui.state().detail.busy());
+    }
+
+    #[test]
+    fn an_issue_is_closed_once_and_an_older_read_does_not_reopen_it() {
+        use std::{
+            sync::{Arc, Mutex, mpsc},
+            time::{Duration, Instant},
+        };
+        let mut ui = fixture();
+        let shared = {
+            let data = ui.state();
+            people::editor(&ui.ctx, &data.detail.item(&data.issue).unwrap())
+        };
+        let sent = Arc::new(Mutex::new(vec![]));
+        let (reply, replies) = mpsc::channel();
+        let (log, replies) = (sent.clone(), Mutex::new(replies));
+        shared.lock().unwrap().fake = Some(Arc::new(move |change| {
+            log.lock().unwrap().push(format!("{change:?}"));
+            replies.lock().unwrap().recv().unwrap()
+        }));
+        ui.get_by_label("bug");
+        ui.get_by_label("Open").click();
+        ui.run_steps(2);
+        ui.get_by_label("Close as completed");
+        ui.get_by_label("Close as not planned").click();
+        ui.run_steps(3);
+        ui.get_by_label("Open").click();
+        ui.run_steps(3);
+        assert!(ui.query_by_label("Close as completed").is_none());
+        let mut closed = item("Original");
+        closed["state"] = "closed".into();
+        closed["state_reason"] = "not_planned".into();
+        closed["labels"] = json!([]);
+        closed["updated_at"] = "2026-01-01T08:31:00Z".into();
+        reply.send(Ok(closed)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ui.state().issue.state == "Open" {
+            ui.run_steps(1);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let data = ui.state_mut();
+        let read = json!({"issue":item("Original"),"items":[]});
+        data.detail
+            .accept(Action::Read(1), read, &mut data.issue)
+            .unwrap();
+        assert_eq!(data.issue.state, "Open");
+        ui.run_steps(2);
+        ui.get_by_label("Not planned");
+        ui.get_by_label("None yet");
+        assert_eq!(*sent.lock().unwrap(), ["Close(NotPlanned)"]);
+        // So does one of the same second that arrives later, and any newer one.
+        let mut relabelled = item("Original");
+        relabelled["updated_at"] = "2026-01-01T08:31:00Z".into();
+        let data = ui.state_mut();
+        let read = json!({"issue":relabelled,"items":[]});
+        data.detail
+            .accept(Action::Read(1), read, &mut data.issue)
+            .unwrap();
+        ui.run_steps(2);
+        ui.get_by_label("bug");
+        let mut reopened = item("Original");
+        reopened["updated_at"] = "2026-01-01T08:32:00Z".into();
+        let data = ui.state_mut();
+        let read = json!({"issue":reopened,"items":[]});
+        data.detail
+            .accept(Action::Read(1), read, &mut data.issue)
+            .unwrap();
+        ui.run_steps(2);
+        ui.get_by_label("Open");
     }
 
     #[test]

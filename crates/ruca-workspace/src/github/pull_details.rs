@@ -1,6 +1,7 @@
 //! Pages for a pull request selected in the desktop app, and what is written from them.
 //! A page belongs to the repository, PR, base and head that were shown in the header.
 
+pub mod lifecycle;
 pub mod line_comment;
 mod merge;
 pub use merge::Reviewed;
@@ -129,6 +130,14 @@ impl Revision {
 
     pub fn url(&self) -> String {
         format!("https://github.com/{}/pull/{}", self.repo, self.number)
+    }
+
+    /// The same pull request, at any head or base.
+    pub(super) fn check_pull(&self, item: &Value) -> io::Result<()> {
+        if Self::from_item(&self.repo, self.number, item)?.id != self.id {
+            return Err(invalid("GitHub returned a different pull request."));
+        }
+        Ok(())
     }
 
     fn origin(&self, path: &Path) -> io::Result<String> {
