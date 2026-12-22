@@ -6,6 +6,7 @@ mod jira;
 mod linear;
 mod projects;
 pub(crate) mod search;
+pub(crate) mod workspaces;
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -80,6 +81,7 @@ impl Issue {
 /// What a worktree for an issue starts with.
 #[derive(Debug, PartialEq)]
 pub struct Start {
+    pub(crate) task: Option<workspaces::Task>,
     pub branch: String,
     pub prompt: String,
 }
@@ -100,9 +102,26 @@ fn branch_name(number: u64, title: &str) -> String {
     name
 }
 
+pub(crate) fn github_start(item: &Value, repo: &str) -> std::io::Result<Start> {
+    let issue = Issue::from_item(item)
+        .filter(|i| {
+            i.target
+                .as_ref()
+                .is_some_and(|t| t.repository().eq_ignore_ascii_case(repo))
+        })
+        .ok_or_else(|| std::io::Error::other("GitHub returned a different or incomplete issue."))?;
+    Ok(start(&issue))
+}
+
 fn start(issue: &Issue) -> Start {
+    // A fork and its upstream can have an issue with the same number.
+    let url = issue.target.as_ref().map(|target| target.url());
+    let link = url
+        .as_ref()
+        .map(|url| format!("\n{url}"))
+        .unwrap_or_default();
     let mut prompt = format!(
-        "Work on GitHub issue #{}: {}\n\n{}",
+        "Work on GitHub issue #{}: {}{link}\n\n{}",
         issue.number, issue.title, issue.body
     );
     if prompt.len() > PROMPT_LIMIT {
@@ -113,6 +132,7 @@ fn start(issue: &Issue) -> Start {
         prompt.truncate(end);
     }
     Start {
+        task: workspaces::Task::linked(url.as_deref()),
         branch: branch_name(issue.number, &issue.title),
         prompt: prompt.trim_end().to_owned(),
     }

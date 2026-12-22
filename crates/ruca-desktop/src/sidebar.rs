@@ -3552,6 +3552,7 @@ impl Desktop {
             return;
         }
         self.error = None;
+        self.creation_lookup = Default::default();
         let prefix = self.branch_prefix();
         // The default agent leads the offered ones; without one a shell starts.
         let default = self.agent_preferences.default_tui_agent.as_deref();
@@ -3580,6 +3581,7 @@ impl Desktop {
             note: String::new(),
             full_access: true,
             from_issue: false,
+            source: Default::default(),
             existing_branch: false,
             more: (false, false),
         });

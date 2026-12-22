@@ -1,0 +1,428 @@
+//! Workspace creation runs outside the frame loop.
+mod composer;
+mod lookup;
+pub(crate) use lookup::Lookup;
+mod setup;
+pub(crate) use composer::Composer;
+pub(crate) use setup::{Opening, Waiting, chat_by_default};
+mod source;
+pub(crate) use source::Source;
+mod progress;
+use crate::{
+    Creation, Desktop, NewWorktree, Project, REOPEN_DRAFT, Workspace, controls, egui, job,
+    navigation::Navigation, theme, toast,
+};
+use progress::Phase;
+pub(crate) use progress::Progress;
+use ruca_workspace::lineage::Checkout;
+use std::ffi::OsString;
+
+pub(crate) struct Created {
+    project: Project,
+    workspace: Workspace,
+    checkout: Option<Checkout>,
+    opening: Opening,
+    argv: Vec<OsString>,
+    title: Option<String>,
+}
+
+/// Setup can outlive the current project selection. Keep the checkout
+/// identity until the queued messages are handed to the chat store.
+pub(crate) struct Target {
+    store: crate::Store,
+    project: Project,
+    workspace: Workspace,
+    checkout: Option<Checkout>,
+}
+
+impl Target {
+    fn matches(&self) -> bool {
+        let project = &self.project;
+        let path = &self.workspace.path;
+        !self.workspace.is_main
+            && self
+                .store
+                .get(&project.path)
+                .is_ok_and(|p| p.kind == project.kind && p.path == project.path)
+            && self
+                .store
+                .workspaces(project, false)
+                .is_ok_and(|rows| rows.contains(&self.workspace))
+            && self
+                .checkout
+                .as_ref()
+                .is_none_or(|pin| Checkout::read(&project.path, path).as_ref().ok() == Some(pin))
+    }
+
+    pub(crate) fn delivery_path(self) -> std::io::Result<std::path::PathBuf> {
+        let path = &self.workspace.path;
+        if self.checkout.is_none()
+            || !self.matches()
+            || ruca_workspace::canonical_path(path)? != ruca_workspace::simplified_path(path)
+        {
+            return Err(std::io::Error::other(
+                "Could not verify the original checkout. Review the messages in your draft.",
+            ));
+        }
+        Ok(self.workspace.path)
+    }
+}
+
+impl Desktop {
+    pub(super) fn start_creation(&mut self, ctx: &egui::Context, asked: NewWorktree) {
+        let NewWorktree {
+            project,
+            source,
+            opening,
+            branch,
+            path,
+            base,
+            argv,
+            title,
+            parent,
+            sparse,
+            note,
+            name,
+            existing,
+        } = asked;
+        // A board lane's New workspace gives the worktree that lane's status.
+        let status = self
+            .create_status
+            .take()
+            .or_else(|| source.board_status.clone());
+        if let Some(crate::Form::Worktree { source, .. }) = &mut self.last_draft {
+            source.board_status.clone_from(&status);
+        }
+        // Orca's Keep local main up to date looks at the base of a new branch only; while it is
+        // off, its suggestion to turn it on counts how far behind that branch is, until closed.
+        let refresh = self.settings.refresh_local_base && !existing;
+        let suggest = !self.settings.refresh_local_base
+            && !self.settings.local_base_suggestion_dismissed
+            && !existing;
+        let store = self.store.clone();
+        let target = project.clone();
+        let notices = ctx.clone();
+        let progress = Progress::default();
+        toast::dismiss(ctx, REOPEN_DRAFT);
+        self.creation_error = None;
+        self.creation = Some(Creation {
+            branch: branch.clone(),
+            progress: progress.clone(),
+            opening,
+            project,
+            argv,
+            title,
+            result: job::Job::start(ctx, move || {
+                if !existing && (source.review_head || source.refresh) {
+                    progress.begin(Phase::Fetching, &notices)?;
+                }
+                let resolved = if existing {
+                    None
+                } else {
+                    source.resolve(&store, &target, base.as_deref(), &notices)?
+                };
+                progress.begin(Phase::CheckingOut, &notices)?;
+                let workspace = if existing {
+                    store.create_worktree_on_branch(
+                        &target,
+                        &branch,
+                        path.as_deref(),
+                        sparse.as_deref(),
+                    )?
+                } else {
+                    store.create_worktree_with(
+                        &target,
+                        &branch,
+                        path.as_deref(),
+                        resolved.as_deref(),
+                        sparse.as_deref(),
+                    )?
+                };
+                progress.begin(Phase::Saving, &notices)?;
+                use ruca_workspace::lineage::{Checkout, CreationSource};
+                if let Err(error) = Checkout::read(&target.path, &workspace.path).and_then(|pin| {
+                    progress.created(pin.clone());
+                    store.record_workspace_creation(
+                        &target,
+                        &workspace,
+                        &pin,
+                        CreationSource::Desktop,
+                    )
+                }) {
+                    crate::toast::info(
+                        &notices,
+                        format!("Workspace created. Could not save its source: {error}"),
+                    );
+                }
+                if let Some((folder, _)) = &source.folder
+                    && !source.skip_attach
+                    && !source.outside_folder
+                    && let Some(pin) = progress.checkout()
+                    && let Err(error) =
+                        store.attach_created_worktree(folder, &target, &workspace, &pin)
+                {
+                    toast::info(
+                        &notices,
+                        format!("Created worktree. Folder attachment failed: {error}"),
+                    );
+                }
+                if let Err(error) =
+                    source.link(&store, &target, &workspace, progress.checkout().as_ref())
+                {
+                    crate::toast::info(
+                        &notices,
+                        format!("Workspace created. Could not save the task link: {error}"),
+                    );
+                }
+                if let Some(parent) = parent
+                    && let Err(error) = store.set_parent(&target, &workspace.path, Some(&parent))
+                {
+                    crate::toast::info(
+                        &notices,
+                        format!("Workspace created. Could not set its parent: {error}"),
+                    );
+                }
+                // A board lane's status and the dialog's note go on the new workspace.
+                let note = Some(note.trim().to_owned()).filter(|n| !n.is_empty());
+                let name = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+                if status.is_some() || note.is_some() || name.is_some() {
+                    let patch = ruca_workspace::workspace_meta::Patch {
+                        status,
+                        comment: note,
+                        name,
+                        ..Default::default()
+                    };
+                    if let Err(error) = store.workspace_metadata(&target, &workspace, patch) {
+                        crate::toast::info(
+                            &notices,
+                            format!("Workspace created. Could not save its details: {error}"),
+                        );
+                    }
+                }
+                // It never fails the workspace just made.
+                if !source.review_head && (refresh || suggest) && !progress.cancelled() {
+                    progress.begin(Phase::Updating, &notices)?;
+                }
+                let report = if source.review_head || progress.cancelled() {
+                    None
+                } else if refresh {
+                    store.refresh_local_base(&target, base.as_deref(), &branch)
+                } else if suggest {
+                    store.local_base_behind(&target, base.as_deref())
+                } else {
+                    None
+                };
+                progress.begin(Phase::Opening, &notices)?;
+                Ok((workspace, report))
+            }),
+        });
+        self.error = None;
+        self.form = None;
+    }
+
+    pub(super) fn creation_panel(&mut self, ctx: &egui::Context) {
+        self.pending_setup_panel(ctx);
+        if self.creation.is_none() && self.creation_error.is_none() {
+            return;
+        }
+        let p = theme::palette(ctx);
+        egui::TopBottomPanel::top("new-workspace-progress")
+            .frame(controls::surface(p.card).inner_margin(egui::Margin::symmetric(14, 8)))
+            .show(ctx, |ui| {
+                if let Some(job) = &mut self.creation {
+                    job.progress.header(ui, &job.branch);
+                    if !job.progress.cancelled()
+                        && let Some(chat) = &mut job.opening.chat
+                    {
+                        chat.show(ui);
+                    }
+                } else if let Some(error) = &self.creation_error {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(p.destructive, "Couldn’t create workspace");
+                        if ui.button("Review and retry").clicked() && self.form.is_none() {
+                            self.form = self.last_draft.take();
+                        }
+                        if ui.button("Dismiss").clicked() {
+                            self.last_draft = None;
+                        }
+                    });
+                    if self.last_draft.is_some() {
+                        ui.add(egui::Label::new(error).truncate())
+                            .on_hover_text(error);
+                    } else {
+                        self.creation_error = None;
+                    }
+                }
+            });
+    }
+
+    pub(super) fn finish_creation(&mut self, ctx: &egui::Context) {
+        self.poll_setups(ctx);
+        if toast::acted(ctx, REOPEN_DRAFT) && self.form.is_none() && self.creation.is_none() {
+            self.form = self.last_draft.take();
+            self.creation_error = None;
+        }
+        let Some(job) = &self.creation else { return };
+        // An explicit navigation or pending startup keeps its own request.
+        if self.next.is_some() || !self.session_starts.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        let Some(result) = job.result.poll() else {
+            return;
+        };
+        let job = self.creation.take().unwrap();
+        if let Some(chat) = job.opening.chat.as_ref()
+            && let Some(crate::Form::Worktree { prompt, .. }) = self.last_draft.as_mut()
+        {
+            *prompt = chat.restore();
+        }
+        self.listings_stale = true;
+        if job.progress.cancelled() && job.progress.before_checkout() {
+            toast::action(
+                ctx,
+                "Workspace creation cancelled",
+                "No checkout was started.",
+                "Reopen draft",
+                REOPEN_DRAFT,
+                8.,
+            );
+            return;
+        }
+        let (workspace, report) = match result {
+            Ok(made) => made,
+            Err(error) => {
+                // A hook or sparse checkout can fail after Git has already
+                // created a checkout. Always refresh and let the user review.
+                if self.project.as_ref() == Some(&job.project)
+                    && let Ok(list) = self.store.workspaces(&job.project, false)
+                {
+                    self.workspaces = list;
+                }
+                self.creation_error = Some(error.to_string());
+                return;
+            }
+        };
+        if let Some(report) = report {
+            self.local_base
+                .report(ctx, job.project.path.clone(), report);
+        }
+        if self.project.as_ref() == Some(&job.project) {
+            match self.store.workspaces(&job.project, false) {
+                Ok(list) => self.workspaces = list,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            self.reload_metadata(&job.project);
+        }
+        if job.progress.cancelled() {
+            toast::action(
+                ctx,
+                "Workspace kept without launching",
+                format!(
+                    "{} is ready. Setup and agent launch were cancelled.",
+                    workspace.path.display()
+                ),
+                "Reopen draft",
+                REOPEN_DRAFT,
+                10.,
+            );
+            return;
+        }
+        // Save/Discard/Cancel must resolve before running setup or an agent,
+        // including when the selected project is different from the origin.
+        self.next = Some(Navigation::Created(Box::new(Created {
+            project: job.project,
+            workspace,
+            checkout: job.progress.checkout(),
+            opening: job.opening,
+            argv: job.argv,
+            title: job.title,
+        })));
+    }
+
+    fn recover_launch_draft(&self, ctx: &egui::Context) {
+        if let Some(crate::Form::Worktree { prompt, .. }) = &self.last_draft
+            && !prompt.is_empty()
+        {
+            toast::action(
+                ctx,
+                "Workspace kept without launching",
+                "The original workspace request still has unsent text.",
+                "Reopen draft",
+                REOPEN_DRAFT,
+                f64::INFINITY,
+            );
+        } else {
+            toast::info(ctx, "Workspace kept. Setup and agent launch cancelled.");
+        }
+    }
+
+    /// Cancelling the editor's save prompt leaves the current tab in place.
+    /// Unsent text belongs to the new checkout, with delivery disarmed.
+    pub(crate) fn cancel_created(&mut self, ctx: &egui::Context, new: Created) {
+        if let Some(mut chat) = new.opening.chat {
+            chat.keep_draft();
+            let target = Target {
+                store: self.store.clone(),
+                project: new.project,
+                workspace: new.workspace,
+                checkout: new.checkout,
+            };
+            if !chat.text.is_empty() && target.checkout.is_some() && target.matches() {
+                chat.open(self, ctx, target);
+                self.last_draft = None;
+                toast::info(
+                    ctx,
+                    "Launch cancelled. Messages are in the new workspace’s chat draft.",
+                );
+                return;
+            }
+        }
+        self.recover_launch_draft(ctx);
+    }
+
+    pub(crate) fn open_created(&mut self, ctx: &egui::Context, new: Created) {
+        let Created {
+            project,
+            workspace,
+            checkout,
+            opening,
+            argv,
+            title,
+        } = new;
+        let target = Target {
+            store: self.store.clone(),
+            project,
+            workspace,
+            checkout,
+        };
+        let path = &target.workspace.path;
+        if !target.matches() {
+            self.error = Some(format!(
+                "The new checkout changed. Inspect {} before launching.",
+                path.display()
+            ));
+            self.recover_launch_draft(ctx);
+            return;
+        }
+        self.select_project(Some(target.project.clone()), Some(path.clone()));
+        if self.workspace.as_ref() != Some(path) || self.explorer.is_none() || self.error.is_some()
+        {
+            self.error.get_or_insert_with(|| {
+                "Could not open the new checkout. Setup and agent launch cancelled.".into()
+            });
+            self.recover_launch_draft(ctx);
+            return;
+        }
+        self.last_draft = None;
+        self.page = crate::Page::Workbench;
+        self.scroll_to_current = true;
+        opening.launch(self, ctx, target, argv, title);
+        if self.create_more && self.form.is_none() {
+            self.open_worktree_form();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

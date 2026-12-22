@@ -397,11 +397,7 @@ impl Desktop {
         archive_change: &mut Option<(PathBuf, bool)>,
     ) {
         let current = self.project.as_ref() == Some(project);
-        if self
-            .creation
-            .as_ref()
-            .is_some_and(|c| &c.project == project)
-        {
+        if let Some(job) = self.creation.as_ref().filter(|c| &c.project == project) {
             controls::strip(ui, 28.0, 0.0, |ui| {
                 ui.add_space(8.0);
                 ui.add(egui::Spinner::new().size(12.0));
@@ -409,6 +405,9 @@ impl Desktop {
                     Label::new(RichText::new("Creating workspace…").size(12.0).weak())
                         .selectable(false),
                 );
+                if !job.progress.cancelled() {
+                    job.progress.cancel_button(ui, true);
+                }
             });
         }
         if current && !self.archived.is_empty() {

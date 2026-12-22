@@ -491,7 +491,11 @@ impl Item {
         if kind == Kind::MergeRequests {
             branch = branch.replacen("issue-", "mr-", 1);
         }
-        Start { branch, prompt }
+        Start {
+            branch,
+            prompt,
+            task: super::workspaces::Task::linked(self.url.as_deref()),
+        }
     }
 }
 

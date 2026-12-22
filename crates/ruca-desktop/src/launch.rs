@@ -109,16 +109,7 @@ impl Desktop {
 
     /// Whether an agent opens as a chat by the settings' Open agents as.
     fn surface_is_chat(&self, id: &str) -> bool {
-        chat::provider_of(id).is_some()
-            && match self.settings.agents_open_as.as_str() {
-                "chat" => true,
-                "per-agent" => self
-                    .settings
-                    .agent_surfaces
-                    .get(id)
-                    .is_some_and(|s| s == "chat"),
-                _ => false,
-            }
+        crate::creation::chat_by_default(&self.settings, id)
     }
 
     pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {

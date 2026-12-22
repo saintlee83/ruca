@@ -1,0 +1,331 @@
+//! The worktree dialog keeps the task link separate from the checkout base.
+//! Only an explicit review or refresh request performs any network work.
+use crate::{
+    Project, SetupChoice, Store, egui,
+    issues::{Start, workspaces::Task},
+};
+use ruca_workspace::{Workspace, github::pull_details::Header, lineage::Checkout};
+use std::{collections::BTreeMap, io, path::PathBuf};
+
+#[derive(Clone)]
+pub(super) struct Proposal {
+    branch: String,
+    existing: bool,
+    prompt: String,
+    from_issue: bool,
+    task: Option<Task>,
+    review_head: bool,
+    skip_link: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Source {
+    pub task: Option<Task>,
+    pub review_head: bool,
+    pub refresh: bool,
+    pub skip_link: bool,
+    pub chat: Option<bool>,
+    pub board_status: Option<String>,
+    pub folder: Option<(ruca_workspace::folders::FolderRegistration, String)>,
+    pub skip_attach: bool,
+    pub(super) outside_folder: bool,
+    pub(super) proposals: BTreeMap<PathBuf, Proposal>,
+    pub(super) setup_before_review: Option<(bool, bool)>,
+}
+
+impl crate::Desktop {
+    /// Reload project-specific settings and checkout defaults, but keep the
+    /// user's work. A suggestion from another repository stays parked there.
+    pub(crate) fn switch_worktree_project(&mut self, project: Project) {
+        use crate::Form;
+        if project.kind != crate::ProjectKind::Git
+            || !matches!(self.form, Some(Form::Worktree { .. }))
+        {
+            return;
+        }
+        let Some(Form::Worktree {
+            project: previous,
+            name,
+            note,
+            agent,
+            prompt,
+            branch,
+            full_access,
+            from_issue,
+            source: mut old,
+            existing_branch,
+            ..
+        }) = self.form.take()
+        else {
+            return;
+        };
+        let status = self.create_status.take();
+        self.open_worktree_form_in(Some(project));
+        self.create_status = status;
+        let Some(Form::Worktree {
+            project,
+            name: next_name,
+            note: next_note,
+            agent: next_agent,
+            prompt: next_prompt,
+            branch: next_branch,
+            full_access: permission,
+            from_issue: imported,
+            setup,
+            source,
+            existing_branch: existing,
+            ..
+        }) = &mut self.form
+        else {
+            return;
+        };
+        (*next_name, *next_note, *next_agent) = (name, note, agent);
+        source.chat = old.chat;
+        source.board_status = old.board_status;
+        source.folder = old.folder;
+        source.skip_attach = old.skip_attach;
+        source.outside_folder = source.folder.as_ref().is_some_and(|(folder, _)| {
+            !self
+                .store
+                .can_attach_project(folder, project)
+                .unwrap_or(false)
+        });
+        *permission = full_access && !from_issue;
+        if let Some(saved) = old.proposals.remove(&project.path) {
+            *next_prompt = saved.prompt;
+            *next_branch = saved.branch;
+            *existing = saved.existing;
+            *imported = saved.from_issue;
+            *permission &= !saved.from_issue;
+            source.task = saved.task;
+            source.skip_link = saved.skip_link;
+            source.select_review(saved.review_head, setup);
+        } else if !from_issue {
+            next_prompt.clone_from(&prompt);
+        }
+        old.proposals.insert(
+            previous.path,
+            Proposal {
+                branch,
+                existing: existing_branch,
+                prompt,
+                from_issue,
+                task: old.task,
+                review_head: old.review_head,
+                skip_link: old.skip_link,
+            },
+        );
+        source.proposals = old.proposals;
+    }
+}
+
+impl Source {
+    /// A review runs code from a different tree. Approvals for the ordinary
+    /// project base and one-off choices for a review must stay independent.
+    fn select_review(&mut self, selected: bool, setup: &mut Option<SetupChoice>) {
+        self.review_head = selected;
+        if let Some(choice) = setup {
+            if selected {
+                self.setup_before_review
+                    .get_or_insert((choice.run, choice.trust));
+                (choice.run, choice.trust) = (false, false);
+            } else if let Some(original) = self.setup_before_review.take() {
+                (choice.run, choice.trust) = original;
+            }
+        }
+    }
+
+    pub(crate) fn use_task(
+        &mut self,
+        ctx: &egui::Context,
+        start: Start,
+        setup: &mut Option<SetupChoice>,
+    ) -> (String, String) {
+        let (prompt, removed) = crate::chat::hidden::strip(&start.prompt, None, None);
+        if let Some(removed) = removed {
+            crate::toast::info(ctx, removed.notice());
+        }
+        self.skip_link = false;
+        self.task = start.task;
+        let review = self.task.as_ref().and_then(|t| t.review.as_ref());
+        self.select_review(review.is_some_and(|r| r.remote.is_some()), setup);
+        (start.branch, prompt)
+    }
+
+    pub(crate) fn chat_provider(
+        &self,
+        id: Option<&str>,
+        settings: &crate::state::Settings,
+    ) -> Option<ruca_sessions::chat::Provider> {
+        let id = id?;
+        let provider = crate::chat::provider_of(id)?;
+        self.chat
+            .unwrap_or_else(|| super::chat_by_default(settings, id))
+            .then_some(provider)
+    }
+
+    pub(crate) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        existing: &mut bool,
+        setup: &mut Option<SetupChoice>,
+    ) {
+        if let Some((_, name)) = &self.folder {
+            let mut attach = !self.skip_attach;
+            if self.outside_folder {
+                ui.weak(format!("This project is outside {name} and its group. The new checkout will stay separate."));
+            } else if ui
+                .checkbox(&mut attach, format!("Attach to {name}"))
+                .changed()
+            {
+                self.skip_attach = !attach;
+            }
+        }
+        if let Some(task) = &self.task {
+            let mut link = !self.skip_link;
+            if ui
+                .checkbox(&mut link, format!("Link to {}", task.label()))
+                .on_hover_text(&task.url)
+                .changed()
+            {
+                self.skip_link = !link;
+            }
+            if let Some(review) = &task.review
+                && review.remote.is_some()
+            {
+                let mut selected = self.review_head;
+                ui.checkbox(&mut selected,format!("Create from PR #{}",review.number))
+                    .on_hover_text("Fetch the selected pull request and create a new local branch at its exact commit.");
+                if selected {
+                    *existing = false;
+                    if review.fork {
+                        ui.weak("The PR may come from a fork. This local branch does not grant permission to push to the contributor’s branch.");
+                    }
+                }
+                if selected != self.review_head {
+                    self.select_review(selected, setup);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        store: &Store,
+        project: &Project,
+        base: Option<&str>,
+        ctx: &egui::Context,
+    ) -> io::Result<Option<String>> {
+        if self.review_head {
+            let review = self
+                .task
+                .as_ref()
+                .and_then(|t| t.review.as_ref())
+                .ok_or_else(|| io::Error::other("Choose a pull request."))?;
+            let remote = review
+                .remote
+                .ok_or_else(|| io::Error::other("Choose a PR from origin or upstream."))?;
+            let header =
+                Header::read_remote(&project.path, remote, review.number, Some(&review.repo))?;
+            if review
+                .head
+                .as_ref()
+                .is_some_and(|expected| !expected.eq_ignore_ascii_case(&header.revision.head))
+            {
+                return Err(io::Error::other(
+                    "The pull request changed. Refresh it in Tasks before creating a workspace.",
+                ));
+            }
+            return header
+                .revision
+                .fetch_head(store.profile_dir(), &project.path, remote)
+                .map(Some);
+        }
+        if !self.refresh {
+            return Ok(base.map(str::to_owned));
+        }
+        // An explicitly selected project default must not fall back to
+        // another branch just because its remote failed.
+        let chosen = base
+            .map(str::to_owned)
+            .or(store.repo_settings(&project.path)?.base_ref);
+        let (reference, commit, state) =
+            store.refresh_worktree_base(&project.path, chosen.as_deref())?;
+        if state == "cached" {
+            crate::toast::info(
+                ctx,
+                format!(
+                    "Fetch failed. Using cached {reference} at {}.",
+                    &commit[..commit.len().min(12)]
+                ),
+            );
+        }
+        Ok(Some(commit))
+    }
+
+    pub(crate) fn link(
+        &self,
+        store: &Store,
+        project: &Project,
+        ws: &Workspace,
+        checkout: Option<&Checkout>,
+    ) -> io::Result<()> {
+        if !self.skip_link
+            && let Some(task) = &self.task
+        {
+            let checkout =
+                checkout.ok_or_else(|| io::Error::other("Could not verify the new checkout."))?;
+            store.link_created_task(project, ws, &task.url, checkout)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::issues::workspaces::Review;
+
+    #[test]
+    fn only_a_reviewable_head_suspends_the_original_setup_choice() {
+        let ctx = egui::Context::default();
+        let mut source = Source::default();
+        let mut choice = Some(SetupChoice {
+            script: "echo ready".into(),
+            source: "local settings",
+            run: true,
+            trust: true,
+            wait: true,
+        });
+        let review = |remote| {
+            Review {
+                repo: "owner/name".into(),
+                number: 7,
+                head: None,
+                fork: true,
+                remote,
+            }
+            .start("Review\u{200B} change")
+        };
+        let state = |choice: &Option<SetupChoice>| {
+            let c = choice.as_ref().unwrap();
+            (c.run, c.trust)
+        };
+        let (_, prompt) = source.use_task(&ctx, review(Some("origin")), &mut choice);
+        assert!(!prompt.contains('\u{200B}'));
+        assert!(source.review_head);
+        assert_eq!(state(&choice), (false, false));
+        // A one-off approval for this PR cannot follow another PR.
+        choice.as_mut().unwrap().run = true;
+        source.use_task(&ctx, review(Some("upstream")), &mut choice);
+        assert_eq!(state(&choice), (false, false));
+        source.select_review(false, &mut choice);
+        assert_eq!(state(&choice), (true, true));
+        source.select_review(true, &mut choice);
+        assert_eq!(state(&choice), (false, false));
+        source.use_task(&ctx, review(None), &mut choice);
+        assert!(!source.review_head);
+        assert_eq!(state(&choice), (true, true));
+        assert!(source.task.is_some());
+    }
+}

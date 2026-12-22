@@ -124,6 +124,30 @@ impl Desktop {
         }
     }
 
+    /// Setup is always a standalone command. Return its persistent session
+    /// ID only after a terminal worker has been started successfully.
+    pub(crate) fn start_setup_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        script: String,
+    ) -> std::sync::mpsc::Receiver<Uuid> {
+        let sessions = self.sessions.clone();
+        let owner = workspace.clone();
+        let rows = self.settings.scrollback_rows;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result = Job::start(ctx, move || {
+            let argv = ["/bin/sh".into(), "-c".into(), script.into()];
+            let terminal = Terminal::open(&sessions, &owner, &owner, &argv, rows)?;
+            let _ = tx.send(terminal.id());
+            Ok(terminal)
+        });
+        self.queue_terminal(workspace, None, false, None, result);
+        self.session_starts.last_mut().unwrap().title = Some("Setup".into());
+        ctx.request_repaint();
+        rx
+    }
+
     /// Launch an explicit terminal even for agents configured to open in chat.
     pub(crate) fn start_terminal(
         &mut self,

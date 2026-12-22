@@ -296,7 +296,11 @@ impl Card {
             self.key, self.title, description
         );
         prompt.truncate(prompt.floor_char_boundary(super::PROMPT_LIMIT));
-        Start { branch, prompt }
+        Start {
+            branch,
+            prompt,
+            task: super::workspaces::Task::linked(self.url.as_deref()),
+        }
     }
 }
 
