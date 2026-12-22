@@ -1,8 +1,12 @@
-//! Explicit task lookup in the new workspace dialog. A preview is scoped
-//! to one request and project. Changing the query drops the old receiver.
+//! Explicit task lookup in the new workspace dialog. No service is read before
+//! the user chooses it. A preview is scoped to one request and project. Changing the query drops the old receiver.
 use crate::{
     Project, controls, egui,
-    issues::{self, Start, workspaces::Review},
+    issues::{
+        self, Start,
+        pick::{Finder, Next},
+        workspaces::Review,
+    },
     job::Job,
 };
 use ruca_workspace::{
@@ -12,7 +16,10 @@ use ruca_workspace::{
     },
     references::Reference,
 };
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 enum Kind {
@@ -173,6 +180,9 @@ struct Preview {
 #[derive(Default)]
 pub(crate) struct Lookup {
     pub active: bool,
+    source: issues::Source,
+    project: PathBuf,
+    finder: Finder,
     kind: Kind,
     upstream: bool,
     query: String,
@@ -183,7 +193,20 @@ pub(crate) struct Lookup {
 }
 
 impl Lookup {
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, project: &Project) -> Option<Start> {
+    /// The item to use and the service it came from.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+    ) -> Option<(issues::Source, Start)> {
+        // A draft reopened for another project must not get this one's results.
+        if self.project != project.path {
+            *self = Self {
+                project: project.path.clone(),
+                finder: Finder::new(self.finder.reader),
+                ..Default::default()
+            };
+        }
         if self.active
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -197,11 +220,13 @@ impl Lookup {
                 let label = if self.active {
                     "Close lookup"
                 } else {
-                    "GitHub issue or PR…"
+                    "Choose task…"
                 };
                 if ui.button(label).clicked() {
                     *self = Self {
                         active: !self.active,
+                        project: project.path.clone(),
+                        finder: Finder::new(self.finder.reader),
                         ..Default::default()
                     };
                 }
@@ -210,6 +235,63 @@ impl Lookup {
         if !self.active {
             return None;
         }
+        // Orca's order. The text typed stays, as it does between Orca's tabs.
+        let sources = [
+            issues::Source::GitHub,
+            issues::Source::Linear,
+            issues::Source::Jira,
+            issues::Source::GitLab,
+        ]
+        .map(|source| (source, source.name()));
+        let switched = controls::segmented(ui, self.source, &sources);
+        if let Some(source) = switched {
+            *self = Self {
+                active: true,
+                source,
+                project: project.path.clone(),
+                finder: Finder::new(self.finder.reader),
+                query: std::mem::take(&mut self.query),
+                ..Default::default()
+            };
+        }
+        let focus = !was_active || switched.is_some();
+        if self.source == issues::Source::GitHub {
+            self.github(ui, project, focus);
+        } else {
+            self.service(ui, project, focus);
+        }
+        self.review(ui, project).map(|start| (self.source, start))
+    }
+
+    fn service(&mut self, ui: &mut egui::Ui, project: &Project, focus: bool) {
+        let source = self.source;
+        let (changed, chosen) = self
+            .finder
+            .show(ui, source, &project.path, &mut self.query, focus);
+        if changed || chosen.is_some() {
+            self.preview = None;
+            self.error = None;
+            self.pending = None;
+        }
+        let preview = move |start: Start, label: String| Preview {
+            label,
+            start,
+            cross_repo: false,
+        };
+        match chosen {
+            Some((label, Next::Ready(start))) => self.preview = Some(preview(start, label)),
+            Some((label, Next::Read(id))) => {
+                let read = self.finder.reader.start;
+                let path = project.path.clone();
+                self.pending = Some(Job::start(ui.ctx(), move || {
+                    read(source, &path, &id).map(|start| preview(start, label))
+                }));
+            }
+            None => {}
+        }
+    }
+
+    fn github(&mut self, ui: &mut egui::Ui, project: &Project, focus: bool) {
         let old = (self.kind, self.upstream);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.kind, Kind::Issue, "Issue");
@@ -231,7 +313,7 @@ impl Lookup {
             });
             let enter = field.lost_focus()
                 && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Enter));
-            if !was_active || old != (self.kind, self.upstream) || enter {
+            if focus || old != (self.kind, self.upstream) || enter {
                 field.request_focus();
             }
             if field.changed() || old != (self.kind, self.upstream) {
@@ -256,6 +338,10 @@ impl Lookup {
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
+    }
+
+    /// The item read, shown before it replaces anything in the form.
+    fn review(&mut self, ui: &mut egui::Ui, project: &Project) -> Option<Start> {
         if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
             match reply {
@@ -300,6 +386,9 @@ impl Lookup {
 }
 
 #[cfg(test)]
+mod service_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
@@ -316,7 +405,7 @@ mod tests {
         };
         *name = "Keep this name".into();
         let mut h = preview(app);
-        h.get_by_label("GitHub issue or PR…").click();
+        h.get_by_label("Choose task…").click();
         h.run_steps(4);
         // An invalid local input exercises Enter without contacting GitHub.
         h.input_mut()

@@ -1,28 +1,47 @@
 //! Orca's Plugins settings page: the plugin system's switch, the plugins installed (trusted
 //! workers and theme packs) with their own switches, and plugins added from a folder.
 
+mod page;
+mod settings;
+#[cfg(test)]
+mod tests;
+
 use crate::Desktop;
 use crate::controls;
+use crate::icons::{self, Icon};
+use crate::job::Job;
+use crate::theme;
 use eframe::egui::{self, RichText, Ui};
-use ruca_plugins::Kind;
+use ruca_plugins::{Kind, Overview, Review};
+use ruca_workspace::Store;
 use serde_json::Value;
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// A plugin as the page lists it.
-pub(crate) struct Listed {
-    key: String,
+/// How old what the page shows may get before it is read again.
+const FRESH: Duration = Duration::from_secs(5);
+
+/// A plugin as the page lists it: a worker, or a theme pack described the same way.
+struct Listed {
     kind: Kind,
-    name: String,
-    version: String,
-    enabled: bool,
-    /// What a worker may do, by capability, and the fingerprint its consent names.
-    access: Vec<String>,
-    fingerprint: Option<String>,
+    plugin: Overview,
+}
+
+/// The installed plugins, and the log of the worker whose page is open.
+struct Read {
+    listed: Vec<Listed>,
+    log: Option<Log>,
+}
+
+struct Log {
+    worker: String,
+    /// None when it could not be read.
+    lines: Option<Vec<String>>,
 }
 
 /// What waits for a confirmation on the page.
-pub(crate) enum Asking {
+enum Asking {
     /// A folder to add, with what reading it found.
     Add(PathBuf, Value),
     /// A worker to turn on, after its consent.
@@ -33,8 +52,120 @@ pub(crate) enum Asking {
 /// The page's state.
 #[derive(Default)]
 pub(crate) struct Plugins {
-    listed: Option<(Instant, Vec<Listed>)>,
+    read: Option<Read>,
+    /// When `read` came in; None when it is out of date.
+    read_at: Option<Instant>,
+    reading: Option<Job<Read>>,
     asking: Option<Asking>,
+    /// A change under way, and what it asks next.
+    acting: Option<Job<Option<Asking>>>,
+    /// The plugin whose own page is open.
+    open: Option<(Kind, String)>,
+    /// Whether that page scrolls to its log once drawn.
+    show_log: bool,
+    edits: settings::Edits,
+}
+
+impl Plugins {
+    pub(crate) fn page_key(&self) -> Option<&str> {
+        self.open.as_ref().map(|(_, key)| key.as_str())
+    }
+
+    pub(crate) fn close_page(&mut self) {
+        self.open = None;
+    }
+
+    fn open_page(&mut self, kind: Kind, key: &str, show_log: bool) {
+        self.open = Some((kind, key.to_owned()));
+        self.show_log = show_log;
+        // The listing has no log of this one yet.
+        self.outdated();
+    }
+
+    /// Reads again. A reading under way began before the change it has to show.
+    fn outdated(&mut self) {
+        self.read_at = None;
+        self.reading = None;
+    }
+
+    fn act(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> io::Result<Option<Asking>> + Send + 'static,
+    ) {
+        self.acting = Some(Job::start(ctx, work));
+    }
+}
+
+/// A plugin's status, in the order that matters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Broken,
+    Review,
+    Failed,
+    Off,
+    On,
+}
+
+impl Status {
+    fn of(plugin: &Overview, system_on: bool) -> Self {
+        if plugin.problem.is_some() {
+            Self::Broken
+        } else if plugin.review.is_some() {
+            Self::Review
+        } else if !plugin.enabled || !system_on {
+            Self::Off
+        } else if plugin.failed_at.is_some() {
+            Self::Failed
+        } else {
+            Self::On
+        }
+    }
+
+    /// The dot and the word, never colour alone.
+    fn show(self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let (word, ink, dot) = match self {
+            Self::Broken => ("Can’t load", p.destructive, p.destructive),
+            Self::Review => ("Needs review", p.foreground, p.status_warning),
+            // A worker starts afresh for each run, so a failure does not leave it stopped.
+            Self::Failed => ("Last run failed", p.destructive, p.destructive),
+            Self::Off => ("Off", p.muted_foreground, p.muted_foreground),
+            Self::On => ("On", p.muted_foreground, p.status_success),
+        };
+        let word = RichText::new(word).size(12.0).color(ink);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // A card lays its row out from the right; the dot stays before the word.
+            let from_right = ui.layout().prefer_right_to_left();
+            if from_right {
+                ui.label(word.clone());
+            }
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 12.0), egui::Sense::hover());
+            if self == Self::Off {
+                ui.painter().circle_stroke(rect.center(), 2.5, (1.0, dot));
+            } else {
+                ui.painter().circle_filled(rect.center(), 3.0, dot);
+            }
+            if !from_right {
+                ui.label(word);
+            }
+        });
+    }
+}
+
+/// One line of the plugin's own text: no breaks and nothing that hides or reorders it.
+fn plain(text: &str) -> String {
+    plain_block(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The plugin's own text with its lines, bounded like the longest setting.
+fn plain_block(text: &str) -> String {
+    let bounded: String = text.chars().take(10_000).collect();
+    crate::chat::hidden::strip(&bounded, None, None).0
 }
 
 /// Orca's Alpha tag on the Plugins heading: what it means is its tooltip and its accessible
@@ -73,36 +204,188 @@ fn access(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn read(store: &ruca_workspace::Store) -> std::io::Result<Vec<Listed>> {
-    let mut listed = vec![];
-    for (key, pack) in store.installed_theme_packs()? {
-        listed.push(Listed {
-            key,
+/// What a capability lets a worker do. One Ruca gives nothing for keeps its own name.
+fn ability(capability: &str) -> String {
+    match capability {
+        "workspace:read" => "Read project and workspace names, paths, and branches".into(),
+        "storage:own" => "Store its own data".into(),
+        "settings:own" => "Read and change its own settings".into(),
+        other => plain(other),
+    }
+}
+
+/// The installed plugins, those that need the user first, and the log of `open`.
+fn read(store: &Store, open: Option<String>) -> io::Result<Read> {
+    let packs = store.installed_theme_packs()?.into_iter();
+    let mut listed: Vec<_> = packs
+        .map(|(key, pack)| Listed {
             kind: Kind::Theme,
-            name: pack.name,
-            version: pack.version,
-            enabled: pack.enabled,
-            access: vec![],
-            fingerprint: None,
-        });
+            plugin: Overview {
+                key,
+                name: pack.name,
+                version: pack.version,
+                enabled: pack.enabled,
+                ..Default::default()
+            },
+        })
+        .chain(
+            ruca_plugins::overview(store)?
+                .into_iter()
+                .map(|plugin| Listed {
+                    kind: Kind::Worker,
+                    plugin,
+                }),
+        )
+        .collect();
+    listed.sort_by_cached_key(|l| {
+        let calm = matches!(Status::of(&l.plugin, true), Status::Off | Status::On);
+        (calm, l.plugin.name.to_lowercase())
+    });
+    let log = open.map(|worker| Log {
+        lines: ruca_plugins::owner_logs(store, &worker, None, false)
+            .ok()
+            .map(|log| page::log_lines(&log, &jiff::tz::TimeZone::system())),
+        worker,
+    });
+    Ok(Read { listed, log })
+}
+
+/// The switch and menu of a plugin, shared by its card and its page.
+#[derive(Default)]
+struct Chosen {
+    asking: Option<Asking>,
+    toggle: Option<(String, Kind, bool)>,
+    /// Its page, and whether to scroll to the log.
+    open: Option<(Kind, String, bool)>,
+}
+
+/// Draws them from the right.
+fn plugin_controls(
+    ui: &mut Ui,
+    listed: &Listed,
+    system_on: bool,
+    idle: bool,
+    in_page: bool,
+) -> Chosen {
+    let Listed { kind, plugin } = listed;
+    let name = plain(&plugin.name);
+    let status = Status::of(plugin, system_on);
+    let mut chosen = Chosen::default();
+    let consent = || {
+        plugin.fingerprint.as_ref().map(|fingerprint| {
+            Asking::Enable(
+                plugin.key.clone(),
+                name.clone(),
+                plugin.capabilities.clone(),
+                fingerprint.clone(),
+            )
+        })
+    };
+    let label = format!("More actions for {name}");
+    let menu = controls::small_icon_button(ui, Icon::Ellipsis, &label);
+    egui::Popup::menu(&menu).show(|ui| {
+        let worker = *kind == Kind::Worker;
+        if !in_page && controls::menu_item(ui, Icon::Info, "Details").clicked() {
+            chosen.open = Some((*kind, plugin.key.clone(), false));
+        }
+        if !in_page && worker && controls::menu_item(ui, Icon::FileText, "View logs").clicked() {
+            chosen.open = Some((*kind, plugin.key.clone(), true));
+        }
+        if controls::menu_item(ui, Icon::Copy, "Copy plugin ID").clicked() {
+            crate::toast::copy(ui.ctx(), plugin.key.clone(), "plugin ID");
+        }
+        if let Some(hash) = plugin.fingerprint.as_ref().filter(|_| in_page)
+            && controls::menu_item(ui, Icon::Hash, "Copy content hash").clicked()
+        {
+            crate::toast::copy(ui.ctx(), hash.clone(), "content hash");
+        }
+        ui.separator();
+        let remove = controls::menu_row(ui, Icon::Trash2, "Remove…");
+        if ui.add_enabled(idle, remove).clicked() {
+            chosen.asking = Some(Asking::Remove(plugin.key.clone(), *kind, name.clone()));
+        }
+    });
+    if status == Status::Review {
+        if ui.add_enabled(idle, egui::Button::new("Review")).clicked() {
+            chosen.asking = consent();
+        }
+        return chosen;
     }
-    for key in ruca_plugins::installed(store)? {
-        let worker = ruca_plugins::status(store, &key, Some(Kind::Worker))?;
-        listed.push(Listed {
-            name: text(&worker, "name"),
-            version: text(&worker, "version"),
-            enabled: worker["enabled"].as_bool().unwrap_or(false),
-            access: access(&worker),
-            fingerprint: worker["approvalFingerprint"].as_str().map(str::to_owned),
-            kind: Kind::Worker,
-            key,
-        });
+    let mut on = plugin.enabled;
+    let label = format!("{} {name}", if on { "Disable" } else { "Enable" });
+    let switch = ui
+        .add_enabled_ui(idle && status != Status::Broken, |ui| {
+            controls::switch(ui, &mut on, &label)
+        })
+        .inner;
+    if status == Status::Failed {
+        let p = theme::palette(ui.ctx());
+        let at = switch.rect.right_top() + egui::vec2(-2.0, 2.0);
+        ui.painter().circle_filled(at, 6.0, p.background);
+        ui.painter().circle_filled(at, 4.0, p.destructive);
     }
-    listed.sort_by_key(|l| l.name.to_lowercase());
-    Ok(listed)
+    if switch.changed() {
+        // A worker is turned on only after Orca's consent to what it can do.
+        if *kind == Kind::Worker && on {
+            chosen.asking = consent();
+        } else {
+            chosen.toggle = Some((plugin.key.clone(), *kind, on));
+        }
+    }
+    chosen
 }
 
 impl Desktop {
+    /// Takes in what finished off the UI thread, on any page, so that an edit left behind is
+    /// still saved.
+    pub(crate) fn poll_plugins(&mut self, ctx: &egui::Context) {
+        let shown = self.page == crate::Page::Settings
+            && self.settings_project.is_none()
+            && self.settings_pane == crate::settings::Pane::Plugins;
+        let page = &mut self.plugins;
+        if let Some(done) = page.acting.as_ref().and_then(Job::poll) {
+            page.acting = None;
+            page.outdated();
+            // The themes chosen from read the plugins again.
+            self.appearance = None;
+            match done {
+                Ok(None) => {}
+                Ok(asking) => page.asking = asking,
+                Err(e) => self.error = Some(plain(&e.to_string())),
+            }
+        }
+        if let Some(done) = page.reading.as_ref().and_then(Job::poll) {
+            page.reading = None;
+            page.read_at = Some(Instant::now());
+            match done {
+                Ok(read) => {
+                    let there = |(kind, key): &(Kind, String)| {
+                        read.listed
+                            .iter()
+                            .any(|l| l.kind == *kind && l.plugin.key == *key)
+                    };
+                    // Removed here or in another window.
+                    page.open = page.open.take().filter(there);
+                    page.edits.read_again();
+                    page.read = Some(read);
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        let on_page = page
+            .open
+            .as_ref()
+            .filter(|(kind, _)| shown && *kind == Kind::Worker)
+            .map(|(_, key)| key.as_str());
+        let (saved, failed) = page.edits.poll(ctx, &self.store, on_page);
+        if saved {
+            page.outdated();
+        }
+        if failed.is_some() {
+            self.error = failed;
+        }
+    }
+
     pub(crate) fn plugins_settings(&mut self, ui: &mut Ui) {
         let local_only = self.remote.has_destination();
         if local_only {
@@ -116,134 +399,90 @@ impl Desktop {
         let store = self.store.clone();
         // Orca's switch for the whole plugin system.
         let mut on = store.plugin_system_enabled().unwrap_or(false);
-        if controls::switch_row(ui, &mut on, "Plugins").changed() {
-            match store.set_plugin_system_enabled(on) {
-                // The themes plugins give come and go with them.
-                Ok(()) => self.appearance = None,
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        if !on {
-            quiet(ui, "Plugins are off");
-        }
-        let page = &mut self.plugins;
-        let stale = page
-            .listed
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5));
-        if stale {
-            match read(&store) {
-                Ok(listed) => page.listed = Some((Instant::now(), listed)),
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        // Orca's Add plugin: from a folder, read first and added once trusted.
-        ui.horizontal(|ui| {
-            if let Some(folder) =
-                crate::picker::folder(&ui.button("Add plugin from a folder…"), "add-plugin", None)
-            {
-                let target = folder.display().to_string();
-                match ruca_plugins::manage(&store, &target, None, None, None) {
-                    Ok(found) => page.asking = Some(Asking::Add(folder, found)),
+        if self.plugins.page_key().is_none() {
+            if controls::switch_row(ui, &mut on, "Plugins").changed() {
+                match store.set_plugin_system_enabled(on) {
+                    // The themes plugins give come and go with them.
+                    Ok(()) => self.appearance = None,
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
-        });
-        ui.add_space(8.0);
-        ui.label(RichText::new("Installed").size(12.0).strong());
-        let listed = page.listed.as_ref().map_or(&[][..], |(_, l)| &l[..]);
-        if listed.is_empty() {
-            quiet(ui, "No plugins installed");
-        }
-        let mut change = None;
-        let mut toggle = None;
-        for plugin in listed {
-            egui::Frame::new()
-                .stroke((1.0, crate::theme::palette(ui.ctx()).border))
-                .corner_radius(8)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&plugin.name).size(13.5).strong());
-                        let kind = match plugin.kind {
-                            Kind::Theme => "App theme",
-                            Kind::Worker => "Background code",
-                        };
-                        ui.label(
-                            RichText::new(format!("{kind} · {}", plugin.version))
-                                .size(12.0)
-                                .weak(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let menu = controls::small_icon_button(
-                                ui,
-                                crate::icons::Icon::Ellipsis,
-                                "Actions",
-                            );
-                            egui::Popup::menu(&menu).show(|ui| {
-                                if ui.button("Copy plugin ID").clicked() {
-                                    crate::toast::copy(ui.ctx(), plugin.key.clone(), "plugin ID");
-                                    ui.close();
-                                }
-                                if ui.button("Remove…").clicked() {
-                                    change = Some(Asking::Remove(
-                                        plugin.key.clone(),
-                                        plugin.kind,
-                                        plugin.name.clone(),
-                                    ));
-                                    ui.close();
-                                }
-                            });
-                            let mut enabled = plugin.enabled;
-                            if ui
-                                .checkbox(&mut enabled, "")
-                                .on_hover_text(if enabled { "On" } else { "Off" })
-                                .changed()
-                            {
-                                match (plugin.kind, enabled, &plugin.fingerprint) {
-                                    // A worker is turned on only after Orca's consent to what it can do.
-                                    (Kind::Worker, true, Some(fingerprint)) => {
-                                        change = Some(Asking::Enable(
-                                            plugin.key.clone(),
-                                            plugin.name.clone(),
-                                            plugin.access.clone(),
-                                            fingerprint.clone(),
-                                        ));
-                                    }
-                                    _ => toggle = Some((plugin.key.clone(), plugin.kind, enabled)),
-                                }
-                            }
-                        });
-                    });
-                    if plugin.kind == Kind::Worker && !plugin.access.is_empty() {
-                        ui.label(
-                            RichText::new(format!("Can access: {}", plugin.access.join(", ")))
-                                .size(12.0)
-                                .weak(),
-                        );
-                    }
-                });
-            ui.add_space(4.0);
-        }
-        if change.is_some() {
-            page.asking = change;
-        }
-        if let Some((key, kind, enabled)) = toggle {
-            if let Err(e) = ruca_plugins::manage(&store, &key, Some(kind), Some(enabled), None) {
-                self.error = Some(e.to_string());
+            if !on {
+                quiet(ui, "Plugins are off");
             }
-            page.listed = None;
-            self.appearance = None;
+        }
+        self.plugins.refresh(ui.ctx(), &store);
+        let page = &mut self.plugins;
+        let idle = page.acting.is_none();
+        let listed = page.read.as_ref().map_or(&[][..], |read| &read.listed[..]);
+        let open = page.open.as_ref().and_then(|(kind, key)| {
+            listed
+                .iter()
+                .find(|l| l.kind == *kind && l.plugin.key == *key)
+        });
+        let mut chosen = Chosen::default();
+        if let Some(open) = open {
+            let log = page.read.as_ref().and_then(|read| read.log.as_ref());
+            let shown = page::Shown {
+                listed: open,
+                system_on: on,
+                idle,
+                log: log.filter(|log| log.worker == open.plugin.key),
+                show_log: &mut page.show_log,
+            };
+            let back;
+            (chosen, back) = shown.show(ui, &mut page.edits);
+            if back {
+                page.close_page();
+            }
+        } else {
+            // Orca's Add plugin: from a folder, read first and added once trusted.
+            let add = ui.add_enabled(idle, egui::Button::new("Add plugin from a folder…"));
+            if let Some(folder) = crate::picker::folder(&add, "add-plugin", None) {
+                let store = store.clone();
+                page.acting = Some(Job::start(ui.ctx(), move || {
+                    let target = folder.display().to_string();
+                    let found = ruca_plugins::manage(&store, &target, None, None, None)?;
+                    Ok(Some(Asking::Add(folder, found)))
+                }));
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Installed").size(12.0).strong());
+            if page.read.is_none() {
+                quiet(ui, "Loading plugins…");
+            } else if listed.is_empty() {
+                quiet(ui, "No plugins installed");
+            }
+            for plugin in listed {
+                let picked = card(ui, plugin, on, idle);
+                chosen.asking = chosen.asking.or(picked.asking);
+                chosen.toggle = chosen.toggle.or(picked.toggle);
+                chosen.open = chosen.open.or(picked.open);
+                ui.add_space(4.0);
+            }
+        }
+        if chosen.asking.is_some() {
+            page.asking = chosen.asking;
+        }
+        if let Some((kind, key, show_log)) = chosen.open {
+            page.open_page(kind, &key, show_log);
+            ui.ctx().request_repaint();
+        }
+        if let Some((key, kind, enabled)) = chosen.toggle {
+            let store = store.clone();
+            page.act(ui.ctx(), move || {
+                ruca_plugins::manage(&store, &key, Some(kind), Some(enabled), None)?;
+                Ok(None)
+            });
         }
         // The confirmations.
         let Some(asking) = &page.asking else { return };
         let (title, body, action) = match asking {
             Asking::Add(folder, found) => {
-                let name = found["name"].as_str().unwrap_or("This plugin");
+                let name = plain(found["name"].as_str().unwrap_or("This plugin"));
                 let source = folder
                     .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    .map_or_else(String::new, |n| plain(&n.to_string_lossy()));
                 (
                     format!("Add {name}?"),
                     format!(
@@ -258,8 +497,12 @@ impl Desktop {
                     "It runs its code inside Ruca.".to_owned()
                 } else {
                     format!(
-                        "It runs its code inside Ruca and can access: {}.",
-                        access.join(", ")
+                        "It runs its code inside Ruca and can:\n• {}",
+                        access
+                            .iter()
+                            .map(|c| ability(c))
+                            .collect::<Vec<_>>()
+                            .join("\n• ")
                     )
                 },
                 "Enable plugin",
@@ -292,50 +535,100 @@ impl Desktop {
         if !confirmed {
             return;
         }
-        // A worker added comes in turned off: Enable plugin then asks about what it can do.
-        let mut then = None;
-        let done = match asking {
-            Some(Asking::Add(folder, found)) => {
-                if found["execution"] == "trusted-worker" {
-                    ruca_plugins::install_folder(&store, &folder)
-                        .and_then(|added| {
-                            let id = added["id"].as_str().unwrap_or_default().to_owned();
-                            ruca_plugins::status(&store, &id, Some(Kind::Worker)).map(|w| (id, w))
-                        })
-                        .map(|(id, worker)| {
-                            if let Some(fingerprint) = worker["approvalFingerprint"].as_str() {
-                                then = Some(Asking::Enable(
-                                    id,
-                                    text(&worker, "name"),
-                                    access(&worker),
-                                    fingerprint.to_owned(),
-                                ));
-                            }
-                        })
-                } else {
-                    store.install_theme_pack(&folder).map(drop)
-                }
+        let Some(asking) = asking else { return };
+        self.plugins.act(ui.ctx(), move || match asking {
+            // A worker added comes in turned off: Enable plugin then asks about what it can do.
+            Asking::Add(folder, found) if found["execution"] == "trusted-worker" => {
+                let added = ruca_plugins::install_folder(&store, &folder)?;
+                let id = text(&added, "id");
+                let worker = ruca_plugins::status(&store, &id, Some(Kind::Worker))?;
+                let fingerprint = text(&worker, "approvalFingerprint");
+                let name = plain(&text(&worker, "name"));
+                Ok(Some(Asking::Enable(id, name, access(&worker), fingerprint)))
             }
-            Some(Asking::Enable(key, _, _, fingerprint)) => ruca_plugins::manage(
-                &store,
-                &key,
-                Some(Kind::Worker),
-                Some(true),
-                Some(&fingerprint),
-            )
-            .map(drop),
-            Some(Asking::Remove(key, Kind::Worker, _)) => {
-                ruca_plugins::remove(&store, &key).map(drop)
+            Asking::Add(folder, _) => store.install_theme_pack(&folder).map(|_| None),
+            Asking::Enable(key, _, _, fingerprint) => {
+                let kind = Some(Kind::Worker);
+                ruca_plugins::manage(&store, &key, kind, Some(true), Some(&fingerprint)).map_err(
+                    |e| match ruca_plugins::status(&store, &key, kind) {
+                        Ok(now) if now["approvalFingerprint"] != fingerprint => io::Error::other(
+                            "This plugin changed while you were reviewing it. Review it again.",
+                        ),
+                        _ => e,
+                    },
+                )?;
+                Ok(None)
             }
-            Some(Asking::Remove(key, Kind::Theme, _)) => store.remove_theme_pack(&key),
-            None => Ok(()),
-        };
-        if let Err(e) = done {
-            self.error = Some(e.to_string());
-        }
-        self.plugins.listed = None;
-        self.plugins.asking = then;
-        // The themes chosen from read the plugins again.
-        self.appearance = None;
+            Asking::Remove(key, Kind::Worker, _) => {
+                ruca_plugins::remove(&store, &key).map(|_| None)
+            }
+            Asking::Remove(key, Kind::Theme, _) => store.remove_theme_pack(&key).map(|_| None),
+        });
     }
+}
+
+impl Plugins {
+    /// Reads what the page shows when that is out of date, and again while it stays open:
+    /// runs and other windows change it too.
+    fn refresh(&mut self, ctx: &egui::Context, store: &Store) {
+        ctx.request_repaint_after(FRESH);
+        if self.reading.is_some() || self.read_at.is_some_and(|at| at.elapsed() < FRESH) {
+            return;
+        }
+        let store = store.clone();
+        let open = self.open.clone();
+        self.reading = Some(Job::start(ctx, move || {
+            let worker = open.filter(|(kind, _)| *kind == Kind::Worker);
+            read(&store, worker.map(|(_, key)| key))
+        }));
+    }
+}
+
+/// A plugin in the list: its name opens its page.
+fn card(ui: &mut Ui, listed: &Listed, system_on: bool, idle: bool) -> Chosen {
+    let Listed { kind, plugin } = listed;
+    let p = theme::palette(ui.ctx());
+    let mut chosen = Chosen::default();
+    controls::card(p.card, p.border)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    chosen = plugin_controls(ui, listed, system_on, idle, false);
+                    Status::of(plugin, system_on).show(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let kind_name = match kind {
+                            Kind::Theme => "App theme",
+                            Kind::Worker => "Background code",
+                        };
+                        let name = RichText::new(plain(&plugin.name)).size(13.5).strong();
+                        // The name gives way to the rest of the row.
+                        let widest = (ui.available_width() - 170.0).max(60.0);
+                        let name = ui.scope(|ui| {
+                            ui.set_max_width(widest);
+                            ui.add(egui::Button::new(name).frame(false).truncate())
+                        });
+                        if name.inner.clicked() {
+                            chosen.open = Some((*kind, plugin.key.clone(), false));
+                        }
+                        let line = format!("{kind_name} · {}", plain(&plugin.version));
+                        ui.add(egui::Label::new(RichText::new(line).size(12.0).weak()).truncate());
+                    });
+                });
+            });
+            let (line, ink) = match page::trouble(plugin) {
+                Some((_, body)) => (body.to_owned(), p.destructive),
+                None if plugin.capabilities.is_empty() => return,
+                None => {
+                    let can: Vec<_> = plugin.capabilities.iter().map(|c| ability(c)).collect();
+                    (
+                        format!("Can access: {}", can.join(" · ")),
+                        p.muted_foreground,
+                    )
+                }
+            };
+            ui.label(RichText::new(line).size(12.0).color(ink));
+        });
+    chosen
 }

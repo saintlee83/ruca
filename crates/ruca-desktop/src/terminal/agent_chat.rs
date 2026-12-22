@@ -235,6 +235,7 @@ impl Terminal {
                 .unwrap_or(true);
             request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
         }
+        let mut sent = String::new();
         let response = egui::Frame::new()
             .fill(theme::palette(ui.ctx()).background)
             .inner_margin(10)
@@ -250,7 +251,7 @@ impl Terminal {
                     } else if view.composer(ui, id, std::mem::take(&mut self.focus)) {
                         match Self::submit(&mut self.session,view.source, &view.draft) {
                             Ok(()) => {
-                                view.draft.clear();
+                                sent = std::mem::take(&mut view.draft);
                                 view.error = None;
                                 view.scroll = None;
                             }
@@ -268,6 +269,11 @@ impl Terminal {
                 });
             })
             .response;
+        if !sent.is_empty() {
+            let mut message = super::paste(&sent, true);
+            message.push(b'\r');
+            self.note_input(&message);
+        }
         self.focused = ui.memory(|m| m.has_focus(id));
         if self.focused {
             self.rung = false;

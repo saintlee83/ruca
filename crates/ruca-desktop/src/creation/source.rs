@@ -119,6 +119,16 @@ impl crate::Desktop {
     }
 }
 
+/// A Jira key names the workspace as well as the branch. A name already typed stays.
+pub(crate) fn jira_name(name: &mut String, branch: &mut String, uppercase: bool) {
+    if uppercase {
+        branch.make_ascii_uppercase();
+    }
+    if name.trim().is_empty() {
+        name.clone_from(branch);
+    }
+}
+
 impl Source {
     /// A review runs code from a different tree. Approvals for the ordinary
     /// project base and one-off choices for a review must stay independent.

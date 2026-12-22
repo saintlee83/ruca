@@ -118,6 +118,10 @@ icons! {
     ListFilter = "ListFilter",
     House = "House",
     Chats = "MessagesSquare",
+    CircleAlert = "CircleAlert",
+    Info = "Info",
+    Hash = "Hash",
+    RotateCcw = "RotateCcw",
 }
 
 /// Paints `icon` to fill `rect`, which should be square.
