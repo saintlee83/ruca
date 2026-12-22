@@ -156,17 +156,19 @@ impl LayoutItems {
                         .activity_order
                         .iter()
                         .any(|key| key == "attached-worktrees");
-                app.settings.activity_order =
-                    arranged(workspace_items(true, folder), &app.settings.activity_order)
-                        .into_iter()
-                        .map(|item| {
-                            if self.strip.iter().any(|i| i.4 == item.4) {
-                                reordered.next().unwrap_or(item.4).to_owned()
-                            } else {
-                                item.4.to_owned()
-                            }
-                        })
-                        .collect();
+                app.settings.activity_order = arranged(
+                    app.activity_items(true, folder),
+                    &app.settings.activity_order,
+                )
+                .into_iter()
+                .map(|item| {
+                    if self.strip.iter().any(|i| i.4 == item.4) {
+                        reordered.next().unwrap_or(item.4).to_owned()
+                    } else {
+                        item.4.to_owned()
+                    }
+                })
+                .collect();
             }
             Edit::Hide(key) => {
                 let Some(at) = self.visible.iter().position(|item| item.4 == key) else {
@@ -209,7 +211,7 @@ impl Desktop {
         };
         let tabs = LayoutItems::new(
             &self.settings,
-            workspace_items(git, self.has_folder_tools()),
+            self.activity_items(git, self.has_folder_tools()),
             self.activity,
             side,
             room.floor().max(1.0) as usize,
@@ -219,9 +221,21 @@ impl Desktop {
             let active = self.activity == activity;
             let indicator = checks.filter(|_| activity == Activity::Checks);
             let label = indicator.map_or(label, Status::label);
+            let needs = if activity == Activity::BotHome {
+                self.bot_needs()
+            } else {
+                0
+            };
+            let counted = format!("{label} · Needs you · {needs}");
+            let label = if needs > 0 { &counted } else { label };
             let response = activity_button(ui, icon, label, active);
             if let Some(dot) = indicator {
                 dot.paint(ui, response.rect, active);
+            }
+            if needs > 0 {
+                let at = response.rect.center() + vec2(8.0, -8.0);
+                let ink = theme::palette(ui.ctx()).status_warning;
+                ui.painter().circle_filled(at, 3.0, ink);
             }
             if response.drag_started() {
                 response.dnd_set_drag_payload(ActivityDrag(key));

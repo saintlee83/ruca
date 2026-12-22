@@ -1,5 +1,6 @@
 //! Review local owner requests in a side popover. A reply writes one item
-//! event using the revision on display. It never starts a bot or posts to a connector.
+//! event using the revision on display. The bot panel shares the item detail
+//! and adds closing and reopening. It never starts a bot or posts to a connector.
 use super::{Ask, Desktop, controls, theme};
 use crate::job::Job;
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
@@ -19,7 +20,7 @@ pub(super) struct Needs {
     selected: Option<Selected>,
 }
 
-struct Selected {
+pub(super) struct Selected {
     number: u64,
     read: Option<Job<Detail>>,
     detail: Option<io::Result<Detail>>,
@@ -30,7 +31,7 @@ struct Selected {
 }
 
 impl Selected {
-    fn new(number: u64) -> Self {
+    pub(super) fn new(number: u64) -> Self {
         Self {
             number,
             read: None,
@@ -42,7 +43,23 @@ impl Selected {
         }
     }
 
-    fn load(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, revision: u64) {
+    pub(super) fn idle(&self) -> bool {
+        self.draft.is_empty() && self.saving.is_none()
+    }
+
+    /// A write is under way or has failed: reading again now would hide its outcome.
+    pub(super) fn unsettled(&self) -> bool {
+        self.saving.is_some() || self.error.is_some()
+    }
+
+    /// Shows the item again after a write, ready for the next one.
+    pub(super) fn saved(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
+        let number = self.number;
+        *self = Self::new(number);
+        self.load(ctx, sessions, bot, 0);
+    }
+
+    pub(super) fn load(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, revision: u64) {
         let store = sessions.clone();
         let number = self.number;
         self.detail = None;
@@ -58,7 +75,7 @@ impl Selected {
         }));
     }
 
-    fn poll(&mut self, ctx: &Context) -> bool {
+    pub(super) fn poll(&mut self, ctx: &Context) -> bool {
         if let Some(result) = self.read.as_ref().and_then(Job::poll) {
             self.read = None;
             self.detail = Some(result);
@@ -74,7 +91,16 @@ impl Selected {
         false
     }
 
-    fn body(&mut self, ui: &mut Ui, bot: Uuid, sessions: &Store) {
+    /// `room` is the height of the scrolling history. `manage` is the bot panel's view:
+    /// any item takes a reply there, and can be closed or reopened.
+    pub(super) fn body(
+        &mut self,
+        ui: &mut Ui,
+        bot: Uuid,
+        sessions: &Store,
+        room: f32,
+        manage: bool,
+    ) {
         let p = theme::palette(ui.ctx());
         let Some(result) = &self.detail else {
             ui.spinner();
@@ -93,7 +119,6 @@ impl Selected {
         let item = &detail.item;
         // Keep the composer and its actions outside the scrollable history.
         // Reloading a competing comment must never move Save under the cursor.
-        let room = (ui.ctx().screen_rect().height() - 394.).clamp(90., 268.);
         egui::ScrollArea::vertical()
             .id_salt(("bot-updates", bot, item.number))
             .auto_shrink([false, false])
@@ -116,7 +141,9 @@ impl Selected {
                         Some("comment") => "Comment",
                         _ => "Update",
                     };
-                    if let Some(text) = change["text"].as_str().or_else(|| change["note"].as_str())
+                    if let Some(text) = ["text", "note", "reason"]
+                        .iter()
+                        .find_map(|key| change[*key].as_str())
                     {
                         ui.separator();
                         ui.label(RichText::new(label).weak().size(11.));
@@ -125,10 +152,11 @@ impl Selected {
                 }
             });
         ui.separator();
-        let actionable = item.status == "needs_you"
-            && item
-                .snoozed_until_ms
-                .is_none_or(|until| until <= crate::sidebar::now_ms());
+        let actionable = manage
+            || item.status == "needs_you"
+                && item
+                    .snoozed_until_ms
+                    .is_none_or(|until| until <= crate::sidebar::now_ms());
         if !actionable {
             ui.weak("This item is no longer waiting for a reply.");
         }
@@ -158,7 +186,8 @@ impl Selected {
         }
         let revision = item.revision;
         let text = self.draft.trim();
-        let valid = actionable && !text.is_empty() && text.encode_utf16().count() <= 8000;
+        let fits = text.encode_utf16().count() <= 8000;
+        let valid = actionable && !text.is_empty() && fits;
         let (save, reload) = ui
             .horizontal(|ui| {
                 let save = controls::primary_button(ui, valid, "Save reply").clicked();
@@ -169,18 +198,59 @@ impl Selected {
                 (save, reload)
             })
             .inner;
-        if save {
-            let (request, number, text) = (self.request, self.number, text.to_owned());
+        let number = self.number;
+        let mut change = save.then(|| Change::OwnerComment {
+            number,
+            text: text.to_owned(),
+        });
+        if manage {
+            let closed = matches!(item.status.as_str(), "done" | "canceled");
+            // The typed text goes along as the closing note, so no write drops a draft.
+            let status = ui.horizontal_wrapped(|ui| {
+                let hint = "The text above is saved with it as a note.";
+                if closed {
+                    let reopen = ui.add_enabled(fits, egui::Button::new("Reopen"));
+                    return reopen
+                        .on_hover_text(hint)
+                        .clicked()
+                        .then_some(Status::Planned);
+                }
+                let done = ui.add_enabled(fits, egui::Button::new("Mark done"));
+                let cancel = controls::ghost_button(ui, valid, "Cancel item")
+                    .on_hover_text("The text above is saved as the reason.")
+                    .on_disabled_hover_text("Write the reason in the reply box first.");
+                if done.on_hover_text(hint).clicked() {
+                    Some(Status::Done)
+                } else {
+                    cancel.clicked().then_some(Status::Canceled)
+                }
+            });
+            if let Some(status) = status.inner {
+                let typed = (!text.is_empty()).then(|| text.to_owned());
+                let (note, reason) = if status == Status::Canceled {
+                    (None, typed)
+                } else {
+                    (typed, None)
+                };
+                change = Some(Change::Set {
+                    number,
+                    title: None,
+                    description: None,
+                    done_means: None,
+                    status: Some(status),
+                    note,
+                    reason,
+                });
+            }
+        }
+        if let Some(change) = change {
+            let request = self.request;
             let store = sessions.clone();
+            self.error = None;
             self.saving = Some(Job::start(ui.ctx(), move || {
                 store
                     .chats()?
-                    .change_item(
-                        bot,
-                        request,
-                        Some(revision),
-                        Change::OwnerComment { number, text },
-                    )
+                    .change_item(bot, request, Some(revision), change)
                     .map(drop)
             }));
         } else if reload {
@@ -308,7 +378,8 @@ impl Needs {
                         .size(15.),
                 );
                 if let Some(selected) = &mut self.selected {
-                    selected.body(ui, self.bot, sessions);
+                    let room = (ctx.screen_rect().height() - 394.).clamp(90., 268.);
+                    selected.body(ui, self.bot, sessions, room, false);
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt(("bot-question", self.bot, self.cursors.last()))

@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_secs(5);
+pub(super) const POLL: Duration = Duration::from_secs(5);
 const PREVIEW_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +234,7 @@ pub(crate) struct Catalog {
     pub(super) pictures: super::picture::Pictures,
     pub(super) history: Option<super::history::History>,
     pub(super) needs: Option<super::needs::Needs>,
+    pub(super) panel: super::panel::Panel,
 }
 
 impl Catalog {

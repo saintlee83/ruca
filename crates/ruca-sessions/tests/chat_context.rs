@@ -53,7 +53,11 @@ fn context_changes_are_reviewed_and_retries_do_not_drop_a_later_provider_thread(
     assert!(chats.thread(id)?.is_none());
     assert_eq!(chats.chat_context(id)?.last_clear, first.last_turn);
     assert!(!chats.chat_context(id)?.can_clear);
-    assert_eq!(chats.history(id, None, 1)?[0].answer, "old answer");
+    let kept = &chats.history(id, None, 1)?[0];
+    assert_eq!(
+        (kept.answer.as_str(), kept.context_cleared),
+        ("old answer", true)
+    );
     assert!(
         chats
             .clear_chat_context(id, &version, Uuid::new_v4())

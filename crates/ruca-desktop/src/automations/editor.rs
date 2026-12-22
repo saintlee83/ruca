@@ -1,11 +1,16 @@
 //! The editor owns the reviewed schedule and bot snapshots. Nothing is
 //! written while typing, changing targets, or previewing a template.
-use super::{PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, place, theme};
+use super::{
+    PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, grace_words, place, theme,
+};
 use crate::{Desktop, settings::worktree_base, sidebar};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::chat::{
     Chats, Provider,
-    schedule::local::{BotTarget, Save, Target, Timing},
+    schedule::{
+        Options, Precheck, check_extra_args,
+        local::{BotTarget, Save, Target, Timing},
+    },
 };
 use ruca_workspace::{Project, ProjectKind, Store, simplified_path};
 use std::{
@@ -27,6 +32,16 @@ impl Place {
 }
 
 const MODE_HELP: &str = "Worktree runs in the selected workspace. New run creates a fresh workspace from the selected branch each time.";
+
+const GRACE: [u32; 7] = [0, 30, 60, 180, 720, 1440, 2880];
+const GRACE_HELP: &str = "If Ruca was not running or this computer was asleep at the scheduled time, Ruca runs one missed occurrence when it becomes available within this window. Older missed runs are skipped.";
+const TIMEOUTS: [(u32, &str); 5] = [
+    (30, "30 sec"),
+    (60, "1 min"),
+    (120, "2 min"),
+    (300, "5 min"),
+    (600, "10 min"),
+];
 
 impl Desktop {
     pub(super) fn automation_places(&self) -> Vec<Place> {
@@ -76,6 +91,10 @@ pub(super) struct Editor {
     pub(super) seconds: u64,
     timezone: String,
     start_paused: bool,
+    grace: Option<u32>,
+    precheck: String,
+    precheck_seconds: u32,
+    extra_args: String,
     rendered: Option<String>,
     pub(super) error: Option<String>,
 }
@@ -105,14 +124,19 @@ impl Editor {
             seconds: 3600,
             timezone: String::new(),
             start_paused: false,
+            grace: Options::default().grace_minutes,
+            precheck: String::new(),
+            precheck_seconds: 60,
+            extra_args: String::new(),
             rendered: None,
             error: None,
         };
-        if let Some((name, _, prompt, preset, (hour, minute))) =
+        if let Some((name, _, prompt, preset, (hour, minute), grace)) =
             template.and_then(|i| TEMPLATES.get(i))
         {
             (editor.name, editor.prompt) = ((*name).to_owned(), (*prompt).to_owned());
             (editor.preset, editor.hour, editor.minute) = (*preset, *hour, *minute);
+            editor.grace = Some(*grace);
         }
         editor
     }
@@ -208,7 +232,88 @@ impl Editor {
                 timezone: (!zone.is_empty()).then_some(zone),
             }
         };
-        chats.save_local_schedule(action, target, &self.name, &self.prompt, timing)
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let options = Options {
+            grace_minutes: self.grace,
+            precheck: filled(&self.precheck).map(|command| Precheck {
+                command,
+                timeout_seconds: self.precheck_seconds,
+            }),
+            extra_args: filled(&self.extra_args),
+        };
+        chats.save_schedule(
+            action,
+            target,
+            &self.name,
+            &self.prompt,
+            timing,
+            Some(options),
+        )
+    }
+
+    fn option_controls(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        ui.label("Grace").on_hover_text(GRACE_HELP);
+        egui::ComboBox::from_id_salt("automation-grace")
+            .selected_text(grace_words(self.grace))
+            .show_ui(ui, |ui| {
+                for minutes in GRACE {
+                    let words = grace_words(Some(minutes));
+                    ui.selectable_value(&mut self.grace, Some(minutes), words);
+                }
+            })
+            .response
+            .on_hover_text(GRACE_HELP);
+        ui.end_row();
+        let caption = ui.label("Precheck");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.precheck)
+                .hint_text("gh pr list --json number -q '.[0].number'")
+                .desired_rows(1)
+                .desired_width(300.),
+        )
+        .labelled_by(caption.id)
+        .on_hover_text(
+            "Runs in the workspace, or in the project for New run, before each scheduled run. The agent starts only if it exits with 0. Run now skips it.",
+        );
+        ui.end_row();
+        if !self.precheck.trim().is_empty() {
+            ui.label("Timeout");
+            let shown = TIMEOUTS
+                .iter()
+                .find(|(seconds, _)| *seconds == self.precheck_seconds)
+                .map_or_else(
+                    || format!("{} sec", self.precheck_seconds),
+                    |(_, label)| (*label).to_owned(),
+                );
+            egui::ComboBox::from_id_salt("automation-precheck-timeout")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (seconds, label) in TIMEOUTS {
+                        ui.selectable_value(&mut self.precheck_seconds, seconds, label);
+                    }
+                });
+            ui.end_row();
+        }
+        let (_, provider) = self.destination();
+        let caption = ui.label("Extra agent arguments");
+        ui.vertical(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.extra_args)
+                    .hint_text(match provider {
+                        Provider::Claude => "--model opus --effort high --add-dir docs",
+                        Provider::Codex => "-m model-id -c model_reasoning_effort=high",
+                        _ => "",
+                    })
+                    .desired_width(300.),
+            )
+            .labelled_by(caption.id)
+            .on_hover_text("Added to the agent's command for each run of this automation.");
+            if let Err(error) = check_extra_args(provider, &self.extra_args) {
+                ui.colored_label(p.destructive, error.to_string());
+            }
+        });
+        ui.end_row();
     }
 
     fn target_controls(
@@ -532,6 +637,7 @@ impl Editor {
                             .show(ui, |ui| {
                                 self.target_controls(ui, store, places, providers, bots);
                                 self.timing_controls(ui);
+                                self.option_controls(ui);
                             });
                         if self.bot.is_some() {
                             ui.weak("Runs use this bot’s workspace, agent, role and saved memory.");
@@ -596,6 +702,13 @@ pub(super) fn editor_for(row: &Row) -> Editor {
     editor.name = row.schedule.name.clone();
     editor.prompt = row.schedule.prompt.clone();
     editor.timezone = row.schedule.timezone.clone().unwrap_or_default();
+    let options = &row.schedule.options;
+    editor.grace = options.grace_minutes;
+    if let Some(precheck) = &options.precheck {
+        editor.precheck = precheck.command.clone();
+        editor.precheck_seconds = precheck.timeout_seconds;
+    }
+    editor.extra_args = options.extra_args.clone().unwrap_or_default();
     if let Some(new_run) = &row.schedule.new_run {
         editor.new_run = true;
         editor.base = new_run.base.clone().unwrap_or_default();
@@ -632,6 +745,7 @@ pub(super) fn editor_for(row: &Row) -> Editor {
 mod tests {
     use super::*;
     use crate::tests::window;
+    use egui_kittest::kittest::Queryable;
     use ruca_sessions::chat::bots::Role;
 
     fn role(name: &str) -> Role {
@@ -793,7 +907,6 @@ mod tests {
     #[test]
     fn template_and_the_bot_shortcut_choose_an_existing_bot_without_starting_a_run()
     -> io::Result<()> {
-        use egui_kittest::kittest::Queryable;
         use std::{fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;
         let mut h = window(root.path())?;
@@ -854,6 +967,107 @@ mod tests {
         h.get_by_label("Cancel").click();
         h.run_steps(3);
         assert_eq!(stored, chats.schedules(None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn run_options_round_trip_and_arguments_the_agent_cannot_take_are_refused() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let h = window(root.path())?;
+        let app = h.state();
+        let cwd = app.workspace.as_deref().unwrap();
+        let places = app.automation_places();
+        let providers = [Provider::Codex, Provider::Claude];
+        let chats = app.sessions.chats()?;
+        let mut editor = Editor::new(cwd, Provider::Claude, Some(3), None);
+        assert_eq!(editor.grace, Some(30));
+        editor.start_paused = true;
+        editor.precheck = " test -e ready\n".into();
+        editor.precheck_seconds = 120;
+        editor.extra_args = "--model opus".into();
+        let saved = editor.save(&chats, &app.store, &places, &providers)?;
+        let expected = Options {
+            grace_minutes: Some(30),
+            precheck: Some(Precheck {
+                command: "test -e ready".into(),
+                timeout_seconds: 120,
+            }),
+            extra_args: Some("--model opus".into()),
+        };
+        assert_eq!(saved.options, expected);
+        let reopen = || {
+            let (rows, _) = super::super::read(&chats).unwrap();
+            editor_for(rows.iter().find(|r| r.schedule.id == saved.id).unwrap())
+        };
+        let mut edit = reopen();
+        edit.name = "Renamed".into();
+        edit.extra_args = "--dangerously-skip-permissions".into();
+        let error = edit.save(&chats, &app.store, &places, &providers);
+        assert!(error.unwrap_err().to_string().contains("isn't allowed"));
+        edit.extra_args = "--model opus".into();
+        let renamed = edit.save(&chats, &app.store, &places, &providers)?;
+        assert_eq!(renamed.options, expected);
+        let mut edit = reopen();
+        edit.precheck = " ".into();
+        edit.extra_args.clear();
+        edit.grace = Some(0);
+        let cleared = edit.save(&chats, &app.store, &places, &providers)?;
+        assert_eq!(
+            cleared.options,
+            Options {
+                grace_minutes: Some(0),
+                precheck: None,
+                extra_args: None
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_editor_and_the_details_show_the_run_options() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let app = h.state();
+        let cwd = app.workspace.clone().unwrap();
+        let chats = app.sessions.chats()?;
+        let saved = chats.save_schedule(
+            Save::Create { enabled: false },
+            Target::Workspace {
+                cwd: &cwd,
+                provider: Provider::Claude,
+            },
+            "Audit",
+            "Audit",
+            Timing::Interval(3600),
+            Some(Options {
+                precheck: Some(Precheck {
+                    command: "test -e ready".into(),
+                    timeout_seconds: 60,
+                }),
+                extra_args: Some("--model opus".into()),
+                ..Default::default()
+            }),
+        )?;
+        h.state_mut().page = crate::Page::Automations;
+        h.state_mut().automations.listed = None;
+        h.state_mut().automations.selected = Some(saved.id);
+        h.run_steps(4);
+        for text in ["12 hours", "Enabled, 60s", "--model opus"] {
+            h.get_by_label(text);
+        }
+        h.get_by_label("Edit").click();
+        h.run_steps(4);
+        for text in ["Grace", "Timeout"] {
+            h.get_by_label(text);
+        }
+        let field = h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Precheck");
+        assert_eq!(field.value().as_deref(), Some("test -e ready"));
+        let page = &mut h.state_mut().automations;
+        page.editor.as_mut().unwrap().extra_args = "--print".into();
+        h.run_steps(3);
+        h.get_by_label(
+            "\"--print\" isn't allowed in extra arguments for Claude. Allowed: --model, --effort, --add-dir.",
+        );
         Ok(())
     }
 }

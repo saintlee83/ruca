@@ -145,7 +145,9 @@ impl Pane {
             Self::Integrations => "Task sources, command-line tools and pull request updates.",
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
-            Self::Chat => "Choose whether to keep unsent messages on this device.",
+            Self::Chat => {
+                "Choose whether to keep unsent messages on this device and how chats are named."
+            }
             Self::Bots => "Choose defaults for new bots and manage local bot profiles.",
             Self::Git => "Branch naming, base refs, and Source Control order.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
@@ -184,7 +186,11 @@ impl Pane {
                 "Search inside sessions",
                 "Clear search data",
             ],
-            Self::Chat => &[crate::chat::drafts::LABEL],
+            Self::Chat => &[
+                crate::chat::drafts::CHANGED_FILES,
+                crate::chat::drafts::LABEL,
+                crate::chat::naming::LABEL,
+            ],
             Self::Bots => &[
                 "Show bots",
                 "Place bots above Projects",
@@ -352,7 +358,9 @@ impl Pane {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
             Self::Agents => "agent default arguments model claude codex installed",
-            Self::Chat => "chat restore drafts unsent text local save private privacy",
+            Self::Chat => {
+                "chat restore drafts unsent text local save private privacy file changes per turn changed files edits names title agent"
+            }
             Self::Bots => "bot settings home chat permissions hidden pictures avatar sidebar",
             Self::Git => "branch prefix username",
             Self::Terminal => {

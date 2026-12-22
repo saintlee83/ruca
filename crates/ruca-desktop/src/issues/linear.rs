@@ -1,5 +1,6 @@
 mod collections;
 mod create;
+pub(super) mod edit;
 
 use super::{
     Job, Start,
@@ -90,7 +91,12 @@ fn card_page(list: &Value) -> io::Result<Page> {
 }
 
 fn detail(path: &Path, id: &str) -> io::Result<Detail> {
-    parse_detail(&Linear::for_path(path)?.issue(id, true)?)
+    let (client, identity) = Linear::for_creation(path)?;
+    let issue = client.issue(id, true)?;
+    Ok(Detail {
+        linear: Some(edit::Shown::new(&identity, &issue)?),
+        ..parse_detail(&issue)?
+    })
 }
 
 fn parse_detail(issue: &Value) -> io::Result<Detail> {
@@ -108,6 +114,7 @@ fn parse_detail(issue: &Value) -> io::Result<Detail> {
         description: text(&issue["description"]).to_owned(),
         comments,
         more_comments: issue["comments"]["pageInfo"]["hasNextPage"] == true,
+        linear: None,
     })
 }
 

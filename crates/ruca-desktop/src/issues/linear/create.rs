@@ -42,14 +42,14 @@ impl Kind {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Owner {
+pub(super) struct Owner {
     account: Option<String>,
     viewer: String,
     organization: String,
 }
 
 impl Owner {
-    fn read(who: &Value) -> io::Result<Self> {
+    pub(super) fn read(who: &Value) -> io::Result<Self> {
         Ok(Self {
             account: who["accountName"].as_str().map(str::to_owned),
             viewer: field(&who["id"])?,
@@ -57,7 +57,7 @@ impl Owner {
         })
     }
 
-    fn verify(&self, current: &Self) -> io::Result<()> {
+    pub(super) fn verify(&self, current: &Self) -> io::Result<()> {
         if self != current {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -566,7 +566,7 @@ impl Dialog {
                 (Some(0), "No priority"),
                 (Some(1), "Urgent"),
                 (Some(2), "High"),
-                (Some(3), "Normal"),
+                (Some(3), "Medium"),
                 (Some(4), "Low"),
             ];
             ui.horizontal_wrapped(|ui| {

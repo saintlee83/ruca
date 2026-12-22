@@ -1,8 +1,8 @@
 //! Owner-side time schedule writes. The schedule owns the prompt snapshot;
 //! a rule with the same name must never replace a bot's reusable prompt.
 use super::{
-    Calendar, Chats, NewRun, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err, invalid,
-    io, now, params,
+    Calendar, Chats, NewRun, Options, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err,
+    invalid, io, now, params,
 };
 use rusqlite::Transaction;
 use std::path::{Path, PathBuf};
@@ -85,6 +85,7 @@ impl Schedule {
             && self.schedule == other.schedule
             && self.timezone == other.timezone
             && self.new_run == other.new_run
+            && self.options == other.options
     }
 }
 
@@ -150,8 +151,7 @@ impl Chats {
         }
     }
 
-    /// Update a row in place so claims, run history, links and pause state
-    /// survive. An unchanged cadence also retains its exact next occurrence.
+    /// Save without touching the run options: an edit keeps them, a new schedule gets the defaults.
     pub fn save_local_schedule(
         &self,
         action: Save<'_>,
@@ -159,6 +159,20 @@ impl Chats {
         name: &str,
         prompt: &str,
         timing: Timing<'_>,
+    ) -> io::Result<Schedule> {
+        self.save_schedule(action, target, name, prompt, timing, None)
+    }
+
+    /// Update a row in place so claims, run history, links and pause state
+    /// survive. An unchanged cadence also retains its exact next occurrence.
+    pub fn save_schedule(
+        &self,
+        action: Save<'_>,
+        target: Target<'_>,
+        name: &str,
+        prompt: &str,
+        timing: Timing<'_>,
+        options: Option<Options>,
     ) -> io::Result<Schedule> {
         let name = bots::validate_prompt(name, prompt)?;
         let (seconds, expression, rule) = match timing {
@@ -207,6 +221,9 @@ impl Chats {
             at.checked_add(interval.expect("interval cadence"))
                 .ok_or_else(|| invalid("Schedule timestamp overflow"))?
         };
+        let options = options
+            .or_else(|| original.as_ref().map(|job| job.options.clone()))
+            .unwrap_or_default();
         let (id, enabled) = match action {
             Save::Create { enabled } => {
                 let id = Uuid::new_v4();
@@ -223,7 +240,7 @@ impl Chats {
                 (previous.id, original.is_some_and(|job| job.enabled))
             }
         };
-        self.store_new_run(id, new_run.as_ref(), enabled)?;
+        self.store_definition(id, bot, new_run.as_ref(), &options, enabled)?;
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;
         Ok(saved)

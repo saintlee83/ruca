@@ -47,7 +47,7 @@ WITH entry(chat,kind,title,created,initial) AS (
     SELECT chat,'thread',name,created,'idle' FROM bot_threads WHERE bot=?1
     UNION ALL
     SELECT chat,'task',title,created,CASE WHEN error IS NULL THEN 'pending' ELSE 'failed' END
-    FROM bot_work WHERE bot=?1
+    FROM bot_work WHERE bot=?1 AND chat NOT IN (SELECT chat FROM ended_unstarted_runs)
 ), activity AS (
     SELECT e.*,t.number,coalesce(t.state,e.initial) AS state,t.finished,t.created AS started,
            coalesce(t.number,0)||'/'||coalesce(t.state,e.initial)||'/'||coalesce(t.finished,0) AS version
@@ -323,6 +323,14 @@ mod tests {
         let thread = chats.open_bot_thread(bot, "thread")?;
         let task = chats.insert_task(&chats.bot(bot)?, "task")?;
         let foreign = chats.open_bot_thread(other, "private")?;
+        for (chat, owner) in [
+            (thread, Some(bot)),
+            (task, Some(bot)),
+            (foreign, Some(other)),
+            (Uuid::new_v4(), None),
+        ] {
+            assert_eq!(chats.bot_of_chat(chat)?, owner);
+        }
         for (chat, state) in [(thread, "running"), (task, "queued"), (foreign, "running")] {
             chats.db.execute("INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'private',?)",
                 params![chat.to_string(),Uuid::new_v4().to_string(),state,now()]).map_err(db_err)?;

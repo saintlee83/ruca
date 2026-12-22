@@ -52,6 +52,9 @@ pub struct IssueFields {
     /// None retains the current assignee. Some(None) clears it.
     pub assignee: Option<Option<String>>,
     pub project: Option<Option<String>>,
+    /// Labels to add or remove. The issue's other labels stay.
+    pub added_labels: Vec<String>,
+    pub removed_labels: Vec<String>,
 }
 impl IssueFields {
     pub(super) fn input(&self) -> io::Result<Value> {
@@ -94,6 +97,18 @@ impl IssueFields {
                 v[key] = id.as_deref().map(valid_id).transpose()?.into();
             }
         }
+        for (key, ids) in [
+            ("addedLabelIds", &self.added_labels),
+            ("removedLabelIds", &self.removed_labels),
+        ] {
+            if !ids.is_empty() {
+                v[key] = ids
+                    .iter()
+                    .map(|id| valid_id(id))
+                    .collect::<io::Result<Vec<_>>>()?
+                    .into();
+            }
+        }
         if v.as_object().unwrap().is_empty() {
             return Err(invalid("Supply at least one issue field"));
         }
@@ -120,6 +135,15 @@ impl IssueFields {
                     None => true,
                     Some(None) => v.get(field) == Some(&Value::Null),
                     Some(Some(id)) => v[field]["id"] == id.as_str(),
+                })
+            && [(&self.added_labels, true), (&self.removed_labels, false)]
+                .into_iter()
+                .all(|(ids, present)| {
+                    ids.is_empty()
+                        || v["labelIds"].as_array().is_some_and(|now| {
+                            ids.iter()
+                                .all(|id| now.iter().any(|v| v == id.as_str()) == present)
+                        })
                 })
     }
 }
@@ -238,16 +262,40 @@ impl Linear {
         )
     }
     pub fn update_issue(&self, selector: &str, fields: &IssueFields) -> io::Result<Value> {
+        self.update_checked_issue(selector, fields, |_| Ok(()))
+    }
+    /// `check` sees the issue as it is right before the write and can refuse it. The write is
+    /// sent once. Without a clear answer, one read decides whether it arrived.
+    pub fn update_checked_issue(
+        &self,
+        selector: &str,
+        fields: &IssueFields,
+        check: impl FnOnce(&Value) -> io::Result<()>,
+    ) -> io::Result<Value> {
         let input = fields.input()?;
         let target = self.selected_issue(selector)?;
+        check(&target)?;
         let id = target["id"].as_str().unwrap();
-        let r = self
-            .query("UpdateIssue", json!({"id":id,"input":input}), "issueUpdate")
-            .map_err(|e| unknown(id, e))?;
-        if r["success"] != true || r["issue"]["id"] != id || !fields.matches(&r["issue"]) {
-            return Err(unknown(id, "returned issue differs from requested fields"));
-        }
-        Ok(r["issue"].clone())
+        let confirmed = |reply: &Value| {
+            let mut row = reply["issue"].clone();
+            // Linear rewrites Markdown, so a saved description can come back spelled differently.
+            if let Some(sent) = &fields.description
+                && row["description"].is_string()
+                && row["description"] != target["description"]
+            {
+                row["description"] = sent.as_str().into();
+            }
+            reply["success"] == true && row["id"] == id && fields.matches(&row)
+        };
+        let error = match self.query("UpdateIssue", json!({"id":id,"input":input}), "issueUpdate") {
+            Ok(reply) if confirmed(&reply) => return Ok(reply["issue"].clone()),
+            Ok(_) => invalid("returned issue differs from requested fields"),
+            Err(error) => error,
+        };
+        self.selected_issue(id)
+            .ok()
+            .filter(|row| fields.matches(row))
+            .ok_or_else(|| unknown(id, error))
     }
     pub fn project(&self, id: &str) -> io::Result<Value> {
         let v = self.query("ProjectById", json!({"id":valid_id(id)?}), "project")?;

@@ -176,7 +176,7 @@ pub fn headless_args(id: &str, model: Option<&str>) -> Option<Vec<String>> {
 }
 
 /// The message an agent printed, without the fences or trailers it was asked to leave out.
-fn cleaned(out: &str) -> String {
+pub(crate) fn cleaned(out: &str) -> String {
     let text = out.trim();
     let text = match text.strip_prefix("```") {
         Some(fenced) => fenced.split_once('\n').map_or("", |(_, rest)| rest),
@@ -192,19 +192,35 @@ fn cleaned(out: &str) -> String {
         .to_owned()
 }
 
-/// Asks the Source Control agent for a message for what is staged in `worktree`. The agent
-/// is given three minutes.
+/// Asks the Source Control agent for a message for what is staged in `worktree`.
 fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
-    use std::io::{Read, Write};
     let staged = read_changes(worktree, ChangeView::Staged)?;
     if staged.text.trim().is_empty() {
         return Err(io::Error::other("Stage changes to write a message for."));
     }
-    let args = headless_args(agent.id, agent.model.as_deref())
-        .ok_or_else(|| io::Error::other(format!("{} cannot write commit messages.", agent.id)))?;
     let prompt = COMMIT_PROMPT.replace("{{DIFF}}", &staged.text);
+    let message = cleaned(&run_headless(worktree, agent, &[], prompt, "a message")?);
+    if message.is_empty() {
+        return Err(io::Error::other(format!("{} wrote no message.", agent.id)));
+    }
+    Ok(message)
+}
+
+/// What the Source Control agent prints when run once in `worktree` on `prompt`, to write
+/// `what`. It is given three minutes.
+pub(crate) fn run_headless(
+    worktree: &Path,
+    agent: &CommitAgent,
+    extra: &[&str],
+    prompt: String,
+    what: &str,
+) -> io::Result<String> {
+    use std::io::{Read, Write};
+    let args = headless_args(agent.id, agent.model.as_deref())
+        .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
     let mut child = std::process::Command::new(&agent.program)
         .args(&args)
+        .args(extra)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -247,7 +263,7 @@ fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::other(format!(
-                "{} took too long to write a message.",
+                "{} took too long to write {what}.",
                 agent.id
             )));
         }
@@ -266,15 +282,11 @@ fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
             .find(|l| !l.trim().is_empty())
             .unwrap_or_default();
         return Err(io::Error::other(format!(
-            "{} could not write a message: {last}",
+            "{} could not write {what}: {last}",
             agent.id
         )));
     }
-    let message = cleaned(&String::from_utf8_lossy(&out));
-    if message.is_empty() {
-        return Err(io::Error::other(format!("{} wrote no message.", agent.id)));
-    }
-    Ok(message)
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]

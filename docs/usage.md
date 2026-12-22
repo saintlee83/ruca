@@ -281,6 +281,12 @@ Jump searches loaded issue and review lists for the current workspace. Try a tit
 
 To keep runs apart, choose **Workspace → New run** in the editor, then a Git project and the branch to create from. Each run makes a worktree named after the automation, such as `auto-repo-audit-20260101T0900-1f3a9c2e`, with a time in UTC, and the agent works there. If the worktree cannot be created, the run fails with the reason and no agent starts. **Open in Chat** on a run opens its worktree. Ruca never removes these worktrees; remove them from the sidebar when you no longer need them. **Workspace options → Hide automation-created** hides them.
 
+Three editor fields control when and how a run starts:
+
+- **Grace** is how late a run may start after Ruca was closed or the computer was asleep. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
+- **Precheck** is a shell command that must exit with 0 before the agent starts. Any other exit code or the timeout records the run as **Precheck skipped** with the end of the command's output. It runs in the workspace. For New run it runs in the project before the worktree is made. **Run now** skips it.
+- **Extra agent arguments** are added to the agent's command for each run. Claude accepts `--model`, `--effort` and `--add-dir`. Codex accepts `--model` and `-c model_reasoning_effort=…`.
+
 Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 
 ### Settings

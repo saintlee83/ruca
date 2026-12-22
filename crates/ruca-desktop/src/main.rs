@@ -917,6 +917,7 @@ struct Desktop {
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
+    chat_naming: chat::naming::Naming,
     chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
@@ -1073,7 +1074,7 @@ struct Desktop {
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
-    dispatching: Option<job::Job<bool>>,
+    dispatching: Option<job::Job<automations::Pass>>,
     dispatched_at: Option<std::time::Instant>,
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
@@ -1225,6 +1226,7 @@ impl Desktop {
             updates: Default::default(),
             next: None,
             chat_panes: HashMap::new(),
+            chat_naming: Default::default(),
             chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
@@ -2001,7 +2003,7 @@ impl Desktop {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
             browser_url: self.browser.saved_address().map(str::to_owned),
-            source_control: self.activity == right_sidebar::Activity::SourceControl,
+            source_control: self.workspace_activity() == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(zoom),
@@ -3537,6 +3539,7 @@ impl Desktop {
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
         }
+        self.follow_bot_chat(ctx);
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
         }
@@ -3586,6 +3589,7 @@ impl Desktop {
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
+        self.name_chats(ctx);
         self.finish_terminal_keys(ctx);
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
@@ -5244,6 +5248,8 @@ mod tests {
         );
         let tabs = &harness.state().benches[harness.state().workspace.as_ref().unwrap()];
         assert!(tabs.front < tabs.pinned);
+        // The bot's panel names it too; this test follows its sidebar row.
+        harness.state_mut().right_sidebar_open = false;
         wait_for(&mut harness, "Code reviewer");
         assert_eq!(made.len(), 1);
         harness.get_by_label("Code reviewer").click_secondary();
