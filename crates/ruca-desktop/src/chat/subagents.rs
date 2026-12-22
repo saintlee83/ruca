@@ -5,6 +5,7 @@ use super::{
     edit_cards::{EditCards, Place, flip, landed},
     egui, listed, message, step_line,
     steps::Step,
+    timing,
 };
 use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
@@ -128,29 +129,30 @@ fn row(ui: &mut Ui, agent: &Subagent, open: bool) -> egui::Response {
 
 impl Steps<'_> {
     /// Draws the steps at `place`: the turn's own, or those of the subagent that stands there.
-    pub(super) fn show(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place) {
+    /// They are `live` while what they stand in still works.
+    pub(super) fn show(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place, live: bool) {
         for (index, step) in steps.iter().enumerate() {
-            if !listed(step, self.turn) {
+            if !listed(step, self.turn) || !timing::listed(step, live) {
                 continue;
             }
             place.push(index);
             ui.push_id((self.turn.number, index), |ui| {
                 if let Some(agent) = &step.agent {
-                    self.agent(ui, agent, place);
+                    self.agent(ui, agent, place, live);
                 } else if let Some(edit) = landed(step) {
                     let card = ((self.turn.number, place.clone()), false);
                     if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
                         *self.action = Some(open);
                     }
                 } else {
-                    step_line(ui, step);
+                    step_line(ui, step, live);
                 }
             });
             place.pop();
         }
     }
 
-    fn agent(&mut self, ui: &mut Ui, agent: &Subagent, place: &mut Place) {
+    fn agent(&mut self, ui: &mut Ui, agent: &Subagent, place: &mut Place, live: bool) {
         let key = (self.turn.number, place.clone());
         let open = self.folds.open.contains(&key);
         if row(ui, agent, open).clicked() {
@@ -163,7 +165,12 @@ impl Steps<'_> {
             if !agent.prompt.text.is_empty() {
                 self.prompt(ui, &agent.prompt, key);
             }
-            self.show(ui, &agent.steps, place);
+            self.show(
+                ui,
+                &agent.steps,
+                place,
+                live && agent.state == State::Working,
+            );
             if agent.omitted {
                 note(ui, "Later steps are not shown.");
             }

@@ -356,7 +356,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
-- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and some page menu actions remain.
+- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and Mute Tab remain.
 - ✓ [S] Offer Back, Forward, Reload, Stop, Retry and Hard Reload — `browser/commands.rs`, `browser/recovery.rs` on macOS.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
@@ -374,9 +374,9 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 Further visible browser features; platform-specific via wry and page scripts — 10 tasks (S 1 · M 8 · L 1)
 
 - ✓ [M] Add Viewport Size presets — `browser.rs`
-- [M] Add per-site Appearance — `browser.rs`
+- ✓ [M] Add per-site Appearance — `browser/appearance.rs`. Applies to embedded macOS pages and lasts for the current app session. Separate browser windows follow the system.
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
-- [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
+- ✓ [M] Replace WebKit's page menu with Orca's link, image and search items — `browser/page_menu.rs`. Covers embedded macOS pages. Separate browser windows keep their system menu.
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
 - ✓ [M] Allow downloads with a download list — `browser/downloads.rs`. Files go to Downloads under a free name. The web view adapter reports no progress and offers no cancel, so the list shows neither. Local previews refuse downloads.
 - ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.
@@ -432,10 +432,10 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 
 Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 · M 7 · L 5)
 
-- ◐ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`. Separate bot tabs in the right sidebar remain open.
-- ◐ [M] Start an automation from a bot — `bots/sidebar.rs`. A dedicated Automations section in the bot panel remains open.
-- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. The full board and item management UI remain open.
-- ◐ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`. A dedicated right sidebar panel remains open.
+- ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
+- ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
+- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. `bots/panel.rs` groups all items by status, with replies, closing and reopening. Snoozing, editing fields, setting other statuses and bulk changes remain open.
+- ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
 - [L] Add bot groups and group rooms — `bots.rs`
@@ -481,11 +481,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 Turn details need ruca_sessions to keep more of each provider's stream — 12 tasks (S 1 · M 8 · L 3)
 
-- ◐ [M] Keep and show reasoning — `chat.rs` — Thought is collapsible. Time spent thinking is pending.
-- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line` — Shows output, failures, and exit codes. In-progress wording and elapsed time are pending.
-- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. Gemini and OpenCode cards and the setting to hide the rollup are pending.
+- ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
+- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs` — Claude, Codex and Gemini tools show their tense, output, duration and failure. OpenCode's tools other than subagents have no lines yet, nor do turns with pictures in Gemini.
+- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. File changes per turn in the settings hides the rollup. Gemini and OpenCode cards are pending.
 - ✓ [M] Show the agent todo list card — `chat.rs`
-- ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
+- ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
@@ -571,7 +571,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 Other read/write sources on existing github::projects and gitlab clients — 10 tasks (S 1 · M 7 · L 2)
 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
-- ◐ [L] Add the Projects table view with cell editors — `issues/projects.rs` — The table is read-only. Cell editors remain.
+- ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it.
 - ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
 - ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
@@ -587,7 +587,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 - ✓ [M] Add Linear scope picker and modes — `issues/linear.rs` — Choose a team and a preset for assigned, created, active, completed or all issues.
 - ✓ [L] Add Linear issue list and board — `issues/board.rs` — List and board show the current page. Local calendar dates drive overdue warnings.
-- ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
+- ✓ [L] Add the Linear issue preview with edits — `issues/board/status.rs, issues/linear/edit.rs` — Open an issue, change its status, priority, assignee, estimate, due date, project, labels, title or description, and add a comment.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
 - ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
 - ✓ [M] Create from a Linear issue in the dialog — `issues/linear.rs, issues/pick.rs` — Choose an assigned issue, search, or paste an issue URL. The form is filled as Start workspace fills it.

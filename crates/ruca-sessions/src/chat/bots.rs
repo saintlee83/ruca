@@ -414,6 +414,20 @@ impl Chats {
         Ok(work)
     }
 
+    /// The bot a direct chat or run belongs to. A group's chats are left out.
+    pub fn bot_of_chat(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
+        self.db
+            .query_row(
+                "SELECT bot FROM bot_work WHERE chat=?1 UNION ALL SELECT bot FROM bot_threads WHERE chat=?1 LIMIT 1",
+                [chat.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
+    }
+
     pub(super) fn bot_context(&self, chat: &str, prompt: String) -> io::Result<String> {
         let bot: Option<(String,String)> = self.db.query_row(
             "SELECT id,role FROM bots WHERE id=(SELECT bot FROM bot_work WHERE chat=?1 UNION ALL SELECT bot FROM bot_threads WHERE chat=?1 UNION ALL SELECT bot FROM bot_group_chats WHERE chat=?1)",

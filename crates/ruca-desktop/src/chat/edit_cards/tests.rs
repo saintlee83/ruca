@@ -209,10 +209,11 @@ fn a_turn_kept_before_edits_were_looks_as_it_did() -> io::Result<()> {
     assert_eq!(h.get_all_by_label("old.rs").count(), 2);
     assert_eq!(h.get_all_by_label("Edited").count(), 2);
     assert!(!drawn(&h, "Show diff"));
-    assert_eq!(verb(&old(true)), "Edited");
+    assert_eq!(super::super::timing::verb(&old(true), false), "Edited");
     let mut waiting = edit("a.rs", Kind::Edited, PATCH);
     waiting.edit.as_mut().unwrap().landed = false;
-    assert_eq!(verb(&waiting), "Editing");
+    assert_eq!(super::super::timing::verb(&waiting, true), "Editing");
+    assert_eq!(super::super::timing::verb(&waiting, false), "Tried to edit");
     assert!(landed(&waiting).is_none());
     Ok(())
 }
