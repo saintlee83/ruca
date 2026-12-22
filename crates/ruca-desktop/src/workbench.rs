@@ -13,6 +13,7 @@ mod editor_tests;
 mod editor_view;
 mod file_diff;
 pub(crate) mod file_drop;
+mod folding;
 mod markdown_notes;
 mod preview_find;
 mod quick;
@@ -2965,6 +2966,18 @@ impl Desktop {
         let mut added_to_chat = None::<String>;
         let gutter_width = gutter;
         let show_whitespace = self.settings.show_whitespace;
+        let folding = display.is_none();
+        let folds_id = id.with("folds");
+        let mut folds = ui
+            .data_mut(|d| d.remove_temp::<folding::Folds>(folds_id))
+            .unwrap_or_default();
+        if let Some(range) = &reveal
+            && let (Some(before), Some(shown)) =
+                (doc.text.get(..range.start), doc.text.get(range.clone()))
+        {
+            let first = before.matches('\n').count() + 1;
+            folds.reveal(first..=first + shown.matches('\n').count());
+        }
         let cursor = editor_view::scroll(
             ui,
             id.with(if changes {
@@ -3010,7 +3023,7 @@ impl Desktop {
                             if wrap { wrap_width } else { f32::INFINITY },
                         )
                     } else {
-                        galley
+                        folds.layout(ui, galley)
                     }
                 };
                 // Matches are painted under the text, once the text says where they are.
@@ -3033,6 +3046,8 @@ impl Desktop {
                     && ui.memory(|m| m.has_focus(id.with("source")))
                     && !egui::Popup::is_any_open(ui.ctx())
                     && markdown_notes::shortcut(ui);
+                let caret = egui::TextEdit::load_state(ui.ctx(), id.with("source"))
+                    .and_then(|state| state.cursor.char_range());
                 let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
@@ -3053,11 +3068,17 @@ impl Desktop {
                     view.paint(parent, &output, left_width, gutter_width, &mut backdrop);
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
                 }
+                if folding {
+                    folds.step_over(ui, &mut output, caret);
+                }
                 let pair = if focused && reveal.is_none() && !focus {
                     brackets::interact(ui, &mut output, &doc.path)
                 } else {
                     None
                 };
+                if folding {
+                    folds.uncover(ui, &output);
+                }
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -3073,6 +3094,17 @@ impl Desktop {
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
                 let clip = ui.clip_rect();
+                if folds.follow()
+                    && let Some(range) = output.state.cursor.char_range()
+                {
+                    let at = output.galley.pos_from_cursor(range.primary);
+                    ui.scroll_to_rect(at.translate(origin).expand(4.), None);
+                }
+                let over_gutter = ui.rect_contains_pointer(Rect::from_x_y_ranges(
+                    output.galley_pos.x - gutter_width - 12.0..=output.galley_pos.x,
+                    clip.y_range(),
+                ));
+                let mut toggled = None;
                 // The galley counts characters, the matches bytes.
                 let (mut byte, mut chars) = (0, 0);
                 let ranges: Vec<_> = found
@@ -3092,7 +3124,12 @@ impl Desktop {
                 for row in &output.galley.rows {
                     let count = row.char_count_including_newline();
                     let rect = row.rect().translate(origin);
-                    if rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                    let last = row.ends_with_newline
+                        || std::ptr::eq(row, output.galley.rows.last().unwrap_or(row));
+                    let folded = folding && last && folds.is_folded(line);
+                    // A row inside a fold has no height.
+                    let shown = rect.height() > 0.0;
+                    if shown && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
                         if numbered {
                             ui.painter().text(
                                 pos2(output.galley_pos.x - 12.0, rect.center().y),
@@ -3123,6 +3160,16 @@ impl Desktop {
                                     }
                                 }
                             });
+                            let lane = Rect::from_x_y_ranges(
+                                output.galley_pos.x - 12.0..=output.galley_pos.x,
+                                rect.y_range(),
+                            );
+                            if folding && folds.chevron(ui, line, lane, over_gutter) {
+                                toggled = Some(line);
+                            }
+                        }
+                        if folded && folds.marker(ui, line, rect) {
+                            toggled = Some(line);
                         }
                         // A glyph belongs to one visual row even when its trailing
                         // cursor would wrap to the next. Paint below Find and selection.
@@ -3190,14 +3237,18 @@ impl Desktop {
                             }
                         }
                     }
-                    let last = row.ends_with_newline
-                        || std::ptr::eq(row, output.galley.rows.last().unwrap_or(row));
                     if let Some((at, said, blame)) = &inline
                         && *at == line
                         && last
+                        && shown
                     {
+                        let end = if folded {
+                            folding::marker_rect(rect)
+                        } else {
+                            rect
+                        };
                         let shown = ui.painter().text(
-                            pos2(rect.right() + 24.0, rect.center().y),
+                            pos2(end.right() + 24.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             said,
                             font.clone(),
@@ -3211,6 +3262,14 @@ impl Desktop {
                     line += usize::from(numbered);
                 }
                 ui.painter().set(marks, egui::Shape::Vec(shapes));
+                if let Some(line) = toggled {
+                    folds.toggle(line, &output.galley, &mut output.state);
+                    output.state.clone().store(ui.ctx(), response.id);
+                    if focused {
+                        response.request_focus();
+                    }
+                    ui.ctx().request_repaint();
+                }
                 if let Some(range) = reveal.filter(|range| text.get(range.clone()).is_some()) {
                     use egui::text::{CCursor, CCursorRange};
                     let from = text[..range.start].chars().count();
@@ -3271,6 +3330,7 @@ impl Desktop {
                 })
             },
         );
+        ui.data_mut(|d| d.insert_temp(folds_id, folds));
         if let (Some(find), Some(cursor)) = (&mut view.find, cursor) {
             find.cursor = cursor;
         }

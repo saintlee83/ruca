@@ -4,6 +4,7 @@
 use super::{
     Provider,
     edits::{self, Edit},
+    subagents::{self, Subagent},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,11 +37,20 @@ pub struct Step {
     /// The file an edit changed, or was to change until its result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<Edit>,
+    /// The subagent the call started, with what it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<Subagent>>,
 }
 
 /// A tool's result: the id of the call it answers, what came back, whether it was an error, and
-/// what it says about an edit.
-type Answer = (String, Option<String>, bool, edits::Outcome);
+/// what it says about an edit and about a subagent.
+type Answer = (
+    String,
+    Option<String>,
+    bool,
+    edits::Outcome,
+    subagents::Reply,
+);
 
 /// The most of a tool's output that is kept.
 const OUTPUT_LIMIT: usize = 4 * 1024;
@@ -55,6 +65,20 @@ fn output(text: &str) -> Option<String> {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     })
+}
+
+/// Keeps what an event adds to a turn's steps. Reports whether anything changed.
+pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value) -> bool {
+    let found = of(provider, event);
+    let mut changed = match event["parent_tool_use_id"].as_str() {
+        Some(parent) if provider == Provider::Claude => {
+            subagents::nest(steps, parent, event, found)
+        }
+        _ => merge(steps, found),
+    };
+    // A tool's result goes onto the step of its call.
+    changed |= answer(steps, results(provider, event));
+    changed | subagents::report(steps, provider, event)
 }
 
 /// The tool results an event reports. Claude reports them apart from the call.
@@ -88,7 +112,8 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
                 _ => String::new(),
             };
             let outcome = edits::outcome(structured, &text);
-            Some((id, output(&text), block["is_error"] == true, outcome))
+            let reply = subagents::reply(structured, &text);
+            Some((id, output(&text), block["is_error"] == true, outcome, reply))
         })
         .collect()
 }
@@ -104,7 +129,11 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
         match steps.iter_mut().rev().find(|kept| {
             (kept.id.is_some() && kept.id == step.id) || (outcome && kept.action == COMPACTING)
         }) {
-            Some(kept) => *kept = step,
+            Some(kept) => {
+                // What a subagent did so far is not in the call that is told again.
+                let agent = kept.agent.take().or(step.agent);
+                *kept = Step { agent, ..step };
+            }
             None if room => steps.push(step),
             None => continue,
         }
@@ -187,11 +216,13 @@ pub fn tokens(count: u64) -> String {
 /// Puts each result on the step of the call it answers.
 pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>) -> bool {
     let mut changed = false;
-    for (id, text, failed, outcome) in results {
-        if let Some(step) = steps
-            .iter_mut()
-            .find(|s| s.id.as_deref() == Some(id.as_str()))
-        {
+    for (id, text, failed, outcome, reply) in results {
+        if let Some((step, _)) = subagents::find(steps, &id, 0) {
+            if let Some(agent) = &mut step.agent {
+                agent.settle(reply, failed);
+                changed = true;
+                continue;
+            }
             (step.output, step.failed, changed) = (text, failed, true);
             if let Some(edit) = &mut step.edit {
                 edit.settle(outcome, failed);
@@ -242,6 +273,7 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     let name = block["name"].as_str().unwrap_or("Tool");
                     let mut call = tool(name, &block["input"]);
                     call.edit = edits::claude(name, &block["input"]);
+                    call.agent = subagents::claude(name, &block["input"]);
                     call.id = block["id"].as_str().map(str::to_owned);
                     Some(call)
                 }
@@ -287,6 +319,13 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                 ..step("Updated todos", "")
             }]
         }
+        // A call to a subagent comes as the same item when it starts and when it is done.
+        (Provider::Codex, "item.started" | "item.updated" | "item.completed")
+            if event["item"]["type"] == "collab_tool_call" =>
+        {
+            subagents::codex(&event["item"])
+        }
+        (Provider::OpenCode, "tool_use") => subagents::opencode(&event["part"]),
         (Provider::Codex, "item.completed") => {
             let item = &event["item"];
             match item["type"].as_str().unwrap_or("") {
@@ -351,7 +390,7 @@ fn tool(name: &str, input: &Value) -> Step {
             "Searched"
         }
         "WebFetch" | "web_fetch" => "Fetched",
-        "Task" => "Started agent",
+        "Task" | "Agent" => "Started agent",
         "TodoWrite" => {
             // Claude's whole list, as Orca's Tasks card shows it.
             let todos = input["todos"]
@@ -383,7 +422,7 @@ fn tool(name: &str, input: &Value) -> Step {
     step(action, target)
 }
 
-fn step(action: &str, target: &str) -> Step {
+pub(super) fn step(action: &str, target: &str) -> Step {
     // One line of a long command or query is enough to say what it was.
     let line = target.lines().next().unwrap_or("").trim();
     let target = match line.char_indices().nth(200) {

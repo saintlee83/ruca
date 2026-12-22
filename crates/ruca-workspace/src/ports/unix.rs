@@ -93,12 +93,14 @@ fn current_directory(_pid: u32, display: &[u8]) -> Option<PathBuf> {
 pub async fn processes(root: &Path) -> io::Result<BTreeMap<u32, PathBuf>> {
     working_directories(root, None).await
 }
-async fn working_directories(root: &Path, pid: Option<u32>) -> io::Result<BTreeMap<u32, PathBuf>> {
+async fn working_directories(
+    root: &Path,
+    pids: Option<&str>,
+) -> io::Result<BTreeMap<u32, PathBuf>> {
     let uid = unsafe { libc::getuid() }.to_string();
-    let pid = pid.map(|p| p.to_string());
     let mut args = vec!["-u", &uid, "-d", "cwd", "-F0pn"];
-    if let Some(s) = pid.as_deref() {
-        args.extend(["-p", s]);
+    if let Some(pids) = pids {
+        args.extend(["-p", pids]);
     }
     let dirs = lsof(&args).await?;
     let mut cwd = BTreeMap::new();
@@ -128,38 +130,50 @@ pub(super) async fn list(
     wanted: Option<(u32, u16)>,
 ) -> io::Result<BTreeSet<Listener>> {
     let uid = unsafe { libc::getuid() }.to_string();
-    let cwd = working_directories(root, wanted.map(|(pid, _)| pid)).await?;
-    let pids: Vec<_> = cwd.keys().map(ToString::to_string).collect();
-    let mut rows = BTreeSet::new();
-    for group in pids.chunks(128) {
-        let pids = group.join(",");
-        let data = lsof(&["-p", &pids, "-u", &uid, "-iTCP", "-sTCP:LISTEN", "-F0pn"]).await?;
-        let mut selected = None;
-        for (field, v) in record(&data) {
-            match field {
-                b'p' => {
-                    selected = std::str::from_utf8(v)
-                        .ok()
-                        .and_then(|v| v.parse::<u32>().ok())
-                }
-                b'n' => {
-                    if let Some((pid, dir)) = selected.and_then(|p| cwd.get(&p).map(|dir| (p, dir)))
-                        && let Some((host, port)) =
-                            std::str::from_utf8(v).ok().and_then(|v| v.rsplit_once(':'))
-                        && let Ok(port) = port.parse::<u16>()
-                        && wanted.is_none_or(|v| v == (pid, port))
-                    {
-                        rows.insert(Listener {
-                            pid,
-                            port,
-                            address: host.trim_matches(['[', ']']).to_owned(),
-                            cwd: dir.clone(),
-                        });
-                    }
-                }
-                _ => (),
+    let pid = wanted.map(|(pid, _)| pid.to_string());
+    let mut args = vec!["-u", &uid, "-iTCP", "-sTCP:LISTEN", "-F0pn"];
+    if let Some(pid) = &pid {
+        args.extend(["-p", pid]);
+    }
+    // Few processes listen, so only their folders are looked up.
+    let data = lsof(&args).await?;
+    let mut listening = Vec::new();
+    let mut selected = None;
+    for (field, v) in record(&data) {
+        match field {
+            b'p' => {
+                selected = std::str::from_utf8(v)
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
             }
+            b'n' => {
+                if let Some(pid) = selected
+                    && let Some((host, port)) =
+                        std::str::from_utf8(v).ok().and_then(|v| v.rsplit_once(':'))
+                    && let Ok(port) = port.parse::<u16>()
+                    && wanted.is_none_or(|v| v == (pid, port))
+                {
+                    listening.push((pid, port, host.trim_matches(['[', ']']).to_owned()));
+                }
+            }
+            _ => (),
         }
     }
+    let pids: BTreeSet<_> = listening.iter().map(|l| l.0.to_string()).collect();
+    let mut cwd = BTreeMap::new();
+    for group in pids.into_iter().collect::<Vec<_>>().chunks(128) {
+        cwd.extend(working_directories(root, Some(&group.join(","))).await?);
+    }
+    let rows = listening
+        .into_iter()
+        .filter_map(|(pid, port, address)| {
+            Some(Listener {
+                pid,
+                port,
+                address,
+                cwd: cwd.get(&pid)?.clone(),
+            })
+        })
+        .collect();
     Ok(rows)
 }

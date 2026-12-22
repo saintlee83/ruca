@@ -107,6 +107,7 @@ impl Browser {
             || native.interacted()
             || self.loading
             || self.find.open
+            || self.downloads.running()
             || self.failure.is_some()
             || self.page.wanted.is_some()
             || self.local_root.is_some()

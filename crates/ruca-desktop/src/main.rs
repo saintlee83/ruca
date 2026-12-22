@@ -3290,7 +3290,7 @@ impl Desktop {
             self.refresh_stale_pull_badges();
         }
         if let Some(path) = github_refresh::take_merged(ctx) {
-            self.refresh_after_merge(ctx, &path);
+            self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
         // A toast action is read one frame after the click. Enter before the

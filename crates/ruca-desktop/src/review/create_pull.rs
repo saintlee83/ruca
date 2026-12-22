@@ -1,0 +1,110 @@
+//! Source Control's way into a pull request: one button for the checked-out branch.
+use super::{Job, Pulls, Review, Ui, controls, egui, tracking_of};
+use std::path::Path;
+
+/// What a branch can be offered from, read with each status and without the network.
+#[derive(Default)]
+pub(super) struct Offer {
+    seen: Option<u64>,
+    job: Option<Job<Option<String>>>,
+    /// The default branch, when it is known; none at all without a GitHub origin.
+    github: Option<Option<String>>,
+}
+
+pub(super) enum Ask {
+    Compose,
+    Open(u64),
+}
+
+impl Review {
+    pub(super) fn pull_offer(&mut self, ui: &mut Ui, worktree: &Path, idle: bool) -> Option<Ask> {
+        let generation = self.status.generation;
+        let offer = &mut self.offer;
+        if let Some(result) = offer.job.as_ref().and_then(Job::poll) {
+            offer.job = None;
+            offer.github = result.ok();
+        }
+        let (at, status) = self.parsed.as_ref()?;
+        if offer.job.is_none() && offer.seen != Some(generation) && *at == generation {
+            offer.seen = Some(generation);
+            let path = worktree.to_owned();
+            offer.job = Some(Job::start(ui.ctx(), move || {
+                ruca_workspace::github::push_create::default_branch(&path)
+            }));
+        }
+        let default = offer.github.as_ref()?;
+        let branch = status.branch.as_str();
+        if branch.starts_with("HEAD (no branch)")
+            || branch.starts_with("No commits yet on ")
+            || default.as_deref() == Some(branch)
+        {
+            return None;
+        }
+        if let Some(pull) = crate::sidebar::pull_for(&self.known_pulls.open, Some(branch)) {
+            let label = format!("Open PR #{}", pull.number);
+            return controls::ghost_button(ui, true, &label)
+                .on_hover_text(&pull.title)
+                .clicked()
+                .then_some(Ask::Open(pull.number));
+        }
+        // A branch started from origin/main tracks that until it is published itself.
+        let (upstream, ahead, behind) = tracking_of(&status.tracking);
+        let published = upstream.is_some_and(|name| name == format!("origin/{branch}"))
+            && !status.tracking.ends_with("[gone]");
+        let behind = published && behind > 0;
+        let label = if published && ahead == 0 {
+            "Create PR"
+        } else {
+            "Push & Create PR"
+        };
+        let clicked = controls::ghost_button(ui, idle && !behind, label).clicked();
+        if behind {
+            let why = if ahead > 0 {
+                "This branch and its upstream have diverged. Sync or reconcile them before creating a PR."
+            } else {
+                "This branch is behind its upstream. Pull before creating a PR."
+            };
+            ui.label(egui::RichText::new(why).size(12.0).weak());
+        }
+        clicked.then_some(Ask::Compose)
+    }
+
+    /// Leaves the pull requests pane, keeping a form that is being written or sent.
+    pub(super) fn leave_pulls(&mut self) {
+        if let Some(pane) = self.github.take()
+            && pane.unfinished()
+        {
+            self.unfinished_pulls.insert(pane.path.clone(), pane);
+        }
+    }
+
+    /// Shows the pull requests pane, on the form left unfinished if there is one.
+    pub(super) fn enter_pulls(&mut self, worktree: &Path, other: impl FnOnce() -> Pulls) {
+        self.leave_pulls();
+        self.history = None;
+        self.github = Some(self.unfinished_pulls.remove(worktree).unwrap_or_else(other));
+    }
+
+    pub(super) fn submitting_pull(&self, worktree: &Path) -> bool {
+        self.github
+            .iter()
+            .chain(self.unfinished_pulls.get(worktree))
+            .any(Pulls::submitting)
+    }
+
+    /// A submission ends whether or not its form is on screen.
+    pub(super) fn poll_pull(&mut self, ctx: &egui::Context, worktree: &Path) {
+        let mut done = false;
+        for pane in self
+            .github
+            .iter_mut()
+            .chain(self.unfinished_pulls.get_mut(worktree))
+        {
+            done |= pane.poll_submission(ctx);
+        }
+        if done {
+            self.invalidate();
+            self.pulls_changed = Some(worktree.to_owned());
+        }
+    }
+}
