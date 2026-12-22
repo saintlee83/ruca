@@ -83,12 +83,12 @@ impl Rerun {
         for (failed_only, label, hint) in [
             (
                 true,
-                "Rerun failed",
+                "Rerun unsuccessful",
                 "Rerun the failed, cancelled and timed out jobs of finished GitHub Actions runs.",
             ),
             (
                 false,
-                "Rerun all",
+                "Rerun all checks",
                 "Rerun every finished GitHub Actions run.",
             ),
         ] {

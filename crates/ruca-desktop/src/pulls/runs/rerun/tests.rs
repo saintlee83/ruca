@@ -111,7 +111,7 @@ fn wait(ui: &mut Window, done: impl Fn(&Window) -> bool) {
 
 #[test]
 fn repeated_clicks_and_a_replaced_page_send_one_rerun_and_then_read_the_checks_again() {
-    for (button, failed_only) in [("Rerun failed", true), ("Rerun all", false)] {
+    for (button, failed_only) in [("Rerun unsuccessful", true), ("Rerun all checks", false)] {
         let (mut ui, sent, reply) = window(failed());
         let pos = ui.get_by_label(button).rect().center();
         press(&mut ui, pos);
@@ -121,8 +121,8 @@ fn repeated_clicks_and_a_replaced_page_send_one_rerun_and_then_read_the_checks_a
         ui.run_steps(2);
         ui.get_by_label("Requesting reruns…");
         press(&mut ui, pos);
-        assert!(ui.query_by_label("Rerun failed").is_none());
-        assert!(ui.query_by_label("Rerun all").is_none());
+        assert!(ui.query_by_label("Rerun unsuccessful").is_none());
+        assert!(ui.query_by_label("Rerun all checks").is_none());
 
         reply.send(Ok(1)).unwrap();
         // The old report is gone. This read fails because the project does not exist.
@@ -144,7 +144,7 @@ fn repeated_clicks_and_a_replaced_page_send_one_rerun_and_then_read_the_checks_a
 #[test]
 fn a_failed_request_keeps_its_reason_and_waits_for_the_user() {
     let (mut ui, sent, reply) = window(failed());
-    let pos = ui.get_by_label("Rerun failed").rect().center();
+    let pos = ui.get_by_label("Rerun unsuccessful").rect().center();
     press(&mut ui, pos);
     reply
         .send(Err(io::Error::other("CI is too old to rerun.")))
@@ -155,14 +155,14 @@ fn a_failed_request_keeps_its_reason_and_waits_for_the_user() {
     ui.state_mut().runs = runs("a", failed());
     ui.run_steps(3);
     ui.get_by_label("CI is too old to rerun.");
-    ui.get_by_label("Rerun failed");
+    ui.get_by_label("Rerun unsuccessful");
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 #[test]
 fn a_late_answer_does_not_touch_another_head() {
     let (mut ui, sent, reply) = window(failed());
-    let pos = ui.get_by_label("Rerun failed").rect().center();
+    let pos = ui.get_by_label("Rerun unsuccessful").rect().center();
     press(&mut ui, pos);
     ui.state_mut().header = header("c");
     ui.state_mut().runs = runs("c", failed());
@@ -170,7 +170,7 @@ fn a_late_answer_does_not_touch_another_head() {
     let old = state(&ui.ctx, Path::new(PATH), &header("a").revision);
     wait(&mut ui, |_| old.lock().unwrap().finished());
     assert!(ui.query_by_label("Not rerun.").is_none());
-    ui.get_by_label("Rerun failed");
+    ui.get_by_label("Rerun unsuccessful");
     assert!(matches!(ui.state().runs.report, Some(Load::Ready(Ok(_)))));
     assert_eq!(sent.lock().unwrap().len(), 1);
 }
@@ -205,7 +205,7 @@ fn only_finished_actions_runs_offer_a_rerun() {
     ] {
         let (ui, ..) = window(checks);
         let shown = |label| ui.query_by_label(label).is_some();
-        assert_eq!((shown("Rerun failed"), shown("Rerun all")), offers);
+        assert_eq!((shown("Rerun unsuccessful"), shown("Rerun all checks")), offers);
         assert_eq!(shown(note), noted);
     }
 }
