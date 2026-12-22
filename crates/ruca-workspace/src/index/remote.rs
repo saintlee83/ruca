@@ -8,7 +8,7 @@ use std::{
     process::Stdio,
 };
 
-pub(super) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
+pub(crate) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
     let out = git::git(path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
@@ -321,6 +321,103 @@ pub(crate) fn refresh_base(
     }
 }
 
+/// Where a transfer of `current` goes: the remote, its branch, and whether that is another
+/// local branch.
+fn destination(
+    path: &Path,
+    current: &str,
+    push: bool,
+    selected: Option<&str>,
+    selected_branch: Option<&str>,
+) -> io::Result<(String, String, bool)> {
+    let (tracked, merge) = if selected.is_some() {
+        (None, None)
+    } else {
+        tracking(path, current)?
+    };
+    let configured = if selected.is_some() {
+        None
+    } else if push {
+        config(path, &format!("branch.{current}.pushRemote"))?
+            .or(config(path, "remote.pushDefault")?)
+            .map(|r| configured_name(path, r))
+            .transpose()?
+            .or(tracked.clone())
+    } else {
+        tracked.clone()
+    };
+    let mut remote = selected.or(configured.as_deref()).unwrap_or("origin");
+    let mut dest = selected_branch.unwrap_or(current);
+    if selected.is_none() && selected_branch.is_none() {
+        if let Some(ref m) = merge {
+            let base = config(path, &format!("branch.{current}.base"))?;
+            let is_base = base.as_ref().is_some_and(|b| {
+                b == &format!("{remote}/{m}") || b == &format!("refs/remotes/{remote}/{m}")
+            });
+            if push {
+                if is_base
+                    || m != current && (remote == "origin" || Some(remote) != tracked.as_deref())
+                {
+                    remote = "origin";
+                } else {
+                    dest = m;
+                }
+            } else if !is_base {
+                let same_name = format!("refs/remotes/origin/{current}");
+                if remote == "origin"
+                    && m != current
+                    && lines(path, &["rev-parse", "--verify", &same_name]).is_ok()
+                {
+                    dest = current;
+                } else {
+                    dest = m;
+                }
+            }
+        }
+        if remote == "." && push {
+            remote = "origin";
+        }
+    }
+    git::check_branch(path, dest)?;
+    let local_tracking =
+        remote == "." && !push && selected.is_none() && tracked.as_deref() == Some(".");
+    Ok((remote.to_owned(), dest.to_owned(), local_tracking))
+}
+
+/// The checked-out branch, and where `transfer` would push it.
+pub(crate) fn push_target(path: &Path) -> io::Result<(String, String, String)> {
+    let current = branch(path).map_err(|_| invalid("Check out a branch first."))?;
+    let (remote, dest, _) = destination(path, &current, true, None, None)?;
+    Ok((current, remote, dest))
+}
+
+/// Push exactly this commit to this branch of origin, whatever is checked out by now.
+pub(crate) fn push_commit(path: &Path, commit: &str, branch: &str) -> io::Result<()> {
+    checkout(path)?;
+    check_oid(commit)?;
+    git::check_branch(path, branch)?;
+    let _mutation = super::activity::begin(path)?;
+    validate_remote(path, "origin", true)?;
+    let destination = format!("refs/heads/{branch}");
+    run(
+        path,
+        &[
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--",
+            "origin",
+            &format!("{commit}:{destination}"),
+        ],
+    )?;
+    // Git sets no upstream for a commit. The branch is published even if noting it fails.
+    for (key, value) in [("remote", "origin"), ("merge", &destination)] {
+        let key = format!("branch.{branch}.{key}");
+        let _ = lines(path, &["config", "--replace-all", &key, value]);
+    }
+    Ok(())
+}
+
 pub fn transfer(
     path: &Path,
     op: Operation,
@@ -354,58 +451,10 @@ pub fn transfer(
     }
     let current =
         current.map_err(|_| invalid("Select a local branch before pulling or pushing"))?;
-    let (tracked, merge) = if selected.is_some() {
-        (None, None)
-    } else {
-        tracking(path, &current)?
-    };
     let push = matches!(op, Operation::Push { .. });
-    let configured = if selected.is_some() {
-        None
-    } else if push {
-        config(path, &format!("branch.{current}.pushRemote"))?
-            .or(config(path, "remote.pushDefault")?)
-            .map(|r| configured_name(path, r))
-            .transpose()?
-            .or(tracked.clone())
-    } else {
-        tracked.clone()
-    };
-    let mut remote = selected.or(configured.as_deref()).unwrap_or("origin");
-    let mut dest = selected_branch.unwrap_or(&current);
-    if selected.is_none() && selected_branch.is_none() {
-        if let Some(ref m) = merge {
-            let base = config(path, &format!("branch.{current}.base"))?;
-            let is_base = base.as_ref().is_some_and(|b| {
-                b == &format!("{remote}/{m}") || b == &format!("refs/remotes/{remote}/{m}")
-            });
-            if push {
-                if is_base
-                    || m != &current && (remote == "origin" || Some(remote) != tracked.as_deref())
-                {
-                    remote = "origin";
-                } else {
-                    dest = m;
-                }
-            } else if !is_base {
-                let same_name = format!("refs/remotes/origin/{current}");
-                if remote == "origin"
-                    && m != &current
-                    && lines(path, &["rev-parse", "--verify", &same_name]).is_ok()
-                {
-                    dest = &current;
-                } else {
-                    dest = m;
-                }
-            }
-        }
-        if remote == "." && push {
-            remote = "origin";
-        }
-    }
-    git::check_branch(path, dest)?;
-    let local_tracking =
-        remote == "." && !push && selected.is_none() && tracked.as_deref() == Some(".");
+    let (remote, dest, local_tracking) =
+        destination(path, &current, push, selected, selected_branch)?;
+    let (remote, dest) = (remote.as_str(), dest.as_str());
     if !local_tracking {
         validate_remote(path, remote, push)?;
     }

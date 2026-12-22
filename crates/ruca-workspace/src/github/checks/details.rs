@@ -202,6 +202,15 @@ impl<'a> Api<'a> {
         let cache = self.shared.map(|s| s.0).zip(scope.as_deref());
         let fetch = |tag: Option<&HeaderValue>| {
             let response = self.conditional(&path, tag)?;
+            if matches!(
+                response.status(),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "GitHub refused access to this job log",
+                ));
+            }
             if response.status() != StatusCode::FOUND {
                 return log_body(response, tag);
             }
@@ -354,6 +363,12 @@ fn not_modified(response: &Response, requested: Option<&HeaderValue>) -> io::Res
 fn log_body(response: Response, tag: Option<&HeaderValue>) -> io::Result<Validated> {
     if response.status() == StatusCode::NOT_MODIFIED {
         return not_modified(&response, tag);
+    }
+    if response.status() == StatusCode::GONE {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The GitHub job log has expired",
+        ));
     }
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > LOG_LIMIT) {
         return Err(invalid("GitHub job log is unavailable or too large"));
@@ -920,6 +935,7 @@ fn workflow_jobs(
                     | "timed_out"
             )
         );
+        let mut problem = None;
         let (state, tail) = if failure && logs < 5 {
             logs += 1;
             match api.log(
@@ -931,12 +947,23 @@ fn workflow_jobs(
             ) {
                 Ok(s) if s.is_empty() => ("empty", None),
                 Ok(s) => ("available", Some(s)),
-                Err(_) => ("error", None),
+                Err(error) => {
+                    problem = match error.kind() {
+                        io::ErrorKind::NotFound => Some("expired"),
+                        io::ErrorKind::PermissionDenied => Some("denied"),
+                        _ => None,
+                    };
+                    ("error", None)
+                }
             }
         } else {
             ("not_requested", None)
         };
-        jobs.push(json!({"id":job,"name":text(&row["name"]).unwrap_or("Unnamed job"),"status":text(&row["status"]),"conclusion":text(&row["conclusion"]),"startedAt":text(&row["started_at"]),"completedAt":text(&row["completed_at"]),"url":text(&row["html_url"]),"steps":steps,"logState":state,"logTail":tail}));
+        let mut entry = json!({"id":job,"name":text(&row["name"]).unwrap_or("Unnamed job"),"status":text(&row["status"]),"conclusion":text(&row["conclusion"]),"startedAt":text(&row["started_at"]),"completedAt":text(&row["completed_at"]),"url":text(&row["html_url"]),"steps":steps,"logState":state,"logTail":tail});
+        if let Some(problem) = problem {
+            entry["logError"] = problem.into();
+        }
+        jobs.push(entry);
     }
     Ok(jobs)
 }

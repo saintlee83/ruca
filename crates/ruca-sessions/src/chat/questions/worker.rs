@@ -298,8 +298,7 @@ impl Turn<'_> {
                 }
                 _ => {}
             }
-            let changed = steps::merge(&mut taken, steps::of(Provider::Claude, &frame));
-            if steps::answer(&mut taken, steps::results(Provider::Claude, &frame)) || changed {
+            if steps::observe(&mut taken, Provider::Claude, &frame) {
                 self.chats
                     .db
                     .execute(
