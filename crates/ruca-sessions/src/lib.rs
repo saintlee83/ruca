@@ -537,27 +537,7 @@ impl Store {
             } else {
                 command.env_remove("RUCA_TERMINAL_HANDLE");
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                unsafe {
-                    command.pre_exec(|| {
-                        if libc::setsid() < 0 {
-                            Err(io::Error::last_os_error())
-                        } else {
-                            Ok(())
-                        }
-                    });
-                }
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                use windows_sys::Win32::System::Threading::{
-                    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-                };
-                command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-            }
+            detach(&mut command);
             let mut child = command.spawn()?;
             let live = std::sync::Arc::new(());
             session.worker = Some(WorkerProcess {
@@ -933,8 +913,33 @@ impl Session {
     }
 }
 
+/// Lets a worker outlive the process, terminal or window that starts it.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+}
+
 pub fn run_worker_if_requested() -> bool {
-    chat::run_turn_if_requested() || run_pty_worker_if_requested()
+    chat::run_turn_if_requested()
+        || chat::schedule::precheck::run_if_requested()
+        || run_pty_worker_if_requested()
 }
 
 /// The paired host can be its own detached PTY worker without exposing chat runner entry points.

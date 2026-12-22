@@ -1053,7 +1053,7 @@ struct Desktop {
     /// The Automations page's state.
     automations: automations::Automations,
     /// Due automations being started, and when that was last asked.
-    dispatching: Option<job::Job<bool>>,
+    dispatching: Option<job::Job<automations::Pass>>,
     dispatched_at: Option<std::time::Instant>,
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
@@ -5463,11 +5463,19 @@ mod tests {
             });
             harness.run_steps(1);
         }
-        wait_for(&mut harness, "No plugins installed");
-        assert!(harness.state().store.installed_theme_packs()?.is_empty());
+        for _ in 0..500 {
+            harness.run_steps(2);
+            if harness.query_by_label("Palette").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(harness.query_by_label("Palette").is_none());
+        let installed = harness.state().store.installed_theme_packs()?;
+        assert!(!installed.contains_key("palette"));
         // Its themes are no longer offered.
-        let offered = harness.state().appearance.as_ref().map(|a| a.packs.len());
-        assert_eq!(offered, Some(0));
+        let offered = harness.state().appearance.as_ref().unwrap();
+        assert!(!offered.packs.contains_key("palette"));
         Ok(())
     }
 

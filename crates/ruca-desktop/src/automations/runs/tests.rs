@@ -608,3 +608,35 @@ fn a_new_run_opens_the_worktree_it_made_or_says_that_it_is_gone() -> io::Result<
     assert!(matches!(h.state().front_tab(),Some(Tab::Conversation(id,_)) if *id==made));
     Ok(())
 }
+
+#[test]
+fn a_skipped_run_shows_why_and_offers_no_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = app(root.path())?;
+    let bot = register(&app, app.workspace.as_deref().unwrap(), "Logs")?;
+    let schedule = rule(&app, &bot, "Nightly")?;
+    let now = crate::sidebar::now_ms();
+    let db = Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    let skipped = |age, state: &str| -> io::Result<Uuid> {
+        let chat = record(&app, &schedule, now - age, now - age, None)?;
+        db.execute(
+            "INSERT INTO schedule_run_options(chat,schedule,state,stdout,stderr) VALUES(?,?,?,'','no open pull request')",
+            params![chat.to_string(), schedule.id.to_string(), state],
+        )
+        .unwrap();
+        Ok(chat)
+    };
+    let precheck = skipped(80_000, "skipped_precheck")?;
+    skipped(90_000, "skipped_missed")?;
+    let mut h = view(app, 1060.);
+    h.get_by_label("Precheck skipped · 1m");
+    click(&mut h, "Runs");
+    h.get_by_label("Failed · 24h · 0");
+    click(&mut h, &title("Nightly", precheck));
+    wait(&mut h, "no open pull request");
+    h.get_by_label("Precheck skipped");
+    assert!(h.query_by_label("Open in Chat").is_none());
+    click(&mut h, "Older run");
+    h.get_by_label("Skipped");
+    Ok(())
+}

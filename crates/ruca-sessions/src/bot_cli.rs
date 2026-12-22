@@ -4,11 +4,60 @@ use clap::Subcommand;
 use ruca_sessions::{
     Store, Uuid,
     chat::{
-        Provider,
+        Chats, Provider,
         bots::{Role, inbox::TreeQuery},
+        schedule::{Options, Precheck},
     },
 };
 use std::{env, io, path::PathBuf};
+
+#[derive(clap::Args)]
+pub struct RunOptions {
+    /// Minutes a run may start late after this computer was off or asleep, up to 2880. New
+    /// schedules use 720.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=2880))]
+    missed_run_grace_minutes: Option<u32>,
+    /// Shell command that must exit with 0 before a scheduled run starts. Pass "" to remove it.
+    #[arg(long)]
+    precheck: Option<String>,
+    /// Seconds before the precheck is stopped and the run is skipped (default 60).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(ruca_sessions::chat::schedule::options::MAX_PRECHECK_SECONDS)))]
+    precheck_timeout: Option<u32>,
+    /// Extra options for the agent, such as "--model opus". Pass "" to remove them.
+    #[arg(long, allow_hyphen_values = true)]
+    extra_agent_args: Option<String>,
+}
+
+impl RunOptions {
+    /// What was not passed stays as it is.
+    fn apply(self, mut options: Options) -> io::Result<Options> {
+        options.grace_minutes = self.missed_run_grace_minutes.or(options.grace_minutes);
+        let filled = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        if let Some(command) = self.precheck {
+            let timeout_seconds = options.precheck.map_or(60, |p| p.timeout_seconds);
+            options.precheck = filled(command).map(|command| Precheck {
+                command,
+                timeout_seconds,
+            });
+        }
+        if let Some(seconds) = self.precheck_timeout {
+            options
+                .precheck
+                .as_mut()
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--precheck-timeout requires --precheck",
+                    )
+                })?
+                .timeout_seconds = seconds;
+        }
+        if let Some(args) = self.extra_agent_args {
+            options.extra_args = filled(args);
+        }
+        Ok(options)
+    }
+}
 
 #[derive(Subcommand)]
 pub enum BotAction {
@@ -190,6 +239,14 @@ pub enum BotAction {
         start_now: bool,
         #[arg(long)]
         disabled: bool,
+        #[command(flatten)]
+        options: RunOptions,
+    },
+    /// Change a schedule's missed-run grace, precheck or extra agent arguments. Other settings stay.
+    ScheduleOptions {
+        schedule: Uuid,
+        #[command(flatten)]
+        options: RunOptions,
     },
     /// Bind a saved prompt to an explicitly submitted source event.
     Trigger {
@@ -411,27 +468,26 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             day,
             start_now,
             disabled,
+            options,
         } => {
-            let schedule = match (every_seconds, schedule) {
-                (Some(step), None) => chats.schedule(id, &saved, step, start_now, !disabled)?,
+            let options = options.apply(Options::default())?;
+            let create = |chats: &Chats| match (every_seconds, schedule) {
+                (Some(step), None) => chats.schedule(id, &saved, step, start_now, !disabled),
                 (None, Some(raw)) => {
                     let expression = calendar_expression(raw, time, day)?;
-                    chats.schedule_calendar(
-                        id,
-                        &saved,
-                        &expression,
-                        timezone.as_deref(),
-                        !disabled,
-                    )?
+                    chats.schedule_calendar(id, &saved, &expression, timezone.as_deref(), !disabled)
                 }
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "choose one schedule cadence",
-                    ));
-                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "choose one schedule cadence",
+                )),
             };
-            println!("{schedule}");
+            println!("{}", chats.create_schedule_with(&options, create)?);
+        }
+        BotAction::ScheduleOptions { schedule, options } => {
+            let options = options.apply(chats.schedule_by_id(schedule)?.options)?;
+            let saved = chats.set_schedule_options(schedule, &options)?;
+            println!("{}", serde_json::to_string_pretty(&saved)?);
         }
         BotAction::Trigger {
             id,

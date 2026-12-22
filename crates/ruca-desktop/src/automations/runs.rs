@@ -43,6 +43,8 @@ enum Status {
     Succeeded,
     Failed,
     Interrupted,
+    PrecheckSkipped,
+    Skipped,
     Other,
 }
 
@@ -53,6 +55,8 @@ impl Status {
             "completed" => Self::Succeeded,
             "failed" | "error" => Self::Failed,
             "canceled" | "cancelled" | "interrupted" | "stopped" => Self::Interrupted,
+            "skipped_precheck" => Self::PrecheckSkipped,
+            "skipped_missed" => Self::Skipped,
             _ if run.error.is_some() => Self::Failed,
             _ => Self::Other,
         }
@@ -65,6 +69,8 @@ impl Status {
             Self::Succeeded => "Succeeded",
             Self::Failed => "Failed",
             Self::Interrupted => "Interrupted",
+            Self::PrecheckSkipped => "Precheck skipped",
+            Self::Skipped => "Skipped",
             Self::Other => "Other",
         }
     }
@@ -76,6 +82,11 @@ impl Status {
             Self::Failed => p.destructive,
             _ => p.muted_foreground,
         }
+    }
+
+    /// No agent started, on purpose.
+    fn skipped(self) -> bool {
+        matches!(self, Self::PrecheckSkipped | Self::Skipped)
     }
 }
 
@@ -205,6 +216,8 @@ impl Dashboard {
                         Status::Succeeded,
                         Status::Failed,
                         Status::Interrupted,
+                        Status::PrecheckSkipped,
+                        Status::Skipped,
                     ] {
                         ui.selectable_value(&mut self.status, status, status.label());
                     }
@@ -425,7 +438,7 @@ impl Dashboard {
 
 fn columns(rect: egui::Rect) -> [f32; 4] {
     let status = rect.left() + rect.width() * 0.31;
-    [rect.left(), status, status + 107., rect.right() - 174.]
+    [rect.left(), status, status + 118., rect.right() - 174.]
 }
 
 fn entry(ui: &mut Ui, row: &Row, run: &Run, bots: &[BotTarget], now: u64, height: f32) -> bool {
@@ -464,7 +477,7 @@ fn entry(ui: &mut Ui, row: &Row, run: &Run, bots: &[BotTarget], now: u64, height
     let [left, status_x, owner_x, time_x] = if compact {
         [
             content.left(),
-            content.right() - 92.,
+            content.right() - 106.,
             content.left(),
             content.right() - 50.,
         ]
@@ -486,7 +499,7 @@ fn entry(ui: &mut Ui, row: &Row, run: &Run, bots: &[BotTarget], now: u64, height
     controls::text(
         ui,
         pos2(status_x + 10., y),
-        82.,
+        96.,
         status.label(),
         theme::sans(12.),
         status.ink(&p),
