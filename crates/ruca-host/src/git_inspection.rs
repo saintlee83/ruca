@@ -4,6 +4,7 @@ pub(crate) mod archive_worktree;
 pub(crate) mod auto_name;
 mod branch_create;
 mod branch_switch;
+pub(crate) mod task_folder;
 pub(crate) use branch_switch::action::Grant as CommitAction;
 pub(crate) use branch_switch::advance::Approvals as BranchAdvances;
 pub(crate) mod new_worktree;

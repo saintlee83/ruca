@@ -959,6 +959,8 @@ mod resolve_conflict;
 mod sequence;
 #[path = "git/staged_commit.rs"]
 mod staged_commit;
+#[path = "git/task_folder.rs"]
+mod task_folder;
 
 #[path = "git/repo_settings.rs"]
 mod repo_settings;

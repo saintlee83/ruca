@@ -266,6 +266,10 @@ enum Action {
     },
     /// Inspect cleanup evidence for the registered checkouts shared by this host.
     CleanupScan(ruca_remote::cleanup::Scan),
+    /// Inspect approved Git members of a registered folder workspace.
+    TaskFolderStatus(ruca_remote::task_folder::Status),
+    /// Preview one approved changed file in an attached Git checkout.
+    TaskFolderMemberDiff(ruca_remote::task_folder::MemberDiff),
     /// Evaluate read-only cleanup rules across the selected host grants.
     CleanupPreview(ruca_remote::cleanup::Preview),
     /// Apply the host's saved inactive archive policy to approved checkouts, retaining all files.
@@ -2833,6 +2837,8 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::CleanupReport => RuntimeRequest::CleanupReport,
         Action::CleanupScan(s) => RuntimeRequest::CleanupScan(s.params()),
+        Action::TaskFolderStatus(request) => RuntimeRequest::TaskFolderStatus(request),
+        Action::TaskFolderMemberDiff(request) => RuntimeRequest::TaskFolderMemberDiff(request),
         Action::CleanupPreview(p) => RuntimeRequest::CleanupPreview {
             params: p.params()?,
             unsaved: p.unsaved,

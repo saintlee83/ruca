@@ -301,7 +301,11 @@ fn read_text(file: &File, leaf: &str) -> Result<(String, bool, usize), Fault> {
     Ok((content.to_owned(), truncated, bytes.len()))
 }
 
-fn check_child(child: &Dir, blocked: &[Handle], protected: &[Handle]) -> Result<(), Fault> {
+pub(crate) fn check_child(
+    child: &Dir,
+    blocked: &[Handle],
+    protected: &[Handle],
+) -> Result<(), Fault> {
     let blocked_dir = if blocked.is_empty() && protected.is_empty() {
         false
     } else {
