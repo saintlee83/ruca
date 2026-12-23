@@ -51,6 +51,19 @@ pub(super) struct Panel {
     pub(super) memories: HashMap<Uuid, Memory>,
 }
 
+impl Panel {
+    #[cfg(test)]
+    pub(super) fn shows(&self, bot: Uuid) -> bool {
+        self.bot == Some(bot)
+    }
+
+    /// Shows an item on its bot's Home, which stands beside that bot's chats.
+    pub(super) fn show_item(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, number: u64) {
+        let home = self.homes.entry(bot).or_insert_with(Home::new);
+        home.open(ctx, sessions, bot, number);
+    }
+}
+
 struct Board {
     items: Vec<Row>,
     /// More open items, and more closed ones, than were read.

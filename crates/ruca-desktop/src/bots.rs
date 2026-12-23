@@ -1,4 +1,5 @@
 //! Local bot navigation, chat history and owner settings.
+mod cards;
 mod catalog;
 mod editor;
 mod groups;
