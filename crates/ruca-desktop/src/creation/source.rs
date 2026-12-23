@@ -1,11 +1,15 @@
 //! The worktree dialog keeps the task link separate from the checkout base.
-//! Only an explicit review or refresh request performs any network work.
+//! Only an explicit review or refresh request, or Keep local main up to date, performs any
+//! network work.
 use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
 };
 use ruca_workspace::{Workspace, github::pull_details::Header, lineage::Checkout};
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
+
+/// Orca's longest wait for a base to be fetched.
+const FETCH_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub(super) struct Proposal {
@@ -219,11 +223,14 @@ impl Source {
         }
     }
 
+    /// The commit to create from, or `base` as it is. `keep_current` is Keep local main up to
+    /// date: it fetches the base too, but never picks another one or fails the workspace.
     pub(crate) fn resolve(
         &self,
         store: &Store,
         project: &Project,
         base: Option<&str>,
+        keep_current: bool,
         ctx: &egui::Context,
     ) -> io::Result<Option<String>> {
         if self.review_head {
@@ -251,7 +258,7 @@ impl Source {
                 .fetch_head(store.profile_dir(), &project.path, remote)
                 .map(Some);
         }
-        if !self.refresh {
+        if !self.refresh && !keep_current {
             return Ok(base.map(str::to_owned));
         }
         // An explicitly selected project default must not fall back to
@@ -259,14 +266,27 @@ impl Source {
         let chosen = base
             .map(str::to_owned)
             .or(store.repo_settings(&project.path)?.base_ref);
-        let (reference, commit, state) =
-            store.refresh_worktree_base(&project.path, chosen.as_deref())?;
+        if !self.refresh && chosen.is_none() {
+            return Ok(None);
+        }
+        let fetched =
+            store.refresh_worktree_base(&project.path, chosen.as_deref(), Some(FETCH_LIMIT));
+        let (reference, commit, state) = match fetched {
+            Err(error) if !self.refresh => {
+                let name = chosen.unwrap_or_default();
+                crate::toast::info(ctx, format!("Could not fetch the latest {name}: {error}"));
+                return Ok(base.map(str::to_owned));
+            }
+            fetched => fetched?,
+        };
         if state == "cached" {
             crate::toast::info(
                 ctx,
                 format!(
-                    "Fetch failed. Using cached {reference} at {}.",
-                    &commit[..commit.len().min(12)]
+                    "Could not fetch the latest {}, so this workspace started from the copy fetched earlier and may be missing recent remote changes.",
+                    reference
+                        .strip_prefix("refs/remotes/")
+                        .unwrap_or(&reference)
                 ),
             );
         }
