@@ -51,6 +51,19 @@ cargo run --locked -- exec --worktree ../ruca-demo -- git branch --show-current
 cargo run --locked -- agent installed
 ```
 
+The installed `ruca` command also drives the desktop window of the same profile (`RUCA_HOME`):
+
+```sh
+ruca open
+ruca file open src/main.rs --line 12 --column 3
+ruca file diff src/main.rs --staged --focus
+ruca terminal send --text "cargo test" --enter
+ruca terminal set-pane-title --title "Tests"
+ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
+```
+
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned.
+
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
 Register a plain directory with `repo add --kind folder --path <path>`. Run `worktree current` to find the innermost workspace that contains the current directory. The `repo remove --repo <path>` command unregisters a project and preserves its files and branches. Launch an installed agent in the terminal with a command such as `agent launch --agent codex --worktree <path>`. See `cargo run -- --help` for CLI options.

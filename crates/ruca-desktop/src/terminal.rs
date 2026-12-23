@@ -411,6 +411,30 @@ impl Terminal {
         self.session.send(bytes)
     }
 
+    /// What `ruca terminal send` types, in one write. As in Orca, text goes to the program as
+    /// it is, except a prompt submitted to an agent: that is pasted, so its lines stay
+    /// together and it cannot press other keys.
+    pub(crate) fn type_from_cli(
+        &mut self,
+        text: &str,
+        enter: bool,
+        interrupt: bool,
+    ) -> io::Result<()> {
+        let prompt = enter && !interrupt && !text.is_empty() && self.agent().is_some();
+        let mut bytes = if prompt {
+            paste(text, self.session.with_screen(|s| s.bracketed_paste()))
+        } else {
+            text.as_bytes().to_vec()
+        };
+        if enter {
+            bytes.push(b'\r');
+        }
+        if interrupt {
+            bytes.push(3);
+        }
+        self.send_input(&bytes)
+    }
+
     /// The pane that requested a paste owns its image, including in a split.
     pub(crate) fn request_paste(&mut self, ctx: &egui::Context) {
         if self.ended || self.chat_visible() {

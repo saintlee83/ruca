@@ -4,6 +4,7 @@ pub mod agent_launch;
 pub mod capacity;
 pub mod chat;
 pub mod control;
+pub mod desktop;
 pub mod gitlab_issues;
 pub mod legacy_restore;
 mod private;
