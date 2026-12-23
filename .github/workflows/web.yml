@@ -1,11 +1,16 @@
 name: Web
 on:
   push:
+    branches: [main]
     paths: ['crates/ruca-web/**', 'crates/ruca-transport/**', 'crates/ruca-remote/**', 'crates/ruca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
   pull_request:
     paths: ['crates/ruca-web/**', 'crates/ruca-transport/**', 'crates/ruca-remote/**', 'crates/ruca-host/**', 'Cargo.lock', 'Cargo.toml', '.github/workflows/web.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request replaces its older run. Runs on main finish one at a time.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   browser:
     runs-on: ubuntu-24.04
