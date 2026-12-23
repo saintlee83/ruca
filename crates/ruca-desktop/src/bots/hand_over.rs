@@ -59,7 +59,8 @@ fn deliver(
     if chats.bot(bot.id)?.cwd != bot.cwd {
         return Err(io::Error::other("This bot’s folder has moved."));
     }
-    let chat = chats.start_bot_session(bot.id, request)?.session_id;
+    // Named, as an unnamed blank chat can be given to another request before this one sends.
+    let chat = chats.open_bot_thread(bot.id, &format!("Hand-over {request}"))?;
     if !chats.history(chat, None, 1)?.is_empty() {
         return Ok(chat);
     }

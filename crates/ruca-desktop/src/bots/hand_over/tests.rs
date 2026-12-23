@@ -80,6 +80,27 @@ fn trying_again_sends_the_message_once() -> io::Result<()> {
 }
 
 #[test]
+fn hand_overs_at_the_same_time_each_send_in_a_chat_of_their_own() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, _, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let bot = chats.bot(one)?;
+    let (send, count) = stand_in(database(&h), 0);
+    let go = |request, send| deliver(&chats, &bot, request, "Take it", None, send);
+    // The first one has its chat and has sent nothing when the others ask for theirs.
+    let late: Send = Arc::new(|_, _, _| Err(io::Error::other("Not yet.")));
+    let first = Uuid::new_v4();
+    assert!(go(first, &late).is_err());
+    let blank = chats.start_bot_session(one, Uuid::new_v4())?.session_id;
+    let second = go(Uuid::new_v4(), &send)?;
+    let first = go(first, &send)?;
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(first != second && blank != first && blank != second);
+    assert!(chats.history(blank, None, 1)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn the_dialog_hands_the_workspace_to_the_picked_bot_only_on_the_click() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, _, b, one, two) = setup(root.path())?;
