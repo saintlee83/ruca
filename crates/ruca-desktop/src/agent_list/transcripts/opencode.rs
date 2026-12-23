@@ -1,6 +1,8 @@
 //! The sessions in OpenCode's own SQLite database, read without writing anything beside it.
 use super::{File, MAX_FILES, invalid, parse};
+use ruca_sessions::chat::import::opencode_text;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use serde_json::Value;
 use std::{
     collections::HashSet,
     fs, io,
@@ -115,6 +117,10 @@ fn text(row: &Row, column: usize) -> Option<String> {
     row.get(column).ok()
 }
 
+fn value(row: &Row, column: usize) -> Option<Value> {
+    serde_json::from_str(row.get_ref(column).ok()?.as_str().ok()?).ok()
+}
+
 fn number(row: &Row, column: usize) -> u64 {
     row.get::<_, i64>(column)
         .ok()
@@ -218,65 +224,81 @@ impl Stored {
     fn read(&self, start: bool) -> rusqlite::Result<Vec<(bool, String)>> {
         let order = if start { "ASC" } else { "DESC" };
         // Neither a huge nor a broken value is parsed.
-        let json = |data: &str| {
-            format!(
-                "CASE WHEN octet_length({data}) <= {PART} AND json_valid({data}) THEN {data} END"
-            )
-        };
-        let (data, part) = (json("data"), json("p.data"));
-        let texts = if self.second {
-            // OpenCode 2.4 moved the parts of an answer from the message to a table.
-            let parts = if self.database.has("session_part", "ordinal")? {
+        let json = "CASE WHEN octet_length(data) <= ?2 AND json_valid(data) THEN data END";
+        let (messages, parts) = if self.second {
+            (
                 format!(
-                    "UNION ALL SELECT m.at, p.ordinal, m.role, json_extract({part}, '$.text')
-                    FROM m JOIN session_part p ON p.session_id = ?1 AND p.message_id = m.id
-                    WHERE p.type = 'text'"
-                )
-            } else {
-                String::new()
-            };
-            format!(
-                "WITH m AS (SELECT id, seq AS at, type AS role, {data} AS data
-                    FROM session_message
+                    "SELECT id, type, {json} FROM session_message
                     WHERE session_id = ?1 AND type IN ('user', 'assistant')
-                    ORDER BY seq {order} LIMIT {MESSAGES}),
-                t(at, part, role, text) AS (
-                    SELECT at, 0, role, json_extract(data, '$.text') FROM m WHERE role = 'user'
-                    UNION ALL SELECT m.at, e.key, m.role, json_extract(e.value, '$.text')
-                    FROM m, json_each(m.data, '$.content') e
-                    WHERE CASE WHEN m.role = 'assistant' AND e.type = 'object'
-                        THEN json_extract(e.value, '$.type') = 'text' END
-                    {parts})"
+                    ORDER BY seq {order} LIMIT {MESSAGES}"
+                ),
+                // OpenCode 2.4 moved the parts of an answer from the message to a table.
+                self.database.has("session_part", "ordinal")?.then(|| {
+                    format!(
+                        "SELECT {json} FROM session_part
+                        WHERE message_id = ?1 AND type = 'text' ORDER BY ordinal"
+                    )
+                }),
             )
         } else {
-            // A synthetic text is a file or a note OpenCode added to what the user typed.
-            format!(
-                "WITH m AS (SELECT id, time_created AS at, {data} AS data
-                    FROM message WHERE session_id = ?1
-                    ORDER BY time_created {order}, id {order} LIMIT {MESSAGES}),
-                p AS (SELECT m.at, m.id AS message, p.id, m.data AS said, {part} AS data
-                    FROM m JOIN part p ON p.message_id = m.id),
-                t(at, part, role, text) AS (
-                    SELECT at, message || ' ' || id, json_extract(said, '$.role'),
-                        json_extract(data, '$.text')
-                    FROM p WHERE json_extract(data, '$.type') = 'text'
-                        AND json_extract(data, '$.synthetic') IS NOT 1)"
+            (
+                format!(
+                    "SELECT id, json_extract(data, '$.role'), data
+                    FROM (SELECT id, time_created, {json} AS data FROM message
+                        WHERE id IN (SELECT id FROM message WHERE session_id = ?1
+                            ORDER BY time_created {order}, id {order} LIMIT {MESSAGES}))
+                    ORDER BY time_created {order}, id {order}"
+                ),
+                Some(format!(
+                    "SELECT data FROM (SELECT id, {json} AS data FROM part WHERE message_id = ?1)
+                    WHERE json_extract(data, '$.type') = 'text' ORDER BY id"
+                )),
             )
         };
+        let sqlite = &self.database.sqlite;
         // Tables of another release than these: the session is listed without its messages.
-        let Ok(mut texts) = self.database.sqlite.prepare_cached(&format!(
-            "{texts} SELECT role, substr(text, 1, {TEXT}) FROM t
-            WHERE role IN ('user', 'assistant') AND trim(text) <> ''
-            ORDER BY at {order}, part {order} LIMIT {}",
-            parse::PREVIEW
-        )) else {
+        let (Ok(mut messages), Ok(mut parts)) = (
+            sqlite.prepare_cached(&messages),
+            parts.map(|sql| sqlite.prepare_cached(&sql)).transpose(),
+        ) else {
             return Ok(vec![]);
         };
-        let mut rows = texts.query([&self.id])?;
+        let mut rows = messages.query((&self.id, PART))?;
         let mut said = Vec::new();
-        while let Some(row) = rows.next()? {
-            if let (Some(role), Some(text)) = (text(row, 0), text(row, 1)) {
-                said.push((role == "user", text));
+        while let Some(row) = rows.next()?
+            && said.len() < parse::PREVIEW
+        {
+            let user = match text(row, 1).as_deref() {
+                Some("user") => true,
+                Some("assistant") => false,
+                _ => continue,
+            };
+            let (Some(id), Some(mut message)) = (text(row, 0), value(row, 2)) else {
+                continue;
+            };
+            let bare = match message.get("content") {
+                Some(content) => content.as_array().is_some_and(Vec::is_empty),
+                None => message.get("text").is_none(),
+            };
+            if bare
+                && message.is_object()
+                && let Some(parts) = &mut parts
+            {
+                let mut content = Vec::new();
+                let mut size = 0;
+                let mut rows = parts.query((id, PART))?;
+                while let Some(row) = rows.next()?
+                    && size < PART
+                {
+                    size += row.get_ref(0)?.as_str().map_or(0, str::len);
+                    content.extend(value(row, 0));
+                }
+                message["content"] = content.into();
+            }
+            // The rule of the import, which refuses what it does not know.
+            let text = opencode_text(&message, usize::MAX).unwrap_or_default();
+            if !text.trim().is_empty() {
+                said.push((user, text.chars().take(TEXT).collect()));
             }
         }
         Ok(said)

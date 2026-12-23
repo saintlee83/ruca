@@ -161,8 +161,7 @@ fn opencode_s_first_tables_give_the_sessions_it_lists_itself() {
         row.preview,
         [
             said("user", "Tidy the parser"),
-            said("assistant", "Tidied"),
-            said("assistant", "and tested")
+            said("assistant", "Tidied and tested")
         ]
     );
     assert_eq!((rows[1].messages, rows[1].preview.len()), (59, 5));
@@ -351,4 +350,110 @@ fn codex_s_packed_files_are_listed_once_and_unpacked_within_a_limit() {
     let at = at.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
     assert_eq!((rows[0].updated_ms, rows[0].preview.len()), (at, 0));
     assert!(rows[0].partial);
+}
+
+/// A session's preview in the tables of both releases, with its title from the first prompt.
+fn previews(messages: &[(&str, Value)]) -> [(String, Vec<String>); 2] {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, store) = store(temp.path());
+    store.execute_batch(SECOND).unwrap();
+    session(&store, "ses_1", "", 2000);
+    store
+        .execute(
+            "INSERT INTO session_v2 VALUES ('ses_2', NULL, ?1, NULL, NULL, 1000, 1000, NULL)",
+            [WORK],
+        )
+        .unwrap();
+    for (at, (role, data)) in messages.iter().enumerate() {
+        let at = at as i64 + 1;
+        // OpenCode 1 has every text in a part.
+        let parts = data["content"].as_array().cloned().unwrap_or_else(|| {
+            let mut part = data.clone();
+            part["type"] = "text".into();
+            vec![part]
+        });
+        message(&store, "ses_1", at, role, &parts);
+        store
+            .execute(
+                "INSERT INTO session_message VALUES (?1, 'ses_2', ?2, ?3, 1, 1, ?4)",
+                (format!("m{at}"), role, at, data.to_string()),
+            )
+            .unwrap();
+    }
+    let rows = scan(&[("opencode", path)]);
+    assert_eq!(rows.len(), 2);
+    [0, 1].map(|n| {
+        let said = rows[n].preview.iter().map(|(_, text)| text.clone());
+        (rows[n].title.clone(), said.collect())
+    })
+}
+
+#[test]
+fn both_roles_are_read_in_either_layout() {
+    let block = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+    let messages = [
+        ("user", block("asked in a block")),
+        ("assistant", json!({"text": "answered plainly"})),
+        ("user", json!({"text": "asked plainly"})),
+        ("assistant", block("answered in a block")),
+    ];
+    let said = [
+        "asked in a block",
+        "answered plainly",
+        "asked plainly",
+        "answered in a block",
+    ];
+    for (title, preview) in previews(&messages) {
+        assert_eq!(title, "asked in a block");
+        assert_eq!(preview, said);
+    }
+}
+
+#[test]
+fn hidden_text_is_left_out_and_takes_no_place() {
+    let hidden = ["synthetic", "ignored", "hidden", "summary", "thought"];
+    let block = |flag: &str| json!({"type": "text", "text": flag, flag: true});
+    let blocks: Vec<Value> = hidden.iter().map(|flag| block(flag)).collect();
+    let mut shown = blocks.clone();
+    shown.push(json!({"type": "text", "text": "Shown"}));
+    let mut messages = vec![("user", json!({"content": blocks}))];
+    messages.push(("user", json!({"content": shown})));
+    for flag in hidden {
+        messages.push(("assistant", json!({"text": flag, flag: true})));
+        messages.push(("assistant", json!({"content": [block(flag)]})));
+    }
+    for (title, preview) in previews(&messages) {
+        assert_eq!((title.as_str(), preview), ("Shown", vec!["Shown".into()]));
+    }
+}
+
+#[test]
+fn hidden_messages_and_hidden_parts_of_their_own_table_are_left_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let (path, store) = store(temp.path());
+    store.execute_batch(SECOND).unwrap();
+    session(&store, "ses_1", "First", 2000);
+    message(
+        &store,
+        "ses_1",
+        1,
+        "assistant",
+        &[json!({"type": "text", "text": "summary"})],
+    );
+    store
+        .execute_batch(
+            r#"UPDATE message SET data = '{"role":"assistant","summary":true}';
+            INSERT INTO session_v2 VALUES ('ses_2', NULL, '/', 'Second', NULL, 1000, 1000, NULL);
+            INSERT INTO session_message VALUES
+                ('m1', 'ses_2', 'assistant', 1, 1, 1, '{"content":[]}'),
+                ('m2', 'ses_2', 'assistant', 2, 1, 1, '{"content":[],"hidden":true}');
+            INSERT INTO session_part VALUES
+                ('m1', 'ses_2', 0, 'text', '{"type":"text","text":"note","synthetic":true}'),
+                ('m1', 'ses_2', 1, 'text', '{"type":"text","text":"Part"}'),
+                ('m2', 'ses_2', 0, 'text', '{"type":"text","text":"hidden"}');"#,
+        )
+        .unwrap();
+    let rows = scan(&[("opencode", path)]);
+    assert!(rows[0].preview.is_empty());
+    assert_eq!(rows[1].preview, [("assistant".into(), "Part".into())]);
 }
