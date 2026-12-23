@@ -662,7 +662,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
 - ✓ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board has a shortcut command, unbound as in Orca. Orca's one-time notice says the board moved to the bottom bar and shows only without the rail, where Ruca's board has always been, so it is left out.
 - ✓ [S] Composer details row (folder and branch) on for new profiles — `chat/details.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. It names the machine, and its branch picker switches the checkout once uncommitted changes are committed or discarded and no agent works in it.
-- ◐ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. Card onboarding remains open.
+- ✓ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. A new profile is asked once, above the workspace list, after its first agent run with two workspaces. Orca's note floats beside the sidebar and also has the Card display switches, which Ruca keeps in Workspace options.
 
 #### New features
 

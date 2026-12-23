@@ -936,6 +936,8 @@ struct Desktop {
     agent_preferences: Preferences,
     form: Option<Form>,
     native_picker: Option<picker::Pending>,
+    /// The one-time note about the workspace cards is open.
+    cards_intro: bool,
     project_picker: Option<egui::Id>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
@@ -1249,6 +1251,7 @@ impl Desktop {
             agent_preferences,
             form: None,
             native_picker: None,
+            cards_intro: false,
             project_picker: None,
             prompt: None,
             markdown_dialog: None,
@@ -3653,7 +3656,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     /// A previously used strip for fixtures that switch between the two tool tabs.
-    fn save_tool_tabs(store: &Store) -> io::Result<()> {
+    pub(super) fn save_tool_tabs(store: &Store) -> io::Result<()> {
         let (mut saved, unreadable) = state::Saved::load(store.profile_dir());
         if unreadable {
             return Ok(());
