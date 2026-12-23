@@ -210,6 +210,10 @@ fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> i
     assert_eq!(reopened.draft, "saved draft");
     assert!((reopened.scroll.unwrap() - offset).abs() < 5.0);
     h.state_mut().benches.get_mut(&path).unwrap().focus(1);
+    h.state_mut().settings.chat_behavior.continue_button = false;
+    h.run_steps(3);
+    assert!(h.query_by_label("Continue in CLI").is_none());
+    h.state_mut().settings.chat_behavior.continue_button = true;
     h.run_steps(3);
     click(&mut h, "Continue in CLI");
     let tabs = &h.state().benches[&path];

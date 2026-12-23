@@ -96,8 +96,18 @@ impl Styling {
         }
     }
 
-    pub fn layout(held: Option<&Self>, ui: &Ui, text: &str, width: f32) -> LayoutJob {
+    pub fn layout(
+        held: Option<&Self>,
+        ui: &Ui,
+        text: &str,
+        width: f32,
+        markdown: bool,
+    ) -> LayoutJob {
         let Some(held) = held else {
+            if !markdown {
+                let plain = plain(ui);
+                return LayoutJob::simple(text.to_owned(), plain.font_id, plain.color, width);
+            }
             return style::layout(ui, text, width);
         };
         let mut job = held.remap(text);
