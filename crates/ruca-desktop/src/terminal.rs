@@ -60,6 +60,8 @@ pub struct Terminal {
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
+    /// Set while the program still has the conversation its command named.
+    conversation: Option<session_title::Typed>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -223,9 +225,14 @@ impl Terminal {
             sessions.start_for_desktop(workspace, cwd, argv, &std::env::current_exe()?)?,
             scrollback,
         )?;
-        terminal.argv = Some(argv.to_vec());
-        terminal.session_title = session_title::Follow::launched(argv);
+        terminal.started_with(argv);
         Ok(terminal)
+    }
+
+    pub(crate) fn started_with(&mut self, argv: &[OsString]) {
+        self.argv = Some(argv.to_vec());
+        self.session_title = session_title::Follow::launched(argv);
+        self.conversation = (!argv.is_empty()).then(Default::default);
     }
 
     /// The startup directory comes from the session record, independent of OSC 7 reports.
@@ -233,9 +240,9 @@ impl Terminal {
         &self.cwd
     }
 
-    /// Whether it was started here with this command.
+    /// Whether it was started here with this command and still has its conversation.
     pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
-        self.argv.as_deref() == Some(argv)
+        self.conversation.is_some() && self.argv.as_deref() == Some(argv)
     }
 
     /// The command that starts the session again.
@@ -269,6 +276,7 @@ impl Terminal {
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            conversation: None,
             argv: None,
             ended: false,
             working: false,

@@ -1,5 +1,10 @@
 use super::{super::*, Cache, PASS, Root, resume};
-use crate::{Desktop, right_sidebar::Activity, tests::window};
+use crate::{
+    Desktop,
+    right_sidebar::Activity,
+    tabs::{Tab, Tabs},
+    tests::window,
+};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
 use std::{fs, time::SystemTime};
@@ -553,4 +558,26 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
             if *owner == other && *folder == other)
     );
     app.next = None;
+
+    // A terminal that has the conversation is focused, until it is sent to another one.
+    app.session_starts.clear();
+    let session = app.sessions.open(ended).unwrap();
+    let mut terminal = crate::terminal::Terminal::attach(session).unwrap();
+    terminal.started_with(&argv);
+    let pane = terminal.id();
+    let tabs = vec![
+        Tab::Terminal(crate::split::Split::Leaf(terminal)),
+        Tab::Browser,
+    ];
+    app.benches.insert(cwd.clone(), Tabs::new(tabs, 1));
+    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("next-test-shell"), ended));
+    app.request_transcript(&ctx, &cwd, &near);
+    assert!(app.session_starts.is_empty());
+    let tabs = app.benches.get_mut(&cwd).unwrap();
+    assert!(tabs.front().unwrap().has_session(pane));
+    let mut leaves = tabs.terminals_mut().flat_map(|split| split.leaves_mut());
+    leaves.next().unwrap().note_input(b"/resume other\r");
+    drop(leaves);
+    app.request_transcript(&ctx, &cwd, &near);
+    assert_eq!(app.session_starts.len(), 1);
 }

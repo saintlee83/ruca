@@ -260,6 +260,9 @@ const SWITCHES: &[&str] = &[
     "/continue",
     "/fork",
     "/branch",
+    // OpenCode and Gemini.
+    "/sessions",
+    "/chat",
 ];
 
 /// Whether the submitted line may change the conversation. The agent's menu completes a
@@ -310,9 +313,12 @@ pub(super) struct Follow {
     job: Option<Job<History>>,
     checked: Option<Instant>,
     title: Option<String>,
-    /// The line being typed, to notice a command that changes the conversation.
-    typed: String,
+    typed: Typed,
 }
+
+/// The line being typed, to notice a command that changes the conversation.
+#[derive(Default)]
+pub(super) struct Typed(String);
 
 impl Follow {
     pub(super) fn launched(argv: &[OsString]) -> Option<Box<Self>> {
@@ -330,7 +336,7 @@ impl Follow {
             job: None,
             checked: None,
             title: None,
-            typed: String::new(),
+            typed: Typed::default(),
         })
     }
 
@@ -355,7 +361,9 @@ impl Follow {
             }));
         }
     }
+}
 
+impl Typed {
     /// Follows what this window sends; true once the pane may show another conversation.
     // shortcut: a command recalled with the arrow keys or typed in another client is not seen;
     // read the session ID from an agent status hook once Ruca has one.
@@ -387,16 +395,16 @@ impl Follow {
         for c in text.chars() {
             match c {
                 '\r' | '\n' => {
-                    let line = std::mem::take(&mut self.typed);
+                    let line = std::mem::take(&mut self.0);
                     if switches(&line) {
                         return true;
                     }
                 }
-                '\u{3}' | '\u{15}' => self.typed.clear(),
+                '\u{3}' | '\u{15}' => self.0.clear(),
                 '\u{7f}' | '\u{8}' => {
-                    self.typed.pop();
+                    self.0.pop();
                 }
-                c if !c.is_control() => self.typed.push(c),
+                c if !c.is_control() => self.0.push(c),
                 _ => {}
             }
         }
@@ -419,13 +427,20 @@ impl Terminal {
         follow.title.as_deref()
     }
 
-    pub(super) fn note_input(&mut self, bytes: &[u8]) {
+    pub(crate) fn note_input(&mut self, bytes: &[u8]) {
         if self
             .session_title
             .as_mut()
-            .is_some_and(|follow| follow.left(bytes))
+            .is_some_and(|follow| follow.typed.left(bytes))
         {
             self.session_title = None;
+        }
+        if self
+            .conversation
+            .as_mut()
+            .is_some_and(|typed| typed.left(bytes))
+        {
+            self.conversation = None;
         }
     }
 }
