@@ -56,6 +56,9 @@ impl UsageLimit {
 const LIMITED: &str = "FROM chat_usage_limits l JOIN turns t ON t.session=l.session
     JOIN chats c ON c.id=t.chat LEFT JOIN chat_account_homes a ON a.chat=c.id
     WHERE t.state='failed' AND t.number=(SELECT max(number) FROM turns WHERE chat=t.chat)";
+/// Nothing goes on by itself in a paused bot's chats. Its owner can still continue one.
+const UNPAUSED: &str = "NOT EXISTS(SELECT 1 FROM paused_bots WHERE bot IN (
+    SELECT bot FROM bot_work WHERE chat=c.id UNION ALL SELECT bot FROM bot_threads WHERE chat=c.id))";
 fn resumable() -> String {
     // A compaction leaves no work to continue.
     format!("({RESUMABLE} AND NOT {})", idle_compaction::COMMAND)
@@ -387,7 +390,7 @@ impl Chats {
                 &format!(
                     "SELECT EXISTS(SELECT 1 {LIMITED} AND {}
                         AND l.session=?1 AND c.id=?2 AND l.resets<=?3
-                        AND (NOT ?4 OR l.auto=1 OR (?5 AND l.auto=0)))",
+                        AND (NOT ?4 OR {UNPAUSED} AND (l.auto=1 OR (?5 AND l.auto=0))))",
                     resumable()
                 ),
                 params![
@@ -415,8 +418,8 @@ impl Chats {
     }
 
     /// Send every continuation whose reset has passed, each at most once: those asked for, and
-    /// with `every` also those nobody chose for. Chats of an archived or missing workspace wait,
-    /// and so do those that go on in a terminal.
+    /// with `every` also those nobody chose for. Chats of an archived or missing workspace or
+    /// of a paused bot wait, and so do those that go on in a terminal.
     pub fn continue_due_limits(
         &self,
         worker: &Path,
@@ -431,7 +434,7 @@ impl Chats {
             .db
             .prepare(&format!(
                 "SELECT c.id {LIMITED} AND (l.auto=1 OR (?3 AND l.auto=0))
-                    AND l.resets<=?1 AND l.resets>=?2"
+                    AND l.resets<=?1 AND l.resets>=?2 AND {UNPAUSED}"
             ))
             .and_then(|mut q| {
                 q.query_map(

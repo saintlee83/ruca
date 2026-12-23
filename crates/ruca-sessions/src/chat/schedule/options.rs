@@ -273,7 +273,8 @@ impl Chats {
             .map_err(db_err)?;
         let checked = tx
             .prepare(
-                "SELECT r.chat,r.schedule,r.branch,sw.slot
+                "SELECT r.chat,r.schedule,r.branch,sw.slot,
+                    r.state='deferred' AND r.precheck IS NOT NULL AND r.stdout IS NULL
                  FROM schedule_run_options r JOIN scheduled_work sw ON sw.chat=r.chat
                  JOIN bot_work w ON w.chat=r.chat JOIN schedule_settings s ON s.id=r.schedule
                  WHERE (r.state='deferred' OR r.state='passed' AND w.created+r.precheck_seconds*1000+?1>?2)
@@ -287,29 +288,38 @@ impl Chats {
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, u64>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             })
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
         let mut ready = None;
-        for (id, schedule, branch, slot) in checked {
+        for (id, schedule, branch, slot, precheck) in checked {
             let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
             if self.ready_to_continue(&job, &id, slot, at)? {
-                ready = Some((id, job, branch, slot));
+                ready = Some((id, job, branch, slot, precheck));
                 break;
             }
         }
-        let Some((id, job, branch, slot_ms)) = ready else {
+        let Some((id, job, branch, slot_ms, precheck)) = ready else {
             // Runs may have been deferred or skipped.
             tx.commit().map_err(db_err)?;
             return Ok(None);
         };
         tx.execute(
-            "UPDATE schedule_run_options SET state='started' WHERE chat=?",
-            [&id],
+            "UPDATE schedule_run_options SET state=iif(?2,'waiting','started') WHERE chat=?1",
+            params![id, precheck],
         )
         .map_err(db_err)?;
+        if precheck {
+            // The pause does not count towards the time the check may take.
+            tx.execute(
+                "UPDATE bot_work SET created=?2 WHERE chat=?1",
+                params![id, at],
+            )
+            .map_err(db_err)?;
+        }
         let chat: Uuid = id.parse().map_err(io::Error::other)?;
         // An edit cancels the precheck, so this is still the definition the slot was claimed with.
         let worktree = job
@@ -337,7 +347,7 @@ impl Chats {
             prompt: job.prompt,
             reservation,
             worktree,
-            precheck: false,
+            precheck,
         }))
     }
 

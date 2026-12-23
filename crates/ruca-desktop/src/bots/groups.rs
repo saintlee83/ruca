@@ -323,7 +323,13 @@ impl Desktop {
                                 pos2(rect.left() + 14. + step, rect.center().y + step * 0.7),
                                 vec2(size, size),
                             );
-                            pictures.paint(ui, &self.sessions, &bot.bot, face, p.foreground);
+                            pictures.get_mut().paint(
+                                ui,
+                                &self.sessions,
+                                &bot.bot,
+                                face,
+                                p.foreground,
+                            );
                         }
                         label(ui, p, rect, 29., &group.name, mark.map(|mark| mark.ink(p)));
                     }

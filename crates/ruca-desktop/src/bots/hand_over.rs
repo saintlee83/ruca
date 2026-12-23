@@ -56,7 +56,8 @@ fn deliver(
     permission: Option<&str>,
     send: &Send,
 ) -> io::Result<Uuid> {
-    if chats.bot(bot.id)?.cwd != bot.cwd {
+    let current = chats.bot(bot.id)?;
+    if current.cwd != bot.cwd {
         return Err(io::Error::other("This bot’s folder has moved."));
     }
     // Named, as an unnamed blank chat can be given to another request before this one sends.
@@ -65,7 +66,7 @@ fn deliver(
         return Ok(chat);
     }
     if bot.provider != Provider::OpenCode
-        && let Some(mode) = permission
+        && let Some(mode) = current.settings.permission.as_deref().or(permission)
         && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
     {
         chats.set_permission(chat, Some(mode))?;

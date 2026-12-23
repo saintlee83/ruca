@@ -12,7 +12,8 @@ use ruca_sessions::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::Path,
     time::{Duration, Instant},
@@ -161,10 +162,14 @@ impl Listed {
         if self.error.is_some() {
             Some("Unavailable")
         } else {
-            [Show::Attention, Show::Working, Show::Unread]
-                .into_iter()
-                .find(|show| self.matches(*show))
-                .map(Show::label)
+            let first = |shows: &[Show]| {
+                let show = shows.iter().find(|show| self.matches(**show))?;
+                Some(show.label())
+            };
+            // As in Orca, a pause hides neither a running turn nor what waits for the owner.
+            first(&[Show::Attention, Show::Working])
+                .or(self.bot.paused.then_some("Paused"))
+                .or_else(|| first(&[Show::Unread]))
         }
     }
 
@@ -251,7 +256,7 @@ pub(crate) struct Catalog {
     pub(super) error: Option<String>,
     pub(super) search: Option<String>,
     pub(super) expanded: HashSet<Uuid>,
-    pub(super) pictures: super::picture::Pictures,
+    pub(crate) pictures: RefCell<super::picture::Pictures>,
     pub(super) history: Option<super::history::History>,
     pub(super) hand_over: Option<super::hand_over::HandOver>,
     pub(super) needs: Option<super::needs::Needs>,
@@ -263,6 +268,14 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
+    pub(crate) fn restore_panels(&mut self, closed: BTreeSet<Uuid>) {
+        self.panel.closed = closed;
+    }
+
+    pub(crate) fn panels_closed(&self) -> &BTreeSet<Uuid> {
+        &self.panel.closed
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.observed = None;
         self.pending = None;
@@ -279,7 +292,7 @@ impl Catalog {
             match reply {
                 Ok((rows, groups)) => {
                     self.groups.loaded(groups);
-                    self.pictures.retain(&rows);
+                    self.pictures.get_mut().retain(&rows);
                     self.expanded
                         .retain(|id| rows.iter().any(|row| row.bot.id == *id));
                     self.rows = rows;

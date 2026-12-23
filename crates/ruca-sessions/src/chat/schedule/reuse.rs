@@ -171,8 +171,9 @@ impl Chats {
             .transpose()
     }
 
-    /// Whether a run whose precheck passed can start now. While the user's turn runs in its
-    /// conversation it is deferred, which keeps the precheck's answer, until its grace is over.
+    /// Whether a run whose precheck passed, or could not start yet, can go on now. While its bot is paused or the user's
+    /// turn runs in its conversation it is deferred, which keeps the precheck's answer, until its
+    /// grace is over.
     /// Caller holds the transaction.
     pub(super) fn ready_to_continue(
         &self,
@@ -182,10 +183,11 @@ impl Chats {
         at: u64,
     ) -> io::Result<bool> {
         let deferred = self.deferred(run)?;
-        let busy = match self.free_conversation(job) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
-            other => other.map(|_| false)?,
-        };
+        let busy = self.bot(job.bot)?.paused
+            || match self.free_conversation(job) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
+                other => other.map(|_| false)?,
+            };
         if !busy && !deferred {
             return Ok(true);
         }
@@ -225,11 +227,14 @@ impl Chats {
             .map_err(db_err)
     }
 
-    /// The user's turn can also start between the claim of a run and its own turn. The run then
+    /// The user's turn, or a pause of the bot, can also start between the claim of a run and its
+    /// own turn. The run then
     /// waits like one that found it before. Run now reports the busy conversation instead.
+    /// A worktree of its own exists by now, so the branch goes: the next claim makes no other.
     pub(in crate::chat) fn defer_claimed(&self, schedule: Uuid, run: Uuid) -> io::Result<bool> {
         let job = self.schedule_by_id(schedule)?;
-        if !matches!(self.free_conversation(&job), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        if !self.bot(job.bot)?.paused
+            && !matches!(self.free_conversation(&job), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
         {
             return Ok(false);
         }
@@ -238,7 +243,8 @@ impl Chats {
             .execute(
                 "INSERT INTO schedule_run_options(chat,schedule,state)
                  SELECT ?1,?2,'deferred' WHERE NOT EXISTS(SELECT 1 FROM manual_schedule_runs WHERE chat=?1)
-                 ON CONFLICT(chat) DO UPDATE SET state='deferred' WHERE state='started'",
+                 ON CONFLICT(chat) DO UPDATE SET state='deferred',branch=NULL
+                    WHERE state='started' OR state IS NULL",
                 [run.to_string(), schedule.to_string()],
             )
             .map_err(db_err)?;

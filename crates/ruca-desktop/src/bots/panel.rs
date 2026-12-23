@@ -25,7 +25,11 @@ use ruca_sessions::{
         schedule::{Schedule, look_around::LookAround},
     },
 };
-use std::{collections::HashMap, io, time::Instant};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+    time::Instant,
+};
 
 /// Orca's groups in its order, and whether each starts open.
 pub(super) const GROUPS: [(&str, bool); 6] = [
@@ -37,6 +41,11 @@ pub(super) const GROUPS: [(&str, bool); 6] = [
     ("Closed", false),
 ];
 const PAGE: u16 = 50;
+
+/// Whether a bot's chat keeps 320 points when the sidebar opens beside it by itself.
+fn fits(room: f32, sidebar: f32, side_rail: bool) -> bool {
+    room - sidebar - if side_rail { 40. } else { 0. } >= 320.
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -50,6 +59,14 @@ pub(super) struct Panel {
     before: Activity,
     /// The tab last shown for each bot and group.
     places: HashMap<Uuid, Activity>,
+    /// The bots beside whose chats the user closed the sidebar.
+    pub(super) closed: BTreeSet<Uuid>,
+    /// Whether the workspace's own sidebar is open, while a bot's chat is in front.
+    own_open: Option<bool>,
+    /// Whether the sidebar was open before the tab in front last changed.
+    was_open: Option<bool>,
+    /// The user's own switch while the chat's bot was still being looked up.
+    chose: Option<bool>,
     pub(super) homes: HashMap<Uuid, Home>,
     pub(super) groups: super::groups::panel::Views,
     chats: HashMap<Uuid, History>,
@@ -68,6 +85,14 @@ impl Panel {
         self.bot == Some(bot)
     }
 
+    fn remember(&mut self, bot: Uuid, open: bool) {
+        if open {
+            self.closed.remove(&bot);
+        } else {
+            self.closed.insert(bot);
+        }
+    }
+
     pub(super) fn shown(&self) -> Option<Uuid> {
         self.bot
     }
@@ -81,6 +106,7 @@ impl Panel {
     /// Goes back to the list on a bot's Home, which its next visit shows.
     pub(super) fn show_list(&mut self, bot: Uuid) {
         self.places.insert(bot, Activity::BotHome);
+        self.closed.remove(&bot);
         if let Some(home) = self.homes.get_mut(&bot) {
             home.shown = None;
         }
@@ -446,11 +472,14 @@ impl Desktop {
         let front = self.front_chat().filter(|_| self.settings.bots.enabled);
         // Kept up to date while the bot shows: the user may look at Home again before leaving.
         let before = self.workspace_activity();
+        let open = self.right_sidebar_open;
         let panel = &mut self.bot_list.panel;
         panel.before = before;
+        let was_open = *panel.was_open.get_or_insert(open);
         if panel.front != front {
             panel.front = front;
             panel.owner = None;
+            panel.chose = None;
             panel.looking = front.map(|chat| {
                 let store = self.sessions.clone();
                 Job::start(ctx, move || store.chats()?.bot_of_chat(chat))
@@ -477,9 +506,25 @@ impl Desktop {
             self.bot_list.rows.iter().any(|row| row.bot.id == *id)
                 || self.bot_list.groups.row(*id).is_some()
         });
+        let listed = bot.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
+        if (listed.is_some() || owner.is_none())
+            && let Some(open) = self.bot_list.panel.chose.take()
+            && let Some(bot) = listed
+        {
+            self.bot_list.panel.remember(bot, open);
+        }
         if self.bot_list.panel.bot == bot {
+            self.bot_list.panel.was_open = Some(open);
             return;
         }
+        // The room this frame's panels leave for the work area and the right sidebar.
+        let sidebar =
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new("right-sidebar"))
+                .map(|state| state.rect.width())
+                .or(self.saved.right_sidebar_width)
+                .unwrap_or(300.);
+        let room = ctx.available_rect().width();
+        let fits = fits(room, sidebar, self.settings.activity_bar_side);
         let panel = &mut self.bot_list.panel;
         if let Some(left) = panel.bot {
             panel.places.insert(left, self.activity);
@@ -495,6 +540,35 @@ impl Desktop {
         self.activity = bot
             .and_then(|bot| panel.places.get(&bot).copied().or_else(first))
             .unwrap_or(before);
+        let own = panel.own_open.unwrap_or(was_open);
+        // Opened or closed on the way here: that choice is newer than the remembered one.
+        if open == was_open {
+            self.right_sidebar_open = match listed {
+                Some(bot) if panel.closed.contains(&bot) => false,
+                Some(_) if fits && first().is_some() => true,
+                _ => own,
+            };
+        }
+        panel.own_open = listed.map(|_| own);
+        panel.was_open = Some(self.right_sidebar_open);
+    }
+
+    /// The user's own switch. Beside a bot's chat it is a choice for that bot only.
+    pub(crate) fn toggle_right_sidebar(&mut self) {
+        self.right_sidebar_open = !self.right_sidebar_open;
+        let panel = &mut self.bot_list.panel;
+        match panel.bot {
+            Some(bot) if panel.own_open.is_some() && panel.looking.is_none() => {
+                panel.remember(bot, self.right_sidebar_open);
+            }
+            _ => panel.chose = Some(self.right_sidebar_open),
+        }
+    }
+
+    /// Whether the right sidebar is open beside anything but a bot's chat.
+    pub(crate) fn workspace_right_sidebar(&self) -> bool {
+        let own = self.bot_list.panel.own_open;
+        own.unwrap_or(self.right_sidebar_open)
     }
 
     /// Saves what was typed on a bot's Home before Ruca closes.

@@ -96,9 +96,13 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         let (area, _) =
                             ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
-                        self.bot_list
-                            .pictures
-                            .paint(ui, &self.sessions, bot, area, p.foreground);
+                        self.bot_list.pictures.get_mut().paint(
+                            ui,
+                            &self.sessions,
+                            bot,
+                            area,
+                            p.foreground,
+                        );
                         ui.vertical(|ui| {
                             ui.add(
                                 egui::Label::new(RichText::new(&bot.role.name).strong()).truncate(),
@@ -111,9 +115,16 @@ impl Desktop {
                         });
                     });
                     ui.label(&bot.role.purpose);
+                    if bot.paused {
+                        ui.weak("Paused. Nothing runs for you until you turn it back on.");
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if controls::ghost_button(ui, true, "Edit bot…").clicked() {
                             action = Some(Ask::Edit(bot.id));
+                        }
+                        let (_, label) = super::sidebar::pause_item(bot.paused);
+                        if controls::ghost_button(ui, true, label).clicked() {
+                            action = Some(Ask::Pause(bot.id, !bot.paused));
                         }
                         if controls::ghost_button(ui, true, "Bot picture…").clicked() {
                             action = Some(Ask::Picture(bot.id));

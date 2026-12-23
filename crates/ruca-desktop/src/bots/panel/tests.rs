@@ -313,3 +313,185 @@ fn the_narrowest_panel_searches_chats_and_opens_an_automation() -> io::Result<()
     );
     Ok(())
 }
+
+#[test]
+fn a_bot_chat_opens_the_sidebar_and_leaving_puts_back_the_workspace_s_own() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, b, one, two) = setup(root.path())?;
+    let open = |h: &Window| h.state().right_sidebar_open;
+    let own = |h: &mut Window, open: bool| {
+        h.state_mut().right_sidebar_open = open;
+        h.run_steps(2);
+    };
+    let bot = |h: &mut Window, bot, folder: &std::path::Path| -> io::Result<()> {
+        h.state_mut()
+            .request_bot(Visit::home(bot, folder.canonicalize()?));
+        wait(h, |h| h.state().bot_list.panel.bot == Some(bot));
+        Ok(())
+    };
+    let leave = |h: &mut Window| {
+        let app = h.state_mut();
+        let workspace = app.workspace.clone().unwrap();
+        app.benches
+            .get_mut(&workspace)
+            .unwrap()
+            .reveal(Tab::NewSession);
+        wait(h, |h| h.state().bot_list.panel.bot.is_none());
+    };
+    own(&mut h, false);
+    bot(&mut h, one, &a)?;
+    assert!(open(&h) && h.state().activity == Activity::BotHome);
+    leave(&mut h);
+    assert!(!open(&h));
+
+    // Closed beside one bot: closed there from now on, and nowhere else.
+    own(&mut h, true);
+    bot(&mut h, one, &a)?;
+    pressed(&mut h, "Toggle right sidebar");
+    assert!(!open(&h));
+    bot(&mut h, two, &b)?;
+    assert!(open(&h));
+    bot(&mut h, one, &a)?;
+    assert!(!open(&h));
+    // A row in the chat that shows the panel is no choice for the next visit.
+    h.state_mut().right_sidebar_open = true;
+    h.run_steps(2);
+    leave(&mut h);
+    assert!(open(&h));
+    bot(&mut h, one, &a)?;
+    assert!(!open(&h));
+
+    // Quitting here keeps the workspace's own state and the bot's apart.
+    let ctx = h.ctx.clone();
+    let saved = h.state().snapshot(&ctx);
+    assert!(!saved.right_sidebar_hidden);
+    let text = serde_json::to_value(&saved)?;
+    let mut again: crate::state::Saved = serde_json::from_value(text.clone())?;
+    assert_eq!(again.bot_panels_closed, [one].into());
+    let mut old = text;
+    old.as_object_mut().unwrap().remove("bot_panels_closed");
+    again = serde_json::from_value(old)?;
+    assert!(again.bot_panels_closed.is_empty());
+
+    // Opened again by hand, it opens at the next visit too.
+    pressed(&mut h, "Toggle right sidebar");
+    leave(&mut h);
+    own(&mut h, false);
+    bot(&mut h, one, &a)?;
+    assert!(open(&h));
+    Ok(())
+}
+
+#[test]
+fn a_restart_beside_a_bot_keeps_the_workspace_s_sidebar_and_the_bot_s_choice() -> io::Result<()> {
+    for closed in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut h, a, _, one, _) = setup(root.path())?;
+        // The workspace's own state is the opposite of the bot's.
+        h.state_mut().right_sidebar_open = closed;
+        h.run_steps(2);
+        h.state_mut()
+            .request_bot(Visit::home(one, a.canonicalize()?));
+        wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
+        if closed {
+            pressed(&mut h, "Toggle right sidebar");
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().save_state(&ctx);
+        drop(h);
+        let mut h = crate::bots::tests::paint(Desktop::new(ruca_workspace::Store::new(
+            root.path().join("profile"),
+        ))?);
+        wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
+        assert_eq!(h.state().right_sidebar_open, !closed);
+        h.state_mut()
+            .benches
+            .get_mut(&a)
+            .unwrap()
+            .reveal(Tab::NewSession);
+        wait(&mut h, |h| h.state().bot_list.panel.bot.is_none());
+        assert_eq!(h.state().right_sidebar_open, closed);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_narrow_window_keeps_its_room_for_the_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    h.set_size(egui::vec2(760., 480.));
+    h.state_mut().right_sidebar_open = false;
+    h.run_steps(2);
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
+    assert!(!h.state().right_sidebar_open);
+    // Not opening it there is no choice of the user's.
+    assert!(h.state().bot_list.panel.closed.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_side_rail_counts_as_room_taken() {
+    assert!(super::fits(630., 300., false));
+    assert!(!super::fits(630., 300., true));
+}
+
+#[test]
+fn closing_the_sidebar_while_the_bot_is_looked_up_is_remembered() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
+    let ctx = h.ctx.clone();
+    // Another chat of the same bot, or the first one, while the answer takes its time.
+    h.state_mut().bot_list.panel.looking = Some(Job::start(&ctx, move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Ok(Some(one))
+    }));
+    h.state_mut().right_sidebar_open = true;
+    pressed(&mut h, "Toggle right sidebar");
+    assert!(h.state().bot_list.panel.closed.is_empty());
+    wait(&mut h, |h| h.state().bot_list.panel.looking.is_none());
+    assert!(h.state().bot_list.panel.closed.contains(&one));
+    assert!(!h.state().right_sidebar_open);
+    Ok(())
+}
+
+#[test]
+fn only_a_bot_s_empty_chat_greets_as_the_bot() -> io::Result<()> {
+    const PLAIN: &str = "Send a message to start a conversation in this workspace.";
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let plain = chats.create(&a.canonicalize()?, Provider::Codex)?;
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    wait(&mut h, |h| {
+        h.query_by_label("Start a chat with Zebra").is_some()
+    });
+    h.get_by_label("Maintain Zebra");
+    assert!(h.query_by_label(PLAIN).is_none());
+    // A first message ends the greeting. Nothing runs it here.
+    let home = chats.open_bot_thread(one, HOME)?;
+    rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3"))
+        .and_then(|db| {
+            db.execute(
+                "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,'Hello','Hi','completed',1)",
+                [home.to_string(), Uuid::new_v4().to_string()],
+            )
+        })
+        .map_err(io::Error::other)?;
+    wait(&mut h, |h| {
+        h.query_by_label("Start a chat with Zebra").is_none()
+    });
+    h.state_mut()
+        .benches
+        .get_mut(&a)
+        .unwrap()
+        .reveal(Tab::Conversation(plain, "Plain".into()));
+    wait(&mut h, |h| h.query_by_label(PLAIN).is_some());
+    assert!(h.query_by_label("Start a chat with Zebra").is_none());
+    Ok(())
+}

@@ -139,12 +139,15 @@ fn a_new_suggestion_is_marked_until_it_is_on_show_and_its_links_open_only_when_c
         )
     };
 
-    // It leads to the list, also from another of the bot's tabs.
+    // It leads to the list, also from another of the bot's tabs and with its sidebar closed before.
     h.state_mut().right_sidebar_open = false;
+    h.state_mut().bot_list.panel.closed.insert(bot);
     h.get_by_label("1 new suggestion").click_accesskit();
     wait(&mut h, |h| h.query_by_label("Suggestions · 1").is_some());
     wait(&mut h, |h| h.query_by_label("1 new suggestion").is_none());
     assert_eq!(chats.unseen_look_suggestions(bot)?, 0);
+    h.run_steps(4);
+    assert!(h.state().right_sidebar_open);
     // Its mark stays while the list does.
     h.get_by_label("New");
     // The end of a long host is what counts, so it is never cut.

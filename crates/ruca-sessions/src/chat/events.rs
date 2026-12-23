@@ -311,6 +311,9 @@ impl Chats {
                 status: "duplicate",
             });
         }
+        // Refused like one for a disabled trigger: the sender keeps it and hears why.
+        let bot = self.bot(binding.bot.parse().map_err(io::Error::other)?)?;
+        bot.check_active()?;
         let received = now();
         let occurred = occurred_at.unwrap_or(received);
         if !binding.enabled || occurred < binding.created_ms || occurred > received {
@@ -336,7 +339,6 @@ impl Chats {
         let (chat, status) = match active {
             Some(chat) => (chat, "folded"),
             None => {
-                let bot = self.bot(binding.bot.parse().map_err(io::Error::other)?)?;
                 let chat = self.insert_task(&bot, &binding.name)?.to_string();
                 tx.execute(
                     "INSERT INTO bot_event_queue(chat,trigger_id) VALUES(?,?)",
@@ -370,7 +372,8 @@ impl Chats {
     pub(super) fn dispatch_pending_events(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
         let pending = {
             let mut q=self.db.prepare("SELECT q.chat,t.prompt FROM bot_event_queue q JOIN bot_event_triggers t ON t.id=q.trigger_id
-                WHERE t.enabled AND NOT EXISTS(SELECT 1 FROM scheduler_blocked) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
+                WHERE t.enabled AND t.bot NOT IN (SELECT bot FROM paused_bots)
+                AND NOT EXISTS(SELECT 1 FROM scheduler_blocked) ORDER BY q.rowid LIMIT 8").map_err(db_err)?;
             q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .map_err(db_err)?
                 .collect::<rusqlite::Result<Vec<_>>>()

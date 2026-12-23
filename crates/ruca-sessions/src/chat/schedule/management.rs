@@ -312,6 +312,8 @@ impl Chats {
             }
             return chat.parse().map_err(io::Error::other);
         }
+        let bot = self.bot(current.bot)?;
+        bot.check_active()?;
         let at = now();
         let blocked: bool = tx
             .query_row("SELECT EXISTS(SELECT 1 FROM scheduler_blocked)", [], |r| {
@@ -330,7 +332,6 @@ impl Chats {
             ));
         }
         self.free_conversation(&current)?;
-        let bot = self.bot(current.bot)?;
         bot.provider.executable()?;
         let (chat, worktree) = self.reserve_run(&current, at, false)?;
         tx.execute(
