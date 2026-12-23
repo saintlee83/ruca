@@ -105,7 +105,9 @@ const BEFORE: [&str; 4] = [
 fn only_the_ticked_lines_are_saved_and_history_undoes_them() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, bot) = window(root.path())?;
-    h.get_by_label_contains("uses its tokens");
+    until(&mut h, |h| {
+        h.query_by_label_contains("uses its tokens").is_some()
+    });
     // Showing the memory starts nothing.
     assert!(!root.path().join("args").exists());
     fs::write(root.path().join("answer"), answer(&h, bot))?;
@@ -131,6 +133,34 @@ fn only_the_ticked_lines_are_saved_and_history_undoes_them() -> io::Result<()> {
         chats.undo_memory(bot, entry.seq)?;
     }
     assert_eq!(texts(&h, bot), BEFORE);
+    Ok(())
+}
+
+#[test]
+fn codex_tidies_up_outside_the_bot_s_repository() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, bot) = window(root.path())?;
+    let (program, dir) = (root.path().join("bin/codex"), root.path().display());
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *'mcp list --json') echo '[]' ;;\n\
+             *) cat >/dev/null; ls -A >'{dir}/files'; pwd -P >'{dir}/ran' ;; esac\n"
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let agent = CommitAgent {
+        id: "codex",
+        program,
+        model: None,
+    };
+    let store = &h.state().sessions;
+    // It answered nothing, so there is nothing to propose.
+    assert!(propose(store, bot, &agent, &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read_to_string(root.path().join("files"))?, "");
+    let ran = fs::read_to_string(root.path().join("ran"))?;
+    let cwd = store.chats()?.bot(bot)?.cwd.canonicalize()?;
+    assert!(!Path::new(ran.trim()).starts_with(cwd));
     Ok(())
 }
 
@@ -209,10 +239,4 @@ fn a_run_ends_with_its_processes_when_canceled_left_or_at_exit() -> io::Result<(
         assert_eq!(texts(&h, bot), BEFORE);
     }
     Ok(())
-}
-
-#[test]
-fn a_codex_run_gets_no_tools_from_the_owner_s_configuration() {
-    assert_eq!(run_args("codex"), NO_OUTSIDE_TOOLS);
-    assert_eq!(run_args("claude"), naming::run_args("claude"));
 }

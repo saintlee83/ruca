@@ -3887,6 +3887,10 @@ impl Desktop {
                         .collect::<Vec<_>>();
                     bots.sort_by_key(|(score, _, _)| *score);
                     for (_, item, detail) in bots {
+                        let detail = match item.new_suggestions() {
+                            Some(new) => format!("{new} · {detail}"),
+                            None => detail,
+                        };
                         let visit = crate::bots::Visit::home(item.bot.id, item.bot.cwd.clone());
                         add(
                             &mut rows,
