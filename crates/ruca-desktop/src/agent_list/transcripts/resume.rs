@@ -122,7 +122,12 @@ impl Desktop {
         cwd: PathBuf,
         argv: Vec<OsString>,
     ) {
-        self.visit_activity(workspace.clone(), None);
+        if self.workspace.as_ref() == Some(&workspace) && self.explorer.is_some() {
+            // Opening it again would drop the unsaved edits in its editor.
+            self.page = crate::Page::Workbench;
+        } else {
+            self.visit_activity(workspace.clone(), None);
+        }
         if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
             return;
         }
@@ -139,15 +144,20 @@ impl Desktop {
             self.focus_agent_pane(&workspace, pane);
             return;
         }
-        let starting = self
-            .session_starts
-            .iter()
-            .any(|launch| launch.workspace == workspace);
-        if starting && self.agent_list.resumed.as_ref() == Some(&argv) {
+        if let Some(tabs) = self.benches.get_mut(&workspace)
+            && let Some(pending) = self.session_starts.iter().find_map(|launch| {
+                (launch.workspace == workspace && launch.resumes.as_ref() == Some(&argv))
+                    .then(|| launch.target.index(tabs))
+                    .flatten()
+            })
+        {
+            tabs.focus(pending);
             return;
         }
-        self.agent_list.resumed = Some(argv.clone());
         let second = self.active_group(&workspace);
-        self.start_terminal_in_folder(ctx, workspace, cwd, argv, second);
+        self.start_terminal_in_folder(ctx, workspace, cwd, argv.clone(), second);
+        if let Some(launch) = self.session_starts.last_mut() {
+            launch.resumes = Some(argv);
+        }
     }
 }

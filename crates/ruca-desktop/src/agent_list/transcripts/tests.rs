@@ -463,13 +463,24 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     };
     let (near, far) = (row(&h, "Nearby"), row(&h, "Elsewhere"));
     let ctx = h.ctx.clone();
-    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("next-test-shell"), ended));
-    h.state_mut().request_transcript(&ctx, &cwd, &near);
-    h.state_mut().request_transcript(&ctx, &cwd, &near);
+    // Another conversation of the workspace, asked for between two requests for the first.
+    let mut beside = near.clone();
+    beside.session = C.into();
     let app = h.state_mut();
-    assert_eq!(app.session_starts.len(), 1);
+    app.next = None;
+    let explorer = app.explorer.as_mut().unwrap();
+    explorer.open_in_slot("notes".into(), None, false).unwrap();
+    explorer.documents[0].text = "not saved yet".into();
+    for row in [&near, &beside, &near, &beside] {
+        // Any launch takes the ended session, so that none starts a process.
+        ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("next-test-shell"), ended));
+        app.request_transcript(&ctx, &cwd, row);
+    }
+    let explorer = app.explorer.as_ref().unwrap();
+    assert_eq!(explorer.documents[0].text, "not saved yet");
+    assert_eq!(app.session_starts.len(), 2);
     assert_eq!(app.session_starts[0].workspace, cwd);
-    let argv = app.agent_list.resumed.clone().unwrap();
+    let argv = app.session_starts[0].resumes.clone().unwrap();
     assert!(Path::new(&argv[0]).ends_with("bin/claude"));
     assert_eq!(argv[1..], ["--resume", A]);
 

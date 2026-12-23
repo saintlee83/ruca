@@ -149,6 +149,7 @@ mod tests {
             target: crate::workbench::LaunchTarget::Tab(Uuid::new_v4()),
             replaces: false,
             source: None,
+            resumes: None,
             title: Some("Agent".to_owned()),
             quick: None,
             review_notes: None,

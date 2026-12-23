@@ -75,8 +75,6 @@ pub struct AgentList {
     /// Set with the first read: what a session in an agent's own file must be, to be listed.
     known: Option<Known>,
     scan: transcripts::Scan,
-    /// The command of the last session resumed from an agent's file.
-    pub(crate) resumed: Option<Vec<std::ffi::OsString>>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     pub results: search::Results,
@@ -101,7 +99,6 @@ impl Default for AgentList {
             job: None,
             known: None,
             scan: Default::default(),
-            resumed: None,
             shown: PAGE,
             results: Default::default(),
             everywhere: false,
@@ -234,7 +231,6 @@ impl AgentList {
         *self = Self {
             everywhere: self.everywhere,
             scan: std::mem::take(&mut self.scan),
-            resumed: self.resumed.take(),
             ..Default::default()
         };
     }

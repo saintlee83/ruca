@@ -320,6 +320,7 @@ impl Desktop {
             target,
             replaces: false,
             source,
+            resumes: None,
             title: None,
             quick: None,
             review_notes: None,
