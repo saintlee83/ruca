@@ -30,6 +30,7 @@ pub mod limits;
 pub mod mailbox;
 pub mod marks;
 pub mod memory;
+pub mod model_list;
 mod opencode;
 mod opened_pulls;
 pub mod options;
@@ -1130,6 +1131,9 @@ impl Chats {
             Provider::Unsupported => {}
             Provider::OpenCode => {
                 opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
+                }
                 context.open_code(&exe);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");

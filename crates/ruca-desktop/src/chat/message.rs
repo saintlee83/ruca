@@ -30,6 +30,8 @@ enum Target {
 struct State {
     id: Id,
     cwd: PathBuf,
+    /// Whether a hovered link may be read for its card.
+    previews: bool,
     leading: f32,
     palette: theme::Palette,
     block: AtomicUsize,
@@ -78,10 +80,12 @@ impl Message {
         leading: f32,
         palette: theme::Palette,
         cwd: &Path,
+        previews: bool,
     ) -> Self {
         Self(Arc::new(State {
             id: Id::new(("chat-markdown", turn)),
             cwd: cwd.to_owned(),
+            previews,
             leading,
             palette,
             block: AtomicUsize::new(0),
@@ -196,7 +200,7 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link)
     });
-    if web {
+    if web && message.0.previews {
         super::github_links::peek(ui, &response, &message.0.cwd, href);
     }
     if response.secondary_clicked() {

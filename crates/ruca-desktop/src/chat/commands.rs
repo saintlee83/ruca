@@ -1,7 +1,7 @@
 //! The commands of the `/` picker. Those Ruca answers itself never reach the agent, whose
 //! one-shot run would read most of them as text; the rest are the ones Claude's run carries out.
-use super::{Chat, Job, Provider, Store, Uuid, egui, io, models, tabs};
-use ruca_sessions::chat::CLAUDE_COMMANDS;
+use super::{Chat, Job, Provider, Store, Uuid, egui, io, tabs};
+use ruca_sessions::chat::{CLAUDE_COMMANDS, options::takes_model};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
@@ -81,7 +81,7 @@ impl Chat {
         } else {
             "Choose the model"
         };
-        add(idle && !models(agent).is_empty(), "model", about);
+        add(idle && takes_model(agent), "model", about);
         add(idle && efforts, "effort", "Choose reasoning effort");
         add(
             idle && agent != Provider::OpenCode,
@@ -120,7 +120,7 @@ impl Chat {
         let known = match action {
             Action::Effort => agent == Provider::Codex,
             Action::Permissions => agent != Provider::OpenCode,
-            Action::Model => !models(agent).is_empty(),
+            Action::Model => takes_model(agent),
             _ => true,
         };
         known.then(|| (name, action, rest.trim().to_owned()))

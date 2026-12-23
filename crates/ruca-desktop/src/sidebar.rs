@@ -2142,6 +2142,17 @@ impl Desktop {
             current: p.worktree_sidebar_accent,
         };
         ui.spacing_mut().item_spacing.y = 0.0;
+        if self.scroll_to_current {
+            // As in Orca, revealing a workspace brings their list back.
+            self.activity_view = false;
+        }
+        let rail = self.settings.app_rail;
+        if rail && self.activity_view {
+            // Opened from the rail, Activity has the sidebar and its title to itself.
+            ui.add_space(8.0);
+            self.activity_list(ui);
+            return;
+        }
         self.sidebar_nav(ui);
         let bots_first = self.settings.bots.enabled && self.settings.bots.above_projects;
         if bots_first && !self.activity_view {
@@ -2229,21 +2240,23 @@ impl Desktop {
                 self.workspace_options(ui, &p);
                 self.collapse_button(ui);
                 // Orca's Activity bell: the agents of every workspace in the list's place,
-                // with a dot while some hold something unread.
-                let unread = self.unread_threads();
-                let tip = if unread > 0 {
-                    format!("{unread} unread")
-                } else {
-                    "Activity".to_owned()
-                };
-                let bell = controls::small_icon_button_tip(ui, Icon::Bell, "Activity", &tip);
-                if unread > 0 {
-                    let dot = bell.rect.right_top() + egui::vec2(-4.0, 4.0);
-                    ui.painter().circle_filled(dot, 3.0, p.unread);
-                }
-                if bell.clicked() {
-                    self.activity_view = !self.activity_view;
-                    self.inbox.toggle(self.activity_view);
+                // with a dot while some hold something unread. The rail has its own.
+                if !rail {
+                    let unread = self.unread_threads();
+                    let tip = if unread > 0 {
+                        format!("{unread} unread")
+                    } else {
+                        "Activity".to_owned()
+                    };
+                    let bell = controls::small_icon_button_tip(ui, Icon::Bell, "Activity", &tip);
+                    if unread > 0 {
+                        let dot = bell.rect.right_top() + egui::vec2(-4.0, 4.0);
+                        ui.painter().circle_filled(dot, 3.0, p.unread);
+                    }
+                    if bell.clicked() {
+                        self.activity_view = !self.activity_view;
+                        self.inbox.toggle(self.activity_view);
+                    }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);
@@ -3336,24 +3349,23 @@ impl Desktop {
         if !hidden.is_empty() {
             ui.add_space(6.0);
             let label = format!("Hidden projects  {}", hidden.len());
-            egui::CollapsingHeader::new(RichText::new(label).size(12.0).color(p.muted_foreground))
-                .id_salt("hidden-projects")
-                .default_open(false)
-                .show(ui, |ui| {
-                    for path in &hidden {
-                        let name = self
-                            .projects
-                            .iter()
-                            .find(|project| project.path.to_string_lossy() == *path)
-                            .map_or(path.as_str(), |project| project.name.as_str());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(name).size(13.0));
-                            if ui.small_button("Show in Sidebar").clicked() {
-                                unhide = Some(path.clone());
-                            }
-                        });
-                    }
-                });
+            let title = RichText::new(label).size(12.0).color(p.muted_foreground);
+            let header = egui::CollapsingHeader::new(title);
+            controls::section(ui, header, "hidden-projects", |ui| {
+                for path in &hidden {
+                    let name = self
+                        .projects
+                        .iter()
+                        .find(|project| project.path.to_string_lossy() == *path)
+                        .map_or(path.as_str(), |project| project.name.as_str());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).size(13.0));
+                        if ui.small_button("Show in Sidebar").clicked() {
+                            unhide = Some(path.clone());
+                        }
+                    });
+                }
+            });
         }
         if let Some(path) = unhide {
             self.settings.hidden_projects.retain(|h| *h != path);

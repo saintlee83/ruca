@@ -31,7 +31,12 @@ if [ "$#" = 4 ]; then
     case "$prompt" in *"Your name is Archive Bot."*"First question."*) ;; *) exit 15;; esac
     cat recording
 else
-    test "$#" = 6 && test "$5 $6" = "--session $NATIVE_TEST_ID"
+    if [ -f model ]; then
+        test "$7 $8" = "--model $(cat model)"
+    else
+        test "$#" = 6
+    fi
+    test "$5 $6" = "--session $NATIVE_TEST_ID"
     case "$prompt" in
       continue)
         sed -n '1p' recording
@@ -120,6 +125,9 @@ fi
         .unwrap()
     };
     assert_eq!(send("continue", true)["answer"], "local answer");
+    run(&["chat", "options", chat, "--model", "local/next"], true);
+    fs::write(dir.join("model"), "local/next").unwrap();
+    assert_eq!(send("continue", true)["answer"], "local answer");
     assert_eq!(send("fail", false)["error"], "fixture failure");
     assert_eq!(
         send("early", false)["error"],
@@ -139,6 +147,6 @@ fi
             .unwrap()
             .lines()
             .count(),
-        5
+        6
     );
 }

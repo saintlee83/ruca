@@ -17,6 +17,7 @@ fn a_profile_saved_before_keeps_what_its_chat_did() {
     assert_eq!(old, Behavior::default());
     assert_eq!(old.permission.mode(), "full-access");
     assert!(old.scroll_on_send && old.mark_new && old.markdown && old.continue_button);
+    assert!(old.link_previews && old.opened_pulls);
     assert!(!old.continue_limits && !old.compact_idle);
     // A mode of a later version is not taken for Full access, and nothing else is lost.
     let newer = read(r#"{"chat_behavior":{"permission":"later","mark_new":false}}"#);
@@ -110,6 +111,8 @@ fn the_settings_search_finds_each_and_the_page_changes_it() -> io::Result<()> {
         ("ask for approval", PERMISSION),
         ("position", SCROLL),
         ("unread", MARK_NEW),
+        ("unfurl", LINK_PREVIEWS),
+        ("pull request card", OPENED_PULLS),
         ("rich text", MARKDOWN),
         ("continue in terminal", CONTINUE),
         ("usage limit", CONTINUE_LIMITS),
@@ -128,12 +131,18 @@ fn the_settings_search_finds_each_and_the_page_changes_it() -> io::Result<()> {
     }
     h.state_mut().settings_search.clear();
     h.run_steps(20);
-    h.get_by_label(CONTINUE).click();
-    h.run_steps(2);
+    for label in [CONTINUE, LINK_PREVIEWS, OPENED_PULLS] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(20);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    }
     assert_eq!(
         h.state().settings.chat_behavior,
         Behavior {
             continue_button: false,
+            link_previews: false,
+            opened_pulls: false,
             ..Default::default()
         }
     );

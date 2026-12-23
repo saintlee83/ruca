@@ -313,8 +313,22 @@ fn snapshot(
 /// A per-session job keeps a stopped or crashed Windows owner from orphaning its provider.
 #[cfg(windows)]
 pub fn bind_process_tree() -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+    use std::os::windows::io::IntoRawHandle;
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let job = process_tree(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })?;
+    // The handle is not inheritable. Keep it until the detached worker's OS process exits,
+    // after publishing final state and closing its journal. Closing it earlier would kill us.
+    let _ = job.into_raw_handle();
+    Ok(())
+}
+
+/// Puts a process in a job of its own, which ends it and all it starts when the job closes.
+#[cfg(windows)]
+pub(crate) fn process_tree(
+    process: std::os::windows::io::RawHandle,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
     unsafe {
         let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if raw.is_null() {
@@ -329,13 +343,10 @@ pub fn bind_process_tree() -> io::Result<()> {
             (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
             size_of_val(&limits) as u32,
         ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
         {
             return Err(io::Error::last_os_error());
         }
-        // The handle is not inheritable. Keep it until the detached worker's OS process exits,
-        // after publishing final state and closing its journal. Closing it earlier would kill us.
-        let _ = job.into_raw_handle();
+        Ok(job)
     }
-    Ok(())
 }

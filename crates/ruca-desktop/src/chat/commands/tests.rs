@@ -96,7 +96,7 @@ fn only_what_the_chat_can_run_is_offered() {
     );
     assert_eq!(
         names(&chat, Provider::OpenCode, false),
-        ["new", "clear", "goal", "resume"]
+        ["new", "model", "clear", "goal", "resume"]
     );
     // Nothing said yet, so nothing to clear, compact or leave.
     let chat = Chat::default();
