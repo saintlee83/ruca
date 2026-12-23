@@ -557,6 +557,8 @@ pub(crate) struct SetupChoice {
     run: bool,
     trust: bool,
     wait: bool,
+    /// The dialog opened Advanced for it once.
+    seen: bool,
 }
 
 /// The key the failed creation's Reopen draft is read back under.
@@ -934,6 +936,11 @@ struct Desktop {
     agent_preferences: Preferences,
     form: Option<Form>,
     native_picker: Option<picker::Pending>,
+    /// The one-time note about the workspace cards is open.
+    cards_intro: bool,
+    /// The Markdown document being exported as a PDF.
+    #[cfg(target_os = "macos")]
+    pdf_export: Option<markdown::pdf::Export>,
     project_picker: Option<egui::Id>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
@@ -1247,6 +1254,9 @@ impl Desktop {
             agent_preferences,
             form: None,
             native_picker: None,
+            cards_intro: false,
+            #[cfg(target_os = "macos")]
+            pdf_export: None,
             project_picker: None,
             prompt: None,
             markdown_dialog: None,
@@ -2762,8 +2772,13 @@ impl Desktop {
                         }
                         ui.add_space(8.0);
                         let (mut destination, mut note_field) = (None, None);
+                        // Orca opens Advanced for a setup choice that is still to be made.
+                        let ask = setup.as_mut().is_some_and(|choice| {
+                            !std::mem::replace(&mut choice.seen, true) && !choice.trust
+                        });
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
+                            .open(ask.then_some(true))
                             .show(ui, |ui| {
                                 // Orca's Branch for this worktree: a new one, or one there is.
                                 ui.label(egui::RichText::new("Branch for this worktree").size(12.5));
@@ -2778,7 +2793,7 @@ impl Desktop {
                                             .weak(),
                                     );
                                 }
-                                // Orca's compact property list: Branch, then More options.
+                                // Orca's compact property list: Branch, Setup, then More options.
                                 let p = theme::palette(ui.ctx());
                                 let filled = parent.is_some()
                                     || !note.trim().is_empty()
@@ -2802,6 +2817,9 @@ impl Desktop {
                                     )
                                     .labelled_by(key)
                                 });
+                                if let Some(choice) = setup {
+                                    creation::setup_rows(ui, choice, source.review_head, agent.is_some());
+                                }
                                 let presets: BTreeMap<String, Vec<String>> = Some(&*form_project)
                                     .and_then(|p| self.store.repo_settings(&p.path).ok())
                                     .map(|s| s.sparse_presets)
@@ -2998,54 +3016,6 @@ impl Desktop {
                         let fields = [(prompt_field, prompt), (note_field, note)];
                         creation::file_drop::fields(ui, &form_project.path, fields);
                         let destination = destination.is_some_and(|d| d.lost_focus());
-                        if let Some(SetupChoice {
-                            script,
-                            source: origin,
-                            run,
-                            trust,
-                            wait,
-                        }) = setup
-                        {
-                            ui.add_space(4.0);
-                            // Orca's Setup script, with where it comes from.
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Setup script").size(13.0));
-                                let badge = if *origin == "orca.yaml" {
-                                    "orca.yaml"
-                                } else {
-                                    "local settings"
-                                };
-                                ui.label(egui::RichText::new(badge).size(11.0).weak());
-                            });
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(run, true, "Run setup");
-                                ui.selectable_value(run, false, "Skip setup");
-                                if source.review_head {
-                                    ui.weak("Only for this review");
-                                } else {
-                                    ui.checkbox(trust, "Always trust").on_hover_text(
-                                        "Trust this exact setup script for future workspaces.",
-                                    );
-                                }
-                            });
-                            if *run && agent.is_some() {
-                                ui.checkbox(wait,"Wait for setup").on_hover_text("When off, setup runs in its own terminal alongside the agent.");
-                            }
-                            // Shown whole: it runs with the user's rights.
-                            egui::ScrollArea::vertical()
-                                .id_salt("setup-script")
-                                .max_height(96.0)
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(script.as_str())
-                                                .font(theme::mono(12.0))
-                                                .weak(),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                        }
                         (
                             !self.creation_lookup.active,
                             field.lost_focus() || destination || start.lost_focus(),
@@ -3427,6 +3397,8 @@ impl Desktop {
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
+        #[cfg(target_os = "macos")]
+        self.poll_pdf_export(ctx);
         creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.
@@ -3693,7 +3665,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     /// A previously used strip for fixtures that switch between the two tool tabs.
-    fn save_tool_tabs(store: &Store) -> io::Result<()> {
+    pub(super) fn save_tool_tabs(store: &Store) -> io::Result<()> {
         let (mut saved, unreadable) = state::Saved::load(store.profile_dir());
         if unreadable {
             return Ok(());
@@ -6140,6 +6112,7 @@ mod tests {
 
     #[test]
     fn a_new_worktree_runs_the_setup_script_only_when_asked() -> io::Result<()> {
+        use egui::accesskit::Role;
         let script = "echo ready > marker\n";
         let wrapped = after_setup(script, vec!["claude".into(), "fix it".into()]);
         let text = |argv: &[std::ffi::OsString]| {
@@ -6201,15 +6174,16 @@ mod tests {
             if let Some(Form::Worktree { branch: name, .. }) = &mut harness.state_mut().form {
                 *name = branch.to_owned();
             }
-            harness.run_steps(2);
-            // The script is shown before anything runs.
+            harness.run_steps(4);
+            // Advanced opens for it, and the script is shown before anything runs.
             harness.get_by_label_contains("echo ready > marker");
-            let offered = harness.get_by_label("Run setup");
+            let offered = harness.get_by_role_and_label(Role::CheckBox, "Run setup");
             if run {
                 offered.click();
                 harness.run_steps(2);
                 // Kept for the next worktree only when trusted.
-                harness.get_by_label("Always trust").click();
+                let trust = harness.get_by_role_and_label(Role::CheckBox, "Always trust");
+                trust.click();
                 harness.run_steps(2);
             }
             harness.get_by_label("Create").click();

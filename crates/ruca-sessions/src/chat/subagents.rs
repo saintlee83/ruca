@@ -1,7 +1,7 @@
 //! The subagents a turn started. Each event is put with its subagent by the provider's ids, never
 //! by order, since several run at once.
 //!
-//! Claude gives a subagent's own tool calls and the tokens it used. Codex names a subagent, its
+//! Claude gives a subagent's own tool calls, what it said between them and the tokens it used. Codex names a subagent, its
 //! prompt and how it stands, OpenCode a finished one with its result, neither what it did. Gemini's
 //! stream shows a tool call like any other, so it keeps its line.
 use super::{
@@ -169,6 +169,10 @@ impl Subagent {
         self.calls = self.calls.max(calls);
         if !answer.text.is_empty() {
             self.answer = answer;
+            // Its last message is that answer, which is told once.
+            self.steps.pop_if(|step| {
+                step.action == steps::MESSAGE && step.detail == steps::output(&self.answer.text)
+            });
         }
     }
 }

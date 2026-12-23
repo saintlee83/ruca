@@ -141,6 +141,10 @@ pub struct Settings {
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
     pub(crate) cards: crate::sidebar::display::Display,
+    /// Orca's note about the cards was shown. A profile saved before there was one, whose
+    /// cards look as the user left them, never gets it.
+    #[serde(default = "yes")]
+    pub cards_introduced: bool,
     /// Project identity on pinned cards and the cross-project board.
     pub card_project_icon: bool,
     pub card_project_name: bool,
@@ -478,6 +482,7 @@ impl Default for Settings {
             sidebar_tint_strength: 0.08,
             compact_cards: false,
             cards: Default::default(),
+            cards_introduced: false,
             card_project_icon: true,
             card_project_name: true,
             project_marks: Default::default(),

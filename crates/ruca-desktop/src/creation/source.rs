@@ -142,7 +142,7 @@ impl Source {
             if selected {
                 self.setup_before_review
                     .get_or_insert((choice.run, choice.trust));
-                (choice.run, choice.trust) = (false, false);
+                (choice.run, choice.trust, choice.seen) = (false, false, false);
             } else if let Some(original) = self.setup_before_review.take() {
                 (choice.run, choice.trust) = original;
             }
@@ -326,6 +326,7 @@ mod tests {
             run: true,
             trust: true,
             wait: true,
+            seen: false,
         });
         let review = |remote| {
             Review {

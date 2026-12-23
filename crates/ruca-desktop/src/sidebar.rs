@@ -2278,6 +2278,7 @@ impl Desktop {
             self.activity_list(ui);
             return;
         }
+        self.cards_intro(ui);
         let mut list = egui::ScrollArea::vertical()
             .id_salt("workspace-list")
             .auto_shrink([false, false]);

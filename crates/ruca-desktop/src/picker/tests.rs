@@ -215,6 +215,48 @@ fn a_markdown_sheet_keeps_the_invoking_group_and_rejects_another_workspace() -> 
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_markdown_preview_exports_the_text_shown_where_the_sheet_says() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    fs::write(path.join("notes.md"), "# saved")?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.preview("notes.md".into())?;
+    explorer.documents[0].text = "# not saved".into();
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.reveal(Tab::File("notes.md".into()));
+    for preview in [false, true] {
+        if preview {
+            h.state_mut().previews.insert("notes.md".into());
+        } else {
+            h.state_mut().previews.remove(Path::new("notes.md"));
+        }
+        h.run_steps(3);
+        h.get_by_label("More actions").click();
+        h.run_steps(3);
+        let item = h.query_by_label("Export as PDF");
+        assert_eq!(item.is_some(), preview);
+        if let Some(item) = item {
+            item.click();
+        } else {
+            h.key_press(egui::Key::Escape);
+        }
+        h.run_steps(2);
+    }
+    assert!(slot(&h.ctx, |s| matches!(
+        s,
+        Slot::Requested(Request { target: Target::Pdf(source), kind: Kind::Save, .. })
+            if source.text == "# not saved" && source.name() == "notes"
+    )));
+    // Cancelled, nothing is exported.
+    start(&mut h).send(vec![]).unwrap();
+    h.run_steps(2);
+    assert!(h.state().pdf_export.is_none() && h.state().error.is_none());
+    Ok(())
+}
+
 #[test]
 fn a_field_claims_its_own_selection_once_and_hidden_fields_expire() -> io::Result<()> {
     let root = tempfile::tempdir()?;

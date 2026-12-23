@@ -1,6 +1,6 @@
 //! Parallel setup uses a separate terminal. A chat that waits for setup
 //! stays in memory until that exact terminal exits successfully.
-use super::{Composer, Desktop, Target, egui, job::Job, toast};
+use super::{Composer, Desktop, Target, controls, egui, job::Job, theme, toast};
 use crate::{SetupChoice, chat, state::Settings};
 use ruca_sessions::{State, Uuid};
 use std::{
@@ -8,6 +8,48 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+/// Setup in the dialog's property list: Orca's Run setup, with where the script comes from,
+/// the script itself, then the choices that only matter when it runs.
+pub(crate) fn setup_rows(ui: &mut egui::Ui, choice: &mut SetupChoice, review: bool, agent: bool) {
+    let switch = |ui: &mut egui::Ui, label: &str, note: &str, on: &mut bool| {
+        crate::property_row(ui, label, |ui, _| {
+            ui.label(egui::RichText::new(note).size(11.0).weak());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                controls::switch(ui, on, label)
+            })
+            .inner
+        })
+    };
+    switch(ui, "Run setup", choice.source, &mut choice.run);
+    // Shown whole: it runs with the user's rights.
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt("setup-script")
+        .max_height(96.0)
+        .show(ui, |ui| {
+            let script = egui::RichText::new(choice.script.as_str());
+            ui.add(egui::Label::new(script.font(theme::mono(12.0)).weak()).wrap());
+        });
+    ui.add_space(4.0);
+    let p = theme::palette(ui.ctx());
+    let end = ui.cursor().top();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), end, p.hairline());
+    if !choice.run {
+        return;
+    }
+    if review {
+        ui.weak("Only for this review");
+    } else {
+        switch(ui, "Always trust", "", &mut choice.trust)
+            .on_hover_text("Trust this exact setup script for future workspaces.");
+    }
+    if agent {
+        switch(ui, "Wait before agent", "", &mut choice.wait)
+            .on_hover_text("When off, setup runs in its own terminal alongside the agent.");
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Opening {
@@ -277,6 +319,7 @@ mod tests {
             run: true,
             trust: false,
             wait: false,
+            seen: false,
         };
         let argv = vec![OsString::from("codex")];
         let (parallel, command, title) =

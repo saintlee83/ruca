@@ -298,6 +298,9 @@ fn thought(text: &str) -> Step {
     }
 }
 
+/// What a subagent said before its reply, in `detail`. The main thread's words are its answer's.
+pub const MESSAGE: &str = "Message";
+
 /// The steps one provider event reports.
 pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
     let ty = event["type"].as_str().unwrap_or("");
@@ -323,6 +326,13 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     .as_str()
                     .filter(|t| !t.trim().is_empty())
                     .map(thought),
+                Some("text") if event["parent_tool_use_id"].is_string() => {
+                    let said = output(block["text"].as_str().unwrap_or("").trim())?;
+                    Some(Step {
+                        detail: Some(said),
+                        ..step(MESSAGE, "")
+                    })
+                }
                 _ => None,
             })
             .collect(),
