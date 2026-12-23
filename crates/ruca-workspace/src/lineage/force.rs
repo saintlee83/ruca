@@ -5,7 +5,7 @@ use crate::index::{activity, scoped};
 use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
-use std::{ffi::OsString, fs, time::SystemTime};
+use std::{ffi::OsString, fs, io::Write, time::SystemTime};
 
 /// Git's files for an operation that was started and not finished, per worktree.
 const UNFINISHED: [(&str, &str); 6] = [
@@ -173,6 +173,38 @@ fn clear(dir: &Dir, below: &Path, left: &mut BTreeMap<PathBuf, Stamp>) -> io::Re
     Ok(())
 }
 
+/// Takes away the cleared folder with its `.git` file, only while nothing else is in it.
+/// `git worktree remove` would also delete what a program wrote there since.
+fn take(path: &Path, root: Dir) -> io::Result<()> {
+    let pointer = root.read(".git")?;
+    root.remove_file(".git")?;
+    drop(root);
+    let Err(e) = fs::remove_dir(path) else {
+        return Ok(());
+    };
+    let root = scoped::root(path)?;
+    // Windows keeps the folder a program runs in. Empty, it may stay.
+    if names(&root)?.is_empty() {
+        return Ok(());
+    }
+    let mut new = cap_std::fs::OpenOptions::new();
+    root.open_with(".git", new.write(true).create_new(true))?
+        .write_all(&pointer)?;
+    Err(io::Error::new(e.kind(), "a file was added meanwhile"))
+}
+
+/// Git's own files for the worktree at `path`, which are gone once it is removed.
+fn admin(path: &Path) -> io::Result<PathBuf> {
+    let dir = PathBuf::from(git::git_line(&read(
+        path,
+        &["rev-parse", "--absolute-git-dir"],
+    )?)?);
+    if dir.parent().and_then(Path::file_name) != Some("worktrees".as_ref()) {
+        return Err(invalid("Git keeps its files in an unknown place"));
+    }
+    Ok(dir)
+}
+
 /// Git reading `path`: no lock taken, and no cache that could hide a change.
 fn read(path: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     git::checked(
@@ -297,8 +329,7 @@ impl Store {
         };
         // Also refuses a path that is a link, or that this repository's Git no longer points to.
         let checkout = Checkout::read(&p.path, path)?;
-        let admin = read(path, &["rev-parse", "--absolute-git-dir"])?;
-        let admin = Path::new(git::git_line(&admin)?);
+        let admin = admin(path)?;
         match fs::read_dir(admin.join("modules")).map(|mut rows| rows.next().is_some()) {
             Ok(true) => return refuse("it contains submodules with their own Git data"),
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -342,39 +373,26 @@ impl Store {
                     "Nothing was deleted: something in this worktree was added or changed since. Review it again.",
                 ));
             }
+            let admin = admin(path).map_err(untouched)?;
             let root = scoped::root(path)?;
             let mut left = now.entries;
             let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
             let all = files(&left);
             // Git's own file goes last, so a deletion that stops leaves the worktree listed.
-            let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| {
-                if names(&root)?.iter().any(|name| name != ".git") {
-                    return Err(invalid("a file was added meanwhile"));
-                }
-                Ok(())
-            });
-            drop(root);
+            let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
             if let Err(e) = cleared {
+                let left = match files(&left) {
+                    0 => String::new(),
+                    n => format!(" {n} of {all} files are left in {}.", path.display()),
+                };
                 return Err(io::Error::other(format!(
-                    "Deleting stopped partway: {e}. {} of {all} files are left in {}. The worktree stays listed, and its commits are untouched.",
-                    files(&left),
-                    path.display()
+                    "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
                 )));
             }
-            let removed = git::git(&p.path)
-                .args(["worktree", "remove", "--force", "--"])
-                .arg(path)
-                .output()
-                .and_then(git::checked);
-            // Git can drop the worktree and still fail to delete the empty folder, as when a
-            // program on Windows runs in it.
-            if let Err(e) = removed
-                && workspaces(p)?.iter().any(|w| w.path == *path)
-            {
-                return Err(io::Error::other(format!(
-                    "The files are deleted, but Git kept the worktree: {e}"
-                )));
-            }
+            // What `git worktree remove` does last.
+            fs::remove_dir_all(admin).map_err(|e| {
+                io::Error::other(format!("The files are deleted, but Git kept the worktree: {e}"))
+            })?;
             for child in &shown.children {
                 if let Some(tree) = c.worktree_lineage.get_mut(&p.path) {
                     tree.set(&p.path, child, None)?;

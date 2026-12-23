@@ -328,3 +328,37 @@ fn a_file_that_was_not_read_is_never_deleted() -> io::Result<()> {
     assert!(tmp.path().join("late").is_file());
     Ok(())
 }
+
+#[test]
+fn a_file_written_at_the_very_end_stays_and_so_does_the_worktree() -> io::Result<()> {
+    let f = fixture()?;
+    for name in ["kept", "other", ".gitignore"] {
+        fs::remove_file(f.path.join(name))?;
+    }
+    fs::write(f.path.join("late"), "x")?;
+    let error = take(&f.path, scoped::root(&f.path)?).unwrap_err();
+    assert!(error.to_string().contains("added meanwhile"), "{error}");
+    assert_eq!(fs::read(f.path.join("late"))?, b"x");
+    assert!(f.listed()? && f.show()?.lost.len() == 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_go_stays_empty_and_is_no_longer_a_worktree() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    let above = f.path.parent().unwrap();
+    let shown = f.show()?;
+    // Git reads the project beside it, and the profile is written there too.
+    fs::create_dir_all(f.dir.path().join("profile"))?;
+    fs::set_permissions(above, fs::Permissions::from_mode(0o555))?;
+    let held = fs::write(above.join("probe"), "x").is_err();
+    let deleted = f.delete(&shown);
+    fs::set_permissions(above, fs::Permissions::from_mode(0o755))?;
+    deleted?;
+    assert!(!f.listed()?);
+    assert_eq!(f.path.exists(), held);
+    assert!(!held || fs::read_dir(&f.path)?.next().is_none());
+    Ok(())
+}
