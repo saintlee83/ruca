@@ -221,7 +221,7 @@ Double-click a terminal or standalone chat tab to edit its title. Press Enter or
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
-Drag a divider to resize panes or tab groups. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 

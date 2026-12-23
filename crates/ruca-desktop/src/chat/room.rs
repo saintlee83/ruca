@@ -465,7 +465,8 @@ impl Room {
         if self.current.is_some() {
             dock.show_inside(ui, |ui| {
                 controls::column(ui, style.width, |ui| {
-                    self.composer(ui, sessions, pane, workspace.active, replies)
+                    let markdown = workspace.behavior.markdown;
+                    self.composer(ui, sessions, pane, workspace.active, replies, markdown)
                 })
             });
         }
@@ -678,6 +679,7 @@ impl Room {
         pane: f32,
         owns_keyboard: bool,
         choices: &mut BTreeMap<Uuid, Replies>,
+        markdown: bool,
     ) {
         let Some(current) = &self.current else {
             return;
@@ -760,6 +762,7 @@ impl Room {
                     editable,
                     composer::Field::Room { pane },
                     ime,
+                    markdown,
                 );
                 let audience = audience::of(&self.draft, &current.members, replies, true);
                 ui.horizontal(|ui| {

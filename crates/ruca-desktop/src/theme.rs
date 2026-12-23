@@ -252,6 +252,11 @@ impl Palette {
         (grey.gamma_multiply(band), mix(grey, line, self.card))
     }
 
+    /// `--terminal-pane-locate`: the blue a pane's edge flashes in.
+    pub fn locate(&self) -> Color32 {
+        hex(if self.dark { 0x51a2ff } else { 0x155dfc })
+    }
+
     /// Orca's strip-tinted pane toolbar: `--app-canvas` under it (#fafafa light; dark the
     /// card 46% into the background, #101010), its `--strip-border` line (the foreground at
     /// 8% light, 6% dark) and the `--toolbar-field` of its address (black 6% over the canvas

@@ -134,6 +134,7 @@ pub(super) fn show(
     editable: bool,
     field: Field,
     ime: bool,
+    markdown: bool,
 ) -> bool {
     let queued = matches!(field, Field::QueueEdit);
     let picker = matches!(field, Field::Message { picker: true, .. });
@@ -209,7 +210,7 @@ pub(super) fn show(
     let height = field.height(ui.fonts(|f| f.row_height(&font)));
     let held = (ime || Phase::get(ui, id) == Phase::Waiting).then(|| Styling::hold(ui, id));
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        let job = Styling::layout(held.as_ref(), ui, text.as_str(), width);
+        let job = Styling::layout(held.as_ref(), ui, text.as_str(), width, markdown);
         ui.fonts(|f| f.layout_job(job))
     };
     let cursor = egui::ScrollArea::vertical()
@@ -317,7 +318,7 @@ mod tests {
                     let top = ui.cursor().top();
                     let id = field_id();
                     let ime = composing(ui, id);
-                    if show(ui, id, &mut d.text, true, d.field, ime) {
+                    if show(ui, id, &mut d.text, true, d.field, ime, true) {
                         d.sent.push(d.text.clone());
                     }
                     d.height = ui.cursor().top() - top - ui.spacing().item_spacing.y;

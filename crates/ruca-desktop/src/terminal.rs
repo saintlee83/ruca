@@ -91,6 +91,8 @@ pub struct Terminal {
     /// Keep the tab's choice while a sidebar, popup or other group has the keyboard.
     pub last_active: bool,
     focus: bool,
+    /// Its edge lights up when next drawn: it took the keyboard without a click in it.
+    pub flash: bool,
     selection: Option<(CellPos, CellPos)>,
     /// The cell last reported to a program that follows a drag.
     dragged: Option<CellPos>,
@@ -270,6 +272,7 @@ impl Terminal {
             focused: false,
             last_active: false,
             focus: true,
+            flash: false,
             selection: None,
             dragged: None,
             preedit: String::new(),

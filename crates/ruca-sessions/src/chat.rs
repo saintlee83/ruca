@@ -61,6 +61,27 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("sonnet", "Sonnet"),
     ("haiku", "Haiku"),
 ];
+/// The slash commands `claude --print` carries out, with Orca's words for them. The other
+/// providers' one-shot runs read a command as text.
+pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
+    ("compact", "Summarize and compact the conversation"),
+    ("init", "Initialize a CLAUDE.md"),
+    ("review", "Review the current changes"),
+    ("context", "Show context usage"),
+];
+
+fn runs_command(provider: Provider, prompt: &str) -> bool {
+    let name = prompt
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.strip_prefix('/'));
+    provider == Provider::Claude
+        && prompt.starts_with('/')
+        && CLAUDE_COMMANDS
+            .iter()
+            .any(|(known, _)| Some(*known) == name)
+}
+
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 
@@ -1011,7 +1032,11 @@ impl Chats {
             &options,
             &image_ids,
         )?;
-        let prompt = if let Some(goal) = options.goal {
+        // Claude runs a command only when it starts the message.
+        let goal = options
+            .goal
+            .filter(|_| !runs_command(info.provider, &prompt));
+        let prompt = if let Some(goal) = goal {
             format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
         } else {
             prompt
@@ -1388,6 +1413,17 @@ impl Chats {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn only_a_command_claude_runs_goes_without_the_goal() {
+        for prompt in ["/compact", "/compact keep the API notes", "/init\n"] {
+            assert!(runs_command(Provider::Claude, prompt), "{prompt}");
+            assert!(!runs_command(Provider::Codex, prompt), "{prompt}");
+        }
+        for prompt in ["/compaction", "/src/init", " /compact", "compact", "/", ""] {
+            assert!(!runs_command(Provider::Claude, prompt), "{prompt}");
+        }
+    }
 
     #[test]
     fn message_scan_is_scoped_stoppable_and_independent_of_the_search_index() -> io::Result<()> {
