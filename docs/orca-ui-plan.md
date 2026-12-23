@@ -323,7 +323,7 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 Makes agent state legible on tabs, cards and a cross-workspace list — 12 tasks (S 3 · M 8 · L 1)
 
 - ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
-- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. The Resource Manager and the pane headers use them too. A chat's tab does not show its status yet.
+- ✓ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs, workbench.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. The Resource Manager, the pane headers and the tabs of terminals and chats use them too.
 - ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — Completion notifications cover chat turns. Windows notifications are deferred.
 - ✓ [M] Ask before stopping a busy terminal tab or individual split pane — `workbench/tab_closing.rs`. The confirmation stays with the requested session until answered.
 - ✓ [S] Show the one-time Claude diff panel notice — `terminal/claude_panel.rs` — A supported, identifiable Claude Code session shows a dismissible hint when its wide terminal can open the built-in diff panel.
@@ -658,7 +658,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 #### Defaults for new profiles
 
-- ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — New profiles already enable the rail, and auto-hide is complete. Activity Center depends on the Activity inbox.
+- ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — New profiles already enable the rail, and auto-hide is complete. The Activity inbox is available from the sidebar's bell; opening it from the rail, as Orca's Activity Center does, remains.
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
 - ✓ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board has a shortcut command, unbound as in Orca. Orca's one-time notice says the board moved to the bottom bar and shows only without the rail, where Ruca's board has always been, so it is left out.
 - ✓ [S] Composer details row (folder and branch) on for new profiles — `chat/details.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. It names the machine, and its branch picker switches the checkout once uncommitted changes are committed or discarded and no agent works in it.
@@ -680,7 +680,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
 - ✓ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`, `chat/documents.rs` — Pasted text, Add to chat, terminal quotes and the included text of dropped documents are cleaned, with a warning. A paste of 32 KiB or more becomes a **Pasted text** attachment, sent whole in the message.
 - ✓ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs, automations/runs/detail.rs` — Native chat supports line height and text size. Bot chats and group rooms use both, and an automation run's output and prompt share the text size.
-- ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
+- ✓ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `chat/edit_cards.rs`, `browser/preview.rs`. The file names of per-edit chat cards and of the changed-files list have the same menu.
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
 - ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
