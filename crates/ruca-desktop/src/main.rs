@@ -938,6 +938,9 @@ struct Desktop {
     native_picker: Option<picker::Pending>,
     /// The one-time note about the workspace cards is open.
     cards_intro: bool,
+    /// The Markdown document being exported as a PDF.
+    #[cfg(target_os = "macos")]
+    pdf_export: Option<markdown::pdf::Export>,
     project_picker: Option<egui::Id>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
@@ -1252,6 +1255,8 @@ impl Desktop {
             form: None,
             native_picker: None,
             cards_intro: false,
+            #[cfg(target_os = "macos")]
+            pdf_export: None,
             project_picker: None,
             prompt: None,
             markdown_dialog: None,
@@ -3392,6 +3397,8 @@ impl Desktop {
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
+        #[cfg(target_os = "macos")]
+        self.poll_pdf_export(ctx);
         creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.

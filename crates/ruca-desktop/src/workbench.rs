@@ -2745,6 +2745,25 @@ impl Desktop {
                                     ui.memory_mut(|m| m.request_focus(owner));
                                 }
                             }
+                            #[cfg(target_os = "macos")]
+                            if (preview || side)
+                                && let Some(root) = &self.workspace
+                                && ui
+                                    .add_enabled(
+                                        self.pdf_export.is_none(),
+                                        egui::Button::new("Export as PDF"),
+                                    )
+                                    .clicked()
+                            {
+                                let source = crate::markdown::pdf::Source {
+                                    root: root.clone(),
+                                    path: doc.path.clone(),
+                                    text: doc.text.clone(),
+                                    front: front_visible,
+                                };
+                                crate::picker::pdf(ui.ctx(), source);
+                                ui.close();
+                            }
                         }
                     });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

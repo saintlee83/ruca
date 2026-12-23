@@ -229,7 +229,7 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5 · L 1)
 
 - ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB. Monaco's fold keys belong to tab switching here.
-- ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs, markdown.rs` — The file menu controls front matter for Markdown previews. PDF export is pending.
+- ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs, markdown.rs, markdown/pdf.rs` — The file menu controls front matter for Markdown previews and exports the shown document as a PDF on macOS, without syntax colors or pictures from the web. Linux and Windows have no export yet.
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
 - ✓ [M] Reload clean files on disk change and show a banner for edited ones — `workbench/disk_change.rs` — Compare, reload with a short undo window, or keep the draft after reviewing an external edit.
