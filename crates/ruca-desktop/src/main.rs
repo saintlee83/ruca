@@ -5382,8 +5382,7 @@ mod tests {
         let app = harness.state_mut();
         app.skills.home = Some(home);
         app.page = Page::Skills;
-        harness.run_steps(3);
-        harness.get_by_label("1 skills");
+        wait_for(&mut harness, "1 skills");
         harness.get_by_label("Global skills");
         harness.get_by_label("Read PDFs").click();
         harness.run_steps(3);
