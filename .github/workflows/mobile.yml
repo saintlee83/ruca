@@ -1,11 +1,16 @@
 name: Mobile
 on:
   push:
+    branches: [main]
     paths: ['crates/ruca-mobile/**', 'crates/ruca-remote/**', 'crates/ruca-relay-client/**', 'crates/ruca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
   pull_request:
     paths: ['crates/ruca-mobile/**', 'crates/ruca-remote/**', 'crates/ruca-relay-client/**', 'crates/ruca-transport/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'packaging/mobile.sh', '.github/workflows/mobile.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request replaces its older run. Runs on main finish one at a time.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   android:
     runs-on: ubuntu-24.04
