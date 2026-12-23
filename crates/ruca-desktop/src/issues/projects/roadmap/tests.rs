@@ -308,3 +308,18 @@ fn today_brings_back_the_part_of_the_timeline_the_user_left() {
     click(&mut ui, "Today");
     ui.get_by_label(&label(today));
 }
+
+#[test]
+fn a_view_sorted_by_a_field_it_shows_is_placed_as_without_the_sort() {
+    let due = field("D", "Due");
+    let reply = json!({"ok":true,"data":{"project":identity(),"totalCount":1,"parentFieldDropped":false,
+        "selectedView":{"id":"V","number":3,"name":"Plan","layout":"ROADMAP_LAYOUT",
+            "fields":[due, field("I", "Sprint")],"groupByFields":[due],
+            "sortByFields":[{"direction":"ASC","field":due}]},
+        "rows":[item(1, json!({"I":{"kind":"iteration","iterationId":"i1","title":"Sprint 1",
+            "startDate":"2027-12-27","duration":14}}))]}});
+    let table = Table::from_reply(&project(), &view(), reply).unwrap();
+    let timeline = table.roadmap.unwrap();
+    assert_eq!(timeline.placed, "Sprint");
+    assert!(timeline.spans[0].is_some());
+}

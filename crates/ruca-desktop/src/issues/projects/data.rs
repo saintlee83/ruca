@@ -653,8 +653,13 @@ impl Table {
         let roadmap = (config.view.layout == "ROADMAP_LAYOUT")
             .then(|| {
                 let sorts = config.sort_by_fields.iter().map(|sort| &sort.field);
-                let fields = config.fields.iter().chain(sorts);
-                let fields = fields.chain(&config.group_by_fields).collect::<Vec<_>>();
+                let mut fields = config.fields.iter().collect::<Vec<_>>();
+                // A field that is shown and sorted by is still one field.
+                for field in sorts.chain(&config.group_by_fields) {
+                    if fields.iter().all(|known| known.id != field.id) {
+                        fields.push(field);
+                    }
+                }
                 let mut colors = config.group_by_fields.iter().chain(&config.fields);
                 let color = colors.find(|f| f.kind == "single-select");
                 Timeline::new(&rows, &fields, color)
