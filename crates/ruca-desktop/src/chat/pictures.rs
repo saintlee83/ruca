@@ -145,6 +145,10 @@ impl Pictures {
     pub fn is_empty(&self) -> bool {
         self.draft.is_empty()
     }
+    #[cfg(target_os = "macos")]
+    pub fn count(&self) -> usize {
+        self.draft.len()
+    }
     pub fn room(&self) -> bool {
         self.draft.len() < MAX
     }

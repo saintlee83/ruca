@@ -2196,7 +2196,7 @@ impl Desktop {
                     Some(Tab::BrowserPage(id)) => Some(*id),
                     _ => None,
                 };
-                self.browser_panel(ui, &path, id, focused);
+                self.browser_panel(ui, &path, id, focused, &running);
             }
             Some(Tab::Conflicts) => {
                 let review = self

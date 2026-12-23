@@ -388,10 +388,10 @@ Further visible browser features; platform-specific via wry and page scripts —
 
 Visible browser toolbar feature, no accounts; heavy page-script work kept together — 5 tasks (S 1 · M 1 · L 3)
 
-- [S] Add the Annotate, grab or draw toolbar button — `browser.rs`
-- [L] Grab a page element and copy its contents or screenshot — `browser.rs`
-- [L] Comment on elements with numbered markers — `browser.rs`
-- [M] Add the notes tray and send feedback to an agent — `browser.rs, review.rs`
+- ◐ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — One button picks an element to copy or comment on. Drawing is pending below.
+- ✓ [L] Grab a page element and copy its contents or screenshot — `browser/annotate/page.rs`. In the macOS view only. A picture shows the part of the element that is in view.
+- ✓ [L] Comment on elements with numbered markers — `browser/annotate.rs`
+- ✓ [M] Add the notes tray and send feedback to an agent — `browser/annotate.rs`. Notes go to the Chat composer or an agent terminal for review, and last until the app closes.
 - [L] Draw on a page screenshot — `browser.rs`
 
 ### 24. Automations page
