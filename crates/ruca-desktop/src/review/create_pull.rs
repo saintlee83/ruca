@@ -34,18 +34,23 @@ impl Review {
         }
         let default = offer.github.as_ref()?;
         let branch = status.branch.as_str();
-        if branch.starts_with("HEAD (no branch)")
-            || branch.starts_with("No commits yet on ")
-            || default.as_deref() == Some(branch)
+        let pulls = Some(&*self.known_pulls);
+        let link = self.pull_link.as_ref();
+        let known = crate::sidebar::workspace_pull(pulls, Some(branch), link);
+        let linked = link.is_some_and(|link| !link.hidden) && known.is_some();
+        if !linked
+            && (branch.starts_with("HEAD (no branch)")
+                || branch.starts_with("No commits yet on ")
+                || default.as_deref() == Some(branch))
         {
             return None;
         }
-        if let Some(pull) = crate::sidebar::pull_for(&self.known_pulls.open, Some(branch)) {
-            let label = format!("Open PR #{}", pull.number);
-            return controls::ghost_button(ui, true, &label)
-                .on_hover_text(&pull.title)
-                .clicked()
-                .then_some(Ask::Open(pull.number));
+        if let Some((number, pull)) = known {
+            let mut button = controls::ghost_button(ui, true, &format!("Open PR #{number}"));
+            if let Some(pull) = pull {
+                button = button.on_hover_text(&pull.title);
+            }
+            return button.clicked().then_some(Ask::Open(number));
         }
         // A branch started from origin/main tracks that until it is published itself.
         let (upstream, ahead, behind) = tracking_of(&status.tracking);

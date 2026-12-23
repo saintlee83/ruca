@@ -129,17 +129,20 @@ impl Desktop {
             for link in details.links.iter().filter(|link| link.selected) {
                 add(link.key.clone(), Binding::Selected(link.key.clone()));
             }
+            let chosen = metadata.get(&w.path).and_then(|m| m.pull.as_ref());
             if let Some(reviews) = reviews
                 && let Some(repo) = &reviews.repo
-                && let Some(pr) = sidebar::pull_for(&reviews.open, w.branch.as_deref())
+                && let Some(branch) = &w.branch
+                && let Some((number, _)) =
+                    sidebar::workspace_pull(Some(reviews), Some(branch), chosen)
                 && let Ok(link) =
-                    Reference::parse(&format!("https://github.com/{repo}/pull/{}", pr.number))
+                    Reference::parse(&format!("https://github.com/{repo}/pull/{number}"))
             {
                 add(
                     link.key,
                     Binding::Pull {
                         repo: repo.clone(),
-                        branch: pr.head_ref_name.clone(),
+                        branch: branch.clone(),
                     },
                 );
             }

@@ -388,10 +388,10 @@ Further visible browser features; platform-specific via wry and page scripts —
 
 Visible browser toolbar feature, no accounts; heavy page-script work kept together — 5 tasks (S 1 · M 1 · L 3)
 
-- [S] Add the Annotate, grab or draw toolbar button — `browser.rs`
-- [L] Grab a page element and copy its contents or screenshot — `browser.rs`
-- [L] Comment on elements with numbered markers — `browser.rs`
-- [M] Add the notes tray and send feedback to an agent — `browser.rs, review.rs`
+- ◐ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — One button picks an element to copy or comment on. Drawing is pending below.
+- ✓ [L] Grab a page element and copy its contents or screenshot — `browser/annotate/page.rs`. In the macOS view only. A picture shows the part of the element that is in view.
+- ✓ [L] Comment on elements with numbered markers — `browser/annotate.rs`
+- ✓ [M] Add the notes tray and send feedback to an agent — `browser/annotate.rs`. Notes go to the Chat composer or an agent terminal for review, and last until the app closes.
 - [L] Draw on a page screenshot — `browser.rs`
 
 ### 24. Automations page
@@ -438,7 +438,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
-- [L] Add bot groups and group rooms — `bots.rs`
+- ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. Attachments, find, unread marks, the group panel and deleting a group with messages remain.
 - [L] Render bot cards and rows in chat — `chat.rs`
 - [M] Render agent-to-agent message cards — `chat.rs`
 - [L] Add Look around suggestions — `bots.rs`
@@ -535,7 +535,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
 - ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
-- [S] Add reactions on PR comments — `pulls.rs`
+- ✓ [S] Add reactions on PR comments — `pulls/marks.rs` — Comments, reviews and thread replies show reactions and add or remove your own. Threads also show whether they are resolved, with Resolve and Unresolve.
 - ◐ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages have searchable pickers, and an issue can be closed as completed or not planned and reopened. Editing on list rows and closing as a duplicate remain.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
@@ -554,16 +554,16 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
-- [L] Show and act on PR comments in Checks — `checks_panel.rs`
-- [L] Add PR actions to the Checks panel — `checks_panel.rs`
-- ◐ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs` — Source Control pushes the branch when needed and creates the PR. Linking and unlinking an existing PR remain.
+- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
+- ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
+- ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin repository by number or URL, or unlinks it, and the card and Source Control follow.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
 - ✓ [S] Offer a remote base fetch before creating a workspace and identify a cached fallback — `creation/source.rs`.
-- [M] Show opened-PR and CI lines in chat — `chat.rs`
+- ✓ [M] Show opened-PR and CI lines in chat — `chat/github_links.rs`, `ruca-sessions/chat/opened_pulls.rs` — One line per pull request that a Claude or Codex turn opened with `gh pr create`, with its current checks.
 - ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
-- [M] Show link previews for GitHub links in chat — `chat.rs`
+- ✓ [M] Show link previews for GitHub links in chat — `chat/github_links.rs` — Hover or focus an issue or PR link to see its card.
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
 
 ### 34. GitHub Projects and GitLab

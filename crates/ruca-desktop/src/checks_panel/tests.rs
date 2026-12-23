@@ -13,13 +13,14 @@ fn branch() -> Branch {
         name: "topic".into(),
         head: Some(HEAD.into()),
         card_pull: None,
+        link: None,
     }
 }
 
 fn item() -> Value {
     json!({
         "number": 23, "title": "Update the guide", "state": "open", "html_url": PR_URL,
-        "base": {"ref": "main"}, "head": {"ref": "topic", "sha": HEAD}
+        "base": {"ref": "main", "repo": {"full_name": "example/demo"}}, "head": {"ref": "topic", "sha": HEAD}
     })
 }
 
@@ -410,4 +411,319 @@ fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
         panel.update(&ctx, Some(branch()), false);
     }
     assert!(matches!(panel.observed, Some((_, View::Failed(_)))));
+}
+
+#[test]
+fn the_panel_holds_the_actions_of_the_pull_request_it_shows() {
+    let mut h = fixture();
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(3);
+    let shown = |checks: &Checks| checks.pane.as_ref().map(|((_, number), _)| *number);
+    assert_eq!(shown(&h.state().checks), Some(23));
+    let mut other = failed_view(failure());
+    let View::Pull(pull, _) = &mut other else {
+        unreachable!()
+    };
+    pull.number = 24;
+    h.state_mut().checks.accept(other);
+    h.run_steps(3);
+    assert_eq!(shown(&h.state().checks), Some(24));
+    // Another branch never keeps them.
+    let ctx = h.ctx.clone();
+    let mut next = branch();
+    next.name = "another".into();
+    h.state_mut().checks.update(&ctx, Some(next), false);
+    assert_eq!(shown(&h.state().checks), None);
+}
+
+#[test]
+fn a_comment_can_only_open_a_file_of_the_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let inside = root.path().join("work");
+    std::fs::create_dir_all(inside.join("src")).unwrap();
+    std::fs::write(inside.join("src/a.rs"), "one\n").unwrap();
+    std::fs::write(root.path().join("secret"), "one\n").unwrap();
+    assert_eq!(
+        workspace_file(&inside, "src/a.rs"),
+        Some(inside.join("src/a.rs"))
+    );
+    let absolute = root.path().join("secret");
+    for file in [
+        "../secret",
+        "src/gone.rs",
+        "src",
+        absolute.to_str().unwrap(),
+    ] {
+        assert_eq!(workspace_file(&inside, file), None, "{file}");
+    }
+}
+
+fn chosen(number: u64, hidden: bool) -> Option<PullLink> {
+    Some(PullLink {
+        repo: "example/demo".into(),
+        number,
+        hidden,
+    })
+}
+
+#[test]
+fn a_linked_pull_request_is_shown_for_any_branch_but_only_from_its_repository() {
+    let mut target = branch();
+    target.link = chosen(23, false);
+    target.card_pull = Some(23);
+    let mut other = item();
+    other["head"]["ref"] = json!("another");
+    let resolve = |pr: Value| resolve_pull(&target, |_| Ok(pr), || panic!("it is known"));
+    let pull = resolve(other.clone()).unwrap().unwrap();
+    assert_eq!((pull.number, pull.head.as_str()), (23, "another"));
+    other["base"]["repo"]["full_name"] = json!("moved/demo");
+    assert!(resolve(other.clone()).is_err());
+    other["base"] = json!({"ref": "main"});
+    assert!(resolve(other).is_err());
+}
+
+#[test]
+fn an_unlinked_pull_request_is_hidden_and_another_of_the_branch_is_not() {
+    let mut target = branch();
+    target.link = chosen(23, true);
+    let resolve = |items: Value| {
+        let found = resolve_pull(&target, |_| unreachable!(), || Ok(json!({"items": items})));
+        found.unwrap().map(|pull| pull.number)
+    };
+    assert_eq!(resolve(json!([item()])), None);
+    let mut next = item();
+    next["number"] = json!(24);
+    assert_eq!(resolve(json!([item(), next])), Some(24));
+}
+
+#[test]
+fn the_panel_unlinks_from_its_menu_and_offers_the_link_again() {
+    let mut h = fixture();
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(3);
+    h.get_by_label("More PR actions").click();
+    h.run_steps(3);
+    h.get_by_label("Unlink PR from workspace").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, true));
+    // What the catalog then says about the workspace.
+    let mut next = branch();
+    next.link = chosen(23, true);
+    h.state_mut().checks.branch = Some(next);
+    h.state_mut().checks.accept(View::NoPull);
+    h.run_steps(3);
+    h.get_by_label("Pull request unlinked");
+    h.get_by_label("Link PR #23").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, false));
+    // A link whose pull request cannot be read can still be taken away.
+    let mut next = branch();
+    next.link = chosen(23, false);
+    h.state_mut().checks.branch = Some(next);
+    let gone = View::Failed(io::Error::other("Not found."));
+    h.state_mut().checks.accept(gone);
+    h.run_steps(3);
+    h.get_by_label("Unlink PR from workspace").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, true));
+}
+
+#[test]
+fn a_question_for_a_link_outlives_a_commit_but_not_its_checkout() {
+    let ctx = egui::Context::default();
+    let mut panel = Checks {
+        branch: Some(branch()),
+        linking: Some(Default::default()),
+        ..Default::default()
+    };
+    let mut next = branch();
+    next.head = Some("f".repeat(40));
+    panel.update(&ctx, Some(next.clone()), false);
+    assert!(panel.linking.is_some());
+    next.root = "elsewhere".into();
+    panel.update(&ctx, Some(next), false);
+    assert!(panel.linking.is_none());
+}
+
+#[test]
+fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<()> {
+    use ruca_workspace::github::{PullRequest, pull_details::lifecycle::Standing, sidebar};
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "topic"])
+        .current_dir(&repo)
+        .status()?;
+    assert!(git.success());
+    let store = ruca_workspace::Store::new(root.path().join("state"));
+    let project = store.add(&repo)?;
+    let mut app = Desktop::new(store)?;
+    app.select_project(Some(project.clone()), None);
+    let ctx = egui::Context::default();
+    let path = app.workspaces[0].path.clone();
+    app.link_pull(&ctx, &path, chosen(23, false).unwrap());
+    assert_eq!(app.error, None);
+    assert_eq!(app.pull_link(&path), chosen(23, false).as_ref());
+    let kept = app.store.project_metadata(&project)?;
+    assert_eq!(kept[&path].pull, chosen(23, false));
+    let known = app.checked_branch(&project.path, &app.workspaces[0], "topic");
+    assert_eq!(
+        (known.card_pull, &known.link),
+        (Some(23), &kept[&path].pull)
+    );
+
+    let pull = |number, head: &str| PullRequest {
+        number,
+        title: "Work".into(),
+        head_ref_name: head.into(),
+        base_ref_name: "main".into(),
+        is_draft: false,
+    };
+    let reviews = sidebar::Reviews {
+        repo: Some("example/demo".into()),
+        open: vec![pull(7, "topic"), pull(8, "topic")],
+        linked: vec![sidebar::Linked {
+            pull: pull(23, "fork"),
+            standing: Standing::Open,
+        }],
+        ..Default::default()
+    };
+    let shown = |link: Option<PullLink>| {
+        crate::sidebar::workspace_pull(Some(&reviews), Some("topic"), link.as_ref())
+            .map(|(number, pull)| (number, pull.is_some()))
+    };
+    assert_eq!(shown(None), Some((7, true)));
+    assert_eq!(shown(chosen(23, false)), Some((23, true)));
+    assert_eq!(shown(chosen(99, false)), Some((99, false)));
+    assert_eq!(shown(chosen(7, true)), Some((8, true)));
+    // A link made for another origin says nothing about this one.
+    let mut moved = chosen(23, false).unwrap();
+    moved.repo = "old/demo".into();
+    assert_eq!(shown(Some(moved)), Some((7, true)));
+
+    // Another checkout's path changes nothing.
+    app.link_pull(&ctx, &root.path().join("gone"), chosen(5, false).unwrap());
+    assert!(app.error.is_some());
+    assert_eq!(app.pull_link(&path), chosen(23, false).as_ref());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_workspace_is_not_opened_and_one_inside_it_is() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let (inside, outside) = (root.path().join("work"), root.path().join("other"));
+    for folder in [&inside, &outside] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("a.rs"), "one\n").unwrap();
+    }
+    symlink(outside.join("a.rs"), inside.join("file")).unwrap();
+    symlink(&outside, inside.join("folder")).unwrap();
+    symlink("a.rs", inside.join("near")).unwrap();
+    assert_eq!(workspace_file(&inside, "file"), None);
+    assert_eq!(workspace_file(&inside, "folder/a.rs"), None);
+    let near = Some(inside.join("near"));
+    assert_eq!(workspace_file(&inside, "near"), near);
+    // The workspace itself can be reached through a link.
+    let linked = root.path().join("linked");
+    symlink(&inside, &linked).unwrap();
+    assert_eq!(workspace_file(&linked, "a.rs"), Some(linked.join("a.rs")));
+}
+
+#[test]
+fn the_pane_is_read_again_only_when_something_it_shows_may_have_changed() {
+    fn view(change: impl FnOnce(&mut Pull, &mut Row)) -> View {
+        let mut view = failed_view(failure());
+        if let View::Pull(pull, Ok(report)) = &mut view {
+            pull.updated = "2026-12-01T00:00:00Z".into();
+            report.rows[0].status = "queued";
+            change(pull, &mut report.rows[0]);
+        }
+        view
+    }
+    let ctx = egui::Context::default();
+    let mut panel = Checks::default();
+    panel.accept(view(|_, _| {}));
+    let pane = Pulls::opened(Path::new("demo"), None, 23, &ctx);
+    panel.pane = Some((("example/demo".into(), 23), Box::new(pane)));
+    let mut stale = |next: View| {
+        panel.accept(next);
+        std::mem::take(&mut panel.pane_stale)
+    };
+    assert!(!stale(view(|_, _| {})));
+    // A check that starts to run changes nothing the pane shows.
+    assert!(!stale(view(|_, row| row.status = "in_progress")));
+    assert!(stale(view(|_, row| row.status = "success")));
+    let done = |pull: &mut Pull, row: &mut Row| {
+        row.status = "success";
+        pull.auto_merge = true;
+    };
+    assert!(stale(view(done)));
+    let View::Pull(pull, _) = view(done) else {
+        unreachable!()
+    };
+    let unread = Err(io::Error::other("offline"));
+    assert!(!stale(View::Pull(pull, unread)));
+    assert!(!stale(view(done)));
+    // A comment or a review, even when a failed read came in between.
+    assert!(!stale(View::Failed(io::Error::other("offline"))));
+    let commented = |pull: &mut Pull, row: &mut Row| {
+        done(pull, row);
+        pull.updated = "2026-12-01T00:05:00Z".into();
+    };
+    assert!(stale(view(commented)));
+
+    let mut pr = item();
+    pr["updated_at"] = json!("2026-12-01T00:05:00Z");
+    pr["auto_merge"] = json!({"merge_method": "squash"});
+    let pull = parse(&pr).unwrap();
+    assert!(pull.auto_merge && pull.updated == "2026-12-01T00:05:00Z");
+    pr["auto_merge"] = Value::Null;
+    assert!(!parse(&pr).unwrap().auto_merge);
+}
+
+#[test]
+fn the_pane_never_shows_another_repository_than_the_checks_above_it() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/moved/demo.git",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root.path())
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let mut h = fixture();
+    h.state_mut().checks.branch.as_mut().unwrap().root = root.path().to_owned();
+    // The checks were read before the origin moved. The pane's first read comes after.
+    h.state_mut().checks.accept(failed_view(failure()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.run_steps(2);
+        let error = h.query_by_label_contains("The GitHub origin changed.");
+        if error.is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shown = |checks: &Checks| checks.pane.as_ref().unwrap().0.clone();
+    assert_eq!(shown(&h.state().checks), ("example/demo".to_owned(), 23));
+    // The same number in the new repository is another pull request.
+    let mut next = failed_view(failure());
+    if let View::Pull(pull, _) = &mut next {
+        pull.repo = "third/demo".into();
+    }
+    h.state_mut().checks.accept(next);
+    h.run_steps(1);
+    assert_eq!(shown(&h.state().checks), ("third/demo".to_owned(), 23));
 }

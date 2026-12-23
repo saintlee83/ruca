@@ -18,8 +18,9 @@ pub(crate) type Fake = Arc<dyn Fn(&Change) -> io::Result<Value> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Editor {
-    /// The picker on screen, with its search and names.
-    open: Option<Kind>,
+    /// The picker on screen, by its popup, with its search and names. The Checks panel
+    /// can show the same item as the page.
+    open: Option<(Kind, egui::Id)>,
     query: String,
     loading: Option<Job<Choices>>,
     choices: Option<io::Result<Choices>>,
@@ -154,20 +155,24 @@ impl Editor {
     ) {
         let label = format!("Edit {}", title(kind).to_lowercase());
         let button = controls::small_icon_button(ui, Icon::Pencil, &label);
+        // Not the button's own ID, which changes when a refresh adds something above it.
+        let popup = ui.id().with(("people", title(kind)));
+        let at = Some((kind, popup));
         let shown = egui::Popup::menu(&button)
+            .id(popup)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(240.0);
-                let opened = self.open != Some(kind);
+                let opened = self.open != at;
                 if opened {
-                    self.open = Some(kind);
+                    self.open = at;
                     self.query.clear();
                     self.choices = None;
                     self.load(ui.ctx(), path, item, kind);
                 }
                 self.list(ui, path, item, kind, selected, except, opened);
             });
-        if shown.is_none() && self.open == Some(kind) {
+        if shown.is_none() && self.open == at {
             self.open = None;
             self.loading = None;
             self.choices = None;

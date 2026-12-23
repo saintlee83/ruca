@@ -1,0 +1,412 @@
+//! A room drawn on its own over a scratch profile. No agent is started: the scripted worker is
+//! a folder, which cannot run, and answers are written straight into the store.
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::{Provider, bots::Role};
+use rusqlite::{Connection, params};
+
+struct View {
+    store: Store,
+    room: Room,
+    cwd: PathBuf,
+    replies: BTreeMap<Uuid, Replies>,
+}
+type Window = Harness<'static, View>;
+
+struct Fixture {
+    h: Window,
+    chats: Chats,
+    db: Connection,
+    group: Uuid,
+    bots: [Uuid; 2],
+    _root: tempfile::TempDir,
+}
+
+fn other(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::other(error)
+}
+
+/// A group of Sage and Ivy, seen in its main room or in a new thread.
+fn fixture(thread: bool) -> io::Result<Fixture> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let store = Store::at(&profile)?;
+    let chats = store.chats()?;
+    let mut bots = [Uuid::nil(); 2];
+    for (id, name) in bots.iter_mut().zip(["Sage", "Ivy"]) {
+        *id = chats.register_bot(
+            root.path(),
+            Provider::Codex,
+            Role {
+                name: name.into(),
+                purpose: "Review".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+        )?;
+    }
+    let group = chats.create_group("Crew", &bots)?.id.parse().unwrap();
+    let room = if thread {
+        chats.new_group_room(group, NEW_THREAD)?
+    } else {
+        group
+    };
+    let view = View {
+        store,
+        room: Room::new(group, room),
+        cwd: root.path().to_owned(),
+        replies: BTreeMap::from([(group, Replies::Bot(bots[0]))]),
+    };
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(760., 640.))
+        .build_ui_state(
+            |ui, view: &mut View| {
+                let workspace = Workspace {
+                    active: true,
+                    drafts: None,
+                    changed_files: false,
+                    cwd: &view.cwd,
+                    files: None,
+                };
+                view.room.show(
+                    ui,
+                    &view.store,
+                    workspace,
+                    "comfortable",
+                    &Default::default(),
+                    &mut view.replies,
+                );
+            },
+            view,
+        );
+    crate::configure_style(&h.ctx);
+    wait(&mut h, |h| h.state().room.current.is_some());
+    Ok(Fixture {
+        h,
+        chats,
+        db: Connection::open(profile.join("sessions/chats.sqlite3")).map_err(other)?,
+        group,
+        bots,
+        _root: root,
+    })
+}
+
+#[track_caller]
+fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !condition(h) {
+        assert!(
+            Instant::now() < deadline,
+            "room timed out, notice {:?}, error {:?}",
+            h.state().room.notice,
+            h.state().room.read_error
+        );
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+
+impl Fixture {
+    /// An owner post, with an answer in `state` from each of `from`.
+    fn post(&self, text: &str, from: &[(Uuid, &str, &str, Option<&str>)]) -> io::Result<u64> {
+        let room = self.h.state().room.room.to_string();
+        let g = self.group.to_string();
+        self.db
+            .execute(
+                "INSERT INTO bot_group_posts(request,g,room,revision,audience,body,at) VALUES(?,?,?,1,'\"all\"',?,1)",
+                params![Uuid::new_v4().to_string(), g, room, text],
+            )
+            .map_err(other)?;
+        let post = self.db.last_insert_rowid();
+        for (bot, state, answer, error) in from {
+            let bot = bot.to_string();
+            let chat: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT chat FROM bot_group_chats WHERE room=? AND bot=?",
+                    [&room, &bot],
+                    |r| r.get(0),
+                )
+                .ok();
+            let chat = match chat {
+                Some(chat) => chat,
+                None => {
+                    let chat = self
+                        .chats
+                        .create(&self.h.state().cwd, Provider::Codex)?
+                        .to_string();
+                    self.db
+                        .execute(
+                            "INSERT INTO bot_group_chats SELECT ?1,g,bot,generation,?2 FROM bot_group_members WHERE g=?3 AND bot=?4",
+                            params![room, chat, g, bot],
+                        )
+                        .map_err(other)?;
+                    chat
+                }
+            };
+            // Within the missing worker's grace for the whole test.
+            let at = crate::sidebar::now_ms() + 600_000;
+            self.db
+                .execute(
+                    "INSERT INTO turns(chat,session,prompt,state,answer,error,created) VALUES(?,?,'x',?,?,?,?)",
+                    params![chat, Uuid::new_v4().to_string(), state, answer, error, at],
+                )
+                .map_err(other)?;
+            self.db
+                .execute(
+                    "INSERT INTO bot_group_deliveries VALUES(?,?,?,?)",
+                    params![post, bot, chat, self.db.last_insert_rowid()],
+                )
+                .map_err(other)?;
+        }
+        Ok(post as u64)
+    }
+
+    fn refresh(&mut self) {
+        self.h.state_mut().room.invalidate();
+        wait(&mut self.h, |h| h.state().room.observed.is_some());
+    }
+
+    fn write(&mut self, text: &str) {
+        self.h.state_mut().room.focus = true;
+        self.h.run_steps(2);
+        self.h
+            .input_mut()
+            .events
+            .push(egui::Event::Text(text.into()));
+        self.h.run_steps(3);
+    }
+
+    fn history(&self) -> io::Result<Vec<Post>> {
+        self.chats
+            .group_history(self.group, Some(self.h.state().room.room), None, 50)
+    }
+}
+
+#[test]
+fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let [sage, ivy] = f.bots;
+    // Who can run, and where, before anything is sent.
+    f.h.get_by_label_contains("Ivy · Codex in ");
+    for n in 0..PAGE {
+        f.post(&format!("Old {n}"), &[])?;
+    }
+    let long = "word ".repeat(1200);
+    f.post(
+        "First",
+        &[
+            (sage, "completed", &format!("{long}the end"), None),
+            (ivy, "failed", "", Some("The model is not available")),
+        ],
+    )?;
+    let live = f.post("Second", &[(ivy, "running", "", None)])?;
+    f.refresh();
+    let room = &f.h.state().room;
+    assert_eq!(room.posts.len(), usize::from(PAGE));
+    // The whole answer, where the room's own history cuts it.
+    let first = &room.posts[&(live - 1)];
+    let answer = first
+        .replies
+        .iter()
+        .find(|reply| reply.bot == sage.to_string())
+        .unwrap();
+    assert!(answer.answer.ends_with("the end"));
+    f.h.get_by_label("The model is not available");
+    f.h.get_by_label("Working");
+    f.h.get_by_label("Stop Ivy");
+    assert!(f.h.query_by_label("Reply to Ivy").is_some());
+
+    // Written by another client while the room is open.
+    f.db.execute(
+        "UPDATE turns SET state='completed',answer='All green' WHERE state='running'",
+        [],
+    )
+    .map_err(other)?;
+    f.post("Third", &[])?;
+    wait(&mut f.h, |h| {
+        h.query_by_label_contains("All green").is_some() && h.query_by_label("Third").is_some()
+    });
+    assert!(f.h.query_by_label("Stop Ivy").is_none());
+
+    // Two older pages would hold all 23 posts; the first request brings what is left.
+    assert!(!f.h.state().room.posts.contains_key(&1));
+    let (ctx, store) = (f.h.ctx.clone(), f.h.state().store.clone());
+    assert!(f.h.state().room.more);
+    f.h.state_mut().room.load_earlier(&ctx, &store);
+    wait(&mut f.h, |h| h.state().room.posts.contains_key(&1));
+    assert_eq!(f.h.state().room.posts.len(), usize::from(PAGE) + 3);
+    assert!(!f.h.state().room.more);
+    Ok(())
+}
+
+#[test]
+fn stop_ends_one_member_or_every_answer_under_way() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let [sage, ivy] = f.bots;
+    f.post(
+        "Go",
+        &[(sage, "queued", "", None), (ivy, "queued", "", None)],
+    )?;
+    f.refresh();
+    f.h.get_by_label("Stop Sage").click();
+    let states = |h: &Window| {
+        let post = h.state().room.posts.values().next().unwrap();
+        let mut states: Vec<_> = post
+            .replies
+            .iter()
+            .map(|reply| (reply.bot.clone(), reply.state.clone()))
+            .collect();
+        states.sort();
+        states
+    };
+    wait(&mut f.h, |h| {
+        states(h).contains(&(sage.to_string(), "canceled".into()))
+            && h.state().room.stopping.is_none()
+    });
+    assert!(states(&f.h).contains(&(ivy.to_string(), "queued".into())));
+    f.h.get_by_label("Stop all bots").click();
+    wait(&mut f.h, |h| {
+        states(h).iter().all(|(_, state)| state == "canceled")
+    });
+    assert!(f.h.query_by_label("Stop all bots").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_note_is_posted_once_names_its_thread_and_a_changed_group_refuses_it() -> io::Result<()> {
+    let mut f = fixture(true)?;
+    let room = f.h.state().room.room;
+    f.h.state_mut().replies.insert(f.group, Replies::Mentions);
+    f.h.state_mut().room.worker = Some(PathBuf::new());
+    f.write("Plan the release");
+    f.h.get_by_label("Replies: Only when mentioned");
+    f.h.key_press(egui::Key::Enter);
+    f.h.key_press(egui::Key::Enter);
+    f.h.run_steps(2);
+    wait(&mut f.h, |h| {
+        h.state().room.draft.is_empty() && h.state().room.sending.is_none()
+    });
+    let history = f.history()?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].text, "Plan the release");
+    assert!(history[0].replies.is_empty());
+    assert_eq!(
+        f.chats.group_thread(f.group, room)?.title,
+        "Plan the release"
+    );
+    wait(&mut f.h, |h| {
+        h.state().room.title() == Some("Plan the release")
+    });
+
+    // The members change after they were shown: the post is refused and the text stays.
+    f.write("@Sage go");
+    f.h.get_by_label("Replies: Sage");
+    let revision = f.chats.group(f.group)?.revision;
+    f.chats
+        .update_group(f.group, revision, Some("Other"), &[])?;
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| h.state().room.notice.is_some());
+    f.h.get_by_label("The group changed. Review the current members, then send again.");
+    assert_eq!(f.h.state().room.draft, "@Sage go");
+    assert_eq!(f.history()?.len(), 1);
+    assert!(f.chats.list()?.is_empty());
+
+    // An unknown name is corrected before anything is sent.
+    f.h.state_mut().room.draft = "@Nobody go".into();
+    f.h.run_steps(2);
+    f.h.get_by_label("Send").click();
+    f.h.run_steps(3);
+    f.h.get_by_label(audience::CORRECT);
+    assert!(f.h.state().room.sending.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_unconfirmed_post_is_looked_up_by_its_request_and_never_sent_again() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let send = |f: &Fixture, request| {
+        f.chats.post_group(
+            groups::Message {
+                group: f.group,
+                room: None,
+                revision: 1,
+                request,
+                text: "Ship it".into(),
+                audience: groups::Audience::OwnerNote,
+                reply_to: None,
+            },
+            Path::new(""),
+        )
+    };
+    let request = Uuid::new_v4();
+    send(&f, request)?;
+    // The worker thread ended without a word: the outcome is unknown.
+    let ctx = f.h.ctx.clone();
+    let room = &mut f.h.state_mut().room;
+    room.draft = "Ship it".into();
+    room.sending = Some((
+        request,
+        Job::start(&ctx, || -> io::Result<Sent> {
+            Err(io::Error::other("lost"))
+        }),
+    ));
+    wait(&mut f.h, |h| {
+        h.state().room.sending.is_none() && h.state().room.unconfirmed.is_none()
+    });
+    assert!(f.h.state().room.draft.is_empty());
+    assert_eq!(f.history()?.len(), 1);
+
+    let room = &mut f.h.state_mut().room;
+    room.draft = "Never arrived".into();
+    room.unconfirmed = Some(Uuid::new_v4());
+    room.invalidate();
+    f.h.run_steps(1);
+    wait(&mut f.h, |h| h.state().room.unconfirmed.is_none());
+    f.h.get_by_label("The message was not posted. You can send it again.");
+    assert_eq!(f.h.state().room.draft, "Never arrived");
+    assert_eq!(f.history()?.len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_named_bot_is_started_and_its_failure_is_shown_in_the_room() -> io::Result<()> {
+    // The store looks for the agent on PATH, which a test cannot set for its own process.
+    if std::env::var_os("RUCA_ROOM_TEST").is_none() {
+        let bin = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/usr/bin/false", bin.path().join("codex"))?;
+        let name =
+            "chat::room::tests::only_the_named_bot_is_started_and_its_failure_is_shown_in_the_room";
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env("PATH", bin.path())
+            .env("RUCA_ROOM_TEST", "1")
+            .status()?;
+        assert!(child.success());
+        return Ok(());
+    }
+    let mut f = fixture(false)?;
+    f.h.state_mut().room.worker = Some(f.h.state().cwd.clone());
+    f.write("@Ivy check this");
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| {
+        h.state().room.sending.is_none() && h.state().room.draft.is_empty()
+    });
+    wait(&mut f.h, |h| !h.state().room.errors.is_empty());
+    let history = f.history()?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].replies.len(), 1);
+    assert_eq!(history[0].replies[0].bot, f.bots[1].to_string());
+    f.h.get_by_label("Failed");
+
+    // Reply names the bot again and quotes the post it answered.
+    f.h.get_by_label("Reply to Ivy").click();
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "@Ivy ");
+    assert_eq!(f.h.state().room.reply_to, Some(history[0].sequence));
+    f.h.get_by_label("Replying to “@Ivy check this”");
+    Ok(())
+}
