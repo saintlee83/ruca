@@ -330,6 +330,8 @@ mod tests {
         assert_eq!(number("duplicate")?, 2);
         assert_eq!(number("over_budget")?, 1);
         assert_eq!(number("refused")?, 1);
+        chats.pause_bot(bot, true)?;
+        assert!(matches!(admit("bot-paused")?, Admission::Paused));
         let phantom: u64 = chats
             .db
             .query_row(

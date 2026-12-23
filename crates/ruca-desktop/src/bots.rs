@@ -22,6 +22,7 @@ mod visit;
 
 pub(crate) use catalog::Catalog;
 pub(crate) use editor::NewBot;
+pub(crate) use picture::Pictures;
 pub(crate) use preferences::Preferences;
 pub(crate) use visit::Visit;
 
@@ -90,6 +91,7 @@ enum Ask {
     Automation(Uuid),
     OpenAutomation(Uuid),
     Needs(Uuid, egui::Pos2),
+    Pause(Uuid, bool),
     /// The bot's Home beside its chat, where its suggestions are listed.
     Suggestions(Uuid),
     /// Something a suggestion of this bot rests on.
@@ -176,7 +178,7 @@ impl Desktop {
                 Ask::Edit(id) => {
                     self.new_bot = Some(NewBot::for_bot(self.sessions.chats()?.bot(id)?)?)
                 }
-                Ask::Picture(id) => self.bot_list.pictures.edit(
+                Ask::Picture(id) => self.bot_list.pictures.get_mut().edit(
                     ctx,
                     &self.sessions,
                     &self.sessions.chats()?.bot(id)?,
@@ -199,6 +201,13 @@ impl Desktop {
                         ctx,
                         &self.sessions,
                     ));
+                }
+                Ask::Pause(id, paused) => {
+                    self.sessions.chats()?.pause_bot(id, paused)?;
+                    if let Some(row) = self.bot_list.rows.iter_mut().find(|row| row.bot.id == id) {
+                        row.bot.paused = paused;
+                    }
+                    self.bot_list.invalidate();
                 }
                 Ask::Suggestions(id) => self.show_suggestions(id)?,
                 Ask::Link(id, link) => self.open_suggestion_link(ctx, id, link)?,

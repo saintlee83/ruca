@@ -116,6 +116,8 @@ fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
         .collect::<Result<_, _>>()
         .map_err(db_err)
 }
+const PAUSED: &str = "This bot is paused or unavailable. No other bot was substituted.";
+
 impl Chats {
     pub fn group(&self, id: Uuid) -> io::Result<Group> {
         let id = id.to_string();
@@ -401,6 +403,7 @@ impl Chats {
                 params![room, g, id, generation, chat.to_string()],
             )
             .map_err(db_err)?;
+        self.start_with_settings(chat, bot)?;
         Ok(chat)
     }
     fn group_replies(&self, post: u64) -> io::Result<Vec<Reply>> {
@@ -563,7 +566,10 @@ impl Chats {
         let mut launches = Vec::new();
         for target in targets {
             let bot = self.bot(target.parse().map_err(io::Error::other)?)?;
-            bot.provider.executable()?;
+            // As in Orca, the others answer and this one says why it does not.
+            if !bot.paused {
+                bot.provider.executable()?;
+            }
             let chat = self.group_chat(&g, &room, &bot)?;
             // shortcut: each member keeps its own copy of a picture, share the stored bytes once groups fill the attachment store.
             let copies = images
@@ -574,8 +580,8 @@ impl Chats {
                 super::images::validate(&tx, chat, &copies)?;
             }
             let sid = Uuid::new_v4();
-            let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids) SELECT ?1,?2,?3,'queued',?4,?5 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
-                params![chat.to_string(),sid.to_string(),prompt,now(),serde_json::to_string(&copies)?]).map_err(db_err)?;
+            let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids,error,finished) SELECT ?1,?2,?3,iif(?6,'failed','queued'),?4,?5,iif(?6,?7,NULL),iif(?6,?4,NULL) WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
+                params![chat.to_string(),sid.to_string(),prompt,now(),serde_json::to_string(&copies)?,bot.paused,PAUSED]).map_err(db_err)?;
             if added != 1 {
                 return Err(invalid("A selected room member already has a running turn"));
             }
@@ -585,7 +591,9 @@ impl Chats {
                 params![seq, target, chat.to_string(), turn],
             )
             .map_err(db_err)?;
-            launches.push((sid, bot));
+            if !bot.paused {
+                launches.push((sid, bot));
+            }
         }
         tx.commit().map_err(db_err)?;
         // Each reserved turn has its own durable admission. A retry only reads the original receipt.

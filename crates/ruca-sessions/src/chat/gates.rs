@@ -267,6 +267,7 @@ impl Chats {
             ));
         }
         let target = self.bot(bot)?;
+        target.check_active()?;
         target.provider.executable()?;
         let (chat, sid, turn) = self.reserve_task(&tx, &target, label, prompt)?;
         let changed=tx.execute(

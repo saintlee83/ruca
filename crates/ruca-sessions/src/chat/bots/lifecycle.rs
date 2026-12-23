@@ -13,7 +13,7 @@ pub struct Started {
     pub replayed: bool,
 }
 
-fn reusable(tx: &Transaction<'_>, bot: &Bot) -> io::Result<Option<Uuid>> {
+fn reusable(chats: &Chats, tx: &Transaction<'_>, bot: &Bot) -> io::Result<Option<Uuid>> {
     // User-named threads, including an empty home thread, are never candidates.
     // Keep v8 profiles compatible without requiring the lazy tables to exist.
     let mut sql = String::from(
@@ -24,7 +24,6 @@ fn reusable(tx: &Transaction<'_>, bot: &Bot) -> io::Result<Option<Uuid>> {
            AND NOT EXISTS(SELECT 1 FROM chat_prompts WHERE chat=t.chat)
            AND NOT EXISTS(SELECT 1 FROM chat_attachments WHERE chat=t.chat)
            AND NOT EXISTS(SELECT 1 FROM bot_items WHERE chat=t.chat)
-           AND NOT EXISTS(SELECT 1 FROM chat_options WHERE chat=t.chat)
            AND NOT EXISTS(SELECT 1 FROM chat_provider_accounts WHERE chat=t.chat)",
     );
     for table in ["native_chat_titles", "chat_queue_delivery"] {
@@ -34,22 +33,25 @@ fn reusable(tx: &Transaction<'_>, bot: &Bot) -> io::Result<Option<Uuid>> {
             ));
         }
     }
-    sql.push_str(" ORDER BY t.created DESC,t.chat LIMIT 1");
-    let existing: Option<String> = tx
-        .query_row(
-            &sql,
-            params![
-                bot.id.to_string(),
-                bot.provider.name(),
-                serde_json::to_vec(bot.cwd.as_os_str())?
-            ],
-            |r| r.get(0),
-        )
-        .optional()
+    sql.push_str(" ORDER BY t.created DESC,t.chat");
+    let mut blank = tx.prepare(&sql).map_err(db_err)?;
+    let mut rows = blank
+        .query(params![
+            bot.id.to_string(),
+            bot.provider.name(),
+            serde_json::to_vec(bot.cwd.as_os_str())?
+        ])
         .map_err(db_err)?;
-    existing
-        .map(|id| id.parse().map_err(io::Error::other))
-        .transpose()
+    // What the bot's settings give a new chat is no change by the user.
+    let fresh = bot.settings.for_new_chat();
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let id: String = row.get(0).map_err(db_err)?;
+        let id = id.parse().map_err(io::Error::other)?;
+        if chats.stored_options(id)? == fresh {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 impl Chats {
@@ -101,7 +103,7 @@ impl Chats {
                 replayed: true,
             });
         }
-        let (session_id, created) = match reusable(&tx, &profile)? {
+        let (session_id, created) = match reusable(self, &tx, &profile)? {
             Some(id) => (id, false),
             None => {
                 let id = self.insert_chat(&profile.cwd, profile.provider)?;
@@ -111,6 +113,7 @@ impl Chats {
                     params![bot.to_string(), name, id.to_string(), now()],
                 )
                 .map_err(db_err)?;
+                self.start_with_settings(id, &profile)?;
                 (id, true)
             }
         };

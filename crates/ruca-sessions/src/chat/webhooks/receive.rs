@@ -103,7 +103,11 @@ impl Chats {
         let body_hash = fingerprint(body);
         let tx = transaction(&self.db)?;
         let Some(binding)=tx.query_row("SELECT t.id,t.bot,t.name,t.prompt,t.source,t.event,t.subject,t.enabled,t.created FROM bot_event_triggers t JOIN user_webhooks h ON h.trigger_id=t.id WHERE h.id=? AND h.key_id=? AND h.generation=?",params![hook,key_id,generation],Trigger::row).optional().map_err(db_err)? else {return finish(tx,hook,Admission::InvalidSignature);};
-        if !binding.enabled {
+        if !binding.enabled
+            || self
+                .bot(binding.bot.parse().map_err(io::Error::other)?)?
+                .paused
+        {
             return finish(tx, hook, Admission::Paused);
         }
         if binding.source != "webhook" || binding.event != "call" {

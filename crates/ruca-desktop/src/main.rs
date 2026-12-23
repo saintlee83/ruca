@@ -1378,6 +1378,8 @@ impl Desktop {
             catalog_recovery: Default::default(),
             error: None,
         };
+        app.bot_list
+            .restore_panels(app.saved.bot_panels_closed.clone());
         app.open_selected();
         app.tasks.queries.clone_from(&app.saved.task_queries);
         app.project_tasks.restore(
@@ -2057,7 +2059,8 @@ impl Desktop {
         let task_projects = self.project_tasks.save(&mut task_queries);
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
-            right_sidebar_hidden: !self.right_sidebar_open,
+            right_sidebar_hidden: !self.workspace_right_sidebar(),
+            bot_panels_closed: self.bot_list.panels_closed().clone(),
             browser_url: self.browser.saved_address().map(str::to_owned),
             source_control: self.workspace_activity() == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
