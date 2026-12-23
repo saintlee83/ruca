@@ -191,6 +191,14 @@ impl Instance {
     }
 }
 
+/// Bring the window to the front, also a minimized or hidden one.
+pub(crate) fn raise(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    crate::lifecycle::bring_forward();
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
 impl Desktop {
     pub(crate) fn later_launches(&mut self, ctx: &egui::Context) {
         let Some(instance) = &mut self.instance else {
@@ -210,10 +218,7 @@ impl Desktop {
             }
         };
         if look && instance.accept() {
-            #[cfg(target_os = "macos")]
-            crate::lifecycle::bring_forward();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            raise(ctx);
         }
         if self.next.is_none()
             && let Some(path) = instance.opening.pop_front()

@@ -28,7 +28,7 @@ pub enum Navigation {
         ruca_sessions::Uuid,
         crate::workbench::agent_drop::SessionTarget,
     ),
-    Activity(PathBuf, Option<ruca_sessions::Uuid>),
+    Activity(PathBuf, Option<crate::activity::ThreadKey>),
     ChatActivity(PathBuf, ChatTarget),
     Bot(crate::bots::Visit),
     OpenTab(crate::sidebar::TabTarget),
@@ -398,7 +398,7 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Activity(path, pane) => self.visit_activity(path, pane),
+            Navigation::Activity(path, thread) => self.visit_activity(path, thread),
             Navigation::ChatActivity(path, ChatTarget::Conversation(id)) => {
                 self.visit_chat_thread(path, id)
             }

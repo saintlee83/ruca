@@ -202,6 +202,8 @@ fn run_desktop(
                 instance.publish_window(cc);
                 instance.listen(&cc.egui_ctx);
             }
+            #[cfg(target_os = "macos")]
+            notify::introduce(&cc.egui_ctx, &mut desktop.settings);
             if let Some(folder) = folder {
                 desktop.open_launched(folder);
             }
@@ -2178,6 +2180,7 @@ impl Desktop {
                             format!("{} is waiting for you.", terminal.label()),
                             place.to_owned(),
                             path.clone(),
+                            activity::ThreadKey::Terminal(terminal.id()),
                         ));
                     }
                     let rang = terminal.rang();
@@ -2188,6 +2191,7 @@ impl Desktop {
                             format!("{} rang the bell.", terminal.label()),
                             place.to_owned(),
                             path.clone(),
+                            activity::ThreadKey::Terminal(terminal.id()),
                         ));
                     }
                     live |= !terminal.ended;
@@ -2221,7 +2225,8 @@ impl Desktop {
                         .file_name()
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
-                    quiet.push((format!("{title} {said}"), place, info.cwd.clone()));
+                    let thread = activity::ThreadKey::Chat(info.id);
+                    quiet.push((format!("{title} {said}"), place, info.cwd.clone(), thread));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);
@@ -2237,7 +2242,7 @@ impl Desktop {
                 egui::UserAttentionType::Informational,
             ));
         }
-        for (pane, place, path) in quiet.iter().filter(|_| self.settings.notifications) {
+        for (pane, place, path, thread) in quiet.iter().filter(|_| self.settings.notifications) {
             // Orca's Suppress while focused: the workspace in front is already seen.
             let seen = focused && self.workspace.as_ref() == Some(path);
             if (seen && self.settings.notify_suppress_focused)
@@ -2248,10 +2253,12 @@ impl Desktop {
             let place = place.to_string_lossy();
             let s = &self.settings;
             notify::send(
+                ctx,
                 &format!("Ruca · {place}"),
                 pane,
                 &s.notify_sound,
                 s.notify_volume,
+                Some((path.clone(), *thread)),
             );
         }
     }
@@ -3357,6 +3364,12 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.later_launches(ctx);
+        if let Some(target) = notify::clicked() {
+            single_instance::raise(ctx);
+            if let Some(target) = target {
+                self.open_notified(target);
+            }
+        }
         self.poll_keybindings(ctx);
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);
