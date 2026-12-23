@@ -5,7 +5,7 @@ mod tests;
 use super::{Checks, DENIED, Fault, INVALID, Shares, UNAVAILABLE, locate};
 use crate::agent_path::Inventory;
 use ruca_remote::preflight::{Agent, AgentModels};
-use ruca_sessions::chat::{CLAUDE_MODELS, codex};
+use ruca_sessions::chat::{CLAUDE_MODELS, GEMINI_MODELS, codex};
 use ruca_workspace::{Project, Store};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, env, ffi::OsStr, path::Path};
@@ -52,7 +52,7 @@ fn catalog(agent: Agent) -> Value {
     let (provider, choices) = match agent {
         Agent::Codex => ("codex", codex::MODELS),
         Agent::Claude => ("claude", CLAUDE_MODELS),
-        Agent::Gemini => ("gemini", &[][..]),
+        Agent::Gemini => ("gemini", GEMINI_MODELS),
         Agent::OpenCode | Agent::OpenCode2 => ("opencode", &[][..]),
     };
     let models = choices

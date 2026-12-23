@@ -67,6 +67,9 @@ impl Display {
     }
 }
 
+/// A checkbox in a menu, a switch row on the settings page.
+pub(crate) type Toggle = fn(&mut Ui, &mut bool, &str) -> Response;
+
 pub(crate) fn controls_for_cards(ui: &mut Ui, s: &mut Settings, multiple: bool, menu: bool) {
     let p = theme::palette(ui.ctx());
     let heading = |ui: &mut Ui, name: &str| {
@@ -79,28 +82,38 @@ pub(crate) fn controls_for_cards(ui: &mut Ui, s: &mut Settings, multiple: bool, 
             ui.selectable_value(&mut s.compact_cards, true, "Compact");
         });
     }
-    heading(ui, "Card style");
-    ui.horizontal(|ui| {
+    let styles = |ui: &mut Ui| {
         ui.selectable_value(&mut s.cards.style, Style::Minimal, "Minimal");
         ui.selectable_value(&mut s.cards.style, Style::Review, "PR focused")
             .on_hover_text("Lead with the pull request title. Keep the workspace name below it.");
-    });
-    ui.checkbox(&mut s.cards.dim_read, "Dim read workspaces");
-    ui.checkbox(
+    };
+    let toggle: Toggle = if menu {
+        heading(ui, "Card style");
+        ui.horizontal(styles);
+        |ui, on, label| ui.checkbox(on, label)
+    } else {
+        crate::settings::row(ui, "Card style", "", styles);
+        controls::switch_row
+    };
+    toggle(ui, &mut s.cards.dim_read, "Dim read workspaces");
+    toggle(
+        ui,
         &mut s.cards.repeat_pinned,
         "Keep pinned workspaces in their groups",
     );
-    project_badges::options(ui, s, multiple);
-    ui.separator();
-    if !s.compact_cards {
-        ui.checkbox(&mut s.cards.detail, "Branch or folder");
-        ui.checkbox(&mut s.cards.notes, "Notes and status");
-        ui.checkbox(&mut s.cards.summary, "Activity summary");
-        ui.checkbox(&mut s.cards.issues, "Linked issues");
+    project_badges::options(ui, s, multiple, toggle);
+    if menu {
+        ui.separator();
     }
-    ui.checkbox(&mut s.cards.pulls, "Pull requests and checks");
-    ui.checkbox(&mut s.cards.ports, "Live ports");
-    ui.checkbox(&mut s.cards.activity, "Agent activity");
+    if !s.compact_cards {
+        toggle(ui, &mut s.cards.detail, "Branch or folder");
+        toggle(ui, &mut s.cards.notes, "Notes and status");
+        toggle(ui, &mut s.cards.summary, "Activity summary");
+        toggle(ui, &mut s.cards.issues, "Linked issues");
+    }
+    toggle(ui, &mut s.cards.pulls, "Pull requests and checks");
+    toggle(ui, &mut s.cards.ports, "Live ports");
+    toggle(ui, &mut s.cards.activity, "Agent activity");
     if s.cards.activity {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut s.cards.agents, AgentRows::Auto, "Auto");

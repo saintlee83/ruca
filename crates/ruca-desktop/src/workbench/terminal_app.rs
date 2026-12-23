@@ -141,7 +141,8 @@ pub(crate) fn picker(ui: &mut egui::Ui, choice: &mut String) {
     } else {
         name(choice).unwrap_or("Unavailable")
     };
-    ui.horizontal(|ui| {
+    crate::controls::rule(ui);
+    ui.horizontal_wrapped(|ui| {
         let label = ui.label(egui::RichText::new(LABEL).size(14.0));
         egui::ComboBox::from_id_salt("terminal-application")
             .width(195.)
@@ -165,7 +166,6 @@ pub(crate) fn picker(ui: &mut egui::Ui, choice: &mut String) {
     ui.label(egui::RichText::new(
         "New Terminal and Open in Terminal use this app. External apps use their own windows and shell settings. Startup, split panes, agents and restored sessions stay in Ruca."
     ).size(12.5).weak());
-    ui.add_space(8.);
 }
 
 impl Desktop {

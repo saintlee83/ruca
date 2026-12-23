@@ -149,7 +149,9 @@ impl Desktop {
     fn board_settings(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Card display").size(12.0).weak());
         let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
-        project_badges::options(ui, &mut self.settings, multiple);
+        project_badges::options(ui, &mut self.settings, multiple, |ui, on, label| {
+            ui.checkbox(on, label)
+        });
         ui.separator();
         ui.label(RichText::new("Statuses").size(12.0).weak());
         let statuses = &mut self.settings.board_statuses;

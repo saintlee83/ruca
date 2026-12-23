@@ -1,8 +1,9 @@
 //! What one history file says about its conversation. Agents write these files while they
 //! are read, so a line that does not parse is left out rather than failing the file.
-use super::{super::iso_ms, File, Row, invalid, text};
+use super::{super::iso_ms, File, Row, invalid, opencode::Stored, text};
 use crate::terminal::{clean_title, open_regular};
 use ruca_sessions::Uuid;
+use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -16,8 +17,10 @@ pub(super) const END: u64 = 128 * 1024;
 // shortcut: a Gemini or OpenCode document is one JSON value and cannot be read in part, so a
 // larger one is not listed; stream it when such files turn up.
 const DOCUMENT: u64 = 8 * 1024 * 1024;
+/// The most memory a packed file can ask for. Codex packs with 2 MiB.
+const WINDOW: u64 = 8 * 1024 * 1024;
 const NAMES: u64 = 4 * 1024 * 1024;
-const PREVIEW: usize = 5;
+pub(super) const PREVIEW: usize = 5;
 
 /// How turns start that carry the agent's own context instead of what the user typed.
 const CONTEXT: &[&str] = &[
@@ -133,9 +136,14 @@ impl Session {
 
 /// The list's row for a file; none when it holds no conversation of the user's.
 pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
+    if let Some(stored) = &file.stored {
+        return database(file, stored);
+    }
     let document = file.path.extension().is_some_and(|e| e == "json");
     let (bytes, end) = read(&file.path, document)?;
     let partial = end.is_some();
+    // Nothing of the end was read, so nothing says how the conversation stands now.
+    let cut = end.as_ref().is_some_and(Vec::is_empty);
     let mut session = Session {
         id: file_id(file),
         ..Default::default()
@@ -165,6 +173,43 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
             _ => gemini_log(&mut session, start, end),
         }
     }
+    if cut {
+        session.updated = None;
+        session.talk.preview.clear();
+    }
+    listed(file, session, partial)
+}
+
+/// The row for a session of OpenCode's database.
+fn database(file: &File, stored: &Stored) -> io::Result<Option<Row>> {
+    let mut session = Session {
+        id: stored.id.clone(),
+        cwd: stored.directory.clone(),
+        name: stored.title.as_deref().and_then(clean_title),
+        model: stored.model.as_deref().and_then(clean_title),
+        created: Some(stored.created),
+        updated: Some(stored.updated),
+        ..Default::default()
+    };
+    if session.name.is_none() {
+        let mut start = Talk::default();
+        for (user, text) in stored.said(true)? {
+            start.add(user, &text.into());
+        }
+        session.name = start.first;
+    }
+    for (user, text) in stored.said(false)?.into_iter().rev() {
+        session.talk.add(user, &text.into());
+    }
+    session.talk.count = file.size;
+    let row = listed(file, session, false)?;
+    Ok(row.map(|row| Row {
+        log: Some(stored.database().to_owned()),
+        ..row
+    }))
+}
+
+fn listed(file: &File, session: Session, partial: bool) -> io::Result<Option<Row>> {
     let empty = session.talk.count == 0 && !partial && file.agent != "opencode";
     if session.internal || empty || !plain_id(&session.id) {
         return Ok(None);
@@ -214,6 +259,9 @@ fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
     let (mut file, meta) = open_regular(path)?;
     let size = meta.len();
     let mut bytes = Vec::new();
+    if path.extension().is_some_and(|e| e == "zst") {
+        return unpack(file);
+    }
     if document && size > DOCUMENT {
         return Err(invalid());
     }
@@ -222,12 +270,7 @@ fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
         return Ok((bytes, None));
     }
     (&mut file).take(END).read_to_end(&mut bytes)?;
-    bytes.truncate(
-        bytes
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |at| at + 1),
-    );
+    whole_lines(&mut bytes);
     // From one byte earlier, so that a line starting right at the cut stays whole.
     file.seek(SeekFrom::Start(size - END - 1))?;
     let mut end = Vec::new();
@@ -237,6 +280,36 @@ fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
         .position(|b| *b == b'\n')
         .map_or(end.len(), |at| at + 1);
     end.drain(..first);
+    Ok((bytes, Some(end)))
+}
+
+/// Leaves out a last line that is not whole.
+fn whole_lines(bytes: &mut Vec<u8>) {
+    let end = bytes.iter().rposition(|b| *b == b'\n');
+    bytes.truncate(end.map_or(0, |at| at + 1));
+}
+
+/// What `read` gives of a packed file. A small one can unpack to gigabytes, so one that holds
+/// more than a document's limit gives only its start, and an empty end.
+fn unpack(file: impl Read) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let unpacked =
+        StreamingDecoder::new_with_max_window_size(file, WINDOW).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    unpacked.take(DOCUMENT + 1).read_to_end(&mut bytes)?;
+    let whole = bytes.len() as u64 <= DOCUMENT;
+    let side = END as usize;
+    if whole && bytes.len() <= 2 * side {
+        return Ok((bytes, None));
+    }
+    let mut end = Vec::new();
+    if whole {
+        let tail = &bytes[bytes.len() - side - 1..];
+        if let Some(at) = tail.iter().position(|b| *b == b'\n') {
+            end.extend_from_slice(&tail[at + 1..]);
+        }
+    }
+    bytes.truncate(side);
+    whole_lines(&mut bytes);
     Ok((bytes, Some(end)))
 }
 
@@ -252,7 +325,7 @@ fn file_id(file: &File) -> String {
 }
 
 /// The ID becomes a command's argument: it must not read as an option or hold a shell's signs.
-fn plain_id(id: &str) -> bool {
+pub(super) fn plain_id(id: &str) -> bool {
     id.len() <= 128
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id
