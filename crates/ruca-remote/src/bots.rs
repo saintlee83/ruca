@@ -207,7 +207,7 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long,value_name="ITEM")] #[serde(default)] prune:Vec<String>,
         #[arg(long,value_name="EVENT")] cleared_through:Option<String>,
     }
-    /// Transfer an open item to its owner or original bot without starting work.
+    /// Transfer an open item to its owner or a bot without starting work.
     OwnerReassign=>"bots.items.owner.reassign"{
         #[arg(long="bot")] bot_id:Uuid,
         #[arg(long)] item:u64,

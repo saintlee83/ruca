@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn board_revision(db: &Connection, bot: Uuid) -> io::Result<u64> {
-    // Revisions start at one and strictly increase for every persisted
-    // event. Closed items remain in the table and never recycle numbers.
+    // Each event advances one item by one revision, and events never leave
+    // the bot they were made for. An item can: counting revisions would then go back.
     db.query_row(
-        "SELECT coalesce(sum(revision),0) FROM bot_items WHERE bot=?",
+        "SELECT count(*) FROM bot_item_events WHERE bot=?",
         [bot.to_string()],
         |r| r.get(0),
     )
@@ -26,7 +26,9 @@ pub(super) fn seen_revision(db: &Connection, bot: Uuid) -> io::Result<u64> {
         )
         .optional()
         .map_err(db_err)?
-        .unwrap_or(0))
+        .unwrap_or(0)
+        // An earlier Ruca sums the revisions of items that came from another bot.
+        .min(board_revision(db, bot)?))
 }
 fn scope(chats: &Chats, bot: Uuid, ids: &[Uuid]) -> io::Result<Option<String>> {
     if ids.is_empty() {

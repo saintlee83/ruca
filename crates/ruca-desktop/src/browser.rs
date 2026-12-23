@@ -8,6 +8,8 @@ mod appearance;
 #[cfg(target_os = "macos")]
 mod commands;
 mod creation;
+#[cfg(target_os = "macos")]
+mod dialogs;
 mod downloads;
 mod external;
 pub(crate) use external::open_external;
@@ -15,6 +17,8 @@ mod landing;
 mod link_status;
 mod preview;
 pub(crate) use preview::html;
+#[cfg(target_os = "macos")]
+mod favicon;
 #[cfg(target_os = "macos")]
 mod find;
 #[cfg(target_os = "macos")]
@@ -25,6 +29,8 @@ mod native;
 mod page_menu;
 #[cfg(target_os = "macos")]
 mod recovery;
+#[cfg(target_os = "macos")]
+mod upload;
 #[cfg(target_os = "macos")]
 use commands::Action;
 
@@ -411,6 +417,8 @@ fn without_peers(view: &wry::WebView) {
 #[derive(Default)]
 pub(crate) struct Page {
     hover: link_status::Status,
+    dialogs: dialogs::Dialogs,
+    uploads: upload::Uploads,
     native: Option<native::Native>,
     view: Option<wry::WebView>,
     /// Workspace last presenting this view, for the shared link tab too.
@@ -445,6 +453,9 @@ enum Told {
     Started(String),
     Finished(String),
     Title(String),
+    /// The icon a numbered question found, in Base64.
+    Icon(u64, Option<String>),
+    Dialog(dialogs::Asked),
     Found(u64, Option<bool>),
     Failed {
         url: Option<String>,
@@ -499,6 +510,8 @@ impl Page {
                 self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
                 self.dark = None;
+                self.uploads = Default::default();
+                self.dialogs = Default::default();
             }
             let local = url.scheme() == LOCAL;
             match (&self.view, place) {
@@ -652,6 +665,10 @@ impl Pages {
             .then(|| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
     }
 
+    pub fn get(&self, id: Uuid) -> Option<&Browser> {
+        self.open.get(&id)
+    }
+
     pub fn forget_closed(&mut self, id: Uuid) {
         self.closed.remove(&id);
         #[cfg(target_os = "macos")]
@@ -707,6 +724,8 @@ pub struct Browser {
     pub(crate) wants_settings: bool,
     #[cfg(target_os = "macos")]
     title: Option<String>,
+    #[cfg(target_os = "macos")]
+    icon: favicon::Icon,
     #[cfg(target_os = "macos")]
     find: find::Find,
     #[cfg(target_os = "macos")]
@@ -805,6 +824,22 @@ impl Browser {
         self.address().filter(|url| address(url).is_ok())
     }
 
+    /// The page's icon, for its tab. Pages in a window of their own report none.
+    pub fn icon(&self) -> Option<egui::TextureId> {
+        #[cfg(target_os = "macos")]
+        return self.icon.of(self.committed.as_ref());
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// Whether the page stands still until a dialog of its own is answered.
+    pub fn waiting(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.page.dialogs.waiting();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     pub fn address(&self) -> Option<&str> {
         self.committed.as_ref().map(Url::as_str)
     }
@@ -815,6 +850,7 @@ impl Browser {
         {
             self.explicit = Some(url.clone());
             self.page.hover.clear();
+            self.page.dialogs.leave();
             self.idle = idle::Idle::default();
             self.pending = None;
             self.failure = None;
@@ -1219,6 +1255,12 @@ impl Browser {
             None => place,
         };
         self.page.place = place.is_positive().then_some(place);
+        if let Some(place) = self.page.place
+            && let Some(address) = self.address_input
+        {
+            let id = address.with("page-dialog");
+            self.page.dialogs.show(ui.ctx(), id, place, focused);
+        }
         if !has_page && self.page.view.is_none() && self.page.wanted.is_none() {
             // Orca's New Tab page, with what the workspace serves.
             egui::ScrollArea::vertical()

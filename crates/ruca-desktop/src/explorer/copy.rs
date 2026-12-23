@@ -221,6 +221,13 @@ impl DragRows {
         self.items.iter().any(|(path, _)| folder.starts_with(path))
     }
 
+    /// The regular files among the dragged rows.
+    #[cfg(target_os = "macos")]
+    pub fn files(&self) -> Vec<PathBuf> {
+        let files = self.items.iter().filter(|(_, revision)| !revision.dir);
+        files.map(|(path, _)| path.clone()).collect()
+    }
+
     /// Verify every source against the open workspace before delivering
     /// anything. Editor and composer targets each need the explicitly
     /// selected files. Moving or typing a directory includes its children.

@@ -1,5 +1,6 @@
-//! Responsibility within one board. The board, chat, links, status and past
-//! events never move. Existing items belong to their bot until reassigned.
+//! Responsibility for an item. The owner takes it within its board. Another bot
+//! takes it onto its own board and into its home chat, with links, status and
+//! history. Existing items belong to their bot until reassigned.
 use super::*;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,7 @@ impl std::str::FromStr for Assignee {
         if raw == "owner" {
             return Ok(Self::Owner {});
         }
-        let error = "Use owner or bot:<original bot UUID>";
+        let error = "Use owner or bot:<bot UUID>";
         let bot_id = raw
             .strip_prefix("bot:")
             .ok_or(error)?
@@ -94,6 +95,44 @@ fn conflict() -> io::Error {
 }
 
 impl Chats {
+    fn move_item(
+        &self,
+        tx: &Transaction<'_>,
+        from: Uuid,
+        number: u64,
+        to: &bots::Bot,
+    ) -> io::Result<()> {
+        let folder = self.bot(from)?.cwd;
+        if folder != to.cwd {
+            // A file link is relative to its bot's folder, so it would name another file there.
+            let files = tx
+                .prepare("SELECT reference FROM bot_item_links WHERE item=? AND kind='file'")
+                .map_err(db_err)?
+                .query_map([number], |r| r.get::<_, String>(0))
+                .map_err(db_err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_err)?;
+            for file in files {
+                let path = folder.join(&file);
+                let path = path.to_str().ok_or_else(|| {
+                    invalid("A linked file's folder name cannot be saved for another bot")
+                })?;
+                tx.execute(
+                    "UPDATE OR REPLACE bot_item_links SET reference=? WHERE item=? AND kind='file' AND reference=?",
+                    params![path, number, file],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        let chat = self.find_or_open_thread(to.id, "home")?;
+        tx.execute(
+            "UPDATE bot_items SET bot=?,chat=? WHERE number=?",
+            params![to.id.to_string(), chat.to_string(), number],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     /// Only an explicit owner action changes responsibility. A retry returns
     /// the first receipt, even after a subsequent handback or closure.
     pub fn reassign_owner_item(
@@ -114,9 +153,6 @@ impl Chats {
             return Err(invalid(
                 "Select an item, its current revision and a new request UUID",
             ));
-        }
-        if matches!(to,Assignee::Bot{bot_id} if bot_id!=bot) {
-            return Err(io::ErrorKind::PermissionDenied.into());
         }
         let note = note.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = note {
@@ -165,6 +201,18 @@ impl Chats {
             return Err(invalid("Reopen a closed item before reassigning it"));
         }
         self.require_bot_chat(bot, item.chat.parse().map_err(io::Error::other)?)?;
+        let target = match to {
+            Assignee::Bot { bot_id } if bot_id != bot => {
+                Some(self.bot(bot_id).map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound => {
+                        io::Error::new(error.kind(), "That bot is no longer registered")
+                    }
+                    _ => error,
+                })?)
+            }
+            _ => None,
+        };
+        let holder = target.as_ref().map_or(bot, |target| target.id).to_string();
         let unchanged = item.assignee == to;
         let mut event = None;
         if !unchanged {
@@ -185,6 +233,9 @@ impl Chats {
                     .map_err(db_err)?;
                     tx.execute("DELETE FROM bot_item_snoozes WHERE item=?", [number])
                         .map_err(db_err)?;
+                    if let Some(target) = &target {
+                        self.move_item(&tx, bot, number, target)?;
+                    }
                 }
             }
             if bots::inbox::has(&tx, "bot_next")? {
@@ -198,7 +249,7 @@ impl Chats {
             }
             let changed=tx.execute(
                 "UPDATE bot_items SET revision=revision+1,updated=? WHERE number=? AND bot=? AND revision=?",
-                params![at,number,bot.to_string(),expected],
+                params![at,number,holder,expected],
             ).map_err(db_err)?;
             if changed != 1 {
                 return Err(invalid("The item changed during reassignment"));
@@ -207,27 +258,27 @@ impl Chats {
                 "from":item.assignee,"assignee":to,"note":note},"expected_revision":expected});
             tx.execute(
                 "INSERT INTO bot_item_events(item,revision,bot,request,operation,at) VALUES(?,?,?,?,?,?)",
-                params![number,expected+1,bot.to_string(),request.to_string(),operation.to_string(),at],
+                params![number,expected+1,holder,request.to_string(),operation.to_string(),at],
             ).map_err(db_err)?;
             // Older activity indexes may predate the new owner event kind.
             if bots::inbox::has(&tx, "bot_item_activity_events")? {
                 tx.execute(
                     "UPDATE bot_item_activity_events SET other=0
                     WHERE bot=? AND item=? AND revision=? AND other!=0",
-                    params![bot.to_string(), number, expected + 1],
+                    params![holder, number, expected + 1],
                 )
                 .map_err(db_err)?;
             }
             let event_num: u64 = tx
                 .query_row(
                     "SELECT count(*) FROM bot_item_events WHERE bot=?",
-                    [bot.to_string()],
+                    [&holder],
                     |r| r.get(0),
                 )
                 .map_err(db_err)?;
             event = Some(format!("e{event_num}"));
         }
-        let saved = self.item(bot, number)?;
+        let saved = self.item(target.map_or(bot, |target| target.id), number)?;
         let result = json!({"requestId":request,"unchanged":unchanged,"eventId":event,
             "item":{"number":saved.number,"bot":saved.bot,"chat":saved.chat,"revision":saved.revision,
                     "status":saved.status,"assignee":saved.assignee}});

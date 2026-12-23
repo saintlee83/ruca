@@ -38,6 +38,8 @@ impl Chat {
             Provider::Claude => "claude",
             Provider::Gemini => "gemini",
             Provider::OpenCode => "opencode",
+            Provider::Copilot => "copilot",
+            Provider::Unsupported => return None,
         })
     }
 

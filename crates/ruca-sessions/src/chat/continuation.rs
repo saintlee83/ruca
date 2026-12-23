@@ -65,6 +65,9 @@ impl InterruptedTurn {
     pub fn number(&self) -> u64 {
         self.number
     }
+    pub(super) fn session(&self) -> Uuid {
+        self.session
+    }
 
     pub(super) fn current(&self, db: &Connection) -> io::Result<bool> {
         db.query_row(
@@ -117,7 +120,7 @@ impl Chats {
             worker_exe,
             Admission::Manual,
             &[],
-            Some(cut),
+            Some(&|db| cut.current(db)),
         )
     }
 }

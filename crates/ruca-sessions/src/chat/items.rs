@@ -2,6 +2,7 @@
 mod assignment;
 pub use assignment::Assignee;
 pub(in crate::chat) use assignment::suggestion_filter;
+pub(in crate::chat) mod guard;
 mod marks;
 mod owner;
 use super::*;
@@ -307,7 +308,7 @@ impl Chats {
         let visible = if activity && !all && status == Some(Status::NeedsYou) {
             marks::visible_sql(&self.db)?
         } else {
-            ""
+            String::new()
         };
         let assigned = assignment::owner_column(&tx, "bot_items")?;
         let mut q=tx.prepare(&format!("SELECT {COLUMNS},{assigned} FROM bot_items WHERE bot=?1 AND (?2 IS NULL OR chat=?2)
@@ -353,14 +354,13 @@ impl Chats {
         let limit = page_limit(limit)?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let item = self.item(bot, n)?;
+        // The events an item had with an earlier bot are still its history.
         let mut q=tx.prepare(if newest{
-            "SELECT revision,request,at,operation FROM bot_item_events WHERE bot=? AND item=? AND revision<? ORDER BY revision DESC LIMIT ?"
+            "SELECT revision,request,at,operation FROM bot_item_events WHERE item=? AND revision<? ORDER BY revision DESC LIMIT ?"
         }else{
-            "SELECT revision,request,at,operation FROM bot_item_events WHERE bot=? AND item=? AND revision>? ORDER BY revision LIMIT ?"
+            "SELECT revision,request,at,operation FROM bot_item_events WHERE item=? AND revision>? ORDER BY revision LIMIT ?"
         }).map_err(db_err)?;
-        let mut rows = q
-            .query(params![bot.to_string(), n, after, limit + 1])
-            .map_err(db_err)?;
+        let mut rows = q.query(params![n, after, limit + 1]).map_err(db_err)?;
         let mut events = Vec::new();
         while let Some(r) = rows.next().map_err(db_err)? {
             let operation: String = r.get(3).map_err(db_err)?;
@@ -619,6 +619,7 @@ impl Chats {
                         field(s, 2000, false, false)?
                     }
                     if matches!(status, Some(Status::Done | Status::Canceled)) {
+                        guard::check(self, number)?;
                         tx.execute("DELETE FROM bot_item_snoozes WHERE item=?", [number])
                             .map_err(db_err)?;
                     }

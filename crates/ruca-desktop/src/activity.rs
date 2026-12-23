@@ -438,7 +438,7 @@ impl Desktop {
     }
 
     /// Called only after the unsaved-changes prompt accepts the navigation.
-    pub(crate) fn visit_activity(&mut self, workspace: PathBuf, pane: Option<Uuid>) {
+    pub(crate) fn visit_activity(&mut self, workspace: PathBuf, thread: Option<ThreadKey>) {
         self.page = crate::Page::Workbench;
         let owner = self
             .projects
@@ -460,10 +460,23 @@ impl Desktop {
         if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
             return;
         }
-        let Some(pane) = pane else {
+        if let Some(key) = thread {
+            self.open_thread(workspace, key);
+        }
+    }
+
+    /// Follows a click on a notification: to its thread, else its workspace, else nowhere.
+    pub(crate) fn open_notified(&mut self, (workspace, key): crate::notify::Target) {
+        // An open prompt keeps its own request.
+        if self.next.is_some() || !workspace.is_dir() {
             return;
-        };
-        self.focus_agent_pane(&workspace, pane);
+        }
+        if self.workspace.as_ref() == Some(&workspace) {
+            self.page = crate::Page::Workbench;
+            self.open_thread(workspace, key);
+        } else if self.listed_owner(&workspace).is_some() {
+            self.next = Some(Navigation::Activity(workspace, Some(key)));
+        }
     }
 
     /// Only the successful visit changes read state or composer focus. A
@@ -477,9 +490,7 @@ impl Desktop {
             ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
                 self.visit_chat_thread(workspace, chat)
             }
-            ThreadKey::Terminal(pane) => {
-                self.next = Some(Navigation::Activity(workspace, Some(pane)))
-            }
+            ThreadKey::Terminal(_) => self.next = Some(Navigation::Activity(workspace, Some(key))),
             ThreadKey::Chat(chat) => {
                 self.next = Some(Navigation::ChatActivity(
                     workspace,
@@ -600,7 +611,10 @@ mod tests {
         explorer.preview("notes".into())?;
         explorer.documents[0].text.push('!');
         app.inbox.marked_unread.insert(ThreadKey::Terminal(pane));
-        app.next = Some(Navigation::Activity(target.clone(), Some(pane)));
+        app.next = Some(Navigation::Activity(
+            target.clone(),
+            Some(ThreadKey::Terminal(pane)),
+        ));
         h.run_steps(3);
         h.get_by_label("Unsaved Changes");
         h.get_by_label("Cancel").click();

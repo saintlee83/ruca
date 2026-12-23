@@ -22,7 +22,8 @@ pub(super) fn date(found: &mut [Step], provider: Provider, event: &Value, now: u
     let starts = match provider {
         Provider::Claude | Provider::Gemini => true,
         Provider::Codex => event["type"] != "item.completed",
-        Provider::OpenCode => return,
+        // Copilot dates its own.
+        Provider::OpenCode | Provider::Copilot | Provider::Unsupported => return,
     };
     for step in found {
         if step.action == THOUGHT || step.id.is_some() && !starts {

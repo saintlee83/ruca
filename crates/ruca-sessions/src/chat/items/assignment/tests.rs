@@ -335,3 +335,160 @@ fn owner_assignment_blocks_even_an_old_client_suggestion_at_the_matching_revisio
     assert_eq!(status, "dismissed");
     Ok(())
 }
+
+#[test]
+fn another_bot_takes_the_item_with_its_history_and_can_hand_it_back() -> io::Result<()> {
+    let (temp, chats, bot, item) = fixture()?;
+    let number = item.number;
+    let folder = temp.path().join("other");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(temp.path().join("notes.md"), "notes")?;
+    let role = chats.bot(bot)?.role;
+    let other = chats.register_bot(&folder, Provider::Claude, role)?;
+    for change in [
+        Change::Link {
+            number,
+            kind: LinkKind::File,
+            reference: "notes.md".into(),
+        },
+        set(number, Status::NeedsYou),
+        Change::Snooze {
+            number,
+            until: Some(now() + 60_000),
+        },
+    ] {
+        let revision = chats.item(bot, number)?.revision;
+        chats.change_item(bot, Uuid::new_v4(), Some(revision), change)?;
+    }
+    // The other board was opened before, and has its own events.
+    chats.change_item(
+        other,
+        Uuid::new_v4(),
+        None,
+        Change::Add {
+            title: "Own work".into(),
+            chat: None,
+            description: String::new(),
+            done_means: String::new(),
+            status: Status::Planned,
+        },
+    )?;
+    chats.board_opened(other, 1)?;
+    chats.mark_owner_items(other, json!({}), &[], None)?;
+    let request = Uuid::new_v4();
+    let hand = || {
+        chats.reassign_owner_item(
+            bot,
+            number,
+            4,
+            request,
+            Assignee::Bot { bot_id: other },
+            Some("Yours".into()),
+        )
+    };
+    let receipt = hand()?;
+    assert_eq!(receipt["item"]["bot"], json!(other));
+    assert_eq!(receipt["eventId"], "e2");
+    assert_eq!(hand()?, receipt);
+    assert_eq!(
+        chats.item(bot, number).err().map(|e| e.kind()),
+        Some(io::ErrorKind::NotFound)
+    );
+    let moved = chats.item_detail(other, number, 0, 20)?;
+    assert_eq!(moved.item.assignee, Assignee::Bot { bot_id: other });
+    assert_eq!(moved.item.status, "needs_you");
+    assert_eq!(moved.item.snoozed_until_ms, None);
+    assert_eq!(
+        moved.item.chat,
+        chats.open_bot_thread(other, "home")?.to_string()
+    );
+    assert_eq!(moved.events.len(), 5);
+    assert_eq!(moved.events[4].operation["change"]["note"], "Yours");
+    let notes = chats.bot(bot)?.cwd.join("notes.md");
+    assert_eq!(moved.links[0].reference, notes.to_str().unwrap());
+    // Five revisions arrived with one event, so later news still counts as unread.
+    let board = chats.owner_board(other, &[], false, None, 10)?;
+    assert_eq!(board["boardRevision"], 2);
+    assert_eq!(board["counts"]["needsYou"], 1);
+    chats.change_item(
+        other,
+        Uuid::new_v4(),
+        Some(5),
+        Change::Comment {
+            number,
+            text: "Question".into(),
+        },
+    )?;
+    let board = chats.owner_board(other, &[], false, None, 10)?;
+    assert_eq!(board["counts"]["unreadNeedsYou"], 1);
+    assert_eq!(
+        chats.owner_board(bot, &[], false, None, 10)?["boardRevision"],
+        4
+    );
+
+    let back = Assignee::Bot { bot_id: bot };
+    chats.reassign_owner_item(other, number, 6, Uuid::new_v4(), back, None)?;
+    assert_eq!(chats.item_detail(bot, number, 0, 20)?.events.len(), 7);
+    assert!(chats.work(other, 10)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_item_from_another_bot_can_be_marked_before_that_bot_writes_to_it() -> io::Result<()> {
+    // The receiving board has its activity index already, or gets it with the first mark.
+    for indexed in [false, true] {
+        let (temp, chats, bot, item) = fixture()?;
+        let number = item.number;
+        let other = chats.register_bot(temp.path(), Provider::Claude, chats.bot(bot)?.role)?;
+        chats.change_item(bot, Uuid::new_v4(), None, set(number, Status::NeedsYou))?;
+        // The first bot's owner has cleared it, then took it over.
+        chats.mark_owner_items(bot, json!({"1":{"cleared":2}}), &[], None)?;
+        if indexed {
+            chats.mark_owner_items(other, json!({}), &[], None)?;
+        }
+        let give = |from, revision, to| {
+            chats.reassign_owner_item(from, number, revision, Uuid::new_v4(), to, None)
+        };
+        give(bot, 2, Assignee::Owner {})?;
+        give(bot, 3, Assignee::Bot { bot_id: other })?;
+        let board = |bot| chats.owner_board(bot, &[], false, None, 10);
+        let listed = |bot| {
+            chats
+                .items(bot, None, Some(Status::NeedsYou), false, None, 10)
+                .map(|page| page.items.len())
+        };
+        let arrived = board(other)?;
+        assert_eq!(arrived["items"][0]["othersLastEventId"], "e1");
+        assert_eq!(arrived["counts"]["needsYou"], 1);
+        let clear = |bot, event: u64| {
+            chats.mark_owner_items(bot, json!({"1":{"seen":event,"cleared":event}}), &[], None)
+        };
+        clear(other, 1)?;
+        assert_eq!(board(other)?["counts"]["needsYou"], 0);
+        assert_eq!(listed(other)?, 0);
+
+        // The owner's own events do not bring it back. The bot's next one does.
+        give(other, 4, Assignee::Owner {})?;
+        give(other, 5, Assignee::Bot { bot_id: other })?;
+        assert_eq!(board(other)?["items"][0]["othersLastEventId"], "e1");
+        assert!(clear(other, 3).is_err());
+        assert_eq!(listed(other)?, 0);
+        let text = "Question".into();
+        chats.change_item(
+            other,
+            Uuid::new_v4(),
+            None,
+            Change::Comment { number, text },
+        )?;
+        assert_eq!(board(other)?["counts"]["unreadNeedsYou"], 1);
+        assert_eq!(listed(other)?, 1);
+
+        // Back at the first bot, the mark from before it left does not hide that question.
+        give(other, 7, Assignee::Bot { bot_id: bot })?;
+        assert_eq!(board(bot)?["items"][0]["othersLastEventId"], "e4");
+        assert_eq!(listed(bot)?, 1);
+        clear(bot, 4)?;
+        assert_eq!(board(bot)?["counts"]["needsYou"], 0);
+    }
+    Ok(())
+}

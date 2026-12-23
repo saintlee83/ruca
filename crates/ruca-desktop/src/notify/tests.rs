@@ -81,3 +81,123 @@ fn quiet_notification_checks_keep_one_wal_index_and_see_new_turns() -> io::Resul
     assert_eq!(app.chat_watch.1, opened + 1);
     Ok(())
 }
+
+/// A stand-in for `notify-send` that notes its arguments, one call per line, then runs `then`.
+fn tool(dir: &std::path::Path, then: &str) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = dir.join("notify-send");
+    let calls = dir.join("calls");
+    fs::write(
+        &tool,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n{then}\n", calls.display()),
+    )?;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    Ok(tool)
+}
+
+#[test]
+fn only_a_click_is_followed_and_an_old_tool_still_shows_the_notification() -> io::Result<()> {
+    let texts = ["--title".to_owned(), "body".to_owned()];
+    let sent = |then: &str| -> io::Result<(bool, String)> {
+        let dir = tempfile::tempdir()?;
+        let clicked = super::notify_send(tool(dir.path(), then)?.as_os_str(), &texts, true);
+        Ok((clicked, fs::read_to_string(dir.path().join("calls"))?))
+    };
+    let plain = "--app-name=Ruca --hint=boolean:suppress-sound:true -- --title body\n";
+    let waiting = "--app-name=Ruca --action=default=Open --wait \
+                   --hint=boolean:suppress-sound:true -- --title body\n";
+    assert_eq!(sent("echo default")?, (true, waiting.to_owned()));
+    assert_eq!(sent("")?, (false, waiting.to_owned()), "closed");
+    let old = "case \"$*\" in *--action*) exit 1;; esac";
+    assert_eq!(sent(old)?, (false, format!("{waiting}{plain}")));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unbundled_run_leaves_the_notification_center_alone_and_unknown_clicks_have_no_target() {
+    use super::mac;
+    use crate::activity::ThreadKey;
+    assert!(!mac::bundled());
+    let ctx = egui::Context::default();
+    assert!(!super::refused(&ctx));
+    let mut settings = crate::state::Settings::default();
+    super::introduce(&ctx, &mut settings);
+    assert!(!settings.notify_introduced);
+
+    let target = ("/work".into(), ThreadKey::Chat(Uuid::new_v4()));
+    mac::remember("known", target.clone());
+    assert_eq!(mac::target("/work"), None);
+    assert_eq!(mac::target("known"), Some(target));
+}
+
+#[test]
+fn a_click_opens_the_exact_chat_else_its_workspace_else_nothing() -> io::Result<()> {
+    use crate::{Page, activity::ThreadKey, tabs::Tab};
+    let temp = tempfile::tempdir()?;
+    let root = ruca_workspace::canonical_path(temp.path())?;
+    let store = Store::new(root.join("state"));
+    for name in ["alpha", "beta", "loose"] {
+        fs::create_dir(root.join(name))?;
+    }
+    for name in ["alpha", "beta"] {
+        store.add(&root.join(name))?;
+    }
+    let app = Desktop::new(store)?;
+    let here = app.workspace.clone().unwrap();
+    let there = root.join(if here.ends_with("alpha") {
+        "beta"
+    } else {
+        "alpha"
+    });
+    let chats = app.sessions.chats()?;
+    let chat = chats.create(&there, Provider::Claude)?;
+    let other = chats.create(&there, Provider::Claude)?;
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280., 800.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    // The other project's list is read off the UI thread.
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.state().listed_owner(&there).is_none() && Instant::now() < until {
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Neither a workspace that is gone nor a folder that is no workspace is opened.
+    for gone in ["deleted", "loose"] {
+        let app = h.state_mut();
+        app.page = Page::Settings;
+        app.open_notified((root.join(gone), ThreadKey::Chat(chat)));
+        h.run_steps(2);
+        assert_eq!(h.state().workspace.as_ref(), Some(&here), "{gone}");
+        assert!(h.state().page == Page::Settings && h.state().error.is_none());
+    }
+
+    // The pane is gone: its workspace still comes to the front.
+    h.state_mut()
+        .open_notified((there.clone(), ThreadKey::Terminal(Uuid::new_v4())));
+    h.run_steps(2);
+    assert_eq!(h.state().workspace.as_ref(), Some(&there));
+    assert_eq!(h.state().page, Page::Workbench);
+
+    // The chat is behind another tab of a workspace that is not in front.
+    let app = h.state_mut();
+    let tabs = app.benches.get_mut(&there).unwrap();
+    tabs.reveal(Tab::Conversation(chat, "Chat".into()));
+    tabs.reveal(Tab::Conversation(other, "Other".into()));
+    app.next = Some(crate::Navigation::Activity(here.clone(), None));
+    h.run_steps(2);
+    assert_eq!(h.state().workspace.as_ref(), Some(&here));
+    let shown = |h: &egui_kittest::Harness<'_, Desktop>, chat| {
+        let front = h.state().benches[&there].front();
+        matches!(front, Some(Tab::Conversation(id, _)) if *id == chat)
+    };
+    assert!(shown(&h, other));
+    h.state_mut()
+        .open_notified((there.clone(), ThreadKey::Chat(chat)));
+    h.run_steps(2);
+    assert_eq!(h.state().workspace.as_ref(), Some(&there));
+    assert!(shown(&h, chat));
+    Ok(())
+}

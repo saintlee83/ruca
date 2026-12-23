@@ -164,7 +164,7 @@ impl Chats {
         Ok(Bot {
             id,
             cwd: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),
-            provider: Provider::parse(&provider)?,
+            provider: Provider::stored(&provider),
             role: serde_json::from_str(&role)?,
         })
     }

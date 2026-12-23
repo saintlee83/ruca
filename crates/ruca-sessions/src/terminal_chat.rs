@@ -16,7 +16,10 @@ pub struct TerminalChat {
 impl TerminalChat {
     pub fn new(chat: Uuid, provider: Provider, thread: &str) -> Option<Self> {
         let thread = Uuid::parse_str(thread).ok()?;
-        if chat.is_nil() || thread.is_nil() || provider == Provider::OpenCode {
+        if chat.is_nil()
+            || thread.is_nil()
+            || matches!(provider, Provider::OpenCode | Provider::Unsupported)
+        {
             return None;
         }
         Some(Self {
@@ -37,6 +40,10 @@ impl TerminalChat {
     }
 
     pub fn command(self) -> Vec<OsString> {
+        // Copilot's value is optional, so it is joined to the option.
+        if self.provider == Provider::Copilot {
+            return vec!["copilot".into(), format!("--resume={}", self.thread).into()];
+        }
         vec![
             self.provider.name().into(),
             if self.provider == Provider::Codex {
@@ -276,6 +283,12 @@ mod tests {
                 assert!(TerminalChat::new(id, provider, invalid).is_none());
             }
         }
+        let source = TerminalChat::new(id, Provider::Copilot, &thread).unwrap();
+        assert_eq!(
+            source.command(),
+            ["copilot", &format!("--resume={thread}")].map(OsString::from)
+        );
+        assert!(TerminalChat::new(id, Provider::Unsupported, &thread).is_none());
         assert!(TerminalChat::new(id, Provider::OpenCode, &thread).is_none());
         assert!(TerminalChat::new(Uuid::nil(), Provider::Claude, &thread).is_none());
     }

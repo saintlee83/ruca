@@ -83,6 +83,7 @@ impl Desktop {
                 prefs.skip_intro = false;
             }
         }
+        let memories = &mut self.bot_list.panel.memories;
         for item in &self.bot_list.rows {
             let bot = &item.bot;
             ui.push_id(bot.id, |ui| {
@@ -109,6 +110,15 @@ impl Desktop {
                     if controls::ghost_button(ui, true, "Bot picture…").clicked() {
                         action = Some(Ask::Picture(bot.id));
                     }
+                    let memory = memories.entry(bot.id).or_default();
+                    let label = if memory.open { "Hide memory" } else { "Memory" };
+                    if controls::ghost_button(ui, true, label).clicked() {
+                        if memory.open {
+                            memory.open = false;
+                        } else {
+                            memory.show(ui.ctx(), &self.sessions, bot.id);
+                        }
+                    }
                     let hidden = self.settings.hidden_bots.contains(&bot.id.to_string());
                     if controls::ghost_button(
                         ui,
@@ -133,6 +143,9 @@ impl Desktop {
                         crate::sidebar::reveal(&bot.cwd);
                     }
                 });
+                if let Some(memory) = memories.get_mut(&bot.id).filter(|memory| memory.open) {
+                    memory.ui(ui, &self.sessions, bot.id);
+                }
             });
         }
         if let Some(action) = action {

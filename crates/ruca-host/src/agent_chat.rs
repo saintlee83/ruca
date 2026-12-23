@@ -205,7 +205,7 @@ impl Grants {
                 .parse()
                 .context("Choose a UUID for each conversation slot")?;
             let provider: Provider = serde_json::from_value(json!(spec[1]))
-                .context("Choose codex, claude, gemini or opencode")?;
+                .context("Choose codex, claude, gemini, opencode or copilot")?;
             let cwd = Path::new(&spec[2]).canonicalize()?;
             paths.insert(cwd.clone());
             ensure!(

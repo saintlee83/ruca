@@ -266,6 +266,11 @@ impl Native {
         }
     }
 
+    pub fn icon(&self, view: &wry::WebView, turn: u64) {
+        let sink = self.sink.clone();
+        super::favicon::fetch(view, move |icon| sink.tell(Told::Icon(turn, icon)));
+    }
+
     pub fn take_motion(&self) -> bool {
         self.sink.input.hover_changed.take()
     }
