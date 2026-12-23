@@ -1,11 +1,22 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
 mod discussion;
 mod management;
+pub(super) mod seen;
 mod view;
 use super::*;
 pub use discussion::Renamed;
 use rusqlite::Transaction;
-use std::collections::BTreeSet;
+pub use seen::Unseen;
+use std::{collections::BTreeSet, sync::Arc};
+
+/// The longest text of one post, the files written into it included. Paired clients read no more.
+pub const TEXT_LIMIT: usize = 64 * 1024;
+/// The turns a post started, in the order its answers are listed.
+const DELIVERIES: &str =
+    "FROM bot_group_deliveries d JOIN turns t ON t.number=d.turn AND t.chat=d.chat
+            JOIN bot_group_posts p ON p.seq=d.post
+            JOIN bot_group_chats c ON c.chat=d.chat AND c.bot=d.bot AND c.g=p.g AND c.room=p.room
+            WHERE d.post=? ORDER BY d.bot";
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("
@@ -60,6 +71,9 @@ pub struct Post {
     pub reply_to: Option<u64>,
     pub at_ms: u64,
     pub replies: Vec<Reply>,
+    /// The post's pictures, and the member chat whose copies of them are shown.
+    #[serde(skip)]
+    pub images: Option<(Uuid, Vec<Uuid>)>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -390,11 +404,7 @@ impl Chats {
         Ok(chat)
     }
     fn group_replies(&self, post: u64) -> io::Result<Vec<Reply>> {
-        let mut q=self.db.prepare("SELECT d.bot,d.chat,t.number,t.state,substr(t.answer,1,4096),length(t.answer)>4096,t.session
-            FROM bot_group_deliveries d JOIN turns t ON t.number=d.turn AND t.chat=d.chat
-            JOIN bot_group_posts p ON p.seq=d.post
-            JOIN bot_group_chats c ON c.chat=d.chat AND c.bot=d.bot AND c.g=p.g AND c.room=p.room
-            WHERE d.post=? ORDER BY d.bot").map_err(db_err)?;
+        let mut q=self.db.prepare(&format!("SELECT d.bot,d.chat,t.number,t.state,substr(t.answer,1,4096),length(t.answer)>4096,t.session {DELIVERIES}")).map_err(db_err)?;
         q.query_map([post], |r| {
             Ok(Reply {
                 operation_id: Some(r.get(6)?),
@@ -422,7 +432,25 @@ impl Chats {
             reply_to: res.2,
             at_ms: res.3,
             replies: self.group_replies(seq)?,
+            images: self.group_images(seq)?,
         })
+    }
+    /// Every recipient got the same pictures, so the first one's stand for them all.
+    fn group_images(&self, post: u64) -> io::Result<Option<(Uuid, Vec<Uuid>)>> {
+        let first: Option<(String, String)> = self
+            .db
+            .query_row(
+                &format!("SELECT d.chat,t.image_ids {DELIVERIES} LIMIT 1"),
+                [post],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((chat, ids)) = first else {
+            return Ok(None);
+        };
+        let ids: Vec<Uuid> = serde_json::from_str(&ids)?;
+        Ok((!ids.is_empty()).then_some((chat.parse().map_err(io::Error::other)?, ids)))
     }
     pub fn group_history(
         &self,
@@ -459,7 +487,17 @@ impl Chats {
         Ok(())
     }
     pub fn post_group(&self, msg: Message, worker: &Path) -> io::Result<Post> {
-        if msg.text.trim().is_empty() || msg.text.len() > 64 * 1024 {
+        self.post_group_with_images(msg, &[], worker)
+    }
+    /// Posts with pictures, each a name and its PNG or JPEG bytes. Every recipient's turn gets
+    /// them all, or nothing is posted. A repeated request returns its post, whatever `images` holds.
+    pub fn post_group_with_images(
+        &self,
+        msg: Message,
+        images: &[(String, Arc<[u8]>)],
+        worker: &Path,
+    ) -> io::Result<Post> {
+        if msg.text.trim().is_empty() || msg.text.len() > TEXT_LIMIT {
             return Err(invalid("Use 1–65536 bytes of owner-written text"));
         }
         let g = msg.group.to_string();
@@ -496,6 +534,11 @@ impl Chats {
         if targets.iter().any(|id| !group.members.contains(id)) {
             return Err(invalid("Target is not a current member of this group"));
         }
+        if targets.is_empty() && !images.is_empty() {
+            return Err(invalid(
+                "Pictures go only to the bots that answer. Choose who replies, or remove the pictures",
+            ));
+        }
         let mut prompt = msg.text.clone();
         if let Some(seq) = msg.reply_to {
             let previous = self.group_post(&g, &room, seq)?;
@@ -522,9 +565,17 @@ impl Chats {
             let bot = self.bot(target.parse().map_err(io::Error::other)?)?;
             bot.provider.executable()?;
             let chat = self.group_chat(&g, &room, &bot)?;
+            // shortcut: each member keeps its own copy of a picture, share the stored bytes once groups fill the attachment store.
+            let copies = images
+                .iter()
+                .map(|(name, bytes)| attachments::store(&tx, chat, name, bytes))
+                .collect::<io::Result<Vec<_>>>()?;
+            if launches.is_empty() {
+                super::images::validate(&tx, chat, &copies)?;
+            }
             let sid = Uuid::new_v4();
-            let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created) SELECT ?1,?2,?3,'queued',?4 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
-                params![chat.to_string(),sid.to_string(),prompt,now()]).map_err(db_err)?;
+            let added=tx.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids) SELECT ?1,?2,?3,'queued',?4,?5 WHERE NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))",
+                params![chat.to_string(),sid.to_string(),prompt,now(),serde_json::to_string(&copies)?]).map_err(db_err)?;
             if added != 1 {
                 return Err(invalid("A selected room member already has a running turn"));
             }
