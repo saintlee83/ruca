@@ -278,7 +278,6 @@ impl Desktop {
                     && let Err(error) = launch.model_picker.show(
                         ui,
                         &self.sessions,
-                        &launch.workspace,
                         (id, provider),
                         (!launch.chat).then(|| models::program(&self.agents[at], &self.settings)),
                     )

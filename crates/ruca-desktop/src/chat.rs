@@ -1717,7 +1717,6 @@ impl Chat {
                                             provider: agent,
                                             program: None,
                                             bound,
-                                            workspace: cwd.to_owned(),
                                         };
                                         let offer = source.offer(ui.ctx());
                                         let models = &offer.models;

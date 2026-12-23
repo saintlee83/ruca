@@ -7,7 +7,7 @@ use super::{
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, ChildStdin},
     sync::mpsc,
     thread,
@@ -40,16 +40,15 @@ pub fn lists_models(provider: Provider) -> bool {
 }
 
 impl Chats {
-    /// Asks `program`, or else the one chats run, for its models in the folder `cwd`. With
-    /// `bound`, a conversation that has a provider account, that account is asked.
+    /// Asks `program`, or else the one chats run, for its models. With `bound`, a conversation
+    /// that has a provider account, that account is asked.
     pub fn agent_models(
         &self,
         provider: Provider,
         program: Option<&Program>,
         bound: Option<Uuid>,
-        cwd: &Path,
     ) -> io::Result<Vec<Listed>> {
-        self.models_within(provider, program, bound, cwd, LIMIT)
+        self.models_within(provider, program, bound, LIMIT)
     }
 
     fn models_within(
@@ -57,7 +56,6 @@ impl Chats {
         provider: Provider,
         program: Option<&Program>,
         bound: Option<Uuid>,
-        cwd: &Path,
         limit: Duration,
     ) -> io::Result<Vec<Listed>> {
         let exe = match program {
@@ -65,7 +63,9 @@ impl Chats {
             None => provider.executable()?,
         };
         let mut cmd = Command::new(&exe);
-        cmd.current_dir(cwd)
+        // Never in a workspace: OpenCode runs the plugins of the project it starts in, and a look
+        // at a picker must not run a project's code. So the project's own models are not listed.
+        cmd.current_dir(&self.store.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

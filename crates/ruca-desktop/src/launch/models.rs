@@ -9,7 +9,7 @@ use ruca_sessions::{
     Store,
     chat::{Provider, codex::Selection, model_list::Program, options::takes_model},
 };
-use std::{io, path::Path};
+use std::io;
 
 /// The program a terminal with the agent runs, with the owner's path and variables for it.
 pub(super) fn program(
@@ -44,7 +44,6 @@ impl Picker {
         &mut self,
         ui: &mut egui::Ui,
         sessions: &Store,
-        workspace: &Path,
         (id, provider): (&str, Provider),
         // What a terminal would run; none opens a chat.
         terminal: Option<Program>,
@@ -57,7 +56,6 @@ impl Picker {
             provider,
             program: terminal,
             bound: None,
-            workspace: workspace.to_owned(),
         };
         source.ask(ui.ctx(), sessions);
         let offer = source.offer(ui.ctx());

@@ -13,14 +13,20 @@ struct Fixture {
 impl Fixture {
     fn new() -> io::Result<Self> {
         let root = tempfile::tempdir()?;
-        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        let chats = Store::at(root.path())?.chats()?;
         Ok(Self { root, chats })
+    }
+
+    /// Where Ruca keeps its sessions, and an agent is asked.
+    fn dir(&self) -> PathBuf {
+        self.root.path().join("sessions")
     }
 
     /// A stand-in for an agent, which keeps the arguments it was given.
     fn agent(&self, name: &str, script: &str) -> io::Result<Program> {
-        let executable = self.root.path().join(name);
-        let dir = self.root.path().display();
+        let executable = self.dir().join(name);
+        let dir = self.dir();
+        let dir = dir.display();
         fs::write(
             &executable,
             format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n"),
@@ -31,13 +37,12 @@ impl Fixture {
     }
 
     fn ask(&self, provider: Provider, agent: &Program) -> io::Result<Vec<Listed>> {
-        let cwd = self.root.path();
         self.chats
-            .models_within(provider, Some(agent), None, cwd, PATIENT)
+            .models_within(provider, Some(agent), None, PATIENT)
     }
 
     fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.root.path().join(name)).unwrap_or_default()
+        fs::read_to_string(self.dir().join(name)).unwrap_or_default()
     }
 }
 
@@ -62,7 +67,7 @@ fn claude_lists_its_picker_without_a_conversation() -> io::Result<()> {
             {"value":"x y","displayName":"No name either"},
             {"value":"long","displayName":"l".repeat(500)},
             {"value":"plain"}]}}});
-    fs::write(f.root.path().join("answer"), format!("{answer}\n"))?;
+    fs::write(f.dir().join("answer"), format!("{answer}\n"))?;
     let agent = f.agent(
         "claude",
         r#"pwd -P > folder; echo "$OWNER_SETTING" > setting
@@ -86,7 +91,7 @@ cat answer; cat > /dev/null"#,
     assert_eq!(request["request"], json!({"subtype":"list_models"}));
     let asked = f.read("asked");
     assert!(asked.contains("--no-session-persistence") && asked.contains("disableAllHooks"));
-    let folder = f.root.path().canonicalize()?;
+    let folder = f.dir().canonicalize()?;
     assert_eq!(f.read("folder").trim(), folder.to_str().unwrap());
     assert_eq!(f.read("setting").trim(), "kept");
     Ok(())
@@ -120,7 +125,7 @@ cat > /dev/null; echo done > ended"#,
         assert!(Instant::now() < deadline, "Codex was not let go");
         thread::sleep(Duration::from_millis(20));
     }
-    fs::write(f.root.path().join("broken"), "")?;
+    fs::write(f.dir().join("broken"), "")?;
     let error = f.ask(Provider::Codex, &agent).unwrap_err();
     assert_eq!(error.to_string(), "Codex: no sign-in");
     Ok(())
@@ -135,7 +140,7 @@ models) echo 'Loading'; echo 'openai/gpt-5.5'; echo 'router/a/b:free'; [ ! -f br
 *) exit 9 ;;
 esac"#;
     let list = json!({"data":[{"id":"m","providerID":"b"},{"id":"","providerID":"c"}]});
-    fs::write(f.root.path().join("list"), format!("{list:#}"))?;
+    fs::write(f.dir().join("list"), format!("{list:#}"))?;
     let first = f.agent("opencode", script)?;
     let names = ["openai/gpt-5.5", "router/a/b:free"].map(|name| (name, name));
     assert_eq!(f.ask(Provider::OpenCode, &first)?, listed(&names));
@@ -144,7 +149,7 @@ esac"#;
         f.ask(Provider::OpenCode, &second)?,
         listed(&[("b/m", "b/m")])
     );
-    fs::write(f.root.path().join("broken"), "")?;
+    fs::write(f.dir().join("broken"), "")?;
     assert!(f.ask(Provider::OpenCode, &first).is_err());
     Ok(())
 }
@@ -162,10 +167,9 @@ fn an_agent_that_does_not_answer_is_stopped_with_what_it_started() -> io::Result
         .status()?;
     assert!(checked.success());
     let limit = Duration::from_secs(5);
-    let cwd = f.root.path();
     let error = f
         .chats
-        .models_within(Provider::Codex, Some(&agent), None, cwd, limit)
+        .models_within(Provider::Codex, Some(&agent), None, limit)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     let pids = f.read("pids");
@@ -197,11 +201,10 @@ fn a_list_without_an_end_is_refused_and_one_too_long_is_cut() -> io::Result<()> 
 #[test]
 fn a_bound_conversation_asks_its_own_account() -> io::Result<()> {
     let f = Fixture::new()?;
-    let cwd = f.root.path();
     let account = f.chats.add_account(Provider::Codex, "work", None)?;
     let chat = f
         .chats
-        .create_with_account(cwd, Provider::Codex, Some("work"))?;
+        .create_with_account(f.root.path(), Provider::Codex, Some("work"))?;
     let agent = f.agent(
         "codex",
         r#"read -r line; echo '{"id":1,"result":{}}'; read -r line; read -r line
@@ -209,7 +212,7 @@ printf '{"id":2,"result":{"data":[{"model":"%s"}],"nextCursor":null}}\n' "$(base
     )?;
     let ask = || {
         f.chats
-            .models_within(Provider::Codex, Some(&agent), Some(chat), cwd, PATIENT)
+            .models_within(Provider::Codex, Some(&agent), Some(chat), PATIENT)
     };
     let home = account.home.file_name().unwrap().to_str().unwrap();
     assert_eq!(ask()?, listed(&[(home, home)]));

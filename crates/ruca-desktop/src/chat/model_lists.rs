@@ -3,7 +3,6 @@
 use super::{Job, Provider, Store, Uuid, egui, models};
 use ruca_sessions::chat::model_list::{Listed, Program, lists_models};
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -22,7 +21,6 @@ pub(crate) struct Source {
     pub program: Option<Program>,
     /// The conversation, when it has a provider account of its own.
     pub bound: Option<Uuid>,
-    pub workspace: PathBuf,
 }
 
 struct List {
@@ -103,12 +101,9 @@ impl Source {
         }
         let (sessions, source) = (sessions.clone(), self.clone());
         let asked = Some(Job::start(ctx, move || {
-            sessions.chats()?.agent_models(
-                source.provider,
-                program.as_ref(),
-                source.bound,
-                &source.workspace,
-            )
+            sessions
+                .chats()?
+                .agent_models(source.provider, program.as_ref(), source.bound)
         }));
         if let Some(at) = at {
             lists[at].asked = asked;

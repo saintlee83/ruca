@@ -6,7 +6,7 @@ use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 
 type Window = Harness<'static, Chat>;
 
-/// A program that stands in for an agent and runs `script` in the workspace.
+/// A program that stands in for an agent and runs `script` in the profile.
 pub(crate) fn agent(path: &Path, script: &str) -> io::Result<Program> {
     fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
@@ -55,25 +55,26 @@ fn open(h: &mut Window) {
     h.run_steps(3);
 }
 
-fn source(provider: Provider, workspace: &Path) -> Source {
+fn source(provider: Provider) -> Source {
     Source {
         provider,
         program: None,
         bound: None,
-        workspace: workspace.to_owned(),
     }
 }
 
 #[test]
-fn an_open_picker_shows_what_the_agent_answers_for_its_workspace_only() -> io::Result<()> {
+fn an_open_picker_shows_what_the_agent_answers_outside_the_workspace() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let sessions = Store::at(&root.join("state"))?;
+    let (state, project) = (dir.path().join("state"), dir.path().join("project"));
+    let sessions = Store::at(&state)?;
+    let root = &state.join("sessions");
+    fs::create_dir(&project)?;
     let stand_in = agent(
         &root.join("opencode"),
         "echo asked >> asked; until [ -f go ]; do sleep 0.05; done; echo local/next; echo Local/Other",
     )?;
-    let mut h = window(&sessions, root, Provider::OpenCode, stand_in);
+    let mut h = window(&sessions, &project, Provider::OpenCode, stand_in);
     assert!(!root.join("asked").exists());
     open(&mut h);
     h.get_by_label("Asking the agent for its models…");
@@ -85,8 +86,8 @@ fn an_open_picker_shows_what_the_agent_answers_for_its_workspace_only() -> io::R
     open(&mut h);
     h.get_by_label("local/next");
     assert_eq!(fs::read_to_string(root.join("asked"))?, "asked\n");
-    let other = source(Provider::OpenCode, &root.join("other")).offer(&h.ctx);
-    assert!(other.models.is_empty() && !other.asking);
+    // OpenCode would run a project's plugins there.
+    assert_eq!(fs::read_dir(&project)?.count(), 0);
     Ok(())
 }
 
@@ -99,9 +100,7 @@ fn a_failing_agent_leaves_the_built_in_models() -> io::Result<()> {
     let mut h = window(&sessions, root, Provider::Claude, stand_in);
     open(&mut h);
     h.get_by_label("Sonnet");
-    wait(&mut h, |h| {
-        !source(Provider::Claude, root).offer(&h.ctx).asking
-    });
+    wait(&mut h, |h| !source(Provider::Claude).offer(&h.ctx).asking);
     h.get_by_label("Sonnet").click();
     h.run_steps(4);
     assert_eq!(h.state().model.as_deref(), Some("sonnet"));
