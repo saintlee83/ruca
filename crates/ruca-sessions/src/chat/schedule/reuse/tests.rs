@@ -108,6 +108,9 @@ fn runs_that_share_a_conversation_keep_their_own_turn_and_outcome() -> io::Resul
     assert_eq!(f.chats.schedule_by_id(job.id)?.last_chat, Some(chat));
     let work = f.chats.work(job.bot, 10)?;
     assert!(work.iter().all(|task| task.chat == chat));
+    let state = |slot| &work.iter().find(|t| t.slot_ms == Some(slot)).unwrap().state;
+    assert_eq!(state(runs[0].slot_ms), "running");
+    assert_eq!(state(runs[1].slot_ms), "completed");
     // The empty chat of the second run's record is in no list.
     let listed: Vec<_> = f.chats.list()?.iter().map(|c| c.id).collect();
     assert_eq!(listed, [chat]);

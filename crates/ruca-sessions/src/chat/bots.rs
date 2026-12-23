@@ -369,8 +369,10 @@ impl Chats {
         while let Some(row) = rows.next().map_err(db_err)? {
             let id: String = row.get(0).map_err(db_err)?;
             let (held, turn) = self.run_turn(&id)?;
-            // Only a run that continued another conversation is not all of its chat.
-            let turn = turn.filter(|_| held != id);
+            // Several runs can share a chat, so each has the state of its own turn. Other tasks
+            // are all of their chat.
+            let scheduled = row.get::<_, Option<String>>(4).map_err(db_err)?.is_some();
+            let turn = turn.filter(|_| scheduled);
             let chat = held.parse().map_err(io::Error::other)?;
             self.reconcile(chat)?;
             let event = self.last_event(&id)?;
