@@ -113,6 +113,8 @@ pub(super) struct Chat {
     queue_state: queue::State,
     /// A queued prompt could not be sent, so the rest wait for the user.
     stalled: bool,
+    /// A link brought the chat on screen, so what is queued waits for the user's word.
+    held: bool,
     prompt: String,
     pending: Option<Pending>,
     /// The conversation whose message was just sent, for the window to name.
@@ -269,6 +271,16 @@ impl Chat {
             || self.commands.clearing()
     }
 
+    /// Keeps the queued messages until the user sends them.
+    pub(crate) fn hold_queue(&mut self) {
+        self.held = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_held(&self) -> bool {
+        self.held
+    }
+
     pub(crate) fn focus_after_resume(&mut self) {
         self.focus_composer = true;
     }
@@ -350,6 +362,7 @@ impl Chat {
             self.recovery.injected();
         }
         self.stalled = false;
+        self.held = false;
         self.before = None;
         self.updated = None;
         self.turns.clear();
@@ -431,6 +444,7 @@ impl Default for Chat {
             queued: vec![],
             queue_state: Default::default(),
             stalled: false,
+            held: false,
             prompt: String::new(),
             pending: None,
             sent: None,
@@ -509,6 +523,7 @@ impl Chat {
         self.turns.clear();
         self.before = None;
         self.stalled = false;
+        self.held = false;
         self.updated = None;
         self.error = None;
     }
@@ -1069,6 +1084,7 @@ impl Chat {
             self.permission = None;
             self.default_permission = true;
             self.stalled = false;
+            self.held = false;
             self.before = None;
             self.updated = None;
             self.turns.clear();
@@ -1172,6 +1188,18 @@ impl Chat {
                                     .color(p.muted_foreground),
                             );
                         }
+                    }
+                    if (self.stalled || self.held)
+                        && self.error.is_none()
+                        && self.queued.first().is_some_and(|next| self.queue_state.can_dispatch(next))
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("Queued messages are waiting for you.");
+                            if ui.small_button("Send queued messages").clicked() {
+                                self.held = false;
+                                retry = true;
+                            }
+                        });
                     }
                     // Orca's hidden-character warning, until dismissed or the draft that held
                     // text empties: it was sent or cleared.
@@ -2327,11 +2355,14 @@ impl Chat {
             self.continuation.dismiss();
             self.transcript.dismiss(self.current);
         }
+        // The next messages queued here are the user's own.
+        self.held &= self.updated.is_none() || !self.queued.is_empty();
         if send && queues && self.pictures.is_empty() && self.documents.is_empty() {
             self.error = self.enqueue(sessions).err().map(|e| e.to_string());
         } else if !active
             && !send
             && !self.stalled
+            && !self.held
             && self.editing.is_none()
             && !submitting
             && self.before.is_none()

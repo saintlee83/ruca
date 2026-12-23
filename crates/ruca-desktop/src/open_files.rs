@@ -6,11 +6,36 @@ pub(crate) mod mac;
 #[cfg(test)]
 mod tests;
 
-use crate::{Desktop, Navigation, Page, Project, Store, egui, job::Job};
+use crate::{Desktop, Navigation, Page, Project, Store, egui, job::Job, links::Link};
+use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
 };
+
+/// What a launch or the system asks the window to open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Open {
+    Link(Link),
+    Path(PathBuf),
+}
+
+impl Open {
+    pub(crate) fn argument(arg: &OsStr) -> Self {
+        let text = arg.to_string_lossy();
+        if let Some(link) = Link::of(&text) {
+            return Self::Link(link);
+        }
+        // A Linux desktop names a file by its URL, because the launcher takes links.
+        let file = url::Url::parse(&text)
+            .ok()
+            .filter(|url| url.scheme() == "file")
+            .and_then(|url| url.to_file_path().ok());
+        Self::Path(file.unwrap_or_else(|| std::path::absolute(arg).unwrap_or_else(|_| arg.into())))
+    }
+}
 
 /// A file with the workspace that holds it.
 pub(crate) struct Found {
@@ -57,10 +82,12 @@ impl Desktop {
     pub(crate) fn open_file(&mut self, ctx: &egui::Context, file: PathBuf) {
         let store = self.store.clone();
         self.file_launched = Some(Job::start(ctx, move || {
-            find(&store, &file).map_err(|e| {
-                let name = file.file_name().unwrap_or(file.as_os_str()).display();
-                io::Error::other(format!("Failed to open the file {name}. {e}"))
-            })
+            find(&store, &file)
+                .map(|found| Navigation::Launched(Box::new(found)))
+                .map_err(|e| {
+                    let name = file.file_name().unwrap_or(file.as_os_str()).display();
+                    io::Error::other(format!("Failed to open the file {name}. {e}"))
+                })
         }));
     }
 
@@ -73,10 +100,13 @@ impl Desktop {
             // Another file may be waiting for this one.
             ctx.request_repaint();
             match result {
-                Ok(found) if self.workspace.as_ref() == Some(&found.workspace) => {
-                    self.show_file(ctx, found)
+                Ok(Navigation::Launched(found))
+                    if self.workspace.as_ref() == Some(&found.workspace) =>
+                {
+                    self.show_file(ctx, *found)
                 }
-                Ok(found) => self.next = Some(Navigation::Launched(Box::new(found))),
+                Ok(Navigation::Bot(visit)) => self.request_bot(visit),
+                Ok(next) => self.next = Some(next),
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
@@ -84,10 +114,10 @@ impl Desktop {
         #[cfg(all(target_os = "macos", not(test)))]
         if self.next.is_none()
             && self.file_launched.is_none()
-            && let Some(path) = mac::next(ctx)
+            && let Some(open) = mac::next(ctx)
         {
             crate::single_instance::bring_forward(ctx);
-            self.open_launched(ctx, path);
+            self.open_launched(ctx, open);
         }
     }
 
