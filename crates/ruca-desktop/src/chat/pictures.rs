@@ -16,7 +16,7 @@ use mark::Note;
 use std::{collections::HashMap, io, path::PathBuf};
 use viewer::{Gallery, Origin, Viewer};
 
-pub(super) use data::deliver;
+pub(super) use data::{deliver, prepare};
 pub(super) const MAX: usize = 4;
 #[cfg(target_os = "macos")]
 pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "heic", "heif"];
@@ -256,13 +256,14 @@ impl Pictures {
                 let Some(scope) = scope else {
                     return false;
                 };
-                let (opener, asset) = match &viewer.gallery {
+                let (chat, opener, asset) = match &viewer.gallery {
                     Gallery::Saved {
                         chat,
                         ids,
                         existing,
                         ..
-                    } if *chat == scope.owner => (
+                    } => (
+                        *chat,
                         egui::Id::NULL,
                         media::Asset::Stored {
                             id: ids[viewer.index],
@@ -271,9 +272,9 @@ impl Pictures {
                     ),
                     Gallery::Transcript { slides, .. } => {
                         let slide = &slides[viewer.index];
-                        (slide.opener, slide.asset.clone())
+                        (scope.owner, slide.opener, slide.asset.clone())
                     }
-                    _ => return false,
+                    Gallery::Draft => return false,
                 };
                 let available = can_copy && self.room();
                 let (data, existing) = match asset {
@@ -291,10 +292,10 @@ impl Pictures {
                                 }
                             )
                         {
-                            self.saved.remove(&(scope.owner, id));
+                            self.saved.remove(&(chat, id));
                         }
                         (
-                            self.saved_image(ui.ctx(), scope.sessions, scope.owner, id),
+                            self.saved_image(ui.ctx(), scope.sessions, chat, id),
                             existing,
                         )
                     }

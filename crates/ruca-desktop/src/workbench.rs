@@ -2333,6 +2333,9 @@ impl Desktop {
                     *title = now.to_owned();
                 }
                 file_action = room.file_action.take();
+                if std::mem::take(&mut room.seen) {
+                    self.bot_list.invalidate();
+                }
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
                 let id = match front {
@@ -4114,6 +4117,11 @@ impl Desktop {
                         .entry(*id)
                         .or_insert_with(|| crate::chat::Chat::of(*id))
                         .open_find();
+                }
+                Some(Tab::Room(_, id, _)) if self.page == Page::Workbench => {
+                    if let Some(room) = self.bot_list.rooms.get_mut(id) {
+                        room.open_find();
+                    }
                 }
                 _ => {}
             },

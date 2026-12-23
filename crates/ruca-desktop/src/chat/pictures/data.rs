@@ -345,7 +345,7 @@ impl File {
 
 /// Produce every copy before starting any upload. Keep the user's prompt
 /// intact and use the same numbering in the preview, image and note text.
-pub(super) fn prepare(
+pub(in crate::chat) fn prepare(
     mut prompt: String,
     picks: Vec<(File, Vec<Note>)>,
 ) -> io::Result<(String, Vec<File>)> {
