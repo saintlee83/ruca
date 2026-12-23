@@ -144,6 +144,24 @@ fn agent_needs_input_can_be_silent_and_old_reports_are() -> io::Result<()> {
 }
 
 #[test]
+fn an_answer_given_before_the_question_was_read_counts() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    // The window looks once a second. Denied within it, the agent says nothing more.
+    f.says("waiting");
+    std::thread::sleep(Duration::from_millis(30));
+    f.pane().send_input(b"\x1b")?;
+    f.look();
+    assert_ne!(f.status(), "Needs attention");
+    // Typed before the question came up, it is no answer.
+    std::thread::sleep(Duration::from_millis(30));
+    f.says("waiting");
+    f.look();
+    assert_eq!(f.status(), "Needs attention");
+    Ok(())
+}
+
+#[test]
 fn a_state_does_not_outlive_its_agent() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut f = Fixture::new(&temp.path().canonicalize()?)?;

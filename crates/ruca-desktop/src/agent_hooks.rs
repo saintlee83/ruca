@@ -100,7 +100,12 @@ fn apply(root: &Path, on: bool, version: Option<Version>) -> io::Result<()> {
 }
 
 fn version(program: &Path) -> Option<Version> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // As in a terminal: its launcher may look for its runtime there.
+    if let Some(path) = ruca_terminal::agents::search_path() {
+        command.env("PATH", path);
+    }
+    let mut child = command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -61,9 +61,18 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let mut h = crate::tests::window(&root)?;
+    // Its runtime is only where the login shell looks.
     let claude = root.join("claude");
-    fs::write(&claude, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n")?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755))?;
+    let runtime = root.join("claude-runtime");
+    fs::write(&claude, "#!/usr/bin/env claude-runtime\n")?;
+    fs::write(&runtime, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n")?;
+    for program in [&claude, &runtime] {
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
+    }
+    let mut path = std::ffi::OsString::from(&root);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    ruca_terminal::agents::set_search_path(path);
     let config = root.join("config");
     fs::create_dir(&config)?;
     fs::write(config.join("settings.json"), "{ broken")?;

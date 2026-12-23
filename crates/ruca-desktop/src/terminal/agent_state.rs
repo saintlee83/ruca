@@ -60,7 +60,10 @@ impl Terminal {
         }
         let new = self.reported.reports.poll(&self.session.session);
         if new.is_some() {
-            self.reported.at = Instant::now();
+            // When it was written: a key pressed since then has answered it.
+            let now = Instant::now();
+            let age = self.reported.reports.age();
+            self.reported.at = now.checked_sub(age).unwrap_or(now);
             self.reported.over = false;
         }
         let state = self.reported.state(self.session.output_at)?;

@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 /// The agents whose hooks report.
@@ -169,6 +169,13 @@ impl Reports {
     /// The last report of an agent that still runs in this session.
     pub fn current(&self) -> Option<Report> {
         self.current
+    }
+
+    /// How long ago the last report was written, which can be well before it was looked at.
+    pub fn age(&self) -> Duration {
+        self.seen
+            .and_then(|at| at.elapsed().ok())
+            .unwrap_or_default()
     }
 
     /// Looks for a report of `session`. When one came in, tells whether it is news, and not
