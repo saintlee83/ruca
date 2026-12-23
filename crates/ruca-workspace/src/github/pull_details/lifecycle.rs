@@ -107,23 +107,33 @@ impl Change {
             },
             Self::DisableAutoMerge => manage::Change::DisableAutoMerge,
         };
-        // `change_selected` hides why GitHub refused, so the first cause is kept here.
-        let mut cause = None;
-        let result = manage::change_selected(&now.item, change, |query, variables| {
-            manage::graph_operation(base, query, None, variables, token).map_err(|error| {
-                let text = invalid(error.to_string());
-                cause = Some(error);
-                text
-            })
-        });
-        result
-            .map(drop)
-            .map_err(|error| cause.take().unwrap_or(error))
+        send_graph(base, &now.item, change, token)
     }
 }
 
+/// Sends one GraphQL change of the pull request just read as `item`.
+pub(super) fn send_graph(
+    base: &str,
+    item: &Value,
+    change: manage::Change<'_>,
+    token: Option<&str>,
+) -> io::Result<()> {
+    // `change_selected` hides why GitHub refused, so the first cause is kept here.
+    let mut cause = None;
+    let result = manage::change_selected(item, change, |query, variables| {
+        manage::graph_operation(base, query, None, variables, token).map_err(|error| {
+            let text = invalid(error.to_string());
+            cause = Some(error);
+            text
+        })
+    });
+    result
+        .map(drop)
+        .map_err(|error| cause.take().unwrap_or(error))
+}
+
 /// GitHub's definite no, in words. None when the change may have happened anyway.
-fn refusal(error: &io::Error) -> Option<String> {
+pub(super) fn refusal(error: &io::Error) -> Option<String> {
     let cause = error.get_ref()?;
     if let Some(HttpFailure(status)) = cause.downcast_ref()
         && (400..500).contains(status)

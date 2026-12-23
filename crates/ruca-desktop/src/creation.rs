@@ -2,6 +2,7 @@
 mod composer;
 mod lookup;
 pub(crate) use lookup::Lookup;
+pub(crate) use lookup::pull_number;
 mod setup;
 pub(crate) use composer::Composer;
 pub(crate) use setup::{Opening, Waiting, chat_by_default};
