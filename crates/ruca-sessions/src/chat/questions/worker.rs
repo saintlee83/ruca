@@ -4,7 +4,8 @@ use super::{
     Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
     params, protocol, thread,
 };
-use crate::chat::{Conversation, RESULT_LIMIT, context_usage, steps, usage};
+use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, stopped, usage};
+use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -29,6 +30,8 @@ struct Turn<'a> {
     chat: Uuid,
     sid: Uuid,
     native: Option<String>,
+    /// The chat already has this session.
+    saved: bool,
     input: ChildStdin,
     frames: Receiver<io::Result<Value>>,
     requests: BTreeSet<String>,
@@ -38,7 +41,10 @@ struct Turn<'a> {
 }
 
 fn disconnected() -> io::Error {
-    invalid("Claude ended before confirming the interactive turn")
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "Claude ended before confirming the interactive turn",
+    )
 }
 
 fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
@@ -229,11 +235,36 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// Kept from the first response, so that a turn cut short can be continued.
+    fn save_session(&mut self) -> io::Result<()> {
+        if self.saved {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.chats.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        self.chats.check_question_owner(self.chat, self.sid)?;
+        tx.execute(
+            "UPDATE chats SET thread=? WHERE id=?",
+            params![self.native, self.chat.to_string()],
+        )
+        .map_err(db_err)?;
+        // The turn goes on owning the chat with this session, and with no other.
+        tx.execute(
+            "UPDATE chat_question_turns SET previous=? WHERE session=?",
+            params![self.native, self.sid.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        self.saved = true;
+        Ok(())
+    }
+
     fn run(&mut self, previous: Option<&str>, prompt: String) -> io::Result<usage::Capture> {
         self.send(&json!({"type":"user","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
         let mut capture = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
+        let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
         loop {
             let frame = self.next()?;
@@ -257,6 +288,7 @@ impl Turn<'_> {
                 return Err(invalid("Claude frame belongs to another session"));
             }
             context.observe(Provider::Claude, &frame);
+            limit.observe(Provider::Claude, &frame);
             match kind {
                 "control_request" => self.request(&frame)?,
                 "control_cancel_request"
@@ -268,10 +300,15 @@ impl Turn<'_> {
                     let p = self.pending.take().unwrap();
                     self.chats.finish_question(&p.offer, false)?;
                 }
-                "assistant" => self.observe(&frame)?,
+                "assistant" => {
+                    self.save_session()?;
+                    self.observe(&frame)?;
+                }
                 "user" => self.result(&frame)?,
                 "result" => {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
+                        let text = frame["result"].as_str().unwrap_or("");
+                        limit.record(self.chats, Provider::Claude, self.sid, text);
                         return Err(io::Error::other(
                             "Claude did not complete the interactive turn",
                         ));
@@ -281,13 +318,10 @@ impl Turn<'_> {
                         .filter(|s| s.len() <= RESULT_LIMIT)
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
                     capture.observe(Provider::Claude, &frame);
+                    // A result can come without any response before it.
+                    self.save_session()?;
                     let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
                     self.chats.check_question_owner(self.chat, self.sid)?;
-                    tx.execute(
-                        "UPDATE chats SET thread=? WHERE id=?",
-                        params![self.native, self.chat.to_string()],
-                    )
-                    .map_err(db_err)?;
                     tx.execute(
                         "UPDATE turns SET answer=? WHERE session=?",
                         params![answer, self.sid.to_string()],
@@ -369,6 +403,7 @@ impl Chats {
                 chat: chat.id,
                 sid,
                 native: None,
+                saved: previous.is_some(),
                 input,
                 frames,
                 requests: BTreeSet::new(),
@@ -378,10 +413,10 @@ impl Chats {
             };
             turn.run(previous, prompt)
         })();
-        if outcome.is_err() {
-            let _ = child.kill();
+        let (status, cut) = stopped::end(&mut child, &outcome)?;
+        if cut {
+            return Err(stopped::died());
         }
-        let status = child.wait()?;
         let usage = outcome?;
         if !status.success() {
             return Err(io::Error::other("Claude exited before the turn finished"));

@@ -38,10 +38,12 @@ mod pictures;
 mod queue;
 mod reply;
 pub(crate) mod room;
+pub(crate) mod stopped;
 mod subagents;
 mod tabs;
 mod timing;
 mod transcript;
+mod usage_limit;
 use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
@@ -114,6 +116,7 @@ pub(super) struct Chat {
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
+    limit: usage_limit::Limit,
     commands: commands::State,
     /// `/resume` asked for the session history, with what to search it for.
     pub(crate) history: Option<String>,
@@ -245,7 +248,10 @@ impl Chat {
     }
 
     pub(crate) fn submitting(&self) -> bool {
-        self.pending.is_some() || self.continuation.waiting() || self.commands.clearing()
+        self.pending.is_some()
+            || self.continuation.waiting()
+            || self.limit.waiting()
+            || self.commands.clearing()
     }
 
     pub(crate) fn focus_after_resume(&mut self) {
@@ -410,6 +416,7 @@ impl Default for Chat {
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
+            limit: Default::default(),
             commands: Default::default(),
             history: None,
             replies: Default::default(),
@@ -587,6 +594,7 @@ impl Chat {
             self.goal = options.goal;
             self.thread = chats.thread(id)?;
             self.context = chats.context_usage(id)?;
+            self.limit.shown = chats.usage_limit(id)?;
         } else {
             // A conversation not made yet has no goal, and no thread for its CLI to resume.
             (self.goal, self.thread) = (None, None);
@@ -789,8 +797,12 @@ impl Chat {
                 self.restarts = false;
             }
         }
+        if self.limit.poll() {
+            self.updated = None;
+        }
         self.poll_clear(ui.ctx());
-        let continuing = self.continuation.waiting() || self.commands.clearing();
+        let continuing =
+            self.continuation.waiting() || self.limit.waiting() || self.commands.clearing();
         let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current)
             || self
@@ -1100,6 +1112,10 @@ impl Chat {
                 controls::column(ui, content_width, |ui| {
                     if let Some(cut) = offer.as_ref() {
                         continue_turn = self.continuation.notice(ui, cut);
+                    }
+                    if live {
+                        self.limit
+                            .show(ui, sessions, self.current, agent, editable && !active);
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.

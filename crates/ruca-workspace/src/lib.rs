@@ -537,6 +537,11 @@ impl Store {
         })
     }
 
+    /// The archived workspaces of every project.
+    pub fn archived_paths(&self) -> io::Result<BTreeSet<PathBuf>> {
+        Ok(self.catalog()?.archived.into_values().flatten().collect())
+    }
+
     pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
         let (active, hidden) = self.partition_workspaces(project)?;
         Ok(if archived { hidden } else { active })

@@ -490,9 +490,9 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ✓ [M] Name chats and tabs with an agent, with Regenerate name — `chat/naming.rs`, `ruca-sessions chat/titles.rs`. Automatic naming is a setting, off by default. The Source Control agent writes the name.
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ✓ [M] Add the / command and skills picker — `chat/commands.rs`, `ruca-sessions chat.rs` — Only commands that work in a chat are listed. Ruca answers `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume` itself. Claude also runs `/compact`, `/init`, `/review` and `/context`; the other providers' one-shot runs read commands as text.
-- [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
+- ✓ [L] Offer resuming chats that stopped before finishing — `chat/stopped.rs`, `ruca-sessions chat/stopped.rs` — Quitting Ruca does not end a turn, since its worker keeps running. A restart, a logout, a crash or a kill does. The next start lists those chats to resume or dismiss.
 - ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type and Show Continue in CLI button. The settings of features Ruca's chat does not have yet are pending: queue or steer, link previews, spellcheck, suggested prompts, idle stop, compaction, shell variables, opened pull requests, CI results and inline visuals.
-- [M] Parse usage limits and offer auto-continue at reset — `chat.rs`
+- ◐ [M] Parse usage limits and offer auto-continue at reset — `chat/usage_limit.rs`, `ruca-sessions chat/limits.rs` — Claude and Codex chats show when the limit resets. Continuing at the reset is chosen per chat and needs Ruca open. Gemini and OpenCode limits, and Orca's setting for every chat, are pending.
 
 ### 30. Skills and artifacts pages
 

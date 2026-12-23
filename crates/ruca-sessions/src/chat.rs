@@ -24,6 +24,7 @@ pub mod groups;
 pub(crate) mod images;
 pub mod import;
 pub mod items;
+pub mod limits;
 pub mod mailbox;
 pub mod marks;
 pub mod memory;
@@ -42,6 +43,7 @@ pub mod runs;
 pub mod schedule;
 pub mod sleep;
 pub mod steps;
+pub mod stopped;
 pub mod subagents;
 pub mod timing;
 pub mod titles;
@@ -84,6 +86,7 @@ fn runs_command(provider: Provider, prompt: &str) -> bool {
 
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
+const WORKER_DIED: &str = "Session ended before the provider completed";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -200,6 +203,8 @@ enum Admission {
     },
     Event,
 }
+/// Asks, under the write lock, whether the turn to continue is still the one that was offered.
+type StillCurrent<'a> = &'a dyn Fn(&Connection) -> io::Result<bool>;
 pub struct Chats {
     store: Store,
     db: Connection,
@@ -586,14 +591,20 @@ impl Chats {
             .map_err(db_err)?;
         if let Some((sid, created)) = active {
             let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
-                Ok(s) => !matches!(s.info()?.state, State::Starting | State::Running),
+                Ok(s) => {
+                    let ended = !matches!(s.info()?.state, State::Starting | State::Running);
+                    if ended && !s.stop_requested()? {
+                        stopped::record(&self.db, &sid)?;
+                    }
+                    ended
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     now().saturating_sub(created) > START_WAIT.as_millis() as u64
                 }
                 Err(e) => return Err(e),
             };
             if ended {
-                self.db.execute("UPDATE turns SET state='interrupted',error='Session ended before the provider completed' WHERE session=? AND state IN ('queued','running')",[&sid]).map_err(db_err)?;
+                self.db.execute("UPDATE turns SET state='interrupted',error=? WHERE session=? AND state IN ('queued','running')",[WORKER_DIED,&sid]).map_err(db_err)?;
                 let _ = images::cleanup(&self.store.root.join(sid));
             }
         }
@@ -804,7 +815,7 @@ impl Chats {
         worker_exe: &Path,
         admission: Admission,
         images: &[Uuid],
-        interrupted: Option<&InterruptedTurn>,
+        still_current: Option<StillCurrent<'_>>,
     ) -> io::Result<Option<u64>> {
         if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
             return Err(invalid("send a nonempty prompt up to 128 KiB"));
@@ -833,15 +844,15 @@ impl Chats {
         let automatic = matches!(admission, Admission::Schedule { .. } | Admission::Event);
         let interactive = matches!(admission, Admission::InteractiveApprovals);
         let questions = matches!(admission, Admission::InteractiveQuestions);
-        let tx = (automatic || interactive || questions || interrupted.is_some())
+        let tx = (automatic || interactive || questions || still_current.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
         // A different client can finish a whole turn between the click and
-        // this insert. Check the exact interrupted turn under the write lock.
-        if let Some(cut) = interrupted
-            && !cut.current(db)?
+        // this insert. Check the exact turn to continue under the write lock.
+        if let Some(current) = still_current
+            && !current(db)?
         {
             return Ok(None);
         }
@@ -995,6 +1006,10 @@ pub(super) fn run_turn_if_requested() -> bool {
                     .unwrap_or(false);
                 let (state, error) = if stopping {
                     ("interrupted", "Session stopped by owner".to_owned())
+                } else if e.kind() == io::ErrorKind::Interrupted {
+                    // The turn has to end even if its offer cannot be kept.
+                    let _ = stopped::record(&chats.db, &sid.to_string());
+                    ("interrupted", WORKER_DIED.to_owned())
                 } else {
                     ("failed", e.to_string())
                 };
@@ -1248,6 +1263,7 @@ impl Chats {
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
         let mut context = context_usage::Tracker::new(&self.db, info.id);
+        let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
@@ -1287,6 +1303,7 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
+                limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
                     store_steps(&taken)?;
                 }
@@ -1319,6 +1336,8 @@ impl Chats {
                                 .unwrap_or("Codex turn failed"),
                         ));
                     }
+                    // Kept from the first response, so that a turn cut short can be continued.
+                    (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
                             return Err(io::Error::other(
@@ -1387,16 +1406,19 @@ impl Chats {
             }
             Ok(())
         })();
-        if parsed.is_err() {
-            let _ = child.kill();
+        if let Err(error) = &parsed {
+            limit.record(self, provider, sid, &error.to_string());
         }
-        let status = child.wait()?;
+        let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
         if answer_dirty {
             store_answer(&answer)?;
+        }
+        if cut {
+            return Err(stopped::died());
         }
         parsed?;
         if !status.success() {

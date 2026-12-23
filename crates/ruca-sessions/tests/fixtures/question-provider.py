@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline Claude stream fixture. Records replies without running any tool."""
 import json
+import os
 from pathlib import Path
 import select
+import signal
 import sys
 import time
 
@@ -53,6 +55,41 @@ start = read()
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][0]["text"]
 emit({"type": "system", "subtype": "init", "session_id": thread})
+if mode in ("killed", "killed-late", "open"):
+    sys.stdout.write('{"cut')
+    sys.stdout.flush()
+    if mode != "killed":
+        # The output ends well before the process does.
+        os.close(1)
+        time.sleep(0.5 if mode == "killed-late" else 60)
+    os.kill(os.getpid(), signal.SIGKILL)
+if mode == "broken":
+    print("not a frame", flush=True)
+    time.sleep(60)
+if mode in ("provider-killed", "worker-killed", "ended"):
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "assistant", "content": [{"type": "text", "text": "So far"}]}})
+    if mode == "worker-killed":
+        # The test first waits for the running turn to save its session.
+        end = time.monotonic() + 15
+        while not Path("saved").exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        os.kill(os.getppid(), signal.SIGKILL)
+    elif mode == "provider-killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(2)
+if mode == "silent":
+    finish("no response")
+    sys.exit(0)
+if mode in ("limit", "unanswered"):
+    limit = "You've hit your session limit"
+    if mode == "limit":
+        emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+              "error": "rate_limit", "message": {"role": "assistant",
+              "content": [{"type": "text", "text": limit}]}})
+    emit({"type": "result", "subtype": "success", "is_error": True,
+          "session_id": thread, "result": limit})
+    sys.exit(1)
 card = {"questions": [{"header": "Language", "question": "Which language?",
                        "multiSelect": False, "options": [{"label": "English"},
                        {"label": "한국어", "description": "한글로 작성"}]}]}
