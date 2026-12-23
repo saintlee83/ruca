@@ -132,7 +132,7 @@ impl Grants {
         for spec in options.create_bot.chunks_exact(3) {
             let slot: Uuid = spec[0].parse()?;
             let provider: Provider = serde_json::from_value(json!(spec[1]))
-                .context("Select codex, claude, gemini or opencode")?;
+                .context("Select codex, claude, gemini, opencode or copilot")?;
             let cwd = Path::new(&spec[2]).canonicalize()?;
             paths.insert(cwd.clone());
             ensure!(

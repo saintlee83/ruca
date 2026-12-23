@@ -19,6 +19,14 @@ pub struct Options {
 /// Orca's permission modes a conversation can be given.
 pub const PERMISSIONS: [&str; 3] = ["ask", "accept-edits", "full-access"];
 
+/// The ones `provider` can hold to. Copilot has no mode that accepts edits and asks for the rest.
+pub fn permissions(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Copilot => &["ask", "full-access"],
+        _ => &PERMISSIONS,
+    }
+}
+
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_options(chat TEXT PRIMARY KEY,model TEXT,goal TEXT)",
@@ -166,8 +174,9 @@ impl Chats {
         if info.imported.is_some() {
             return Err(invalid("Imported conversations are read-only"));
         }
-        if permission.is_some_and(|p| !PERMISSIONS.contains(&p)) {
-            return Err(invalid("Choose ask, accept-edits or full-access"));
+        let known = permissions(info.provider);
+        if permission.is_some_and(|p| !known.contains(&p)) {
+            return Err(invalid(&format!("Choose {}", known.join(" or "))));
         }
         self.db
             .execute(
@@ -218,5 +227,28 @@ mod tests {
         // No mode, or one an agent has no switch for, adds nothing.
         assert!(permission_args(Provider::Claude, None).is_empty());
         assert!(permission_args(Provider::OpenCode, Some("full-access")).is_empty());
+    }
+
+    #[test]
+    fn a_later_provider_s_conversation_is_listed_and_cannot_run() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = crate::Store::at(&temp.path().join("profile"))?.chats()?;
+        let known = chats.create(temp.path(), Provider::Copilot)?;
+        let later = chats.create(temp.path(), Provider::Codex)?;
+        chats
+            .db
+            .execute(
+                "UPDATE chats SET provider='later' WHERE id=?",
+                [later.to_string()],
+            )
+            .map_err(db_err)?;
+        let list = chats.list()?;
+        let provider = |id| list.iter().find(|c| c.id == id).unwrap().provider;
+        assert_eq!(provider(known), Provider::Copilot);
+        assert_eq!(provider(later), Provider::Unsupported);
+        let error = provider(later).executable().unwrap_err();
+        assert!(error.to_string().contains("Update Ruca"));
+        assert!(chats.create(temp.path(), Provider::Unsupported).is_err());
+        Ok(())
     }
 }

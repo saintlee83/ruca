@@ -6,7 +6,8 @@ use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
     chat::{
-        Conversation, Provider, Turn, bots::Bot, context_usage::ContextUsage, queued::Queued, steps,
+        Conversation, Provider, Turn, bots::Bot, context_usage::ContextUsage, options::permissions,
+        queued::Queued, steps,
     },
 };
 use std::{
@@ -55,6 +56,7 @@ fn available(installed: &[&str]) -> Vec<Provider> {
         (Provider::Claude, has("claude")),
         (Provider::Gemini, has("gemini")),
         (Provider::OpenCode, has("opencode") || has("opencode2")),
+        (Provider::Copilot, has("copilot")),
     ]
     .into_iter()
     .filter_map(|(provider, found)| found.then_some(provider))
@@ -68,6 +70,7 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
         "codex" => Some(Provider::Codex),
         "gemini" => Some(Provider::Gemini),
         "opencode" | "opencode2" => Some(Provider::OpenCode),
+        "copilot" => Some(Provider::Copilot),
         _ => None,
     }
 }
@@ -852,6 +855,15 @@ impl Chat {
             }
         }
         let agent = selected.map_or(self.provider, |c| c.provider);
+        let modes = permissions(agent);
+        // A mode chosen for another agent falls back to the strictest one.
+        if self
+            .permission
+            .as_deref()
+            .is_some_and(|mode| !modes.contains(&mode))
+        {
+            self.permission = Some("ask".to_owned());
+        }
         let supports_images = (self.current.is_none() && self.bot.is_none()) || replyable;
         // The request stays with the specific draft chip. Revalidation
         // also prevents a reused pane from attaching it to a different host.
@@ -1528,6 +1540,9 @@ impl Chat {
                                                 chosen_permission = Some(None);
                                             }
                                             for (mode, label, about) in PERMISSIONS {
+                                                if !modes.contains(&mode) {
+                                                    continue;
+                                                }
                                                 let on = current.as_deref() == Some(mode);
                                                 // Orca words Ask by agent: only Claude reads its settings for it.
                                                 let about = if mode == "ask" && agent != Provider::Claude {
@@ -3078,10 +3093,46 @@ mod tests {
             [Provider::Claude, Provider::OpenCode]
         );
         assert_eq!(
-            available(&["gemini", "codex"]),
-            [Provider::Codex, Provider::Gemini]
+            available(&["copilot", "gemini", "codex"]),
+            [Provider::Codex, Provider::Gemini, Provider::Copilot]
         );
         assert!(available(&[]).is_empty());
+    }
+
+    #[test]
+    fn copilot_is_offered_only_the_permission_modes_it_has() -> io::Result<()> {
+        use egui_kittest::{Harness, kittest::Queryable};
+        for (provider, accepts_edits) in [(Provider::Copilot, false), (Provider::Claude, true)] {
+            let root = tempfile::tempdir()?;
+            let store = Store::at(&root.path().join("profile"))?;
+            let id = store.chats()?.create(root.path(), provider)?;
+            let cwd = root.path().to_owned();
+            let mut chat = Chat::of(id);
+            chat.load(&store, &cwd)?;
+            // Carried over from a draft for another agent.
+            chat.permission = Some("accept-edits".to_owned());
+            let mut width = String::new();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(850.0, 680.0))
+                .build_ui_state(
+                    move |ui, chat: &mut Chat| {
+                        chat.updated = Some(Instant::now());
+                        chat.show(ui, &store, &cwd, &mut width, None);
+                    },
+                    chat,
+                );
+            h.run_steps(3);
+            let shown = permission_label(h.state().permission.as_deref());
+            assert_eq!(shown == "Accept edits", accepts_edits);
+            h.get_by_label(shown).click();
+            h.run_steps(3);
+            assert!(h.query_by_label("Full access").is_some());
+            assert_eq!(
+                h.query_all_by_label("Accept edits").count() > 0,
+                accepts_edits
+            );
+        }
+        Ok(())
     }
 
     #[test]

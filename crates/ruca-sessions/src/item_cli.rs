@@ -101,7 +101,7 @@ pub enum ItemCommand {
         #[arg(long)]
         cleared_through: Option<String>,
     },
-    /// Transfer responsibility to owner or back to this board's original bot.
+    /// Transfer responsibility to the owner or a bot. Another bot takes the item onto its board.
     Reassign {
         number: u64,
         #[arg(long, value_name = "owner|bot:UUID")]
