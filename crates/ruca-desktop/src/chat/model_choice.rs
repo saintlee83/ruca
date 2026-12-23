@@ -3,6 +3,7 @@
 use super::{Chat, Provider, Store, egui, io, models};
 use ruca_sessions::chat::{
     codex::{Selection, efforts},
+    model_list::Listed,
     options::validate_model,
 };
 
@@ -78,17 +79,29 @@ pub(crate) fn effort_picker(
     chosen
 }
 
+/// What a picker calls the chosen model: a built-in one keeps its label when the agent does not
+/// list it.
+pub(super) fn label<'a>(provider: Provider, listed: &'a [Listed], model: &'a str) -> &'a str {
+    let listed = listed.iter().find(|(id, _)| id == model);
+    let built_in = || models(provider).iter().find(|(id, _)| *id == model);
+    match listed {
+        Some((_, label)) => label,
+        None => built_in().map_or(model, |(_, label)| label),
+    }
+}
+
 /// The rows after the listed models: the chosen model when it is not one of them, and the name
 /// typed in the search, for a model newer than the list. The one clicked.
 pub(crate) fn unlisted(
     ui: &mut egui::Ui,
     provider: Provider,
+    models: &[Listed],
     selected: Option<&str>,
     query: &str,
 ) -> Option<String> {
-    let listed = |name: &str| models(provider).iter().any(|(id, _)| *id == name);
+    let listed = |name: &str| models.iter().any(|(id, _)| id == name);
     if let Some(name) = selected.filter(|name| !listed(name)) {
-        let _ = ui.selectable_label(true, name);
+        let _ = ui.selectable_label(true, label(provider, models, name));
     }
     let typed = query.trim();
     let offered =
