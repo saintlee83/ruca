@@ -3,6 +3,7 @@
 pub(crate) mod alignment;
 mod header;
 mod hunks;
+mod ink;
 pub(crate) use hunks::Hunks;
 mod pick;
 #[cfg(test)]
@@ -334,6 +335,42 @@ fn laid(
     kinds: &[Line],
     width: f32,
 ) -> Arc<Galley> {
+    laid_as(cache, ui, p, width, |font| {
+        let mut job = LayoutJob::default();
+        for (line, kind) in text.split_inclusive('\n').zip(kinds) {
+            job.append(
+                line,
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: line_ink(*kind, &p),
+                    ..Default::default()
+                },
+            );
+        }
+        job
+    })
+}
+
+fn line_ink(kind: Line, p: &Palette) -> Color32 {
+    match kind {
+        // Placeholder ink takes the label's text color at paint time.
+        Line::Context => Color32::PLACEHOLDER,
+        Line::Added => p.git_added,
+        Line::Removed => p.git_deleted,
+        Line::Hunk => p.link,
+        Line::Meta => p.muted_foreground,
+    }
+}
+
+/// Lays out what `job` makes with the diff's font, once for each palette, scale and width.
+fn laid_as(
+    cache: &mut Option<Laid>,
+    ui: &Ui,
+    p: Palette,
+    width: f32,
+    job: impl FnOnce(egui::FontId) -> LayoutJob,
+) -> Arc<Galley> {
     let scale = ui.ctx().pixels_per_point().to_bits();
     // Rounded so a pane that settles by a fraction of a point keeps its layout.
     let wide = width.round().to_bits();
@@ -344,28 +381,8 @@ fn laid(
     {
         return galley.clone();
     }
-    let mut job = LayoutJob::default();
+    let mut job = job(theme::editor_font(ui.ctx(), 12.5));
     job.wrap.max_width = width;
-    let font = theme::editor_font(ui.ctx(), 12.5);
-    for (line, kind) in text.split_inclusive('\n').zip(kinds) {
-        let color = match kind {
-            // Placeholder ink takes the label's text color at paint time.
-            Line::Context => Color32::PLACEHOLDER,
-            Line::Added => p.git_added,
-            Line::Removed => p.git_deleted,
-            Line::Hunk => p.link,
-            Line::Meta => p.muted_foreground,
-        };
-        job.append(
-            line,
-            0.0,
-            TextFormat {
-                font_id: font.clone(),
-                color,
-                ..Default::default()
-            },
-        );
-    }
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     *cache = Some((p, scale, wide, galley.clone()));
     galley

@@ -12,6 +12,7 @@ use std::{
 struct View {
     chat: Chat,
     appearance: crate::chat::appearance::Preferences,
+    behavior: crate::chat::behavior::Behavior,
     visible: bool,
 }
 
@@ -61,6 +62,7 @@ impl Fixture {
                                 active: true,
                                 drafts: None,
                                 changed_files: true,
+                                behavior: view.behavior,
                                 cwd: &cwd,
                                 files: None,
                             },
@@ -75,6 +77,7 @@ impl Fixture {
                 View {
                     chat,
                     appearance: Default::default(),
+                    behavior: Default::default(),
                     visible: true,
                 },
             );
@@ -222,6 +225,42 @@ fn hidden_updates_mark_the_first_agent_reply_until_conversation_input() -> io::R
     h.run_steps(3);
     assert_eq!(h.state().chat.composer(), "reply draft");
     assert!(h.query_by_label("New").is_none());
+    Ok(())
+}
+
+#[test]
+fn new_messages_are_not_marked_with_the_setting_off() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 1)?;
+    let mut h = fixture.window(root.path());
+    h.state_mut().visible = false;
+    h.run_steps(4);
+    fixture.add(2);
+    h.state_mut().visible = true;
+    h.state_mut().behavior.mark_new = false;
+    h.run_steps(4);
+    h.get_by_label("answer 2");
+    assert!(h.query_by_label("New").is_none());
+    h.state_mut().behavior.mark_new = true;
+    h.run_steps(2);
+    h.get_by_label("New");
+    Ok(())
+}
+
+#[test]
+fn a_queued_message_leaves_the_transcript_where_it_is_with_the_setting_off() -> io::Result<()> {
+    for follow in [false, true] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::new(root.path(), 30)?;
+        let mut h = fixture.window(root.path());
+        h.state_mut().behavior.scroll_on_send = follow;
+        detach(&mut h);
+        h.state_mut().chat.prompt = "one more".into();
+        h.state_mut().chat.enqueue(&fixture.sessions)?;
+        h.run_steps(20);
+        let away = h.query_by_label("Jump to latest").is_some();
+        assert_eq!(away, !follow);
+    }
     Ok(())
 }
 

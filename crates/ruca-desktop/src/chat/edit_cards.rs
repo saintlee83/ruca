@@ -219,10 +219,10 @@ impl EditCards {
                 .entry(card.clone())
                 .and_modify(|diff| {
                     if !diff.matches_patch(&edit.patch) {
-                        *diff = Hunks::new(&edit.patch);
+                        *diff = Hunks::new(&edit.patch, &edit.path);
                     }
                 })
-                .or_insert_with(|| Hunks::new(&edit.patch));
+                .or_insert_with(|| Hunks::new(&edit.patch, &edit.path));
             egui::Frame::new()
                 .fill(p.card)
                 .stroke((1.0, p.border))
