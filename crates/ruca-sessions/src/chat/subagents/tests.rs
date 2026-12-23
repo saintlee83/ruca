@@ -93,6 +93,49 @@ fn interleaved_subagents_each_keep_their_own_steps() {
 }
 
 #[test]
+fn what_a_subagent_says_stands_between_its_steps_and_its_answer_is_told_once() {
+    let say = |parent: Option<&str>, text: &str| {
+        json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"role": "assistant",
+            "content": [{"type": "text", "text": text}]}})
+    };
+    // The forwarded prompt is a message of the user's, and kept already.
+    let asked = json!({"type": "user", "parent_tool_use_id": "a", "message": {"role": "user",
+        "content": [{"type": "text", "text": "Do: Look"}]}});
+    let long = "é".repeat(5000);
+    let steps = told(
+        Provider::Claude,
+        &[
+            say(None, "I will ask"),
+            spawn(None, "a", "Look"),
+            asked,
+            say(Some("a"), " Reading first. "),
+            say(Some("a"), "  "),
+            read(Some("a"), "a1"),
+            say(Some("a"), &long),
+            result(None, "a", &long, false, Value::Null),
+            spawn(None, "b", "Go on"),
+            say(Some("b"), "Not the reply"),
+            result(None, "b", "The reply", false, Value::Null),
+        ],
+    );
+    assert_eq!(targets(&steps), ["Look", "Go on"]);
+    let seen = |step: &Step| {
+        let steps = agent(step).steps.iter();
+        let seen = steps.map(|step| (step.action.clone(), step.detail.clone()));
+        seen.collect::<Vec<_>>()
+    };
+    let said = |text: &str| (steps::MESSAGE.to_owned(), Some(text.to_owned()));
+    assert_eq!(
+        seen(&steps[0]),
+        [said("Reading first."), ("Read".to_owned(), None)]
+    );
+    assert_eq!(agent(&steps[0]).answer.text, long);
+    // A message is no tool call.
+    assert_eq!(agent(&steps[0]).calls, Some(1));
+    assert_eq!(seen(&steps[1]), [said("Not the reply")]);
+}
+
+#[test]
 fn a_nested_subagent_stands_under_its_parent() {
     let steps = told(
         Provider::Claude,
