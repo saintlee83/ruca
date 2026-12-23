@@ -9,7 +9,7 @@ type Window = Harness<'static, Desktop>;
 /// A trash in a folder, which numbers what it holds and takes nothing else back.
 fn bin(folder: PathBuf) -> Bin {
     let count = std::sync::atomic::AtomicUsize::new(0);
-    Arc::new(move |path| {
+    Arc::new(move |_, path| {
         let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (at, to) = (folder.join(n.to_string()), path.to_owned());
         ruca_workspace::rename_new(path, &at)?;
@@ -175,7 +175,7 @@ fn only_the_same_item_leaves_the_trash_and_only_for_a_free_name() -> io::Result<
     let root = tempfile::tempdir()?;
     let (at, to) = (root.path().join("in-trash"), root.path().join("notes"));
     fs::write(&at, "mine")?;
-    let id = identity(&at)?;
+    let id = identity_at(&at)?;
     let folder = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
     let take = || super::take(&at, id, &folder, std::ffi::OsStr::new("notes"));
     fs::write(&to, "new")?;
@@ -203,8 +203,8 @@ fn a_link_put_in_the_folder_s_place_during_the_move_is_not_followed() -> io::Res
     let outside = root.path().join("outside");
     fs::create_dir(&outside)?;
     let (at, link) = (trash.join("guide"), outside.clone());
-    h.state_mut().bin = Arc::new(move |path| {
-        let id = identity(path)?;
+    h.state_mut().bin = Arc::new(move |_, path| {
+        let id = identity_at(path)?;
         ruca_workspace::rename_new(path, &at)?;
         let (at, link, docs, moved) = (at.clone(), link.clone(), docs.clone(), moved.clone());
         Ok(Arc::new(move |folder| {
@@ -234,5 +234,55 @@ fn a_file_deleted_through_a_linked_folder_goes_back_to_the_real_one() -> io::Res
     undo(&mut h);
     assert_eq!(h.state().error, None);
     assert_eq!(fs::read_to_string(dir.join("docs/guide.md"))?, "guide");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_trashed_through_a_link_put_in_the_folder_s_place_never_comes_in() -> io::Result<()> {
+    // What tells: the item still in its folder, where the trash put the other one, nothing.
+    for (stays, known) in [(true, false), (false, true), (false, false)] {
+        let root = tempfile::tempdir()?;
+        let (mut h, dir, trash) = window(root.path())?;
+        let (docs, moved) = (dir.join("docs"), dir.join("moved"));
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("guide.md"), "private")?;
+        let at = trash.join("guide");
+        let (docs_now, moved_now, bin_at) = (docs.clone(), moved.clone(), at.clone());
+        h.state_mut().bin = Arc::new(move |folder, path| {
+            let name = std::ffi::OsStr::new("guide.md");
+            let (id, _) = trash_checked(folder, name, || {
+                // The item is checked; the move by its path is next.
+                fs::rename(&docs_now, &moved_now)?;
+                std::os::unix::fs::symlink(&outside, &docs_now)?;
+                if !stays {
+                    fs::rename(moved_now.join(name), moved_now.join("away"))?;
+                }
+                ruca_workspace::rename_new(path, &bin_at)?;
+                Ok(known.then(|| bin_at.clone()))
+            })?;
+            let at = bin_at.clone();
+            Ok(Arc::new(move |folder| take(&at, id, folder, name)))
+        });
+        let result = throw(&mut h, &["docs/guide.md"]);
+        if stays || known {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("another item of that name"), "{error}");
+            assert!(h.state().tree_undo.is_none());
+        } else {
+            result?;
+        }
+        // The real folder is back and the name is free, which is all an undo asks for.
+        fs::remove_file(&docs)?;
+        fs::rename(&moved, &docs)?;
+        if stays {
+            fs::remove_file(docs.join("guide.md"))?;
+        }
+        h.state_mut().prompt = None;
+        undo(&mut h);
+        assert!(!docs.join("guide.md").exists());
+        assert_eq!(fs::read_to_string(at)?, "private");
+    }
     Ok(())
 }

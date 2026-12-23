@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 /// Takes one item out of the trash again, into this open folder.
 type PutBack = Arc<dyn Fn(&Dir) -> io::Result<()> + Send + Sync>;
-/// Moves an item to the trash. Tests use a temporary folder, never the user's trash.
-pub(crate) type Bin = Arc<dyn Fn(&Path) -> io::Result<PutBack> + Send + Sync>;
+/// Moves the item at this path, in this open folder, to the trash. The system's trash takes
+/// only a path. Tests use a temporary folder, never the user's trash.
+pub(crate) type Bin = Arc<dyn Fn(&Dir, &Path) -> io::Result<PutBack> + Send + Sync>;
 
 /// What Command-Z takes back in the explorer.
 #[derive(Clone)]
@@ -28,15 +29,28 @@ pub(crate) struct Trashed {
     put_back: PutBack,
 }
 
+/// Opens a folder from the workspace's top without following a link.
+fn open(root: &Dir, folder: &Path) -> io::Result<Dir> {
+    folder
+        .iter()
+        .try_fold(root.try_clone()?, |dir, name| dir.open_dir_nofollow(name))
+}
+
 impl Trashed {
     pub(super) fn throw(bin: &Bin, root: &Dir, workspace: &Path, path: &Path) -> io::Result<Self> {
         let folder = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => root.canonicalize(parent)?,
             _ => PathBuf::new(),
         };
+        // Open until the item is in the trash: Windows then lets nothing replace the folder,
+        // and elsewhere the item is known by what is in this folder, not by its path.
+        let dir = open(root, &folder)?;
+        let at = workspace
+            .join(&folder)
+            .join(path.file_name().unwrap_or_default());
         Ok(Self {
             path: path.to_owned(),
-            put_back: bin(&workspace.join(path))?,
+            put_back: bin(&dir, &at)?,
             folder,
         })
     }
@@ -46,11 +60,8 @@ impl Trashed {
     /// is reached from the workspace's top without following a link.
     fn restore(&self, root: &Dir) -> io::Result<()> {
         let still = |why: &str| io::Error::other(format!("{why} It is still in the trash."));
-        let folder = self
-            .folder
-            .iter()
-            .try_fold(root.try_clone()?, |dir, name| dir.open_dir_nofollow(name))
-            .map_err(|_| still("The folder it was in is gone."))?;
+        let folder =
+            open(root, &self.folder).map_err(|_| still("The folder it was in is gone."))?;
         let name = self.path.file_name().unwrap_or_default();
         if folder.symlink_metadata(name).is_ok() {
             return Err(still("Something else has that name now."));
@@ -168,18 +179,51 @@ fn gone() -> io::Error {
 type Identity = (u64, u64, Option<(i64, i64)>);
 
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<Identity> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = path.symlink_metadata()?;
+fn identity(meta: &cap_std::fs::Metadata) -> Identity {
+    use cap_std::fs::MetadataExt;
     let time = (!meta.is_dir()).then(|| (meta.mtime(), meta.mtime_nsec()));
-    Ok((meta.dev(), meta.ino(), time))
+    (meta.dev(), meta.ino(), time)
+}
+
+#[cfg(unix)]
+fn identity_at(path: &Path) -> io::Result<Identity> {
+    let meta = path.symlink_metadata()?;
+    Ok(identity(&cap_std::fs::Metadata::from_just_metadata(meta)))
+}
+
+/// Runs `trash`, which can only be given a path and says where the item went if it knows.
+/// Something put at that path meanwhile is reported, and never taken for the item.
+#[cfg(unix)]
+fn trash_checked(
+    folder: &Dir,
+    name: &std::ffi::OsStr,
+    trash: impl FnOnce() -> io::Result<Option<PathBuf>>,
+) -> io::Result<(Identity, Option<PathBuf>)> {
+    let id = identity(&folder.symlink_metadata(name)?);
+    let at = trash()?;
+    let file = |id: Identity| (id.0, id.1);
+    let stayed = folder
+        .symlink_metadata(name)
+        .is_ok_and(|now| file(identity(&now)) == file(id));
+    // On another volume it may be a copy, with a number of its own.
+    let other = at
+        .as_deref()
+        .and_then(|at| identity_at(at).ok())
+        .is_some_and(|now| now.0 == id.0 && now.1 != id.1);
+    if stayed || other {
+        return Err(io::Error::other(
+            "Something took its place while it was deleted, so another item of that name is in \
+             the trash now. Look there and put it back by hand.",
+        ));
+    }
+    Ok((id, at))
 }
 
 /// Moves the item at `at` into `folder`. A trash emptied and filled again can hold another item
 /// under the same name, which stays where it is.
 #[cfg(unix)]
 fn take(at: &Path, id: Identity, folder: &Dir, name: &std::ffi::OsStr) -> io::Result<()> {
-    match identity(at) {
+    match identity_at(at) {
         Ok(now) if now == id => {
             ruca_workspace::rename_into(at, folder, name).map_err(|e| match e.kind() {
                 // The item was there just now, so this is the folder.
@@ -196,33 +240,35 @@ fn take(at: &Path, id: Identity, folder: &Dir, name: &std::ffi::OsStr) -> io::Re
 #[cfg(target_os = "macos")]
 pub(crate) fn system() -> Bin {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
-    Arc::new(|path| {
-        let id = identity(path)?;
-        let name = path
+    Arc::new(|folder, path| {
+        let text = path
             .to_str()
             .ok_or_else(|| io::Error::other("That name is not valid Unicode."))?;
-        let mut at = None;
-        NSFileManager::defaultManager()
-            .trashItemAtURL_resultingItemURL_error(
-                &NSURL::fileURLWithPath(&NSString::from_str(name)),
-                Some(&mut at),
-            )
-            .map_err(|e| io::Error::other(e.localizedDescription().to_string()))?;
-        let at = at.and_then(|url| url.path()).map(|p| p.to_string());
         let name = path.file_name().unwrap_or_default().to_owned();
+        let (id, at) = trash_checked(folder, &name, || {
+            let mut at = None;
+            NSFileManager::defaultManager()
+                .trashItemAtURL_resultingItemURL_error(
+                    &NSURL::fileURLWithPath(&NSString::from_str(text)),
+                    Some(&mut at),
+                )
+                .map_err(|e| io::Error::other(e.localizedDescription().to_string()))?;
+            Ok(at.and_then(|url| url.path()).map(|p| p.to_string().into()))
+        })?;
         Ok(Arc::new(move |folder| {
-            let at = Path::new(at.as_deref().ok_or_else(gone)?);
-            take(at, id, folder, &name)
+            take(at.as_deref().ok_or_else(gone)?, id, folder, &name)
         }))
     })
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn system() -> Bin {
-    Arc::new(|path| {
-        let id = identity(path)?;
-        trash::delete(path).map_err(io::Error::other)?;
+    Arc::new(|folder, path| {
         let to = path.file_name().unwrap_or_default().to_owned();
+        let (id, _) = trash_checked(folder, &to, || {
+            trash::delete(path).map_err(io::Error::other)?;
+            Ok(None)
+        })?;
         Ok(Arc::new(move |folder| {
             for item in trash::os_limited::list().map_err(io::Error::other)? {
                 // `info/NAME.trashinfo` describes `files/NAME`.
@@ -252,7 +298,8 @@ pub(crate) fn system() -> Bin {
 #[cfg(windows)]
 pub(crate) fn system() -> Bin {
     let now = || jiff::Timestamp::now().as_second();
-    Arc::new(move |path| {
+    // The caller holds the folder open, which pins the path as it does for the way back.
+    Arc::new(move |_, path| {
         let from = now();
         trash::delete(path).map_err(io::Error::other)?;
         let when = from..=now();
