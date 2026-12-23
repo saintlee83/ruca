@@ -171,6 +171,7 @@ fn workspace_card_overflow_and_fold_keep_the_hidden_agent_state_and_do_not_hide_
                         provider: "codex",
                         turn: Some(2),
                         state: state.into(),
+                        asking: false,
                         finished_ms: None,
                     },
                 )
@@ -276,6 +277,7 @@ fn workspace_card_keeps_chat_and_terminal_references_distinct_even_for_the_same_
                 provider: "codex",
                 turn: Some(1),
                 state: "completed".into(),
+                asking: false,
                 finished_ms: Some(1),
             },
         )],

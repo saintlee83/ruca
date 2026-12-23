@@ -21,6 +21,7 @@ use std::{
 };
 
 pub(crate) mod appearance;
+mod asks;
 mod attach;
 mod automation_runs;
 pub(crate) mod behavior;
@@ -146,6 +147,7 @@ pub(super) struct Chat {
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
     bot_cards: bot_cards::BotCards,
+    asks: asks::Asks,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
@@ -476,6 +478,7 @@ impl Default for Chat {
             file_action: None,
             automation_runs: Default::default(),
             bot_cards: Default::default(),
+            asks: Default::default(),
             unfolded: Default::default(),
             edit_cards: Default::default(),
             subagents: Default::default(),
@@ -560,6 +563,7 @@ impl Chat {
         self.hidden = None;
         self.context = None;
         self.bot_cards = Default::default();
+        self.asks = Default::default();
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -624,13 +628,15 @@ impl Chat {
                 Some(shown) => chats.chat_runs(id, shown.clone())?,
                 None => Vec::new(),
             };
-            if self.bot_cards.set(chats.bot_record(id, shown)?) {
+            let asked = self.asks.set(chats.asks(id, shown.clone())?);
+            if self.bot_cards.set(chats.bot_record(id, shown)?) || asked {
                 self.transcript.reflow();
             }
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
+            self.asks = Default::default();
             self.queued.clear();
             self.queue_state = Default::default();
             self.transcript.reset();
@@ -1168,6 +1174,9 @@ impl Chat {
                             editable && !active,
                             self.behavior.continue_limits,
                         );
+                    }
+                    if self.asks.card(ui, sessions, self.current) {
+                        self.updated = None;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
@@ -2228,6 +2237,9 @@ impl Chat {
                                     {
                                         compaction_row(ui, steps::COMPACTING, false, true, None);
                                     }
+                                    "running" if self.asks.waiting() => {
+                                        ui.weak("Waiting for your answer");
+                                    }
                                     "running" | "queued" => {
                                         // Orca's live clock while the turn works.
                                         ui.horizontal(|ui| {
@@ -2255,6 +2267,7 @@ impl Chat {
                                     }
                                     _ => {}
                                 }
+                                self.asks.after(ui, t.number);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
@@ -2407,7 +2420,8 @@ impl Chat {
                 reply: None,
                 request: Job::start(ui.ctx(), move || {
                     let worker = std::env::current_exe()?;
-                    sessions.chats()?.queue_send(chat, id, revision, &worker)?;
+                    let chats = sessions.chats()?.attended();
+                    chats.queue_send(chat, id, revision, &worker)?;
                     Ok(chat)
                 }),
             });
@@ -2458,7 +2472,7 @@ impl Chat {
                 typed: true,
                 reply,
                 request: Job::start(ui.ctx(), move || {
-                    let chats = sessions.chats()?;
+                    let chats = sessions.chats()?.attended();
                     let prompt = approved.prepare(&chats, current, prompt)?;
                     if current.is_none()
                         && let Some(id) = bot

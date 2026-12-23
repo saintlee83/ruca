@@ -101,7 +101,7 @@ impl Desktop {
         self.stopped.work = Some(Work {
             resuming: resume,
             job: Job::start(ctx, move || {
-                let (chats, worker) = (sessions.chats()?, std::env::current_exe()?);
+                let (chats, worker) = (sessions.chats()?.attended(), std::env::current_exe()?);
                 let (mut resumed, mut failed) = (0, vec![]);
                 for stopped in picked {
                     let done = if resume {

@@ -65,9 +65,9 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=7 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=8 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
-              'chat_prompt_cache','bot_look_suggestions','bot_memory_chats')",
+              'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','chat_asks')",
             [],
             |r| r.get(0),
         )
@@ -86,6 +86,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::idle_compaction::schema(&tx)?;
     look_around::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
+    super::asks::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
 
