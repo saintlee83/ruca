@@ -3259,25 +3259,28 @@ impl Desktop {
                 .and_then(|root| watch::Watch::start(ctx, root).ok());
         }
         let outer = self.watch.as_ref();
-        let attached = self.folder_tools.watch(self.workspace.as_deref());
+        let attached = self.folder_tools.watches(self.workspace.as_deref());
         // At most once a second, however many files change.
         let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
         if !wait.is_zero() {
             if outer.is_some_and(watch::Watch::pending)
-                || attached.is_some_and(watch::Watch::pending)
+                || attached.clone().any(|(_, watch)| watch.pending())
             {
                 ctx.request_repaint_after(wait);
             }
             return;
         }
-        // Drain both flags even when one edit was observed by both watchers.
+        // Drain every flag even when one edit was observed by several watchers.
         let workspace_changed = outer.is_some_and(watch::Watch::take);
-        let attachment_changed = attached.is_some_and(watch::Watch::take);
-        if workspace_changed || attachment_changed {
+        let changed: Vec<_> = attached.filter(|(_, watch)| watch.take()).collect();
+        if workspace_changed || !changed.is_empty() {
             self.watched_at = std::time::Instant::now();
-            self.review.invalidate();
+        }
+        for (path, _) in changed {
+            self.review.invalidate_worktree(path);
         }
         if workspace_changed {
+            self.review.invalidate();
             self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.

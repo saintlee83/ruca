@@ -1,7 +1,12 @@
 //! Group folders own their files and tabs. Git controls always receive the
 //! selected attached checkout, never the outer folder as a fallback.
 use super::*;
-use crate::{Project, Store, job::Job, review::Activation};
+use crate::{
+    Project, Store,
+    job::Job,
+    review::{Activation, PanelTarget, sections},
+    watch::Watch,
+};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration, WorktreeList};
 use same_file::Handle;
 
@@ -23,7 +28,7 @@ pub(crate) struct Panel {
     pending: Option<Job<Snapshot>>,
     snapshot: Option<Snapshot>,
     selected: Option<PathBuf>,
-    watching: Option<(PathBuf, Option<crate::watch::Watch>)>,
+    watching: Vec<(AttachedWorktree, Option<Watch>)>,
     error: Option<String>,
 }
 
@@ -67,38 +72,51 @@ impl Panel {
             // The last link can be removed in another window. In a plain
             // folder the panel may no longer be visible to poll a new list.
             self.selected = None;
-            self.watching = None;
+            self.watching.clear();
             self.snapshot = None;
         }
         self.refresh = true;
         retained
     }
 
-    pub(crate) fn watch(&self, workspace: Option<&Path>) -> Option<&crate::watch::Watch> {
-        let (root, watch) = self.watching.as_ref()?;
-        if self.path.as_deref() != workspace || self.selected.as_ref() != Some(root) {
-            return None;
-        }
-        watch.as_ref()
+    /// The attached checkouts under `workspace` that are watched apart from it.
+    pub(crate) fn watches(
+        &self,
+        workspace: Option<&Path>,
+    ) -> impl Iterator<Item = (&Path, &Watch)> + Clone {
+        let open = self.path.as_deref() == workspace;
+        let watching = self.watching.iter().filter(move |_| open);
+        watching.filter_map(|(item, watch)| Some((item.workspace.path.as_path(), watch.as_ref()?)))
     }
 
-    fn follow_selection(&mut self, ctx: &egui::Context, folder: &Path, enabled: bool) {
+    fn follow_attached(&mut self, ctx: &egui::Context, folder: &Path, enabled: bool) {
         if self.pending.is_some() {
             return;
         }
-        let target = self
-            .selected(folder)
-            .filter(|item| {
-                enabled && (!item.workspace.is_main || !item.workspace.path.starts_with(folder))
-            })
-            .map(|item| &item.workspace.path);
-        if self.watching.as_ref().map(|(path, _)| path) == target {
-            return;
-        }
+        let rows = self.snapshot.iter().flat_map(|s| &s.rows.attached);
+        let mut wanted = rows.filter(|item| {
+            enabled && (!item.workspace.is_main || !item.workspace.path.starts_with(folder))
+        });
+        self.watching
+            .retain(|(known, _)| wanted.clone().any(|item| item.same_attachment(known)));
         // Watch::start also follows the linked checkout's private Git
         // directory and shared refs. Never replace the folder's own watcher.
-        self.watching =
-            target.map(|path| (path.clone(), crate::watch::Watch::start(ctx, path).ok()));
+        // One a frame, so that many attachments do not hold up the window.
+        if let Some(item) = wanted.find(|item| {
+            let mut known = self.watching.iter();
+            !known.any(|(known, _)| item.same_attachment(known))
+        }) {
+            let watch = Watch::start(ctx, &item.workspace.path).ok();
+            self.watching.push((item.clone(), watch));
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether Source Control lists several repositories at once.
+    fn stacked(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| {
+            !s.rows.attached.is_empty() && s.rows.attached.len() + s.rows.missing.len() > 1
+        })
     }
 
     fn read(
@@ -161,7 +179,7 @@ impl Panel {
                         .iter()
                         .any(|w| Some(&w.workspace.path) == self.selected.as_ref())
                 {
-                    self.watching = None;
+                    self.watching.clear();
                     self.selected = snapshot
                         .rows
                         .attached
@@ -171,7 +189,7 @@ impl Panel {
                 self.snapshot = Some(snapshot);
             }
             Err(error) => {
-                self.watching = None;
+                self.watching.clear();
                 self.selected = None;
                 self.snapshot = None;
                 self.error = Some(error.to_string());
@@ -200,7 +218,7 @@ impl Panel {
         let count = self
             .snapshot
             .as_ref()
-            .map_or(0, |snapshot| snapshot.rows.attached.len());
+            .map_or(0, |s| s.rows.attached.len() + s.rows.missing.len());
         controls::bar(ui, 30., 10., p.sidebar, |ui| {
             if self.pending.is_some() {
                 ui.spinner();
@@ -233,7 +251,13 @@ impl Panel {
             return ask;
         };
         let rows = &snapshot.rows;
-        for (path, failure) in rows.failures.iter().take(3) {
+        let stacked = activity == Activity::SourceControl && self.stacked();
+        // An attached repository says it in its own section.
+        let failures = rows.failures.iter().filter(|(failed, _)| {
+            let mut missing = rows.missing.iter();
+            !(stacked && missing.any(|(own, path, _)| path == failed || own.path == *failed))
+        });
+        for (path, failure) in failures.take(3) {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!("Couldn’t read {}", path.display()))
@@ -319,20 +343,18 @@ impl Panel {
                         });
                     }
                 });
-        } else {
+        } else if !stacked {
             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 let selected = rows
                     .attached
                     .iter()
                     .find(|i| Some(&i.workspace.path) == self.selected.as_ref());
-                let title =
-                    |item: &AttachedWorktree| format!("{} · {}", item.project.name, item.name);
                 ui.horizontal(|ui| {
                     let picker = egui::ComboBox::from_id_salt("workspace-repository")
                         .width((ui.available_width() - 40.).max(80.))
                         .selected_text(
                             selected
-                                .map(title)
+                                .map(sections::title)
                                 .unwrap_or_else(|| "Choose worktree".into()),
                         )
                         .show_ui(ui, |ui| {
@@ -340,7 +362,7 @@ impl Panel {
                                 ui.selectable_value(
                                     &mut self.selected,
                                     Some(item.workspace.path.clone()),
-                                    title(item),
+                                    sections::title(item),
                                 )
                                 .on_hover_text(item.workspace.path.display().to_string());
                             }
@@ -350,7 +372,7 @@ impl Panel {
                     ui.ctx().accesskit_node_builder(picker.id, |node| {
                         node.set_label("Attached repository");
                         if let Some(item) = selected {
-                            node.set_value(title(item));
+                            node.set_value(sections::title(item));
                         }
                     });
                     if controls::small_icon_button(
@@ -368,6 +390,19 @@ impl Panel {
         }
         ask
     }
+}
+
+/// Orca keeps each repository in a card, so that its groups never read as another one's.
+fn card(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    let p = theme::palette(ui.ctx());
+    egui::Frame::new()
+        .stroke((1.0, p.border))
+        .corner_radius(8)
+        .outer_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui);
+        });
 }
 
 impl Desktop {
@@ -393,7 +428,7 @@ impl Desktop {
         let panel = &mut self.folder_tools;
         panel.poll(ui.ctx(), &self.store, path);
         let action = panel.header(ui, self.activity);
-        panel.follow_selection(ui.ctx(), path, self.follows_disk);
+        panel.follow_attached(ui.ctx(), path, self.follows_disk);
         let registration = panel.snapshot.as_ref().map(|s| s.registration.clone());
         if let Some(action) = action {
             match action {
@@ -442,11 +477,17 @@ impl Desktop {
         if self.activity == Activity::Attached {
             return;
         }
-        let Some(item) = panel.selected(path).cloned() else {
-            return;
+        let stacked = self.activity == Activity::SourceControl && panel.stacked();
+        let rows = panel.snapshot.as_ref().filter(|_| panel.pending.is_none());
+        let (items, missing) = match rows {
+            Some(s) if stacked => (s.rows.attached.clone(), s.rows.missing.clone()),
+            _ => (panel.selected(path).cloned().into_iter().collect(), vec![]),
         };
         let Some(folder) = registration else { return };
         if self.activity == Activity::Checks {
+            let Some(item) = items.into_iter().next() else {
+                return;
+            };
             self.attached_checks(ui.ctx(), &item);
             if let Some(action) = self.checks_panel(ui) {
                 self.next = Some(Navigation::Attached(Box::new(Visit {
@@ -457,31 +498,74 @@ impl Desktop {
             }
             return;
         }
-        self.share_known_pulls(&item.workspace.path);
-        let activation = ui
-            .push_id(&item.workspace.path, |ui| {
-                self.review.panel(
-                    ui,
-                    crate::review::PanelTarget::Attached(&folder, &item),
-                    &self.store,
-                    &mut self.settings.source_control_tree,
-                    None,
-                )
+        if items.is_empty() {
+            return;
+        }
+        self.review.turn_to(None);
+        self.review.keep_sections(&items);
+        if stacked {
+            egui::ScrollArea::vertical()
+                .id_salt("attached-repositories")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for item in &items {
+                        card(ui, |ui| self.attached_changes(ui, &folder, item, true));
+                    }
+                    for (project, checkout, error) in &missing {
+                        card(ui, |ui| {
+                            sections::header(ui, &project.name, "Unavailable", None);
+                            egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                                ui.label(format!("Couldn’t read {}", checkout.display()));
+                                ui.weak(error);
+                                ui.label("Restore the checkout, then refresh attached worktrees.");
+                            });
+                        });
+                    }
+                });
+        } else {
+            self.attached_changes(ui, &folder, &items[0], false);
+        }
+        self.review.turn_to(None);
+    }
+
+    /// Source Control of one attached checkout. What it asks for opens its own workspace.
+    fn attached_changes(
+        &mut self,
+        ui: &mut Ui,
+        folder: &FolderRegistration,
+        item: &AttachedWorktree,
+        section: bool,
+    ) {
+        let checkout = &item.workspace.path;
+        self.review.turn_to(Some(item));
+        self.share_known_pulls(checkout);
+        let tree = &mut self.settings.source_control_tree;
+        let (open, asked) = ui
+            .push_id(checkout, |ui| {
+                if section {
+                    self.review.section(ui, folder, item, &self.store, tree)
+                } else {
+                    let target = PanelTarget::Attached(folder, item);
+                    (
+                        false,
+                        self.review.panel(ui, target, &self.store, tree, None),
+                    )
+                }
             })
             .inner;
-        match activation {
-            Some(Activation::Branch(_)) => {
-                self.listings_stale = true;
-                self.folder_tools.read(ui.ctx(), &self.store, path, None);
-            }
-            Some(action) => {
-                self.next = Some(Navigation::Attached(Box::new(Visit {
-                    folder,
-                    item,
-                    action: Some(action),
-                })))
-            }
-            None => {}
+        self.review.base_dialog(ui.ctx(), Some(checkout));
+        let asked = asked.or_else(|| self.review.recovery(ui.ctx()));
+        if let Some(Activation::Branch(_)) = asked {
+            self.listings_stale = true;
+            // Not at once: the sections after this one still draw the list.
+            self.folder_tools.refresh = true;
+            ui.ctx().request_repaint();
+        } else if open || asked.is_some() {
+            self.next = Some(Navigation::Attached(Box::new(Visit {
+                folder: folder.clone(),
+                item: item.clone(),
+                action: asked,
+            })));
         }
     }
 
