@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Form, configure_style, state::Settings};
+use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_workspace::folders::Create;
 use std::{
@@ -140,14 +141,7 @@ fn refreshing_a_folder_preserves_its_second_selection_until_navigation_or_replac
     // Release the Explorer's directory lock before replacing the folder on
     // Windows. Keep the panel's identity handle and selection for the refresh.
     h.state_mut().explorer = None;
-    // The panel's Git reads run inside the folder. Windows moves it once they end.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while let Err(error) = fs::rename(&folder, tmp.path().join("previous")) {
-        if error.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
-            return Err(error);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    rename(&folder, &tmp.path().join("previous"))?;
     fs::create_dir(&folder)?;
     h.state_mut().refresh(Some(&folder));
     assert!(h.state().folder_tools.selected.is_none());
@@ -312,6 +306,11 @@ fn a_group_folder_can_attach_open_and_detach_an_existing_checkout_without_changi
 
 /// Both repositories attached, with `both.txt` changed in each, and the window on it.
 fn attached_pair(temp: &Path) -> io::Result<(Window, PathBuf)> {
+    let (app, folder) = attached_app(temp)?;
+    Ok((tall(app), folder))
+}
+
+fn attached_app(temp: &Path) -> io::Result<(Desktop, PathBuf)> {
     let (mut app, folder) = fixture(temp)?;
     let reg = app.store.folder_registration(&folder)?;
     let mut rows = app.store.folder_worktrees(&reg)?.available;
@@ -329,10 +328,26 @@ fn attached_pair(temp: &Path) -> io::Result<(Window, PathBuf)> {
         fs::write(repo.join("both.txt"), &row.project.name)?;
     }
     app.activity = Activity::SourceControl;
-    // Two unfolded sections are taller than a usual window.
+    Ok((app, folder))
+}
+
+/// Two unfolded sections are taller than a usual window.
+fn tall(app: Desktop) -> Window {
     let mut h = pane(app);
     h.set_size(vec2(1280., 1800.));
-    Ok((h, folder))
+    h
+}
+
+/// Windows moves a folder once the panel's Git reads in it end.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Err(error) = fs::rename(from, to) {
+        if error.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
@@ -367,6 +382,24 @@ fn click_nth(h: &mut Window, label: &str, section: usize) {
     h.run_steps(3);
 }
 
+fn type_message(h: &mut Window, text: &str, section: usize) {
+    let mut fields = h.query_all_by_role(Role::MultilineTextInput);
+    let field = fields.nth(section).expect("a message for each repository");
+    let pos = field.rect().center();
+    drop(fields);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+
 fn has(h: &Window, label: &str) -> bool {
     h.query_all_by_label_contains(label).next().is_some()
 }
@@ -393,25 +426,7 @@ fn every_attached_repository_shows_its_changes_and_acts_on_itself() -> io::Resul
         "both.txt\nweb-only.txt\n"
     );
     // The message is written for one repository, and Commit commits that one.
-    let field = h
-        .query_all_by_role(egui::accesskit::Role::MultilineTextInput)
-        .nth(1)
-        .expect("a message for each repository")
-        .rect()
-        .center();
-    for pressed in [true, false] {
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos: field,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        });
-        h.run_steps(1);
-    }
-    h.input_mut()
-        .events
-        .push(egui::Event::Text("Web alone".into()));
-    h.run_steps(2);
+    type_message(&mut h, "Web alone", 1);
     click_nth(&mut h, "Commit", 1);
     wait(&mut h, "web · main, No changes");
     assert_eq!(read(&web, &["log", "-1", "--format=%s"])?, "Web alone\n");
@@ -453,6 +468,7 @@ fn a_section_folds_keeps_its_draft_and_opens_its_own_workspace_and_diff() -> io:
     h.state_mut().review.invalidate();
     wait(&mut h, "api · main, 3 changes");
     assert!(!has(&h, "third.txt"));
+    type_message(&mut h, "Still a draft", 0);
     // View all opens the diff in the workspace of the section it was pressed in.
     h.get_by_label("View all").click();
     h.run_steps(4);
@@ -464,15 +480,15 @@ fn a_section_folds_keeps_its_draft_and_opens_its_own_workspace_and_diff() -> io:
     ));
     wait(&mut h, "web-only.txt");
     assert!(!has(&h, "api-only.txt"));
+    let message = h.get_by_role(Role::MultilineTextInput);
+    assert_eq!(message.value().as_deref(), Some("Still a draft"));
     Ok(())
 }
 
 #[test]
 fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
-    let (mut h, folder) = attached_pair(tmp.path())?;
-    wait(&mut h, "api · main, 2 changes");
-    wait(&mut h, "web · main, 2 changes");
+    let (app, folder) = attached_app(tmp.path())?;
     let (api, web) = (folder.join("api"), folder.join("web"));
     git(&web, &["add", "both.txt"])?;
     git(&web, &["commit", "-q", "-m", "ours"])?;
@@ -486,8 +502,10 @@ fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()
         .args(["merge", "-q", "other"])
         .output()?;
     assert!(!merged.status.success(), "the merge conflicts");
+    let mut h = tall(app);
+    wait(&mut h, "api · main, 2 changes");
     // Git no longer finds a repository where the listed checkout was.
-    fs::rename(api.join(".git"), api.join("git-away"))?;
+    rename(&api.join(".git"), &api.join("git-away"))?;
     h.state_mut().review.invalidate();
     wait(&mut h, "web · main, Merge in progress");
     wait(&mut h, "Abort merge");
@@ -498,7 +516,7 @@ fn a_missing_or_merging_repository_says_so_in_its_own_section() -> io::Result<()
     wait(&mut h, "api, Unavailable");
     wait(&mut h, "2 attached worktrees");
     wait(&mut h, "web · main, Merge in progress");
-    fs::rename(api.join("git-away"), api.join(".git"))?;
+    rename(&api.join("git-away"), &api.join(".git"))?;
     h.get_by_label("Refresh attached worktrees").click();
     h.run_steps(3);
     wait(&mut h, "api · main, 2 changes");
