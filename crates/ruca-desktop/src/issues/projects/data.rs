@@ -1,5 +1,7 @@
-//! GitHub Projects v2 reads and the projection shared by the table and board.
+//! GitHub Projects v2 reads and the projection shared by the table, board and roadmap.
 
+use super::Layout;
+use super::roadmap::{Span, Timeline};
 use ruca_workspace::github::projects::{FieldValue, discovery, views};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -197,7 +199,7 @@ impl Field {
         })
     }
 
-    fn synthetic(data_type: &str, name: &str) -> Self {
+    pub fn synthetic(data_type: &str, name: &str) -> Self {
         Self {
             id: String::new(),
             name: name.into(),
@@ -221,7 +223,9 @@ pub(super) fn stored(choices: &[Value], value: &FieldValue) -> Option<Value> {
             json!({"kind":"single-select","optionId":id,"name":option["name"],"color":option["color"]})
         }
         FieldValue::IterationId(id) => {
-            json!({"kind":"iteration","iterationId":id,"title":choice(id)?["title"]})
+            let choice = choice(id)?;
+            json!({"kind":"iteration","iterationId":id,"title":choice["title"],
+                "startDate":choice["startDate"],"duration":choice["duration"]})
         }
         FieldValue::MultiSelectOptionIds(_) => return None,
     })
@@ -339,7 +343,12 @@ impl Row {
         .join("  ·  ")
     }
 
-    fn value(&self, field: &Field) -> &Value {
+    pub fn values(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let values = self.field_values_by_field_id.as_object();
+        values.filter(|_| !self.restricted()).into_iter().flatten()
+    }
+
+    pub fn value(&self, field: &Field) -> &Value {
         if self.restricted() {
             &Value::Null
         } else {
@@ -455,6 +464,8 @@ pub(super) struct Group {
     pub retired: bool,
     pub label: String,
     pub color: String,
+    /// The days of an iteration.
+    pub span: Option<Span>,
     pub rows: Vec<usize>,
 }
 
@@ -473,6 +484,7 @@ fn group(rows: &[Row], field: &Field, board: bool) -> Vec<Group> {
             id: key.into(),
             label: label.into(),
             color: text(&choice["color"]).into(),
+            span: Span::iteration(choice),
             ..Default::default()
         });
     }
@@ -534,6 +546,8 @@ pub(super) struct Table {
     pub board: Vec<Group>,
     /// The field whose values are the columns of the board.
     pub column: Option<Field>,
+    /// Set for a roadmap view that has a field to place its items on.
+    pub roadmap: Option<Timeline>,
     editable: bool,
     pub total: usize,
     pub parent_missing: bool,
@@ -565,6 +579,15 @@ impl Table {
     pub fn movable(&self) -> Option<&Field> {
         let field = self.column.as_ref()?;
         (self.editable && field.kind == "single-select").then_some(field)
+    }
+
+    /// How a view that asks for `wanted` can be shown.
+    pub fn layout(&self, wanted: Layout) -> Layout {
+        match wanted {
+            Layout::Board if self.board.is_empty() => Layout::Table,
+            Layout::Roadmap if self.roadmap.is_none() => Layout::Table,
+            _ => wanted,
+        }
     }
 
     /// The same table after one cell was saved.
@@ -627,6 +650,16 @@ impl Table {
             .as_ref()
             .map(|field| group(&rows, field, true))
             .unwrap_or_default();
+        let roadmap = (config.view.layout == "ROADMAP_LAYOUT")
+            .then(|| {
+                let sorts = config.sort_by_fields.iter().map(|sort| &sort.field);
+                let fields = config.fields.iter().chain(sorts);
+                let fields = fields.chain(&config.group_by_fields).collect::<Vec<_>>();
+                let mut colors = config.group_by_fields.iter().chain(&config.fields);
+                let color = colors.find(|f| f.kind == "single-select");
+                Timeline::new(&rows, &fields, color)
+            })
+            .flatten();
         let title = config
             .fields
             .iter()
@@ -648,6 +681,7 @@ impl Table {
             groups: group_by,
             board,
             column,
+            roadmap,
             total: data.total_count,
             parent_missing: data.parent_field_dropped,
         })

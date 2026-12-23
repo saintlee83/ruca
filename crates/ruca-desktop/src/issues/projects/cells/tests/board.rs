@@ -3,7 +3,7 @@ use super::*;
 
 fn board() -> (Window, Sent, mpsc::Sender<io::Result<()>>) {
     let (mut ui, sent, reply) = window();
-    selection(&mut ui).board = true;
+    selection(&mut ui).layout = Layout::Board;
     ui.run_steps(3);
     (ui, sent, reply)
 }
