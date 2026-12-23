@@ -5,7 +5,9 @@ use rusqlite::Transaction;
 pub mod tidy;
 
 const DAYS_90_MS: u64 = 90 * 24 * 60 * 60 * 1000;
-const MAX_CONTEXT_BYTES: usize = 16 * 1024;
+/// What a new conversation is given of a bot's facts, newest first.
+pub const MAX_CONTEXT_FACTS: usize = 200;
+pub const MAX_CONTEXT_BYTES: usize = 16 * 1024;
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("
@@ -39,7 +41,8 @@ pub struct Receipt {
     pub changed: bool,
 }
 
-pub(super) fn credential_like(line: &str) -> bool {
+/// Whether a line looks like it holds a password, key or token.
+pub fn credential_like(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     if lower.contains("-----begin ") && lower.contains("private key-----") {
         return true;
@@ -187,8 +190,8 @@ impl Chats {
 
     // Only the selected bot's facts reach the start of its own session.
     pub(super) fn memory_context(&self, bot: &str) -> io::Result<Vec<String>> {
-        let mut q=self.db.prepare("SELECT text FROM bot_memory_facts WHERE bot=? AND text IS NOT NULL ORDER BY version DESC LIMIT 200").map_err(db_err)?;
-        let mut rows = q.query([bot]).map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT text FROM bot_memory_facts WHERE bot=? AND text IS NOT NULL ORDER BY version DESC LIMIT ?").map_err(db_err)?;
+        let mut rows = q.query(params![bot, MAX_CONTEXT_FACTS]).map_err(db_err)?;
         let mut used = 0;
         let mut out = Vec::new();
         while let Some(r) = rows.next().map_err(db_err)? {

@@ -1,6 +1,7 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
 pub mod avatar;
+pub mod import;
 pub mod inbox;
 pub mod lifecycle;
 pub(crate) mod made_in;
@@ -114,13 +115,24 @@ pub(super) fn validate_prompt<'a>(name: &'a str, prompt: &str) -> io::Result<&'a
 }
 
 impl Chats {
-    pub fn register_bot(&self, cwd: &Path, provider: Provider, mut role: Role) -> io::Result<Uuid> {
+    pub fn register_bot(&self, cwd: &Path, provider: Provider, role: Role) -> io::Result<Uuid> {
+        let id = Uuid::new_v4();
+        self.insert_bot(id, cwd, provider, role)?;
+        Ok(id)
+    }
+
+    fn insert_bot(
+        &self,
+        id: Uuid,
+        cwd: &Path,
+        provider: Provider,
+        mut role: Role,
+    ) -> io::Result<()> {
         role.validate()?;
         let cwd = cwd.canonicalize()?;
         if !cwd.is_dir() {
             return Err(invalid("bot workspace must be a directory"));
         }
-        let id = Uuid::new_v4();
         self.db
             .execute(
                 "INSERT INTO bots(id,cwd,provider,role,created) VALUES(?,?,?,?,?)",
@@ -133,7 +145,7 @@ impl Chats {
                 ],
             )
             .map_err(db_err)?;
-        Ok(id)
+        Ok(())
     }
 
     /// Gives a bot another name; the rest of its role stays.
