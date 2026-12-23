@@ -3,6 +3,7 @@
 mod activity_bar;
 pub(crate) mod file_copy;
 pub(crate) mod folder;
+pub(crate) mod put_back;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -17,6 +18,7 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use put_back::{Trashed, Undo};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -449,6 +451,7 @@ impl Desktop {
             return Ok(());
         };
         let mut undo = None;
+        let mut trashed = vec![];
         let result = match &prompt {
             Prompt::Create {
                 target: Some((owner, _)),
@@ -526,17 +529,19 @@ impl Desktop {
                     }
                 })
             }
-            Prompt::Trash(path) => explorer
-                .removable(path)
-                .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
-                .and_then(|()| explorer.removed(path)),
             // Each in turn; the first that cannot go stops the rest.
-            Prompt::TrashMany(paths) => paths.iter().try_for_each(|path| {
-                explorer
-                    .removable(path)
-                    .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
-                    .and_then(|()| explorer.removed(path))
-            }),
+            Prompt::Trash(_) | Prompt::TrashMany(_) => {
+                let paths = match &prompt {
+                    Prompt::TrashMany(paths) => paths.as_slice(),
+                    Prompt::Trash(path) => std::slice::from_ref(path),
+                    _ => unreachable!("matched above"),
+                };
+                paths.iter().try_for_each(|path| {
+                    explorer.removable(path)?;
+                    trashed.push(Trashed::throw(&self.bin, workspace, path)?);
+                    explorer.removed(path)
+                })
+            }
             _ => Ok(()),
         };
         if let Some((to, from)) = undo {
@@ -550,7 +555,18 @@ impl Desktop {
                     *picked = now;
                 }
             }
-            self.tree_undo = self.workspace.clone().map(|here| (here, to, from));
+            self.tree_undo = self
+                .workspace
+                .clone()
+                .map(|here| (here, Undo::Moved(to, from)));
+        }
+        if !trashed.is_empty() {
+            // Command-Z works right after, also for an item deleted from its menu.
+            self.tree_keys = true;
+            self.tree_undo = self
+                .workspace
+                .clone()
+                .map(|here| (here, Undo::Trashed(trashed)));
         }
         if matches!(prompt, Prompt::TrashMany(_)) && result.is_ok() {
             self.tree_selection.clear();
@@ -594,14 +610,14 @@ impl Desktop {
     /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
     /// arrows move and, with Shift, extend; Right and Left open and close a folder; Enter
     /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
-    /// last rename or move; Escape lets go of the selection.
+    /// last rename, move or deletion; Escape lets go of the selection.
     fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
         self.file_keys(ui.ctx(), order);
         let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
             || self.renaming_entry.is_some()
             || self.prompt.is_some()
             || self.terminal_has_keyboard();
-        if !self.tree_keys || busy || order.is_empty() {
+        if !self.tree_keys || busy {
             return;
         }
         use egui::{Key, Modifiers};
@@ -622,7 +638,7 @@ impl Desktop {
         } else {
             None
         };
-        if let Some(step) = step {
+        if let Some(step) = step.filter(|_| !order.is_empty()) {
             let next = at.map_or(0, |at| {
                 (at as isize + step).clamp(0, order.len() as isize - 1) as usize
             });
@@ -642,11 +658,13 @@ impl Desktop {
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
             // Only a change made in this workspace's explorer is undone here.
             let here = self.workspace.clone();
-            if let Some((_, now, was)) = self
+            let undo = self
                 .tree_undo
                 .take()
-                .filter(|(made, ..)| Some(made) == here.as_ref())
-            {
+                .filter(|(made, _)| Some(made) == here.as_ref());
+            if let Some((here, Undo::Trashed(items))) = undo {
+                self.put_back(ui.ctx(), here, items);
+            } else if let Some((_, Undo::Moved(now, was))) = undo {
                 let undone = if now.parent() == was.parent() {
                     let name = was
                         .file_name()

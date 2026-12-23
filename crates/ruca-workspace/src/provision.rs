@@ -124,7 +124,7 @@ impl Store {
                 return Ok((saved_clone::verify(saved, source.as_deref())?,false));
             }
             let project = Project::local(target.clone(), kind)?;
-            publish(temp.path(), &target)?;
+            rename_new(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
             catalog.register(project.clone())?;
@@ -257,18 +257,20 @@ fn clone_source(source: &str, kind: ProjectKind) -> io::Result<OsString> {
     })
 }
 
+/// Renames an entry within one file system, and fails if `to` exists.
 #[cfg(any(
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
     target_os = "ios"
 ))]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
+/// Renames an entry within one file system, and fails if `to` exists.
 #[cfg(windows)]
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let wide = |p: &Path| {
@@ -291,9 +293,9 @@ fn publish(from: &Path, to: &Path) -> io::Result<()> {
     target_os = "ios",
     windows
 )))]
-fn publish(_: &Path, _: &Path) -> io::Result<()> {
+pub fn rename_new(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Atomic project creation is unavailable on this platform",
+        "Renaming without replacing is unavailable on this platform",
     ))
 }
