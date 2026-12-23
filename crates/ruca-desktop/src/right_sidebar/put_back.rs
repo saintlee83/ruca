@@ -229,12 +229,30 @@ fn take(at: &Path, id: Identity, folder: &Dir, name: &std::ffi::OsStr) -> io::Re
                 // The item was there just now, so this is the folder.
                 io::ErrorKind::NotFound => io::Error::other("The folder it was in is gone"),
                 _ => e,
-            })
+            })?;
+            keep_only(at, id, folder, name)
         }
         Ok(_) => Err(gone()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(gone()),
         Err(e) => Err(e),
     }
+}
+
+/// Checks what just came from `at` where it is now, and sends anything but the item back: the move
+/// goes by the path, which can lead elsewhere by then. The trash's folder is not held open instead,
+/// because macOS can refuse to open it.
+#[cfg(unix)]
+fn keep_only(at: &Path, id: Identity, folder: &Dir, name: &std::ffi::OsStr) -> io::Result<()> {
+    let now = identity(&folder.symlink_metadata(name)?);
+    if (now.0, now.1) == (id.0, id.1) {
+        return Ok(());
+    }
+    ruca_workspace::rename_out(folder, name, at).map_err(|e| {
+        io::Error::other(format!(
+            "Another item came out of the trash instead, and could not go back: {e}"
+        ))
+    })?;
+    Err(gone())
 }
 
 #[cfg(target_os = "macos")]

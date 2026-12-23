@@ -191,6 +191,17 @@ fn only_the_same_item_leaves_the_trash_and_only_for_a_free_name() -> io::Result<
     fs::rename(&kept, &at)?;
     take()?;
     assert_eq!(fs::read_to_string(&to)?, "mine");
+    // Another item that took its place after the check goes back, over nothing.
+    fs::rename(&to, &kept)?;
+    fs::write(&to, "another")?;
+    let keep_only = || super::keep_only(&at, id, &folder, std::ffi::OsStr::new("notes"));
+    assert_eq!(keep_only().unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(!to.exists());
+    assert_eq!(fs::read_to_string(&at)?, "another");
+    fs::write(&to, "a third")?;
+    let error = keep_only().unwrap_err().to_string();
+    assert!(error.contains("could not go back"), "{error}");
+    assert_eq!(fs::read_to_string(&at)?, "another");
     Ok(())
 }
 
