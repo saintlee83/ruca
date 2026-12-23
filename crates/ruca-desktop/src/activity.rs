@@ -507,6 +507,7 @@ impl Desktop {
                     leaf.rung = false;
                     leaf.attention = false;
                     leaf.grab_focus();
+                    leaf.flash = true;
                     self.inbox.keep_opened(ThreadKey::Terminal(pane));
                 } else {
                     leaf.expanded = false;

@@ -91,6 +91,8 @@ pub struct Terminal {
     /// Keep the tab's choice while a sidebar, popup or other group has the keyboard.
     pub last_active: bool,
     focus: bool,
+    /// Its edge lights up when next drawn: it took the keyboard without a click in it.
+    pub flash: bool,
     selection: Option<(CellPos, CellPos)>,
     /// The cell last reported to a program that follows a drag.
     dragged: Option<CellPos>,
@@ -270,6 +272,7 @@ impl Terminal {
             focused: false,
             last_active: false,
             focus: true,
+            flash: false,
             selection: None,
             dragged: None,
             preedit: String::new(),
@@ -409,6 +412,30 @@ impl Terminal {
             return result;
         }
         self.session.send(bytes)
+    }
+
+    /// What `ruca terminal send` types, in one write. As in Orca, text goes to the program as
+    /// it is, except a prompt submitted to an agent: that is pasted, so its lines stay
+    /// together and it cannot press other keys.
+    pub(crate) fn type_from_cli(
+        &mut self,
+        text: &str,
+        enter: bool,
+        interrupt: bool,
+    ) -> io::Result<()> {
+        let prompt = enter && !interrupt && !text.is_empty() && self.agent().is_some();
+        let mut bytes = if prompt {
+            paste(text, self.session.with_screen(|s| s.bracketed_paste()))
+        } else {
+            text.as_bytes().to_vec()
+        };
+        if enter {
+            bytes.push(b'\r');
+        }
+        if interrupt {
+            bytes.push(3);
+        }
+        self.send_input(&bytes)
     }
 
     /// The pane that requested a paste owns its image, including in a split.
