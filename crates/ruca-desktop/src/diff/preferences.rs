@@ -10,6 +10,9 @@ use crate::{
 
 const WHITESPACE: &str = "git-diff-whitespace";
 const TOGGLE: &str = "git-diff-whitespace-change";
+const WRAP_CHANGE: &str = "diff-word-wrap-change";
+const SPLIT: &str = "git-diff-split";
+const SPLIT_CHANGE: &str = "git-diff-split-change";
 const TREE_DEFAULT: &str = "combined-diff-tree-default";
 const TREE: &str = "combined-diff-tree";
 const COLLAPSED: &str = "combined-diff-collapse";
@@ -20,6 +23,7 @@ pub(crate) fn begin_frame(ctx: &Context, settings: &Settings) {
     ctx.data_mut(|data| {
         data.insert_temp(Id::new(WHITESPACE), settings.diff_show_whitespace);
         data.insert_temp(Id::new(TREE_DEFAULT), settings.diff_tree_visible);
+        data.insert_temp(Id::new(SPLIT), settings.split_diff);
     });
 }
 
@@ -27,11 +31,53 @@ pub(crate) fn finish_frame(ctx: &Context, settings: &mut Settings) {
     if let Some(show) = ctx.data_mut(|data| data.remove_temp::<bool>(Id::new(TOGGLE))) {
         settings.diff_show_whitespace = show;
     }
+    if let Some(wrap) = ctx.data_mut(|data| data.remove_temp::<bool>(Id::new(WRAP_CHANGE))) {
+        settings.diff_word_wrap = wrap;
+    }
+    if let Some(split) = ctx.data_mut(|data| data.remove_temp::<bool>(Id::new(SPLIT_CHANGE))) {
+        settings.split_diff = split;
+    }
+}
+
+/// The saved Default diff view: side by side rather than inline.
+pub(crate) fn split_view(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(Id::new(SPLIT)))
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_split_view(ctx: &Context, split: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::new(SPLIT), split);
+        data.insert_temp(Id::new(SPLIT_CHANGE), split);
+    });
+    ctx.request_repaint();
+}
+
+/// Orca's Diff options, which change the saved settings.
+pub(crate) fn options_menu(ui: &mut Ui) {
+    let mut hidden = !show_whitespace(ui.ctx());
+    if ui.checkbox(&mut hidden, "Hide whitespace").changed() {
+        set_whitespace(ui.ctx(), !hidden);
+    }
+    let mut wrap = super::wraps(ui.ctx());
+    if ui.checkbox(&mut wrap, "Wrap lines").changed() {
+        super::set_wrap(ui.ctx(), wrap);
+        ui.data_mut(|data| data.insert_temp(Id::new(WRAP_CHANGE), wrap));
+        ui.ctx().request_repaint();
+    }
 }
 
 pub(crate) fn show_whitespace(ctx: &Context) -> bool {
     ctx.data(|data| data.get_temp(Id::new(WHITESPACE)))
         .unwrap_or(false)
+}
+
+fn set_whitespace(ctx: &Context, show: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::new(WHITESPACE), show);
+        data.insert_temp(Id::new(TOGGLE), show);
+    });
+    ctx.request_repaint();
 }
 
 pub(crate) fn whitespace_button(ui: &mut Ui) {
@@ -45,11 +91,7 @@ pub(crate) fn whitespace_button(ui: &mut Ui) {
         .add(egui::Button::selectable(on, label))
         .on_hover_text("Show leading and trailing whitespace differences in diffs.");
     if button.clicked() {
-        ui.data_mut(|data| {
-            data.insert_temp(Id::new(WHITESPACE), !on);
-            data.insert_temp(Id::new(TOGGLE), !on);
-        });
-        ui.ctx().request_repaint();
+        set_whitespace(ui.ctx(), !on);
     }
 }
 

@@ -224,6 +224,8 @@ pub struct Settings {
     pub scrollback_rows: usize,
     /// Orca's Agent task complete: a terminal that goes quiet in the background notifies.
     pub notify_complete: bool,
+    /// The one notice that lets macOS ask for permission was sent.
+    pub notify_introduced: bool,
     /// Orca's Terminal bell: a bell rung in the background notifies.
     pub notify_bell: bool,
     /// Orca's Suppress while focused: nothing is told of the workspace in front of a focused
@@ -521,6 +523,7 @@ impl Default for Settings {
             appearance: "system".to_owned(),
             scrollback_rows: crate::terminal_session::DEFAULT_SCROLLBACK,
             notify_complete: true,
+            notify_introduced: false,
             notify_bell: false,
             notify_suppress_focused: true,
             notify_hidden: false,

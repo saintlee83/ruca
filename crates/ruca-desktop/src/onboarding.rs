@@ -262,10 +262,12 @@ impl Desktop {
                             if ui.button("Send test notification").clicked() {
                                 let s = &self.settings;
                                 crate::notify::send(
+                                    ui.ctx(),
                                     "Ruca",
                                     "Notifications are on.",
                                     &s.notify_sound,
                                     s.notify_volume,
+                                    None,
                                 );
                             }
                         }
