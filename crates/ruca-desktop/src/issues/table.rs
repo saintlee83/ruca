@@ -163,6 +163,14 @@ pub(crate) fn columns(row: Rect) -> Columns {
 }
 
 impl Columns {
+    /// Room for two small buttons after the title.
+    pub(crate) fn tools(&mut self) -> Rect {
+        let x = self.title.right() - 48.;
+        let tools = self.title.with_min_x(x);
+        self.title.set_right(x - 6.);
+        tools
+    }
+
     pub(crate) fn paint(&self, ui: &Ui, data: Data<'_>, status: Option<(&str, Color32)>) {
         let p = theme::palette(ui.ctx());
         let muted = p.muted_foreground;

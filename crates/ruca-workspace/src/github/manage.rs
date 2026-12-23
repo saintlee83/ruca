@@ -164,6 +164,16 @@ pub(super) fn graph_response(
     variables: Value,
     token: Option<&str>,
 ) -> io::Result<Value> {
+    read_json(graph_request(base, query, operation, variables, token)?)
+}
+
+pub(super) fn graph_request(
+    base: &str,
+    query: &str,
+    operation: Option<&str>,
+    variables: Value,
+    token: Option<&str>,
+) -> io::Result<reqwest::blocking::Response> {
     if token.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -171,14 +181,14 @@ pub(super) fn graph_response(
         ));
     }
     let url = graph_url(base)?;
-    read_json(request(
+    request(
         Method::POST,
         &url,
         "",
         ACCEPT,
         Some(json!({"query":query,"variables":variables,"operationName":operation})),
         token,
-    )?)
+    )
 }
 
 pub(super) fn graph_url(base: &str) -> io::Result<String> {

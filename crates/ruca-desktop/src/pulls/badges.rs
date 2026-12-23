@@ -115,6 +115,7 @@ mod tests {
             number: 12,
             title: "test".into(),
             detail: String::new(),
+            people: None,
         };
         let mut h = Harness::builder()
             .with_size(egui::vec2(430., 100.))
