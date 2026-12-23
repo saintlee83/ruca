@@ -46,13 +46,26 @@ fn texture(ctx: &Context, id: Uuid, pixels: ColorImage) -> TextureHandle {
 }
 
 #[derive(Default)]
-pub(super) struct Pictures {
+pub(crate) struct Pictures {
     cache: HashMap<Uuid, (Instant, Option<TextureHandle>)>,
     pending: Option<(Uuid, Job<Thumbnail>)>,
     editor: Option<Editor>,
 }
 
 impl Pictures {
+    /// What a bot's chat without messages shows, as Orca greets there: its picture, name and purpose.
+    pub(crate) fn greet(&mut self, ui: &mut Ui, sessions: &Store, bot: &Bot) {
+        let p = theme::palette(ui.ctx());
+        ui.add_space(24.);
+        ui.vertical_centered(|ui| {
+            let (area, _) = ui.allocate_exact_size(egui::Vec2::splat(56.), egui::Sense::hover());
+            self.paint(ui, sessions, bot, area, p.foreground);
+            let title = format!("Start a chat with {}", bot.role.name);
+            ui.label(egui::RichText::new(title).size(14.).strong());
+            ui.label(egui::RichText::new(&bot.role.purpose).size(12.).weak());
+        });
+    }
+
     pub(super) fn retain(&mut self, rows: &[Listed]) {
         self.cache
             .retain(|id, _| rows.iter().any(|row| row.bot.id == *id));

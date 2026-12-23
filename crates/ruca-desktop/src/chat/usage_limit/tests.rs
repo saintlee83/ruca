@@ -53,6 +53,7 @@ fn a_limited_chat_offers_one_continuation_at_the_reset_and_takes_it_back() -> io
                     },
                     cwd: &cwd,
                     files: None,
+                    pictures: None,
                 };
                 let mut look = Default::default();
                 chat.show_styled(ui, &store, workspace, &mut width, &mut look, None);

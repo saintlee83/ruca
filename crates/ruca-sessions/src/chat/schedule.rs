@@ -65,9 +65,9 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=8 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=9 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
-              'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','bot_look_seen')",
+              'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','bot_look_seen','bot_settings')",
             [],
             |r| r.get(0),
         )
@@ -86,6 +86,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::idle_compaction::schema(&tx)?;
     look_around::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
+    super::bots::settings::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
 
@@ -432,6 +433,7 @@ impl Chats {
             .prepare(
                 "SELECT id,interval_ms,next_ms,expression,timezone
              FROM schedule_settings WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
+                AND bot NOT IN (SELECT bot FROM paused_bots)
              ORDER BY next_ms,id",
             )
             .map_err(db_err)?
@@ -554,6 +556,8 @@ impl Chats {
     }
 }
 
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -116,6 +116,8 @@ struct Row {
     workspace: PathBuf,
     provider: Provider,
     bot: Option<BotTarget>,
+    /// Its slots wait until the bot is resumed.
+    bot_paused: bool,
     runs: Vec<Run>,
 }
 
@@ -227,8 +229,9 @@ fn calendar_words(expression: &str) -> Option<String> {
 /// Read by schedule ID, including claims made before a change of target.
 /// The bot's other manual chats cannot crowd a run out of its own history.
 fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
-    let bots = chats
-        .bots()?
+    let all = chats.bots()?;
+    let paused: Vec<_> = all.iter().filter(|b| b.paused).map(|b| b.id).collect();
+    let bots = all
         .iter()
         .map(BotTarget::capture)
         .collect::<io::Result<Vec<_>>>()?;
@@ -246,6 +249,7 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
             workspace: bot.cwd.clone(),
             provider: bot.provider,
             bot: (!bot.is_workspace_helper()).then(|| bot.clone()),
+            bot_paused: paused.contains(&bot.id),
             runs,
         });
     }
@@ -332,6 +336,9 @@ fn target_label(row: &Row) -> String {
     )
 }
 fn next_run(row: &Row, now: u64) -> String {
+    if row.bot_paused && row.schedule.enabled {
+        return "Bot paused".into();
+    }
     next_run_of(&row.schedule, now)
 }
 pub(crate) fn next_run_of(schedule: &Schedule, now: u64) -> String {
@@ -1111,6 +1118,7 @@ mod tests {
             workspace: PathBuf::from("/w"),
             provider: Provider::Codex,
             bot: None,
+            bot_paused: false,
             runs: vec![],
         };
         for cron in [

@@ -300,8 +300,9 @@ fn a_checked_run_waits_for_the_users_turn_within_its_grace() -> io::Result<()> {
     };
     let job = f.save(CREATE, "app", Provider::Claude, checked)?;
     let (first, chat, _) = f.run(&job, "completed")?;
+    // A finished precheck always left its output, also an empty one.
     let state = |run: Uuid, to: &str| {
-        let sql = "UPDATE schedule_run_options SET state=? WHERE chat=?";
+        let sql = "UPDATE schedule_run_options SET state=?,stdout='' WHERE chat=?";
         f.chats.db.execute(sql, [to, &run.to_string()]).unwrap()
     };
     let claim = || -> io::Result<Uuid> {

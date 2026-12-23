@@ -95,6 +95,8 @@ pub(crate) struct Workspace<'a> {
     pub behavior: behavior::Behavior,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
+    /// The bots' pictures, for the greeting in a bot's empty chat.
+    pub pictures: Option<&'a std::cell::RefCell<crate::bots::Pictures>>,
 }
 
 struct Pending {
@@ -146,6 +148,8 @@ pub(super) struct Chat {
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
     bot_cards: bot_cards::BotCards,
+    /// The bot whose chat this is, read while the chat has no messages.
+    owner: Option<Uuid>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
@@ -476,6 +480,7 @@ impl Default for Chat {
             file_action: None,
             automation_runs: Default::default(),
             bot_cards: Default::default(),
+            owner: None,
             unfolded: Default::default(),
             edit_cards: Default::default(),
             subagents: Default::default(),
@@ -560,6 +565,7 @@ impl Chat {
         self.hidden = None;
         self.context = None;
         self.bot_cards = Default::default();
+        self.owner = None;
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -627,10 +633,16 @@ impl Chat {
             if self.bot_cards.set(chats.bot_record(id, shown)?) {
                 self.transcript.reflow();
             }
+            self.owner = if self.turns.is_empty() {
+                chats.bot_of_chat(id)?
+            } else {
+                None
+            };
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
+            self.owner = None;
             self.queued.clear();
             self.queue_state = Default::default();
             self.transcript.reset();
@@ -802,6 +814,7 @@ impl Chat {
                 active: true,
                 cwd,
                 files: None,
+                pictures: None,
                 drafts: None,
                 changed_files: true,
                 behavior: Default::default(),
@@ -1929,13 +1942,24 @@ impl Chat {
                                 latest = true;
                             }
                             if self.turns.is_empty() && self.bot_cards.is_empty() {
+                                let bot = self
+                                    .bots
+                                    .iter()
+                                    .find(|bot| Some(bot.id) == self.owner)
+                                    .filter(|_| crate::bots::enabled(ui.ctx()));
                                 // Orca's states: still reading, or nothing said yet.
-                                let said = if !self.loaded && self.current.is_some() {
-                                    "Loading chat"
+                                if !self.loaded && self.current.is_some() {
+                                    controls::empty_state(ui, "Loading chat");
+                                } else if let (Some(bot), Some(pictures)) =
+                                    (bot, workspace.pictures)
+                                {
+                                    pictures.borrow_mut().greet(ui, sessions, bot);
                                 } else {
-                                    "Send a message to start a conversation in this workspace."
-                                };
-                                controls::empty_state(ui, said);
+                                    controls::empty_state(
+                                        ui,
+                                        "Send a message to start a conversation in this workspace.",
+                                    );
+                                }
                             }
                             let now_ms = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
