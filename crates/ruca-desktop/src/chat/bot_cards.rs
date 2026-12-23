@@ -1,5 +1,5 @@
-//! Orca's quiet rows for what a bot did in its chat: items it changed, tasks it handed over,
-//! questions it asked, and the messages between agents. What they say was written by agents, so
+//! Orca's quiet rows for what a bot did in its chat: items, automations and facts it changed,
+//! tasks it handed over, questions it asked, and the messages between agents. What they say was written by agents, so
 //! it is shown as plain text: no links, no Markdown, and nothing is done because of it.
 use super::{Turn, Uuid, appearance, controls, egui, hidden, transcript};
 use crate::icons::{self, Icon};
@@ -22,6 +22,7 @@ pub(crate) enum Target {
         chat: Uuid,
         title: String,
     },
+    Automation(Uuid),
     Room {
         group: Uuid,
         room: Uuid,
@@ -198,6 +199,31 @@ fn row(entry: &Entry, key: (u64, usize)) -> Row {
             detail = Some(whole(text));
             let label = format!("Message from the coordinator: {}", line(&text.text));
             (Icon::Bot, label)
+        }
+        What::Automation {
+            schedule,
+            name,
+            exists,
+        } => {
+            target = exists.then_some(("Open automation", Target::Automation(*schedule)));
+            let label = format!("Automation created · {}", line(name));
+            (Icon::Automations, label)
+        }
+        What::Memory { old, new } => {
+            let verb = match (old, new) {
+                (Some(_), Some(_)) => "Updated memory",
+                (Some(_), None) => "Forgot",
+                (None, _) => "Remembered",
+            };
+            detail = match (old, new) {
+                (Some(old), Some(new)) => {
+                    Some(format!("Before: {}\n\nNow: {}", whole(old), whole(new)))
+                }
+                _ => old.as_ref().or(new.as_ref()).map(whole),
+            };
+            let fact = new.as_ref().or(old.as_ref());
+            let fact = fact.map(|fact| line(&fact.text)).unwrap_or_default();
+            (Icon::Book, format!("{verb}: {fact}"))
         }
         What::Posted {
             group,

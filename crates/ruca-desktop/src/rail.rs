@@ -1,7 +1,8 @@
 //! Orca's app rail: icon-only navigation at the window's left edge, beside the sidebar. It
-//! leads to the workspaces, Tasks and Automations, and holds settings and help at its foot, under
-//! the workspace list's Reveal current and board. Auto-hidden, as the macOS Dock can be, it waits
-//! off the edge and floats back over the content when the edge is hovered or a key moves into it.
+//! leads to the workspaces, Activity, Tasks and Automations, and holds settings and help at its
+//! foot, under the workspace list's Reveal current and board. Auto-hidden, as the macOS Dock can
+//! be, it waits off the edge and floats back over the content when the edge is hovered or a key
+//! moves into it.
 
 use crate::controls;
 use crate::icons::{self, Icon};
@@ -267,6 +268,19 @@ impl Desktop {
         self.page = destination;
     }
 
+    /// Orca's two list buttons, Workspaces and Activity: the one in front shows or hides the
+    /// sidebar, the other, or either from a page, brings its list back.
+    fn show_list(&mut self, ctx: &egui::Context, activity: bool) {
+        if self.page == Page::Workbench && self.activity_view == activity {
+            self.sidebar_open = !self.sidebar_open;
+            return;
+        }
+        self.visit_from_rail(ctx, Page::Workbench);
+        self.activity_view = activity;
+        self.inbox.toggle(activity);
+        self.sidebar_open = true;
+    }
+
     /// The rail's buttons: the pages from the top and the account at the foot. Says whether a
     /// menu opened from them is open.
     fn rail_items(&mut self, ui: &mut Ui) -> bool {
@@ -274,16 +288,23 @@ impl Desktop {
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.add_space(8.0);
-            let workspaces = self.page == Page::Workbench;
+            let list = self.page == Page::Workbench;
+            let workspaces = list && !self.activity_view;
             if rail_button(ui, Icon::Layers, "Workspaces", workspaces).clicked() {
-                // Orca's Workspaces: from a page it returns to the list; on it, it shows or
-                // hides the list.
-                if workspaces {
-                    self.sidebar_open = !self.sidebar_open;
-                } else {
-                    self.visit_from_rail(ui.ctx(), Page::Workbench);
-                    self.sidebar_open = true;
-                }
+                self.show_list(ui.ctx(), false);
+            }
+            let bell = rail_button(ui, Icon::Bell, "Activity", list && self.activity_view);
+            if self.unread_threads() > 0 {
+                // Orca's unread dot, ringed in the rail's color so it reads as cut out of the bell.
+                let p = theme::palette(ui.ctx());
+                let dot = bell.rect.right_top() + vec2(-8.5, 8.5);
+                ui.painter().circle_filled(dot, 5.5, p.worktree_sidebar);
+                ui.painter().circle_filled(dot, 3.5, p.unread);
+                ui.ctx()
+                    .accesskit_node_builder(bell.id, |n| n.set_description("New activity"));
+            }
+            if bell.clicked() {
+                self.show_list(ui.ctx(), true);
             }
             if self.settings.rail_tasks
                 && rail_button(ui, Icon::List, "Tasks", self.page == Page::Tasks).clicked()
@@ -348,7 +369,7 @@ impl Desktop {
             menu |= shown.is_some();
             // Orca's Reveal current and Workspace board, above the account button
             // while the workspace list they act on is in front.
-            if self.page != Page::Workbench || !self.sidebar_open {
+            if self.page != Page::Workbench || !self.sidebar_open || self.activity_view {
                 return;
             }
             if self.settings.workspace_board {
@@ -373,5 +394,45 @@ impl Desktop {
             }
         });
         menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn activity_opens_from_the_rail_in_place_of_the_workspaces() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let click = |h: &mut Harness<'_, Desktop>, label: &str| {
+            h.get_by_role_and_label(Role::Button, label).click();
+            h.run_steps(3);
+        };
+        let shown = |h: &Harness<'_, Desktop>, label: &str| h.query_by_label(label).is_some();
+        // From a page, on the rail alone: the sidebar's header leaves its bell out.
+        h.state_mut().page = Page::Tasks;
+        h.state_mut().sidebar_open = false;
+        h.run_steps(2);
+        click(&mut h, "Activity");
+        assert!(h.state().page == Page::Workbench && h.state().sidebar_open);
+        assert!(shown(&h, "No activity yet."));
+        assert!(!shown(&h, "Workspace options") && !shown(&h, "Reveal current"));
+        // Again, it folds the sidebar and opens it on the same list.
+        click(&mut h, "Activity");
+        assert!(!h.state().sidebar_open && h.state().activity_view);
+        click(&mut h, "Activity");
+        assert!(shown(&h, "No activity yet."));
+        click(&mut h, "Workspaces");
+        assert!(h.state().sidebar_open && shown(&h, "Workspace options"));
+        assert!(!shown(&h, "No activity yet."));
+        // Revealing a workspace leaves Activity for the list that holds it.
+        click(&mut h, "Activity");
+        h.state_mut().scroll_to_current = true;
+        h.run_steps(3);
+        assert!(shown(&h, "Workspace options") && h.state().revealed_at.is_some());
+        Ok(())
     }
 }

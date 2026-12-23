@@ -374,6 +374,7 @@ fn a_secret_s_name_alone_takes_what_follows_with_it() {
         "**Password**\n\nhunter2\n\nHi",
         "Mail password\nhunter2\n\nHi",
         "API_KEY\n```\nhunter2\n```\n\nHi",
+        "api.key = hunter2\n\nHi",
         "Passwords\n\n- hunter2\n- hunter3\n\nHi",
         "# MEMORY.md - Passwords\nhunter2\n# Rest\nHi",
         "## Tokens\n\n- hunter2\n## Rest\nHi",

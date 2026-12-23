@@ -1504,9 +1504,8 @@ impl Desktop {
                         }
                     });
                 });
-                egui::CollapsingHeader::new(RichText::new("Details").size(12.5))
-                .id_salt(("agent-details", id))
-                .show(ui, |ui| {
+                let header = egui::CollapsingHeader::new(RichText::new("Details").size(12.5));
+                controls::section(ui, header, ("agent-details", id), |ui| {
                     quiet(
                         ui,
                         "Override the binary path or name, and edit the default launch arguments or environment for this agent.",
@@ -1523,7 +1522,9 @@ impl Desktop {
                     });
                     quiet(
                         ui,
-                        &format!("If the {id} CLI is installed outside PATH, enter the full path to its executable on this host."),
+                        &format!(
+                            "If the {id} CLI is installed outside PATH, enter the full path to its executable on this host."
+                        ),
                     );
                     // What the agent is started with every time: a model, a permission mode.
                     // Without a choice an agent starts in Orca's Full access; the field shows it.
@@ -1541,7 +1542,9 @@ impl Desktop {
                                     .hint_text("arguments")
                                     .desired_width(320.0),
                             )
-                            .on_hover_text(format!("Arguments {id} is started with, separated by spaces"))
+                            .on_hover_text(format!(
+                                "Arguments {id} is started with, separated by spaces"
+                            ))
                             .changed()
                         })
                         .inner;
@@ -1770,52 +1773,51 @@ impl Desktop {
                 }
             });
             controls::rule(ui);
-            egui::CollapsingHeader::new(RichText::new("Color overrides").size(14.0))
-                .id_salt("terminal-color-overrides")
-                .show(ui, |ui| {
-                    let names = [
-                        "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
-                    ];
-                    let keys: Vec<(String, String)> = [
-                        ("background", "Background".to_owned()),
-                        ("foreground", "Foreground".to_owned()),
-                        ("cursor", "Cursor".to_owned()),
-                        ("selection", "Selection".to_owned()),
-                    ]
-                    .into_iter()
-                    .map(|(k, n)| (k.to_owned(), n))
-                    .chain((0..16).map(|n| {
-                        let bright = if n >= 8 { "Bright " } else { "" };
-                        (format!("color{n}"), format!("{bright}{}", names[n % 8]))
-                    }))
-                    .collect();
-                    let in_use = self.terminal_palette(ui.ctx());
-                    let overrides = &mut self.settings.terminal_overrides;
-                    for (key, name) in keys {
-                        let current = match key.as_str() {
-                            "background" => in_use.background,
-                            "foreground" => in_use.foreground,
-                            "cursor" => in_use.cursor,
-                            "selection" => in_use.selection,
-                            other => in_use.ansi[other[5..].parse::<usize>().unwrap_or(0)],
-                        };
-                        ui.horizontal(|ui| {
-                            let [_, r, g, b] = current.to_be_bytes();
-                            let mut rgb = [r, g, b];
-                            if ui.color_edit_button_srgb(&mut rgb).changed() {
-                                let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-                                overrides.retain(|(k, _)| *k != key);
-                                overrides.push((key.clone(), hex));
-                            }
-                            ui.label(name);
-                            if overrides.iter().any(|(k, _)| *k == key)
-                                && ui.small_button("Reset").clicked()
-                            {
-                                overrides.retain(|(k, _)| *k != key);
-                            }
-                        });
-                    }
-                });
+            let header = egui::CollapsingHeader::new(RichText::new("Color overrides").size(14.0));
+            controls::section(ui, header, "terminal-color-overrides", |ui| {
+                let names = [
+                    "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
+                ];
+                let keys: Vec<(String, String)> = [
+                    ("background", "Background".to_owned()),
+                    ("foreground", "Foreground".to_owned()),
+                    ("cursor", "Cursor".to_owned()),
+                    ("selection", "Selection".to_owned()),
+                ]
+                .into_iter()
+                .map(|(k, n)| (k.to_owned(), n))
+                .chain((0..16).map(|n| {
+                    let bright = if n >= 8 { "Bright " } else { "" };
+                    (format!("color{n}"), format!("{bright}{}", names[n % 8]))
+                }))
+                .collect();
+                let in_use = self.terminal_palette(ui.ctx());
+                let overrides = &mut self.settings.terminal_overrides;
+                for (key, name) in keys {
+                    let current = match key.as_str() {
+                        "background" => in_use.background,
+                        "foreground" => in_use.foreground,
+                        "cursor" => in_use.cursor,
+                        "selection" => in_use.selection,
+                        other => in_use.ansi[other[5..].parse::<usize>().unwrap_or(0)],
+                    };
+                    ui.horizontal(|ui| {
+                        let [_, r, g, b] = current.to_be_bytes();
+                        let mut rgb = [r, g, b];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                            overrides.retain(|(k, _)| *k != key);
+                            overrides.push((key.clone(), hex));
+                        }
+                        ui.label(name);
+                        if overrides.iter().any(|(k, _)| *k == key)
+                            && ui.small_button("Reset").clicked()
+                        {
+                            overrides.retain(|(k, _)| *k != key);
+                        }
+                    });
+                }
+            });
         });
     }
 

@@ -2,6 +2,8 @@
 use super::*;
 use rusqlite::Transaction;
 
+pub mod tidy;
+
 const DAYS_90_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 /// What a new conversation is given of a bot's facts, newest first.
 pub const MAX_CONTEXT_FACTS: usize = 200;
@@ -242,6 +244,18 @@ impl Chats {
         new: Option<&str>,
         expected: Option<u64>,
     ) -> io::Result<Receipt> {
+        self.edit_memory_in(None, bot, old, new, expected)
+    }
+
+    /// The same, made in one of the bot's conversations.
+    pub fn edit_memory_in(
+        &self,
+        chat: Option<Uuid>,
+        bot: Uuid,
+        old: Option<&str>,
+        new: Option<&str>,
+        expected: Option<u64>,
+    ) -> io::Result<Receipt> {
         if let Some(text) = new {
             validate(text)?
         }
@@ -280,6 +294,7 @@ impl Chats {
             }
         };
         let seq = record(&tx, &bot, &id, old, new, previous)?;
+        self.record_memory_chat(seq, chat)?;
         prune(&tx, &bot)?;
         tx.commit().map_err(db_err)?;
         Ok(Receipt {
@@ -290,6 +305,11 @@ impl Chats {
     }
 
     pub fn undo_memory(&self, bot: Uuid, seq: u64) -> io::Result<Receipt> {
+        self.undo_memory_in(None, bot, seq)
+    }
+
+    /// The same, made in one of the bot's conversations.
+    pub fn undo_memory_in(&self, chat: Option<Uuid>, bot: Uuid, seq: u64) -> io::Result<Receipt> {
         self.bot(bot)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -317,6 +337,7 @@ impl Chats {
         }
         tx.execute("INSERT INTO bot_memory_history(bot,fact,at,old,new,previous,undo_of) VALUES(?,?,?,?,?,?,?)",params![bot,fact,now(),new,old,seq,seq]).map_err(db_err)?;
         let sequence = tx.last_insert_rowid() as u64;
+        self.record_memory_chat(sequence, chat)?;
         let applied = tx
             .execute(
                 "UPDATE bot_memory_facts SET text=?,version=?,origin=? WHERE bot=? AND id=? AND origin=?",

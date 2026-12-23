@@ -69,6 +69,7 @@ impl Chats {
                 .env("RUCA_HOME", profile)
                 .env("ORCA_RUST_HOME", profile)
                 .env_remove("RUCA_TERMINAL_HANDLE")
+                .env_remove(bots::made_in::CHAT_ENV)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

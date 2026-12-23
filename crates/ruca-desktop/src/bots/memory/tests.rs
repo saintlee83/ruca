@@ -8,7 +8,7 @@ fn shown(h: &mut Window, label: &str) {
     wait(h, |h| h.query_by_label(label).is_some());
 }
 
-fn click(h: &mut Window, label: &str) {
+pub(super) fn click(h: &mut Window, label: &str) {
     wait(h, |h| {
         h.query_by_role_and_label(Role::Button, label).is_some()
     });
@@ -32,7 +32,7 @@ fn retype(h: &mut Window, role: Role, label: &str, text: &str) {
     h.run_steps(3);
 }
 
-fn open(h: &mut Window, bot: Uuid) {
+pub(super) fn open(h: &mut Window, bot: Uuid) {
     let ctx = h.ctx.clone();
     h.state_mut()
         .open_settings(&ctx, Some(crate::settings::Pane::Bots));

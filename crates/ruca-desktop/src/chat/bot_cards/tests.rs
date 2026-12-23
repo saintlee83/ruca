@@ -127,3 +127,37 @@ fn a_question_and_a_handoff_say_how_they_stand() {
         assert_eq!(row.failed, state == "failed");
     }
 }
+
+#[test]
+fn a_new_automation_and_a_memory_change_say_what_changed() {
+    let automation = |exists| {
+        shown(What::Automation {
+            schedule: Uuid::nil(),
+            name: "nightly".into(),
+            exists,
+        })
+    };
+    let row = automation(true);
+    assert_eq!(row.label, "Automation created · nightly");
+    let target = ("Open automation", Target::Automation(Uuid::nil()));
+    assert_eq!(row.target, Some(target));
+    assert_eq!(automation(false).target, None);
+
+    for (old, new, label, detail) in [
+        (None, Some("Tabs"), "Remembered: Tabs", "Tabs"),
+        (Some("Tabs"), None, "Forgot: Tabs", "Tabs"),
+        (
+            Some("Tabs"),
+            Some("Spaces"),
+            "Updated memory: Spaces",
+            "Before: Tabs\n\nNow: Spaces",
+        ),
+    ] {
+        let row = shown(What::Memory {
+            old: old.map(|text| excerpt(text, false)),
+            new: new.map(|text| excerpt(text, false)),
+        });
+        assert_eq!(row.label, label);
+        assert_eq!(row.detail.as_deref(), Some(detail));
+    }
+}

@@ -111,25 +111,24 @@ impl Desktop {
             );
             // Orca's action recipes: what each Source Control AI action tells its agent.
             controls::rule(ui);
-            egui::CollapsingHeader::new(RichText::new("Action recipes").size(14.0))
-                .id_salt("action-recipes")
-                .show(ui, |ui| {
-                    quiet(
-                        ui,
-                        "Command template for each action. Use {basePrompt} where Ruca's own prompt goes; leave empty for the prompt alone.",
+            let header = egui::CollapsingHeader::new(RichText::new("Action recipes").size(14.0));
+            controls::section(ui, header, "action-recipes", |ui| {
+                quiet(
+                    ui,
+                    "Command template for each action. Use {basePrompt} where Ruca's own prompt goes; leave empty for the prompt alone.",
+                );
+                let recipes = &mut self.settings.action_recipes;
+                for (key, title) in crate::recipes::ACTIONS {
+                    ui.label(RichText::new(title).size(13.5));
+                    ui.add(
+                        egui::TextEdit::multiline(recipes.entry(key.to_owned()).or_default())
+                            .hint_text("{basePrompt}")
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
                     );
-                    let recipes = &mut self.settings.action_recipes;
-                    for (key, title) in crate::recipes::ACTIONS {
-                        ui.label(RichText::new(title).size(13.5));
-                        ui.add(
-                            egui::TextEdit::multiline(recipes.entry(key.to_owned()).or_default())
-                                .hint_text("{basePrompt}")
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY),
-                        );
-                    }
-                    recipes.retain(|_, t| !t.trim().is_empty());
-                });
+                }
+                recipes.retain(|_, t| !t.trim().is_empty());
+            });
         });
     }
 

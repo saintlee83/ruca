@@ -58,6 +58,11 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// Ends the tidy-ups under way: Settings no longer shows them.
+    pub(super) fn stop_tidying(&mut self) {
+        self.memories.values_mut().for_each(Memory::leave);
+    }
+
     #[cfg(test)]
     pub(super) fn shows(&self, bot: Uuid) -> bool {
         self.bot == Some(bot)

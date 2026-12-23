@@ -96,6 +96,21 @@ enum Ask {
 }
 
 impl Desktop {
+    /// A tidy-up spends tokens, so its agent ends with the page that shows it.
+    pub(crate) fn stop_hidden_tidy_ups(&mut self) {
+        let shown = self.page == crate::Page::Settings
+            && self.settings_pane == crate::settings::Pane::Bots
+            && self.settings_project.is_none();
+        if !shown {
+            self.bot_list.panel.stop_tidying();
+        }
+    }
+
+    pub(crate) fn finish_tidy_ups(&mut self) {
+        self.bot_list.panel.stop_tidying();
+        memory::tidy::finish();
+    }
+
     fn clear_bot_filters(&mut self) {
         self.bot_list.search = None;
         self.settings.bots.show = catalog::Show::All;
