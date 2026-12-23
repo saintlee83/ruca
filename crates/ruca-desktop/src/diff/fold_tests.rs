@@ -218,7 +218,7 @@ fn compact_display_ids_never_allow_a_different_blob_to_inherit_a_check() {
         let mut after = DiffView::new(text('2'));
         let visible = |view: &DiffView| {
             view.projection
-                .visible(&view.text, &view.lines, &view.files, &view.folded)
+                .visible(&view.text, &view.lines, &view.files, &view.folded, None)
                 .text
         };
         assert_eq!(visible(&before), visible(&after));

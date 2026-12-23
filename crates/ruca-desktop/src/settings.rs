@@ -280,6 +280,7 @@ impl Pane {
                 "Default diff view",
                 "Show whitespace in diffs",
                 "Diff word wrap",
+                "Collapse unchanged lines",
                 "Default diff file tree",
             ],
             Self::Notifications => &[
@@ -318,6 +319,9 @@ impl Pane {
                 "Default diff view" => "diff inline side-by-side split",
                 "Show whitespace in diffs" => {
                     "diff whitespace spaces tab characters tabs trim indentation leading whitespace trailing whitespace"
+                }
+                "Collapse unchanged lines" => {
+                    "diff collapse hide unchanged unchanged lines fold context lines hunk"
                 }
                 "Default diff file tree" => "combined diff sidebar file tree",
                 _ => "",
@@ -1689,6 +1693,19 @@ impl Desktop {
                 quiet(
                     ui,
                     "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Collapse unchanged lines").size(14.0));
+                    let options = [(false, "Off"), (true, "On")];
+                    if let Some(on) =
+                        controls::segmented(ui, self.settings.diff_collapse_unchanged, &options)
+                    {
+                        self.settings.diff_collapse_unchanged = on;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Show changes with surrounding lines. Expand hidden lines as needed. All changes always collapses unchanged lines.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Default diff file tree").size(14.0));

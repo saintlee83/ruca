@@ -189,7 +189,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
-- ◐ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs` — Select the layout, wrapping, whitespace handling and default file tree. Whole files and folders can collapse. Folding arbitrary unchanged lines needs complete file context.
+- ✓ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs, diff/unchanged.rs` — Select the layout, wrapping, whitespace handling, default file tree and whether a file's diff folds its unchanged lines. Folded lines open whole or twenty at a time while the files of a patch fit in 2 MiB.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
 - ✓ [M] Configure sidebar tint, card layout, property rows, pinned copies, ignored files and symlink handling — `settings.rs`, `sidebar/display.rs`, `explorer.rs`.
 - ✓ [M] Group, search, filter and edit shortcuts with multiple bindings and a terminal-first policy — `shortcuts.rs`, `shortcuts/file.rs`.

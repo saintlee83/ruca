@@ -130,6 +130,8 @@ pub struct Settings {
     pub diff_tree_visible: bool,
     /// Orca's Diff word wrap.
     pub diff_word_wrap: bool,
+    /// Orca's Collapse unchanged lines, for the diff of one file.
+    pub diff_collapse_unchanged: bool,
     /// Orca's Inline git blame: who last changed the cursor line, at its end.
     pub inline_blame: bool,
     /// Orca's left sidebar appearance: tinted or not, the tint and how strongly it is mixed in.
@@ -464,6 +466,7 @@ impl Default for Settings {
             diff_show_whitespace: false,
             diff_tree_visible: false,
             diff_word_wrap: false,
+            diff_collapse_unchanged: false,
             show_whitespace: false,
             markdown_view: "source".to_owned(),
             inline_blame: false,

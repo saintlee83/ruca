@@ -2,7 +2,11 @@
 //! Git's pathspec parser is disabled and the raw record must still name exactly
 //! the requested file before its patch can be returned to the viewer.
 use super::{Revision, command, name, root};
-use crate::{Changes, changes::bounded_output, invalid};
+use crate::{
+    Changes,
+    changes::{bounded_output, complete_patch},
+    invalid,
+};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
@@ -192,7 +196,7 @@ impl Target {
         if let Some(old) = &self.old_path {
             git.arg(old);
         }
-        let result = bounded_output(git)?;
+        let result = complete_patch(git)?;
         if result.text.is_empty() {
             return Ok(result);
         }

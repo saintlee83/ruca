@@ -16,6 +16,7 @@ const COLLAPSED: &str = "combined-diff-collapse";
 
 pub(crate) fn begin_frame(ctx: &Context, settings: &Settings) {
     super::set_wrap(ctx, settings.diff_word_wrap);
+    super::unchanged::set(ctx, settings.diff_collapse_unchanged);
     ctx.data_mut(|data| {
         data.insert_temp(Id::new(WHITESPACE), settings.diff_show_whitespace);
         data.insert_temp(Id::new(TREE_DEFAULT), settings.diff_tree_visible);
