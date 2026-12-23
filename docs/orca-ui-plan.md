@@ -421,7 +421,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 - ✓ [M] Add the New bot dialog — `new bots.rs`
 - ◐ [M] Add bot templates — `bots.rs` — Ruca provides four local templates. Orca's remote catalog is pending.
 - ✓ [L] Choose, preview or remove local PNG pictures for bots — `bots/picture.rs`.
-- ◐ [M] Show bot status, rename, edit, pause and hide actions — `bots/sidebar.rs`, `bots/editor.rs`, `ruca-sessions chat/bots/settings.rs`. A paused bot starts nothing by itself. Deleting bots and hiding paused ones remain open.
+- ◐ [M] Show bot status, rename, edit, pause and hide actions — `bots/sidebar.rs`, `bots/editor.rs`, `ruca-sessions chat/bots/settings.rs`. A paused bot starts nothing by itself, and its chat says so with Resume. Deleting bots and hiding paused ones remain open.
 - ✓ [S] Search, filter and sort bots, including manual row order — `bots/catalog.rs`, `bots/order.rs`.
 - ✓ [M] List recent chats, threads and runs under a bot and open its searchable history — `bots/sidebar.rs`, `bots/history.rs`.
 - ✓ [M] Reuse a pinned Home Chat in the bot's workspace — `bots/visit.rs`, `bots/panel.rs`. Orca's bot page is a folder workspace of the bot's own; a Ruca bot works in an existing workspace, so its page is the pinned Home Chat with the Home and Chats tabs beside it. The right sidebar opens there unless you closed it for that bot, and an empty bot chat shows the bot's picture, name and purpose.

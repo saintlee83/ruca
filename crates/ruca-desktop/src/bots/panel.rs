@@ -407,7 +407,9 @@ impl Home {
                 asked = Some(Ask::OpenAutomation(schedule.id));
             }
             let next = crate::automations::next_run_of(schedule, now);
-            ui.weak(if schedule.enabled {
+            ui.weak(if schedule.enabled && listed.bot.paused {
+                "Bot paused".into()
+            } else if schedule.enabled {
                 format!("Next run: {next}")
             } else {
                 next
