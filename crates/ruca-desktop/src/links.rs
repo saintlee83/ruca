@@ -37,6 +37,11 @@ impl Link {
     }
 }
 
+/// The link that opens a bot's Home Chat on this computer.
+pub(crate) fn to_bot(bot: Uuid) -> String {
+    format!("ruca://bot/{bot}")
+}
+
 /// Only the hyphenated form has this length, which also limits the whole link's.
 fn id(text: &str) -> Option<Uuid> {
     (text.len() == 36)
@@ -53,7 +58,7 @@ mod tests {
     #[test]
     fn only_a_bot_and_its_chat_are_named_by_a_link() {
         let (bot, chat) = (Uuid::new_v4(), Uuid::new_v4());
-        let home = format!("ruca://bot/{bot}");
+        let home = to_bot(bot);
         let named = |chat| Some(Link::Bot { bot, chat });
         assert_eq!(Link::of(&home), named(None));
         assert_eq!(Link::of(&home.replace("ruca", "RUCA")), named(None));
