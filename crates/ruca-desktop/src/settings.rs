@@ -186,6 +186,7 @@ impl Pane {
                 "Installed",
                 "Refresh",
                 agent_docs::TITLE,
+                #[cfg(target_os = "macos")]
                 "Keep computer awake",
                 "Cache timer",
                 "Search inside sessions",
@@ -235,6 +236,7 @@ impl Pane {
                 "Allow TUI clipboard writes (OSC 52)",
                 "Right-click to paste",
                 "Word separators",
+                #[cfg(target_os = "macos")]
                 "Option as Alt",
                 "Link routing",
                 "Terminal URL clicks",

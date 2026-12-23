@@ -59,9 +59,8 @@ fn the_search_lands_on_every_setting_it_lists() -> io::Result<()> {
     for pane in Pane::all() {
         open(&mut h, pane);
         for name in pane.settings() {
-            // Drawn only with overrides, and only on macOS.
-            if *name == "Reset shortcuts" || *name == "Option as Alt" && !cfg!(target_os = "macos")
-            {
+            // Drawn only with overrides.
+            if *name == "Reset shortcuts" {
                 continue;
             }
             h.state_mut().settings_sub = general::destination(pane, name);
