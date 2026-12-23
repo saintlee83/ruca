@@ -115,7 +115,8 @@ fn append_text(text: &mut String, part: &str, max: usize) -> io::Result<()> {
     text.push_str(part);
     Ok(())
 }
-fn visible_text(value: &Value, max: usize) -> io::Result<String> {
+/// The text a message shows, without its hidden blocks, tools and thoughts.
+pub fn visible_text(value: &Value, max: usize) -> io::Result<String> {
     if hidden(value) {
         return Ok(String::new());
     }

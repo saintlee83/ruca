@@ -11,6 +11,7 @@ use crate::Desktop;
 use crate::controls;
 use crate::icons::{self, Icon};
 use crate::job::Job;
+use crate::settings::quiet;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use ruca_plugins::{Kind, Overview, Review};
@@ -434,23 +435,24 @@ impl Desktop {
             ui.label("This page manages plugins on this computer. Changes here leave the selected remote runtime untouched.");
             ui.add_space(8.);
         }
-        let quiet = |ui: &mut Ui, text: &str| {
-            ui.label(RichText::new(text).size(12.5).weak());
-        };
         let store = self.store.clone();
         // Orca's switch for the whole plugin system.
         let mut on = store.plugin_system_enabled().unwrap_or(false);
         if self.plugins.page_key().is_none() {
-            if controls::switch_row(ui, &mut on, "Plugins").changed() {
-                match store.set_plugin_system_enabled(on) {
-                    // The themes plugins give come and go with them.
-                    Ok(()) => self.appearance = None,
-                    Err(e) => self.error = Some(e.to_string()),
+            ui.add_space(10.0);
+            crate::settings::card(ui, "plugin-system", |ui| {
+                if controls::switch_row(ui, &mut on, "Plugins").changed() {
+                    match store.set_plugin_system_enabled(on) {
+                        // The themes plugins give come and go with them.
+                        Ok(()) => self.appearance = None,
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
                 }
-            }
-            if !on {
-                quiet(ui, "Plugins are off");
-            }
+                if !on {
+                    quiet(ui, "Plugins are off");
+                }
+            });
+            ui.add_space(8.0);
         }
         self.plugins.refresh(ui.ctx(), &store);
         let page = &mut self.plugins;
@@ -492,8 +494,7 @@ impl Desktop {
                     Ok(Some(Asking::Add(folder, found)))
                 }));
             }
-            ui.add_space(8.0);
-            ui.label(RichText::new("Installed").size(12.0).strong());
+            crate::settings::section(ui, "Installed");
             if page.read.is_none() {
                 quiet(ui, "Loading plugins…");
             }

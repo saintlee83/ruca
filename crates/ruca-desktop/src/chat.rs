@@ -2809,6 +2809,7 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
 pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
     match provider {
         Provider::Claude => ruca_sessions::chat::CLAUDE_MODELS,
+        Provider::Gemini => ruca_sessions::chat::GEMINI_MODELS,
         Provider::Codex => ruca_sessions::chat::codex::MODELS,
         _ => &[],
     }

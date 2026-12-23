@@ -18,7 +18,10 @@ pub(crate) fn settings(ui: &mut egui::Ui, hours: &mut Option<u16>) {
     if crate::controls::switch_row(ui, &mut on, LABEL).changed() {
         *hours = on.then_some(4);
     }
-    ui.weak("Untouched web pages reload when reopened. Temporary site data and sign-ins may be lost. Workspace file previews stay open.");
+    crate::settings::quiet(
+        ui,
+        "Untouched web pages reload when reopened. Temporary site data and sign-ins may be lost. Workspace file previews stay open.",
+    );
     if let Some(value) = hours {
         ui.horizontal_wrapped(|ui| {
             ui.label("After");
