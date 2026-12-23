@@ -1,7 +1,7 @@
 //! Work items share checkout-scoped credentials. Each kind retains its own pagination, count and errors.
 pub mod tasks;
 
-use super::{PullAction, invalid, read_json, remote_repository, request, slug, token};
+use super::{HttpFailure, PullAction, invalid, read_json, remote_repository, request, slug, token};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use std::{collections::HashSet, io, path::Path};
@@ -75,6 +75,25 @@ fn scoped(row: &Value, repo: &str, kind: &str, number: Option<u64>) -> io::Resul
     }
     Ok(())
 }
+fn search_error(error: io::Error) -> io::Error {
+    let status = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<HttpFailure>())
+        .map(|failure| failure.0);
+    match status {
+        Some(422) => invalid(
+            "GitHub did not accept this search (HTTP 422). Check its filters and parentheses, and that your account can read this repository.",
+        ),
+        Some(code @ (403 | 429)) => io::Error::new(
+            error.kind(),
+            format!(
+                "GitHub refused this search (HTTP {code}). It allows 30 searches a minute for a signed-in account. Wait a minute, then retry. If it still fails, check the account’s access to this repository."
+            ),
+        ),
+        _ => error,
+    }
+}
+
 pub(super) fn search_rows(
     base: &str,
     repo: &str,
@@ -92,9 +111,17 @@ pub(super) fn search_rows(
         .append_pair("order", "desc")
         .append_pair("per_page", &limit.to_string())
         .append_pair("page", &page.to_string());
-    let mut data: Value = read_json(request(Method::GET, url.as_str(), "", ACCEPT, None, token)?)?;
+    if filter.contains('(') {
+        // The older search grammar ignores parentheses.
+        url.query_pairs_mut().append_pair("advanced_search", "true");
+    }
+    let response =
+        request(Method::GET, url.as_str(), "", ACCEPT, None, token).map_err(search_error)?;
+    let mut data: Value = read_json(response)?;
     if data["incomplete_results"] != false {
-        return Err(invalid("GitHub search results are incomplete"));
+        return Err(invalid(
+            "GitHub ran out of time and returned incomplete search results. Try again or narrow the search.",
+        ));
     }
     let count = data["total_count"]
         .as_u64()

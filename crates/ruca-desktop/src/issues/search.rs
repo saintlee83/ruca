@@ -2,8 +2,25 @@
 
 use crate::{controls, icons::Icon, theme};
 use eframe::egui::{self, RichText, Ui};
-use ruca_workspace::github::work_items::tasks::{Kind, Page, Query};
+use ruca_workspace::github::work_items::tasks::{Kind, Page, Query, is_operator};
 use std::path::Path;
+
+/// The submitted search of each GitHub list, kept for the next launch.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Queries {
+    pub prs: String,
+    pub issues: String,
+}
+
+impl Queries {
+    pub fn of(&mut self, kind: Kind) -> &mut String {
+        match kind {
+            Kind::PullRequest => &mut self.prs,
+            Kind::Issue => &mut self.issues,
+        }
+    }
+}
 
 pub(crate) struct Search {
     pub(crate) draft: String,
@@ -28,11 +45,33 @@ impl Search {
         }
     }
 
+    /// The first list of a launch takes over the search saved for its kind.
+    pub fn restore(kind: Kind, saved: &mut Queries) -> Self {
+        let mut search = Self::new(kind);
+        if search.apply(std::mem::take(saved.of(kind))) {
+            search
+        } else {
+            Self::new(kind)
+        }
+    }
+
+    pub fn saved(&self) -> String {
+        if crate::chat::drafts::eligible(&self.submitted) {
+            self.submitted.clone()
+        } else {
+            String::new()
+        }
+    }
+
     /// Plain typing still narrows this page locally. Qualifiers and submitted
     /// phrases are interpreted by GitHub, so never filter those results twice.
     pub fn local_filter(&self) -> String {
         let text = self.draft.trim();
-        if self.error.is_some() || text == self.submitted || text.contains([':', '"']) {
+        if self.error.is_some()
+            || text == self.submitted
+            || text.contains([':', '"', '(', ')'])
+            || text.split_whitespace().any(is_operator)
+        {
             String::new()
         } else {
             text.to_lowercase()
@@ -143,6 +182,7 @@ impl Search {
                 ui.separator();
                 ui.label(RichText::new("Combine filters in the search field").weak());
                 ui.monospace("author:octocat label:\"help wanted\"");
+                ui.monospace("label:bug (crash OR hang)");
             });
         });
         if let Some(query) = preset {
@@ -373,6 +413,47 @@ mod tests {
                 "review-requested:@me"
             ]
         );
+    }
+
+    #[test]
+    fn grouped_searches_are_submitted_whole_and_never_filter_the_page() {
+        let mut ui = controls(Kind::Issue);
+        ui.state_mut().draft = "label:bug (crash OR hang)".into();
+        ui.get_by_label("Search GitHub").click();
+        ui.run_steps(3);
+        ui.get_by_label("label:bug ×").click();
+        ui.run_steps(3);
+        ui.get_by_label("(crash OR hang) ×");
+        assert_eq!(ui.state().applied.terms(), ["(crash OR hang)"]);
+        assert!(ui.state_mut().preset("is:closed"));
+        assert_eq!(ui.state().applied.terms(), ["is:closed", "(crash OR hang)"]);
+        for draft in ["crash OR", "(crash", "crash OR hang"] {
+            ui.state_mut().draft = draft.into();
+            assert!(ui.state().local_filter().is_empty(), "{draft}");
+        }
+    }
+
+    #[test]
+    fn a_saved_search_returns_once_and_credentials_are_never_saved() {
+        let mut saved = Queries {
+            prs: "is:closed base:main".into(),
+            issues: "crash OR".into(),
+        };
+        let search = Search::restore(Kind::PullRequest, &mut saved);
+        assert_eq!(search.applied.terms(), ["is:closed", "base:main"]);
+        assert_eq!(search.saved(), "is:closed base:main");
+        let mut search = Search::restore(Kind::Issue, &mut saved);
+        assert!(!search.filtered() && search.error.is_none() && search.draft.is_empty());
+        assert_eq!(saved, Queries::default());
+        for secret in [
+            "ghp_abcdefgh12345678",
+            "label:bug github_pat_11ABCDEFG0123456789",
+            "https://ada:hunter2@example.com",
+            "password:hunter2",
+        ] {
+            assert!(search.apply(secret.into()), "{secret}");
+            assert!(search.saved().is_empty(), "{secret}");
+        }
     }
 
     #[test]

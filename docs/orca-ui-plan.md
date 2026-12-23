@@ -516,14 +516,14 @@ Repository-scoped GitHub lists use the selected workspace account when configure
 - ✓ [M] Make the source switch clickable and save the default source — `issues.rs, state.rs` — The current profile remembers GitHub, GitLab, Linear or Jira.
 - ✓ [S] Label the views PRs | Issues and save the mode — `issues.rs, state.rs` — The GitHub view survives restarts. Projects is available alongside PRs and Issues.
 - ✓ [M] Choose one or more Git projects and combine their GitHub lists — `issues/scope.rs`. Each selected primary checkout uses its own origin and account.
-- ◐ [M] Search GitHub with qualifiers — `issues/search.rs, github/work_items/tasks.rs` — Common qualifiers and quoted phrases are supported within the selected repository. Cross-repository and grouped Boolean queries are outside this view.
+- ✓ [M] Search GitHub with qualifiers — `issues/search.rs, github/work_items/tasks.rs` — Qualifiers, quoted phrases, `AND`, `OR`, `NOT` and groups go to GitHub as typed. As in Orca, each search stays in the current or selected repositories.
 - ✓ [L] Add filter menu, presets and pills — `issues/search.rs` — Apply presets and remove individual search terms.
 - ✓ [M] Show sortable columns on wide GitHub lists, with a compact layout for narrow panes — `issues/table.rs`, `pulls.rs`. Sorting applies to the loaded page.
 - ✓ [M] Link started workspaces to the original issue or PR, offer Open or Resume and use the row menu to choose another match — `issues/workspaces.rs`.
 - ✓ [S] Open Checks from a PR row — `pulls/badges.rs`. An authenticated page uses one batched rollup query and ignores stale revisions.
 - ✓ [S] Show placeholder rows while loading, with Retry and account guidance on failure — `issues/table.rs`, `issues.rs`, `pulls.rs`.
 - ✓ [S] Add the page bar — `issues/search.rs` — GitHub lists show 36 results per page.
-- ◐ [M] Refresh in the background on return and retain page state — `issues.rs`, `pulls.rs`. An already loaded list stays visible. The selected source and view survive restart. Page numbers and filters stay in memory.
+- ✓ [M] Refresh in the background on return and retain page state — `issues.rs`, `pulls.rs`. An already loaded list stays visible. The source, view, submitted GitHub search and selected projects survive restart. As in Orca, page numbers stay in memory.
 - ✓ [S] Switch GitHub Issues between origin and upstream, with separate lists, drafts and destination checks — `issues.rs`, `issues/remote_tests.rs`.
 - ✓ [M] Show GitHub and GitLab API budgets and PR update frequency — `settings/integrations.rs` — Check REST limits on demand in Integrations. The refresh setting controls the paired host.
 - ✓ [L] Search loaded GitHub, GitLab, Linear and Jira tasks in Jump — `issues/jump.rs`. Choose an explicit issue or PR search to submit a new GitHub query.
