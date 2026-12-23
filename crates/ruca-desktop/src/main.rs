@@ -3624,6 +3624,7 @@ impl Desktop {
         self.finish_chat_drafts(ctx);
         self.name_chats(ctx);
         self.finish_terminal_keys(ctx);
+        self.stop_hidden_tidy_ups();
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
@@ -3640,6 +3641,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_window_writes();

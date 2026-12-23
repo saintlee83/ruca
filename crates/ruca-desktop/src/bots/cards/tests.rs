@@ -84,3 +84,27 @@ fn a_handoff_leads_to_the_other_bot_s_chat_and_back() -> io::Result<()> {
     wait(&mut h, |h| chat_shown(h, parent));
     Ok(())
 }
+
+#[test]
+fn an_automation_made_in_a_bot_s_chat_opens_from_its_row() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let home = chats.open_bot_thread(one, "home")?;
+    chats.save_prompt(one, "nightly", "Check it")?;
+    chats.create_schedule_with(&Default::default(), |chats| {
+        let id = chats.schedule(one, "nightly", 3600, false, false)?;
+        chats.record_schedule_chat(id, home)?;
+        Ok(id)
+    })?;
+    chats.edit_memory_in(Some(home), one, None, Some("Use tabs"), None)?;
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    wait(&mut h, |h| {
+        h.query_by_label("Automation created · nightly").is_some()
+            && h.query_by_label("Remembered: Use tabs").is_some()
+    });
+    pressed(&mut h, "Open automation");
+    assert_eq!(h.state().page, crate::Page::Automations);
+    Ok(())
+}

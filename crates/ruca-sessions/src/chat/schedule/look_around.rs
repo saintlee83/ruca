@@ -20,7 +20,7 @@ const NEVER_MS: u64 = 253_370_764_800_000;
 
 /// The read-only sandbox does not cover MCP servers, apps and plugins, which can send things.
 /// Without the owner's configuration Codex does not trust the workspace's own either.
-const NO_OUTSIDE_TOOLS: &[&str] = &[
+pub const NO_OUTSIDE_TOOLS: &[&str] = &[
     "--ignore-user-config",
     "--disable",
     "apps",
@@ -419,6 +419,8 @@ impl Chats {
                 params![owner, serde_json::to_string(&keys)?],
             )
             .map_err(db_err)?;
+            // One time for all, so that they stay in the order the look gave them.
+            let at = now();
             for (f, key) in found.iter().zip(&keys) {
                 // New contents get a new id, so nobody accepts a text they were not shown.
                 tx.execute(
@@ -434,7 +436,7 @@ impl Chats {
                         f.title,
                         f.why,
                         f.ask,
-                        now()
+                        at
                     ],
                 )
                 .map_err(db_err)?;
