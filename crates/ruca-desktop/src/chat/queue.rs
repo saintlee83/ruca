@@ -312,6 +312,7 @@ impl Chat {
                 )?;
                 if !paused {
                     self.stalled = false;
+                    self.held = false;
                     self.go_latest();
                 }
             }
