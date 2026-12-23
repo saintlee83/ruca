@@ -308,7 +308,7 @@ impl Chats {
         let visible = if activity && !all && status == Some(Status::NeedsYou) {
             marks::visible_sql(&self.db)?
         } else {
-            ""
+            String::new()
         };
         let assigned = assignment::owner_column(&tx, "bot_items")?;
         let mut q=tx.prepare(&format!("SELECT {COLUMNS},{assigned} FROM bot_items WHERE bot=?1 AND (?2 IS NULL OR chat=?2)

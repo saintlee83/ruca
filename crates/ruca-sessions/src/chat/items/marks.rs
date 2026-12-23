@@ -99,8 +99,11 @@ fn validate(db: &Connection, bot: Uuid, key: u64, mark: Mark, facts: &Facts) -> 
             || n > facts.other
             || !db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM bot_item_activity_events
-             WHERE bot=? AND item=? AND event=? AND other=1)",
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM bot_item_activity_events e
+             WHERE bot=? AND item=? AND event=? AND {})",
+                        index::NEWS
+                    ),
                     params![bot.to_string(), key, n],
                     |r| r.get::<_, bool>(0),
                 )
