@@ -38,7 +38,7 @@ pub(super) struct BotOptions {
     /// Share and change this shared board's owner Activity marks only.
     #[arg(long, value_name = "BOT_UUID")]
     mark_bot_items: Vec<Uuid>,
-    /// Also let the owner reassign items within this editable board.
+    /// Also let the owner reassign items of this editable board. Moving one to another bot needs both bots.
     #[arg(long, value_name = "BOT_UUID", requires = "edit_bot_board")]
     reassign_bot_items: Vec<Uuid>,
     /// Permit one send of this unstarted time slot in its original bot chat.
@@ -315,7 +315,16 @@ impl Grants {
         match cmd {
             List {} => !self.bots.is_empty(),
             OwnerMark { bot_id, .. } => o.mark_bot_items.contains(bot_id),
-            OwnerReassign { bot_id, .. } => o.reassign_bot_items.contains(bot_id),
+            // Handing an item to another bot writes to that bot's board as well.
+            OwnerReassign {
+                bot_id, assignee, ..
+            } => {
+                o.reassign_bot_items.contains(bot_id)
+                    && serde_json::from_value(assignee.clone()).is_ok_and(|to| match to {
+                        items::Assignee::Owner {} => true,
+                        items::Assignee::Bot { bot_id } => o.reassign_bot_items.contains(&bot_id),
+                    })
+            }
             ChatTree { bot_id, .. } => o.share_bot_tree.contains(bot_id),
             TurnRows { group_id, .. } => o.share_bot_group_turns.contains(group_id),
             RenameThread {
@@ -405,6 +414,10 @@ impl Grants {
                 "Could not send this run. Check the original task chat.",
             ),
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
+            io::ErrorKind::ResourceBusy => (
+                "bot_item_has_open_work",
+                "The item still has a live worker, an active wait or an open pull request",
+            ),
             io::ErrorKind::InvalidInput => (
                 "bot_change_invalid",
                 "Check the selected record, fields and revision",

@@ -155,8 +155,19 @@ impl Desktop {
                 .collect();
             linked.sort_unstable();
             linked.dedup();
+            let sessions = self.sessions.clone();
             row.pulls_job = Some(Job::start(ctx, move || {
-                ruca_workspace::github::sidebar::reviews(&project, history, &branches, &linked)
+                let reviews = ruca_workspace::github::sidebar::reviews(
+                    &project, history, &branches, &linked,
+                )?;
+                if let Some(repo) = &reviews.repo {
+                    // Bot items linked to an open pull request stay open. The badges don't depend on it.
+                    let seen = &reviews.seen;
+                    let _ = sessions.chats().and_then(|chats| {
+                        chats.note_open_pulls(repo, &seen.open, seen.all_open, &seen.closed)
+                    });
+                }
+                Ok(reviews)
             }));
             capacity -= 1;
             if capacity == 0 {

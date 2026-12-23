@@ -47,18 +47,25 @@ fn within(web: &WKWebView, rect: Place) -> Option<NSRect> {
 }
 
 fn ask(web: &WKWebView, call: &str, done: impl Fn(Option<String>) + 'static) {
-    let body = NSString::from_str(&format!("{SCRIPT}\nreturn picker.{call};"));
+    let body = format!("{SCRIPT}\nreturn picker.{call};");
+    // `Overlay::new` checked the selector. The script is constant but for numbers.
+    run(web, &body, ANSWER, done);
+}
+
+/// Runs the function `body` in the main frame, in a world the page has no part in, and gives
+/// the text it returns up to `limit` bytes. The caller knows that this system has the method.
+pub fn run(web: &WKWebView, body: &str, limit: usize, done: impl Fn(Option<String>) + 'static) {
+    let body = NSString::from_str(body);
     let answer = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
         // SAFETY: WebKit owns the result for the duration of this callback.
         let text = unsafe { value.as_ref() }
             .filter(|_| error.is_null())
             .and_then(|value| value.downcast_ref::<NSString>())
-            .filter(|text| text.len() <= ANSWER)
+            .filter(|text| text.len() <= limit)
             .map(|text| text.to_string());
         done(text);
     });
-    // SAFETY: `Overlay::new` checked the selector. The script is constant but for numbers,
-    // and runs in the main frame in a world the page has no part in.
+    // SAFETY: The caller checked the selector. WebKit copies the script and the block.
     unsafe {
         web.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
             &body,

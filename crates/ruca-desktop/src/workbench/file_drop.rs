@@ -29,6 +29,12 @@ enum Target {
     NewWorkspace {
         waiting: bool,
     },
+    /// A page's file input or drop zone, which the page itself finds under the pointer.
+    #[cfg(target_os = "macos")]
+    Page {
+        index: usize,
+        key: String,
+    },
 }
 
 #[derive(Clone)]
@@ -40,6 +46,12 @@ struct Pending {
 
 fn pending() -> Id {
     Id::new("internal-file-drop")
+}
+
+/// The browser tab the files are held over in this frame.
+#[cfg(target_os = "macos")]
+fn held() -> Id {
+    Id::new("internal-file-over-page")
 }
 
 fn active(ctx: &Context) -> bool {
@@ -132,6 +144,13 @@ fn offer(ui: &Ui, rect: Rect, workspace: &Path, target: Target) {
         ui.ctx().request_repaint();
         return;
     }
+    #[cfg(target_os = "macos")]
+    if let Target::Page { key, .. } = target {
+        // The page is a view above all that egui paints, and marks its own drop zones.
+        ui.data_mut(|d| d.insert_temp(held(), key));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        return;
+    }
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         ui.id().with("file-drop"),
@@ -195,6 +214,18 @@ impl Desktop {
             return;
         };
         let tab = tabs.list.get(index);
+        #[cfg(target_os = "macos")]
+        if let Some(tab) = tab
+            && let Some(page) = match tab {
+                Tab::Browser => Some(&self.browser),
+                Tab::BrowserPage(id) => tabs.browser_pages.get(*id),
+                _ => None,
+            }
+            && let Some(shown) = page.page.shown()
+        {
+            let key = tab.key();
+            offer(ui, shown, workspace, Target::Page { index, key });
+        }
         if matches!(
             tab,
             None | Some(
@@ -279,10 +310,39 @@ impl Desktop {
             {
                 crate::toast::info(ctx, format!("Could not drop the selection. {error}"));
             }
-        } else if let Some(drag) = DragAndDrop::payload::<Drag>(ctx)
-            && !self.accepts_drag(ctx, &drag)
-        {
-            DragAndDrop::clear_payload(ctx);
+        } else {
+            let drag = DragAndDrop::payload::<Drag>(ctx);
+            let accepted = drag.filter(|drag| self.accepts_drag(ctx, drag));
+            if accepted.is_none() && DragAndDrop::has_payload_of_type::<Drag>(ctx) {
+                DragAndDrop::clear_payload(ctx);
+            }
+            #[cfg(target_os = "macos")]
+            self.hold_over_pages(ctx, accepted.as_deref());
+        }
+    }
+
+    /// Tells each page in view whether files are held over it.
+    #[cfg(target_os = "macos")]
+    fn hold_over_pages(&mut self, ctx: &Context, drag: Option<&Drag>) {
+        let key = ctx.data_mut(|d| d.remove_temp::<String>(held()));
+        let Some(tabs) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.benches.get_mut(w))
+        else {
+            return;
+        };
+        for index in visible(tabs).into_iter().flatten() {
+            let Some(tab) = tabs.list.get(index) else {
+                continue;
+            };
+            let over = drag.filter(|_| key.as_ref() == Some(&tab.key()));
+            let page = match tab {
+                Tab::Browser => &mut self.browser,
+                Tab::BrowserPage(id) => tabs.browser_pages.open(*id),
+                _ => continue,
+            };
+            page.page.drag_over(ctx, over.map(|drag| drag.rows.files()));
         }
     }
 
@@ -295,10 +355,7 @@ impl Desktop {
             Target::Move(folder) => Some(folder.as_path()),
             _ => None,
         };
-        let keep_descendants = matches!(
-            target,
-            Target::Editor { .. } | Target::Composer { .. } | Target::NewWorkspace { .. }
-        );
+        let keep_descendants = !matches!(target, Target::Move(_) | Target::Pane(_));
         let rows = drag
             .rows
             .resolve(explorer, workspace, keep_descendants, folder)?;
@@ -415,6 +472,24 @@ impl Desktop {
                     tabs.focus(index);
                 }
                 ctx.memory_mut(|m| m.request_focus(input));
+            }
+            #[cfg(target_os = "macos")]
+            Target::Page { index, key } => {
+                if !indices.contains(&Some(index))
+                    || tabs.list.get(index).map(Tab::key) != Some(key)
+                {
+                    return Ok(());
+                }
+                let page = match &tabs.list[index] {
+                    Tab::Browser => &mut self.browser,
+                    Tab::BrowserPage(id) => tabs.browser_pages.open(*id),
+                    _ => return Ok(()),
+                };
+                page.page
+                    .drop_files(ctx, explorer.root.try_clone()?, files)?;
+                if tabs.group.is_some() {
+                    tabs.focus(index);
+                }
             }
             Target::Move(_) | Target::NewWorkspace { .. } => unreachable!(),
         }
