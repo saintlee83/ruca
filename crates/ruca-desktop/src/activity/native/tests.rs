@@ -108,6 +108,7 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
                 provider: "claude",
                 turn: Some(n),
                 state: state.into(),
+                asking: false,
                 finished_ms: None,
             },
         )]
@@ -146,6 +147,7 @@ fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
                 } else {
                     String::new()
                 },
+                asking: false,
                 finished_ms: finished,
             },
         )]
