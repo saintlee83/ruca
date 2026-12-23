@@ -483,7 +483,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 
 - ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
 - ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs` — Claude, Codex and Gemini tools show their tense, output, duration and failure. OpenCode's tools other than subagents have no lines yet, nor do turns with pictures in Gemini.
-- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. File changes per turn in the settings hides the rollup. Gemini and OpenCode cards are pending.
+- ✓ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs, chat/edits/opencode.rs` — Edits by Claude, Gemini and OpenCode show their diff. Codex reports only paths, so its cards have none; neither has a file Gemini or OpenCode 2 overwrote whole. File changes per turn in the settings hides the rollup.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
@@ -674,7 +674,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Chat: reply to a specific message — `chat/reply.rs` — Reply from a prompt or answer and review the quote in the composer.
 - ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
 - ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
-- [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
+- ✓ [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat/edit_cards.rs, diff/ink.rs`
 - ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex and idle compaction are pending.
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
