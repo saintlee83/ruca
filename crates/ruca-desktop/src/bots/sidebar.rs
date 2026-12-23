@@ -383,6 +383,14 @@ impl Desktop {
                         *asked = Some(Ask::History(bot.id));
                         ui.close();
                     }
+                    if controls::menu_item(ui, Icon::Copy, "Copy link").clicked() {
+                        crate::toast::copy(
+                            ui.ctx(),
+                            crate::links::to_bot(bot.id),
+                            "the bot’s link",
+                        );
+                        ui.close();
+                    }
                     ui.separator();
                     if controls::menu_item(ui, Icon::Pencil, "Rename…").clicked() {
                         self.renaming_bot = Some((bot.id, bot.role.name.clone()));

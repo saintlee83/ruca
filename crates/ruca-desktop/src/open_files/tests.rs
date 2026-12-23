@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 fn launch(h: &mut Harness<'_, Desktop>, file: &Path) {
     let ctx = h.ctx.clone();
-    h.state_mut().open_launched(&ctx, file.to_owned());
+    h.state_mut()
+        .open_launched(&ctx, Open::Path(file.to_owned()));
     let until = Instant::now() + Duration::from_secs(60);
     while h.state().file_launched.is_some() && Instant::now() < until {
         h.run_steps(1);
@@ -87,7 +88,7 @@ fn only_a_regular_file_is_opened() -> io::Result<()> {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_delegate_without_the_method_learns_to_take_files() {
+fn a_delegate_without_the_method_learns_to_take_files_and_links() {
     use objc2::{AnyThread, ClassType, define_class, msg_send, rc::Retained, runtime::NSObject};
     use objc2_foundation::{NSArray, NSURL, ns_string};
     define_class!(
@@ -98,13 +99,15 @@ fn a_delegate_without_the_method_learns_to_take_files() {
     mac::accept_files(RucaTestDelegate::class());
     let file = NSURL::from_file_path("/tmp/a b.md").unwrap();
     let link = NSURL::URLWithString(ns_string!("https://example.invalid/c.md")).unwrap();
-    let urls = NSArray::from_retained_slice(&[link, file]);
+    let bot = NSURL::URLWithString(ns_string!("ruca://pair?code=x")).unwrap();
+    let urls = NSArray::from_retained_slice(&[link, file, bot]);
     // SAFETY: The method takes an application, which it does not use, and an array of URLs.
     unsafe {
         let delegate: Retained<RucaTestDelegate> = msg_send![RucaTestDelegate::alloc(), init];
         let _: () = msg_send![&delegate, application: &*delegate, openURLs: &*urls];
     }
     let ctx = egui::Context::default();
-    assert_eq!(mac::next(&ctx), Some("/tmp/a b.md".into()));
+    assert_eq!(mac::next(&ctx), Some(Open::Path("/tmp/a b.md".into())));
+    assert_eq!(mac::next(&ctx), Some(Open::Link(Link::Refused)));
     assert_eq!(mac::next(&ctx), None);
 }
