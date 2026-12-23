@@ -39,11 +39,15 @@ pub(super) struct Stored {
     pub(super) updated: u64,
 }
 
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
 fn state(path: &Path) -> io::Result<State> {
     let meta = path.metadata()?;
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    let log = match fs::metadata(log) {
+    let log = match fs::metadata(beside(path, "-wal")) {
         Ok(log) => log.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e),
@@ -61,6 +65,10 @@ impl Database {
     fn open(path: &Path) -> io::Result<Self> {
         let real = path.canonicalize()?;
         let state = state(&real)?;
+        // On Windows SQLite creates a missing -shm even with `readonly_shm`.
+        if state.2 > 0 && !beside(&real, "-shm").try_exists()? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let mut uri = url::Url::from_file_path(&real).map_err(|()| invalid())?;
         uri.set_query(Some(if state.2 > 0 {
             "mode=ro&readonly_shm=1"
