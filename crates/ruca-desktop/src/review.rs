@@ -245,18 +245,20 @@ pub(crate) fn run_headless(
 /// what a one-off run reads can hold instructions for them.
 const NO_APPS: [&str; 4] = ["-c", "features.apps=false", "-c", "features.plugins=false"];
 
-/// The arguments that keep Codex from starting the servers `mcp list --json` named. The owner's
+/// The setting that keeps Codex from starting the servers `mcp list --json` named. The owner's
 /// other settings stay: the model may come from a provider set up there.
-fn servers_off(listed: &str) -> io::Result<Vec<String>> {
-    let servers: Vec<serde_json::Value> = serde_json::from_str(listed)?;
-    let mut args = vec![];
-    for server in servers {
-        let name = server["name"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("codex named an MCP server Ruca cannot turn off."))?;
-        args.extend(["-c".into(), format!("mcp_servers.{name}.enabled=false")]);
+fn servers_off(listed: &str) -> io::Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Server {
+        name: String,
     }
-    Ok(args)
+    let servers: Vec<Server> = serde_json::from_str(listed)?;
+    // A table, as a name can hold a dot, which a dotted path would split. Codex merges it.
+    let off: Vec<_> = servers
+        .iter()
+        .map(|server| format!("{}={{enabled=false}}", serde_json::json!(server.name)))
+        .collect();
+    Ok(format!("mcp_servers={{{}}}", off.join(",")))
 }
 
 /// The same, ended with the processes it started once `stop` is set.
@@ -277,7 +279,7 @@ pub(crate) fn run_headless_until(
         let what = "the list of its MCP servers";
         let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
         args.extend(NO_APPS.map(str::to_owned));
-        args.extend(servers_off(&listed)?);
+        args.extend(["-c".to_owned(), servers_off(&listed)?]);
     }
     run_agent(worktree, agent, &args, prompt, what, stop)
 }
@@ -3130,7 +3132,7 @@ mod commit_message_tests {
         let script = r#"#!/bin/sh
 case "$*" in
   *'mcp list --json') [ -f broken ] && { echo 'no such command' >&2; exit 2; }
-    echo '[{"name":"mail","enabled":true},{"name":"notes-2","enabled":true}]' ;;
+    echo '[{"name":"mail","enabled":true},{"name":"notes.example","enabled":false}]' ;;
   *) cat; echo; echo "$*"; echo x >> runs ;;
 esac
 "#;
@@ -3147,12 +3149,11 @@ esac
         assert_eq!(prompt, "Diff");
         assert!(args.starts_with("exec --ephemeral"), "{args}");
         for off in [
-            "features.apps",
-            "features.plugins",
-            "mcp_servers.mail.enabled",
-            "mcp_servers.notes-2.enabled",
+            "features.apps=false",
+            "features.plugins=false",
+            r#"mcp_servers={"mail"={enabled=false},"notes.example"={enabled=false}}"#,
         ] {
-            assert!(args.contains(&format!("-c {off}=false")), "{args}");
+            assert!(args.contains(&format!("-c {off}")), "{args}");
         }
         // Without the list, it is not known what the run would start.
         fs::write(dir.path().join("broken"), "")?;
