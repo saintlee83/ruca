@@ -44,12 +44,14 @@ impl Limit {
         chat: Option<Uuid>,
         agent: Provider,
         enabled: bool,
+        every: bool,
     ) {
         let Some(limit) = self.shown.clone().filter(|l| Some(l.chat) == chat) else {
             return;
         };
         let now = now_ms();
         let ready = limit.ready(now);
+        let scheduled = limit.continues(every, now);
         let time = limit
             .resets_ms
             .and_then(|at| local_time(at, &jiff::Zoned::now()));
@@ -67,11 +69,11 @@ impl Limit {
                     let faint = |text: String| RichText::new(text).color(p.muted_foreground);
                     match &time {
                         Some((short, full)) if !ready => {
-                            let word = if limit.scheduled { "Auto" } else { "Back" };
+                            let word = if scheduled { "Auto" } else { "Back" };
                             // A time of another day starts with its date.
                             let at = if short.contains(' ') { "" } else { "at " };
                             ui.label(faint(format!("{word} {at}{short}")))
-                                .on_hover_text(if limit.scheduled {
+                                .on_hover_text(if scheduled {
                                     format!("Ruca will continue this chat at {full}.")
                                 } else {
                                     format!("You can continue at {full}.")
@@ -92,7 +94,7 @@ impl Limit {
                                 action = Some(Action::Continue);
                             }
                         }
-                        if limit.scheduled {
+                        if scheduled {
                             let hint = "Don't continue this chat automatically.";
                             if ui.small_button("Cancel").on_hover_text(hint).clicked() {
                                 action = Some(Action::Schedule(false));

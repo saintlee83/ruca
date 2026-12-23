@@ -18,7 +18,7 @@ fn row(root: &Path, workspace: &str, label: &str) -> Pane {
         project_name: "Garden".into(),
         workspace_name: workspace.into(),
         name: label.into(),
-        working: false,
+        status: "Idle",
     }
 }
 
@@ -255,12 +255,15 @@ fn ptys_begin_collapsed_and_a_changed_group_cannot_end_new_sessions() -> io::Res
     let tmp = tempfile::tempdir()?;
     let mut h = window(tmp.path())?;
     click(&mut h, "3 PTYs");
+    h.state_mut().rows[0].status = "Needs attention";
     click(&mut h, "PTYs (3)");
     assert!(h.query_by_label("Build command").is_none());
     h.get_by_label_contains("Garden / alpha").click();
     h.run_steps(15);
     h.get_by_label("Test suite");
     h.get_by_label("Build command");
+    h.get_by_label("Needs attention · PID 100");
+    h.get_by_label("Idle · PID 101");
     assert!(h.query_by_label("Monitor").is_none());
     click(&mut h, "End all in this workspace…");
     h.get_by_label("End 2 PTYs in Garden / alpha?");

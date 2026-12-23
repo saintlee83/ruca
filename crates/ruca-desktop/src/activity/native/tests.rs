@@ -330,3 +330,19 @@ fn card_row(h: &Harness<'_, Desktop>, label: &str, secondary: bool) {
 }
 
 mod cards;
+
+#[test]
+fn only_an_open_chat_of_an_awake_workspace_counts_as_idle() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    let open = turn(app, &path, "Open")?;
+    turn(app, &path, "Closed")?;
+    let tabs = vec![Tab::Browser, Tab::Conversation(open, "Open".into())];
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    assert_eq!(app.idle_open_chats(), HashSet::from([open]));
+    app.benches.get_mut(&path).unwrap().asleep = true;
+    assert!(app.idle_open_chats().is_empty());
+    Ok(())
+}

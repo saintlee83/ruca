@@ -36,7 +36,7 @@ pub(super) struct Pane {
     project_name: String,
     workspace_name: String,
     name: String,
-    working: bool,
+    status: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -389,7 +389,7 @@ impl Tree<'_> {
                                     });
                                 }
                                 let text = if ptys {
-                                    let state = if row.working { "Working" } else { "Idle" };
+                                    let state = row.status;
                                     sample.map_or_else(
                                         || state.to_owned(),
                                         |s| format!("{state} · PID {}", s.pid),
@@ -474,7 +474,7 @@ impl Desktop {
                         } else {
                             name
                         },
-                        working: pane.working,
+                        status: crate::activity::status(pane),
                     });
                 }
             }
