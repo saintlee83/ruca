@@ -2500,7 +2500,7 @@ impl Desktop {
         }
     }
 
-    fn chat_file_action(
+    pub(crate) fn chat_file_action(
         &mut self,
         ctx: &egui::Context,
         workspace: &Path,

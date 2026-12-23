@@ -102,6 +102,14 @@ impl Panel {
         let home = self.homes.entry(bot).or_insert_with(Home::new);
         home.open(ctx, sessions, bot, number);
     }
+
+    /// Goes back to the list on a bot's Home, which its next visit shows.
+    pub(super) fn show_list(&mut self, bot: Uuid) {
+        self.places.insert(bot, Activity::BotHome);
+        if let Some(home) = self.homes.get_mut(&bot) {
+            home.shown = None;
+        }
+    }
 }
 
 struct Board {
@@ -335,7 +343,8 @@ impl Home {
             }
             return None;
         };
-        self.looking.suggestions(ui, sessions, bot, &board.look);
+        let link = self.looking.suggestions(ui, sessions, bot, &board.look);
+        asked = link.map(|link| Ask::Link(bot, link)).or(asked);
         if board.items.is_empty() {
             ui.weak(format!(
                 "No items yet. When {} takes something on, it shows up here.",
@@ -456,6 +465,9 @@ impl Desktop {
     /// Opens a bot's tabs when its chat comes to the front, on the tab last picked there,
     /// and goes back to the workspace's own tab when it leaves.
     pub(crate) fn follow_bot_chat(&mut self, ctx: &Context) {
+        for (bot, home) in &mut self.bot_list.panel.homes {
+            home.looking.keep_focus(ctx, &self.sessions, *bot);
+        }
         let front = self.front_chat().filter(|_| self.settings.bots.enabled);
         // Kept up to date while the bot shows: the user may look at Home again before leaving.
         let before = self.workspace_activity();
@@ -556,6 +568,15 @@ impl Desktop {
     pub(crate) fn workspace_right_sidebar(&self) -> bool {
         let own = self.bot_list.panel.own_open;
         own.unwrap_or(self.right_sidebar_open)
+    }
+
+    /// Saves what was typed on a bot's Home before Ruca closes.
+    pub(crate) fn finish_look_focus(&self) {
+        for (bot, home) in &self.bot_list.panel.homes {
+            if let Err(error) = home.looking.finish_focus(&self.sessions, *bot) {
+                eprintln!("Ruca could not save what a bot looks for: {error}");
+            }
+        }
     }
 
     pub(crate) fn bot_home(&mut self, ui: &mut Ui) {
