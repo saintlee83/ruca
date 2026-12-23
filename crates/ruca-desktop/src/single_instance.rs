@@ -221,16 +221,21 @@ impl Desktop {
             raise(ctx);
         }
         if self.next.is_none()
+            && self.file_launched.is_none()
             && let Some(path) = instance.opening.pop_front()
         {
-            self.open_launched(path);
+            self.open_launched(ctx, path);
         }
     }
 
-    /// Opens the folder a launch named.
-    pub(crate) fn open_launched(&mut self, folder: PathBuf) {
-        self.page = Page::Workbench;
-        self.next = Some(Navigation::AddProject(folder));
+    /// Opens the folder or the file a launch named.
+    pub(crate) fn open_launched(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if path.is_dir() {
+            self.page = Page::Workbench;
+            self.next = Some(Navigation::AddProject(path));
+        } else {
+            self.open_file(ctx, path);
+        }
     }
 }
 

@@ -196,7 +196,8 @@ fn a_launch_opens_its_own_folder_also_without_a_guard() -> io::Result<()> {
     let folder = ruca_workspace::canonical_path(root.path())?.join("second");
     fs::create_dir(&folder)?;
     assert!(h.state().instance.is_none());
-    h.state_mut().open_launched(folder.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_launched(&ctx, folder.clone());
     h.run_steps(3);
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     Ok(())

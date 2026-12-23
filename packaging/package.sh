@@ -30,6 +30,20 @@ Darwin)
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>CFBundleDocumentTypes</key><array>
+<dict>
+<key>CFBundleTypeName</key><string>Markdown Document</string>
+<key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdx</string></array>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+</dict>
+<dict>
+<key>CFBundleTypeName</key><string>Tabular Document</string>
+<key>CFBundleTypeExtensions</key><array><string>csv</string><string>tsv</string></array>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+</dict>
+</array>
 <key>CFBundleExecutable</key><string>ruca-desktop</string>
 <key>CFBundleIconFile</key><string>ruca.icns</string>
 <key>CFBundleIdentifier</key><string>app.ruca.desktop</string>

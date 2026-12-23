@@ -39,6 +39,7 @@ mod navigation;
 mod new_markdown;
 mod notify;
 mod onboarding;
+mod open_files;
 mod picker;
 mod plugins;
 mod ports;
@@ -99,7 +100,7 @@ fn main() -> eframe::Result {
     // Command-line probes must not restore a window, a terminal, or a
     // profile. Worker and browser entry points are handled above.
     if let Some(arg) = std::env::args_os().nth(1) {
-        const USAGE: &str = "Usage: ruca-desktop [--help | --version | FOLDER]";
+        const USAGE: &str = "Usage: ruca-desktop [--help | --version | FOLDER | FILE]";
         match arg.to_str() {
             Some("--version" | "-V") => {
                 println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -151,6 +152,7 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "macos")]
     {
+        open_files::mac::install();
         lifecycle::run(|| run_desktop(store, instance, folder))
     }
     #[cfg(not(target_os = "macos"))]
@@ -205,7 +207,7 @@ fn run_desktop(
             #[cfg(target_os = "macos")]
             notify::introduce(&cc.egui_ctx, &mut desktop.settings);
             if let Some(folder) = folder {
-                desktop.open_launched(folder);
+                desktop.open_launched(&cc.egui_ctx, folder);
             }
             Ok(Box::new(desktop))
         }),
@@ -897,6 +899,7 @@ struct Desktop {
     updates: updates::Updates,
     remote: remote::Remote,
     next: Option<Navigation>,
+    file_launched: Option<job::Job<open_files::Found>>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
     chat_text: chat::drafts::Window,
@@ -1206,6 +1209,7 @@ impl Desktop {
             },
             updates: Default::default(),
             next: None,
+            file_launched: None,
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
             chat_text: Default::default(),
@@ -3364,6 +3368,7 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.later_launches(ctx);
+        self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
             single_instance::raise(ctx);
             if let Some(target) = target {
