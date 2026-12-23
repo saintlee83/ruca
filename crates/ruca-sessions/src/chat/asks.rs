@@ -1,0 +1,681 @@
+//! What Claude asks while a turn runs that the user sent from the desktop: leave to use a tool,
+//! or the questions of `AskUserQuestion`. The worker writes each request down and waits, however
+//! long it takes; any window of the profile can answer it, also one opened later. Without an
+//! answer nothing runs. [`super::questions`] is the narrower way for remote callers.
+use super::{
+    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, db_err, invalid, now, params,
+};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+    process::ChildStdin,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+const POLL: Duration = Duration::from_millis(200);
+/// A card has to show all of what would run.
+const REQUEST_LIMIT: usize = 512 * 1024;
+const MOST_WAITING: usize = 32;
+
+/// `chat_ask_turns`: the turns somebody can answer. `chat_asks`: a request is `pending`, then
+/// `answered`, then `done` once its worker took the answer, or `closed` if that never came.
+pub(super) fn schema(db: &Connection) -> io::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_ask_turns(session TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS chat_asks(
+            item TEXT PRIMARY KEY,chat TEXT NOT NULL,session TEXT NOT NULL,created INTEGER NOT NULL,
+            label TEXT NOT NULL,request TEXT,state TEXT NOT NULL,answer TEXT,said TEXT);
+         CREATE INDEX IF NOT EXISTS chat_asks_of ON chat_asks(chat);
+         CREATE INDEX IF NOT EXISTS chat_asks_session ON chat_asks(session);
+         CREATE INDEX IF NOT EXISTS chat_asks_pending ON chat_asks(session) WHERE state='pending';
+         CREATE TRIGGER IF NOT EXISTS close_chat_asks AFTER UPDATE OF state ON turns
+            WHEN NEW.state NOT IN ('queued','running')
+         BEGIN
+            UPDATE chat_asks SET state='closed',request=NULL
+                WHERE session=NEW.session AND state IN ('pending','answered');
+            DELETE FROM chat_ask_turns WHERE session=NEW.session;
+         END;",
+    )
+    .map_err(db_err)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    pub description: Option<String>,
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    /// Several choices can be picked.
+    pub many: bool,
+    pub options: Vec<Choice>,
+}
+
+/// A tool call as it would run, in the provider's own words. None of it is cleaned for display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub title: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub reason: Option<String>,
+    pub path: Option<String>,
+    /// Every argument, what it acts on first.
+    pub input: Vec<(String, String)>,
+    /// What [`Answer::Turn`] allows besides, if the provider offers it.
+    pub turn: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wants {
+    Tool(Tool),
+    Questions(Vec<Question>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picked {
+    pub options: Vec<usize>,
+    pub other: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Once,
+    /// Also what [`Tool::turn`] lists, until the turn ends.
+    Turn,
+    /// With what to do instead, if the user said so.
+    Deny(Option<String>),
+    /// One for each question; an empty one is skipped.
+    Picked(Vec<Picked>),
+    /// Questions closed without an answer.
+    Dismiss,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub item: Uuid,
+    pub turn: u64,
+    pub at_ms: u64,
+    pub subagent: bool,
+    /// None once it was answered or its turn ended.
+    pub waiting: Option<Wants>,
+    /// What became of it.
+    pub said: String,
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// What a rule the provider suggests would allow. One this version cannot put in words is None.
+fn covers(rule: &Value) -> Option<Vec<String>> {
+    match rule["type"].as_str()? {
+        "addRules" if rule["behavior"] == "allow" => rule["rules"]
+            .as_array()?
+            .iter()
+            .map(|rule| {
+                let tool = text(&rule["toolName"])?;
+                Some(match &rule["ruleContent"] {
+                    Value::Null => format!("every use of {tool}"),
+                    content => format!("{tool}({})", text(content)?),
+                })
+            })
+            .collect(),
+        "setMode" if rule["mode"] == "acceptEdits" => {
+            Some(vec!["every file edit in this chat's folders".to_owned()])
+        }
+        "addDirectories" => rule["directories"]
+            .as_array()?
+            .iter()
+            .map(|path| Some(format!("the folder {}", text(path)?)))
+            .collect(),
+        _ => None,
+    }
+}
+
+impl Wants {
+    /// Reads a `can_use_tool` request, or says why it cannot be shown.
+    fn read(request: &Value) -> Result<Self, &'static str> {
+        const UNREADABLE: &str = "Ruca could not read this permission request, so it was refused.";
+        let name = text(&request["tool_name"]).ok_or(UNREADABLE)?;
+        let input = request["input"].as_object().ok_or(UNREADABLE)?;
+        text(&request["tool_use_id"]).ok_or(UNREADABLE)?;
+        if name == "AskUserQuestion" {
+            return questions(&request["input"]).map(Self::Questions).ok_or(
+                "Ruca could not show these questions. Ask them in your reply, and end your turn.",
+            );
+        }
+        // What a call acts on is the first thing to read.
+        let first = ["command", "file_path", "notebook_path", "path", "url"];
+        let mut keys: Vec<&String> = input.keys().collect();
+        keys.sort_by_key(|key| first.iter().position(|f| f == key).unwrap_or(first.len()));
+        let said = |key: &String| match &input[key] {
+            Value::String(text) => text.clone(),
+            value => value.to_string(),
+        };
+        let rules = request["permission_suggestions"].as_array();
+        // Approving a plan is not a rule.
+        let turn = rules
+            .filter(|_| request["suppress_always_allow_rule"] != true && name != "ExitPlanMode")
+            .and_then(|rules| rules.iter().map(covers).collect::<Option<Vec<_>>>())
+            .map(|lines| lines.concat())
+            .unwrap_or_default();
+        Ok(Self::Tool(Tool {
+            title: text(&request["title"]),
+            description: text(&request["description"]),
+            reason: text(&request["decision_reason"]),
+            path: text(&request["blocked_path"]),
+            input: keys
+                .into_iter()
+                .map(|key| (key.clone(), said(key)))
+                .collect(),
+            turn,
+            name,
+        }))
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Tool(tool) => tool.name.clone(),
+            Self::Questions(asked) => {
+                let asked: Vec<_> = asked.iter().map(|q| q.text.as_str()).collect();
+                asked.join(" · ")
+            }
+        }
+    }
+
+    /// What `answer` says in the conversation. None if this request does not offer it.
+    fn said(&self, answer: &Answer) -> Option<String> {
+        Some(match (self, answer) {
+            (Self::Tool(tool), Answer::Once) => format!("You allowed {}", tool.name),
+            (Self::Tool(tool), Answer::Turn) if !tool.turn.is_empty() => {
+                format!("You allowed {} for the rest of the turn", tool.name)
+            }
+            (Self::Tool(tool), Answer::Deny(None)) => format!("You denied {}", tool.name),
+            (Self::Tool(tool), Answer::Deny(Some(words))) if words.len() <= PROMPT_LIMIT => {
+                format!("You denied {}: {words}", tool.name)
+            }
+            (Self::Questions(asked), Answer::Picked(picked)) => {
+                let answers = answers(asked, picked)?;
+                let said = asked.iter().filter_map(|q| {
+                    let answer = answers.get(&q.text)?.as_str()?;
+                    Some(format!("{} → {answer}", q.text))
+                });
+                format!("You answered: {}", said.collect::<Vec<_>>().join("\n"))
+            }
+            (Self::Questions(_), Answer::Dismiss) => format!("You dismissed: {}", self.label()),
+            _ => return None,
+        })
+    }
+}
+
+fn questions(input: &Value) -> Option<Vec<Question>> {
+    let asked = input["questions"]
+        .as_array()?
+        .iter()
+        .map(|question| {
+            let options = match &question["options"] {
+                Value::Null => vec![],
+                options => options
+                    .as_array()?
+                    .iter()
+                    .map(|option| {
+                        Some(Choice {
+                            label: text(&option["label"])?,
+                            description: text(&option["description"]),
+                            preview: text(&option["preview"]),
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            };
+            Some(Question {
+                text: text(&question["question"])?,
+                many: question["multiSelect"] == true,
+                options,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // The answers go back by the question's words.
+    let distinct: BTreeSet<_> = asked.iter().map(|q| &q.text).collect();
+    (!asked.is_empty() && distinct.len() == asked.len()).then_some(asked)
+}
+
+fn answers(asked: &[Question], picked: &[Picked]) -> Option<Map<String, Value>> {
+    if asked.len() != picked.len() {
+        return None;
+    }
+    let mut answers = Map::new();
+    for (question, picked) in asked.iter().zip(picked) {
+        let options: BTreeSet<_> = picked.options.iter().collect();
+        let mut said = options
+            .into_iter()
+            .map(|&index| {
+                let choice = question.options.get(index)?;
+                Some(match &choice.description {
+                    // A pick goes back with its description, so the agent knows what it meant.
+                    Some(about) if !question.many => format!("{} — {about}", choice.label),
+                    _ => choice.label.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let other = picked.other.trim();
+        if !other.is_empty() {
+            said.push(other.to_owned());
+        }
+        if other.len() > PROMPT_LIMIT || (!question.many && said.len() > 1) {
+            return None;
+        }
+        if !said.is_empty() {
+            answers.insert(question.text.clone(), said.join(", ").into());
+        }
+    }
+    (!answers.is_empty()).then_some(answers)
+}
+
+fn denial(message: &str) -> Value {
+    json!({"behavior":"deny","message":message})
+}
+
+/// What Claude is told. Only an answer this request offers lets the call run, and only as asked.
+fn decision(request: &Value, answer: &Answer) -> Value {
+    let Some(wants) = Wants::read(request)
+        .ok()
+        .filter(|wants| wants.said(answer).is_some())
+    else {
+        return denial("The answer did not fit this request, so it was refused.");
+    };
+    let mut allowed = json!({"behavior":"allow","updatedInput":request["input"]});
+    match (wants, answer) {
+        (Wants::Questions(asked), Answer::Picked(picked)) => {
+            allowed["updatedInput"]["answers"] = answers(&asked, picked).into();
+        }
+        (_, Answer::Once) => {}
+        (_, Answer::Turn) => {
+            let mut rules = request["permission_suggestions"].clone();
+            for rule in rules.as_array_mut().into_iter().flatten() {
+                // Never the settings file Claude suggests to keep it in.
+                rule["destination"] = "session".into();
+            }
+            allowed["updatedPermissions"] = rules;
+        }
+        (_, Answer::Deny(Some(words))) => {
+            return denial(&format!("The user denied this action and said:\n{words}"));
+        }
+        (_, Answer::Dismiss) => {
+            return denial(
+                "The user dismissed these questions without answering. End your turn and wait for them.",
+            );
+        }
+        _ => return denial("User denied this action."),
+    }
+    allowed
+}
+
+fn respond(frame: &Value, mut decision: Value) -> Value {
+    let (id, request) = (&frame["request_id"], &frame["request"]);
+    if request["subtype"] != "can_use_tool" {
+        return json!({"type":"control_response","response":{
+            "subtype":"error","request_id":id,"error":"Ruca does not support this request"}});
+    }
+    if let Some(call) = request["tool_use_id"].as_str() {
+        decision["toolUseID"] = call.into();
+    }
+    json!({"type":"control_response","response":{
+        "subtype":"success","request_id":id,"response":decision}})
+}
+
+/// Claude's input for a turn that can ask, held open until its result.
+pub(super) struct Asker(Sender<Said>);
+
+enum Said {
+    Asked(Value),
+    Withdrawn(Value),
+    Over,
+}
+
+impl Asker {
+    /// Sends the prompt, then the answers. The thread gives back whether the prompt was sent.
+    pub fn start(
+        store: Store,
+        turn: (Uuid, Uuid),
+        full_access: bool,
+        input: ChildStdin,
+        prompt: String,
+    ) -> (Self, JoinHandle<io::Result<()>>) {
+        let (sender, frames) = mpsc::channel();
+        let work = move || {
+            let mut desk = Desk {
+                store,
+                turn,
+                full_access,
+                input,
+                waiting: vec![],
+            };
+            let sent = desk.input.write_all(prompt.as_bytes());
+            desk.run(&frames);
+            sent
+        };
+        (Self(sender), thread::spawn(work))
+    }
+
+    /// Whether the frame was a request to the user, or the end of one, and nothing else.
+    pub fn takes(&self, frame: &Value) -> io::Result<bool> {
+        let (said, taken) = match frame["type"].as_str() {
+            Some("control_request") => {
+                if text(&frame["request_id"]).is_none() {
+                    return Err(invalid(
+                        "Claude sent a request that cannot be answered, so the turn was ended",
+                    ));
+                }
+                (Said::Asked(frame.clone()), true)
+            }
+            Some("control_cancel_request") => (Said::Withdrawn(frame["request_id"].clone()), true),
+            // What still waits belongs to a subagent; without any, Claude's input ends here.
+            Some("result") => (Said::Over, false),
+            _ => return Ok(false),
+        };
+        // The desk is closed after the result: Claude itself refuses what it can no longer ask.
+        let _ = self.0.send(said);
+        Ok(taken)
+    }
+}
+
+struct Waiting {
+    item: Uuid,
+    frame: Value,
+}
+
+struct Desk {
+    store: Store,
+    /// The chat and the turn's session.
+    turn: (Uuid, Uuid),
+    full_access: bool,
+    input: ChildStdin,
+    waiting: Vec<Waiting>,
+}
+
+impl Desk {
+    fn run(&mut self, frames: &Receiver<Said>) {
+        let mut chats = None;
+        let mut over = false;
+        while !(over && self.waiting.is_empty()) {
+            let said = if self.waiting.is_empty() {
+                frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                frames.recv_timeout(POLL)
+            };
+            if chats.is_none() {
+                chats = self.store.chats().ok();
+            }
+            match said {
+                Ok(Said::Over) => over = true,
+                Ok(Said::Withdrawn(id)) => {
+                    if let Some(at) = self.at(&id) {
+                        let gone = self.waiting.remove(at);
+                        if let Some(chats) = &chats {
+                            let _ = chats.close_ask(gone.item);
+                        }
+                    }
+                }
+                // Asked again, it keeps the card it has.
+                Ok(Said::Asked(frame)) if self.at(&frame["request_id"]).is_some() => {}
+                Ok(Said::Asked(frame)) => match self.open(chats.as_ref(), &frame) {
+                    Ok(item) => self.waiting.push(Waiting { item, frame }),
+                    Err(why) => self.write(&respond(&frame, denial(&why))),
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let Some(chats) = &chats else { continue };
+            for asked in std::mem::take(&mut self.waiting) {
+                // A failed read is tried again: it is no answer.
+                match chats.take_answer(asked.item, &asked.frame["request"]) {
+                    Ok(None) | Err(_) => self.waiting.push(asked),
+                    Ok(Some(decision)) => self.write(&respond(&asked.frame, decision)),
+                }
+            }
+        }
+    }
+
+    fn at(&self, id: &Value) -> Option<usize> {
+        self.waiting
+            .iter()
+            .position(|asked| asked.frame["request_id"] == *id)
+    }
+
+    fn write(&mut self, frame: &Value) {
+        // It fails only once Claude is gone, which its reader sees too.
+        let _ = self
+            .input
+            .write_all(format!("{frame}\n").as_bytes())
+            .and_then(|()| self.input.flush());
+    }
+
+    fn open(&self, chats: Option<&Chats>, frame: &Value) -> Result<Uuid, String> {
+        let request = &frame["request"];
+        let wants = Wants::read(request)?;
+        let personal = matches!(wants, Wants::Questions(_))
+            || request["tool_name"] == "ExitPlanMode"
+            || request["requires_user_interaction"] == true;
+        if self.full_access && !personal {
+            return Err("This chat runs with full access, where Ruca does not ask the user. Tell them what needs their approval: they can choose Ask for approval and send a message.".to_owned());
+        }
+        if self.waiting.len() >= MOST_WAITING {
+            return Err("Too many requests wait for the user. Try again later.".to_owned());
+        }
+        let body = request.to_string();
+        if body.len() > REQUEST_LIMIT {
+            return Err(
+                "This request is too long to show the user in full. Split it into smaller steps."
+                    .to_owned(),
+            );
+        }
+        const UNSHOWN: &str = "Ruca could not show this request to the user, so it was refused.";
+        chats
+            .ok_or(UNSHOWN)?
+            .add_ask(self.turn, &wants.label(), &body)
+            .map_err(|_| UNSHOWN.to_owned())
+    }
+}
+
+impl Chats {
+    /// Somebody is at the desktop: what the user sends with this handle may ask them.
+    pub fn attended(mut self) -> Self {
+        self.attended = true;
+        self
+    }
+
+    /// Whether the turn may ask. A bot's, a group's, a run's and an automation's chat may not:
+    /// they also go on with nobody there.
+    pub(super) fn may_ask(
+        &self,
+        chat: Uuid,
+        provider: Provider,
+        admission: &Admission,
+    ) -> io::Result<bool> {
+        Ok(self.attended
+            && provider == Provider::Claude
+            && matches!(admission, Admission::Manual | Admission::Queued(..))
+            && !self.managed(chat)?)
+    }
+
+    /// Caller holds the transaction that admits the turn.
+    pub(super) fn enable_asks(&self, session: Uuid) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO chat_ask_turns(session) VALUES(?)",
+                [session.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub(super) fn asks_enabled(&self, session: Uuid) -> io::Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_ask_turns WHERE session=?)",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    fn add_ask(&self, turn: (Uuid, Uuid), label: &str, request: &str) -> io::Result<Uuid> {
+        let item = Uuid::new_v4();
+        let added = self
+            .db
+            .execute(
+                "INSERT INTO chat_asks(item,chat,session,created,label,request,state)
+                 SELECT ?1,chat,session,?4,?5,?6,'pending' FROM turns
+                 WHERE chat=?2 AND session=?3 AND state='running'",
+                params![
+                    item.to_string(),
+                    turn.0.to_string(),
+                    turn.1.to_string(),
+                    now(),
+                    label,
+                    request
+                ],
+            )
+            .map_err(db_err)?;
+        if added != 1 {
+            return Err(invalid("The turn has ended"));
+        }
+        Ok(item)
+    }
+
+    fn close_ask(&self, item: Uuid) -> io::Result<()> {
+        self.db
+            .execute(
+                "UPDATE chat_asks SET state='closed',request=NULL
+                 WHERE item=? AND state IN ('pending','answered')",
+                [item.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The decision for the request, taken once. None while nobody answered.
+    fn take_answer(&self, item: Uuid, request: &Value) -> io::Result<Option<Value>> {
+        let row: Option<(String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT state,answer FROM chat_asks WHERE item=?",
+                [item.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let refused = denial("This request ended without an answer from the user.");
+        let answer = match row {
+            Some((state, _)) if state == "pending" => return Ok(None),
+            Some((state, Some(answer))) if state == "answered" => answer,
+            _ => return Ok(Some(refused)),
+        };
+        // Only for the very request the user was shown.
+        let taken = self
+            .db
+            .execute(
+                "UPDATE chat_asks SET state='done',request=NULL
+                 WHERE item=? AND state='answered' AND request=? AND answer=?",
+                params![item.to_string(), request.to_string(), answer],
+            )
+            .map_err(db_err)?;
+        Ok(Some(match serde_json::from_str(&answer) {
+            Ok(answer) if taken == 1 => decision(request, &answer),
+            _ => refused,
+        }))
+    }
+
+    /// Answers a request that waits. False when it no longer does: another window answered it,
+    /// or its turn ended.
+    pub fn answer_ask(&self, chat: Uuid, item: Uuid, answer: &Answer) -> io::Result<bool> {
+        self.reconcile(chat)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let request: Option<String> = tx
+            .query_row(
+                "SELECT a.request FROM chat_asks a JOIN turns t ON t.session=a.session
+                 WHERE a.item=? AND a.chat=? AND a.state='pending' AND t.state='running'",
+                params![item.to_string(), chat.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some(request) = request else {
+            return Ok(false);
+        };
+        let wants = Wants::read(&serde_json::from_str(&request)?).map_err(invalid)?;
+        let said = wants
+            .said(answer)
+            .ok_or_else(|| invalid("Choose one of the answers shown"))?;
+        tx.execute(
+            "UPDATE chat_asks SET state='answered',answer=?,said=? WHERE item=?",
+            params![serde_json::to_string(answer)?, said, item.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// The requests of the turns `shown`, and every one that waits, oldest first.
+    pub fn asks(
+        &self,
+        chat: Uuid,
+        shown: Option<std::ops::RangeInclusive<u64>>,
+    ) -> io::Result<Vec<Ask>> {
+        let (first, last) = shown.map_or((1, 0), |shown| (*shown.start(), *shown.end()));
+        let mut query = self
+            .db
+            .prepare_cached(
+                "SELECT a.item,t.number,a.created,a.label,a.request,a.state,a.said
+                 FROM chat_asks a JOIN turns t ON t.session=a.session
+                 WHERE a.chat=?1 AND (a.state='pending' OR t.number BETWEEN ?2 AND ?3)
+                 ORDER BY a.rowid",
+            )
+            .map_err(db_err)?;
+        let mut rows = query
+            .query(params![chat.to_string(), first, last])
+            .map_err(db_err)?;
+        let mut asks = Vec::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let label: String = row.get(3).map_err(db_err)?;
+            let state: String = row.get(5).map_err(db_err)?;
+            let said: Option<String> = row.get(6).map_err(db_err)?;
+            let request: Option<String> = row.get(4).map_err(db_err)?;
+            let request = request.filter(|_| state == "pending");
+            let request: Value = request.map_or(Ok(Value::Null), |r| serde_json::from_str(&r))?;
+            asks.push(Ask {
+                item: (row.get::<_, String>(0).map_err(db_err)?)
+                    .parse()
+                    .map_err(io::Error::other)?,
+                turn: row.get(1).map_err(db_err)?,
+                at_ms: row.get(2).map_err(db_err)?,
+                subagent: text(&request["agent_id"]).is_some(),
+                waiting: Wants::read(&request).ok(),
+                said: match said {
+                    Some(said) if state == "closed" => {
+                        format!("{said} · The turn ended before Claude got this answer")
+                    }
+                    Some(said) => said,
+                    None => format!("Ended without an answer: {label}"),
+                },
+            });
+        }
+        Ok(asks)
+    }
+}
+
+#[cfg(test)]
+mod tests;

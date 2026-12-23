@@ -132,6 +132,7 @@ mod tests {
                 provider: "codex",
                 turn: Some(n),
                 state: state.to_owned(),
+                asking: false,
                 finished_ms: None,
             },
         )

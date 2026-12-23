@@ -117,6 +117,8 @@ fn the_settings_search_finds_each_and_the_page_changes_it() -> io::Result<()> {
         ("continue in terminal", CONTINUE),
         ("usage limit", CONTINUE_LIMITS),
         ("prompt cache", COMPACT_IDLE),
+        #[cfg(not(windows))]
+        ("environment", crate::chat::shell_variables::LABEL),
     ] {
         h.state_mut().settings_search = wanted.into();
         h.run_steps(3);

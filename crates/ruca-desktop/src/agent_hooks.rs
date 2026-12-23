@@ -204,6 +204,10 @@ impl Desktop {
                 let found = self.installed_agents.iter().find(|a| a.id == CLAUDE)?;
                 Some(found.executable.clone())
             });
+        // Orca adds no hooks for an agent that is not there. It can turn up later.
+        if on && claude.is_none() {
+            return;
+        }
         hooks.applied = Some(on);
         let profile = self.store.profile_dir().to_owned();
         hooks.job = Some(Job::start(ctx, move || {
@@ -211,8 +215,6 @@ impl Desktop {
             agent_report::set_script(&profile, on)?;
             match claude {
                 Some(claude) if on => apply(&root, true, version(&claude)),
-                // Orca adds no hooks for an agent that is not there.
-                None if on => Ok(()),
                 _ if fs::exists(&root)? => apply(&root, false, None),
                 _ => Ok(()),
             }

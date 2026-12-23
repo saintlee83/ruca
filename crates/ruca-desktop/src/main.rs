@@ -220,6 +220,11 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            if !cfg!(windows) {
+                ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
+                let ctx = cc.egui_ctx.clone();
+                ruca_sessions::chat::shell_env::read(move || ctx.request_repaint());
+            }
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]
@@ -2214,6 +2219,16 @@ impl Desktop {
         )
     }
 
+    /// Looks for the agents' programs again.
+    fn find_agents(&mut self) {
+        self.installed_agents = installed();
+        self.agents = offered(&self.installed_agents, &self.agent_preferences);
+        let chats = self.chat_panes.values_mut();
+        for chat in chats.chain(self.conversations.values_mut()) {
+            chat.providers = None;
+        }
+    }
+
     /// Looks at every terminal about once a second, shown or not, so that tabs and cards can
     /// say which are at work and which finished out of sight.
     fn poll_sessions(&mut self, ctx: &egui::Context) {
@@ -2294,12 +2309,17 @@ impl Desktop {
                     let said = match state {
                         "completed" => "finished.",
                         "failed" => "failed.",
+                        "asking" => "is waiting for you.",
                         _ => return,
                     };
                     let key = info.cwd.to_str();
                     let muted =
                         key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
-                    if muted || !self.settings.notify_complete {
+                    let wanted = match state {
+                        "asking" => self.settings.notify_needs_input,
+                        _ => self.settings.notify_complete,
+                    };
+                    if muted || !wanted {
                         return;
                     }
                     let title = info.title.as_deref().map_or_else(
@@ -3450,6 +3470,9 @@ impl Desktop {
         self.poll_file_paste(ctx);
         #[cfg(unix)]
         self.sync_agent_hooks(ctx);
+        if ruca_sessions::chat::shell_env::take_fresh() {
+            self.find_agents();
+        }
         self.poll_sessions(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);

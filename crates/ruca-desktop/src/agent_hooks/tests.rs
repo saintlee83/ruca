@@ -70,11 +70,15 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     let app = h.state_mut();
     let script = app.store.profile_dir().join("agent-hooks/status.sh");
     let path = claude.to_str().unwrap().to_owned();
-    app.settings.agent_paths.insert(CLAUDE.into(), path);
     assert!(app.settings.agent_status_hooks, "on by default, as in Orca");
     app.agent_hooks.root = Some(config.clone());
     app.page = crate::Page::Settings;
     app.settings_pane = Pane::Agents;
+    h.state_mut().installed_agents.clear();
+    settle(&mut h);
+    assert!(!script.exists(), "no Claude, no hooks");
+    let app = h.state_mut();
+    app.settings.agent_paths.insert(CLAUDE.into(), path);
     settle(&mut h);
     h.get_by_label_contains("which was left as it is");
     assert_eq!(

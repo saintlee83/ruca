@@ -109,6 +109,12 @@ pub(super) enum Message {
     Gemini(Vec<Value>),
 }
 
+/// A line of Claude's streamed input.
+pub(super) fn user_message(content: Value) -> String {
+    let message = json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null});
+    format!("{message}\n")
+}
+
 pub(super) fn input(
     db: &Connection,
     chat: Uuid,
@@ -169,7 +175,6 @@ pub(super) fn input(
         if matches!(provider, Provider::Gemini | Provider::Copilot) {
             return Ok((Message::Gemini(blocks), None));
         }
-        let message = json!({"type":"user","message":{"role":"user","content":blocks},"parent_tool_use_id":null});
-        Ok((Message::Stdin(format!("{message}\n")), None))
+        Ok((Message::Stdin(user_message(blocks.into())), None))
     }
 }

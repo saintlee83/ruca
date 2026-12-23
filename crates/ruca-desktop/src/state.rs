@@ -166,6 +166,8 @@ pub struct Settings {
     /// Orca's File changes per turn, under each reply.
     pub chat_changed_files: bool,
     pub chat_behavior: crate::chat::behavior::Behavior,
+    /// Names only: the login shell variables chats get besides Orca's baseline.
+    pub chat_shell_variables: Vec<String>,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
@@ -503,6 +505,7 @@ impl Default for Settings {
             chat_auto_name: false,
             chat_changed_files: true,
             chat_behavior: Default::default(),
+            chat_shell_variables: Vec::new(),
             terminal_attention: false,
             cache_timer: false,
             cache_ttl_ms: 300_000,
