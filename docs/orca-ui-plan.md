@@ -649,7 +649,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
 - ✓ [S] Local main behind toast redesign (no icons) — `local_base.rs` — The 'Keep main up to date?' suggestion is offered for a checked-out base too.
-- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. Diff files do not fold.
+- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. The files of a diff fold, from their headers or with Collapse All, but at once: a diff is laid out as one text, so a file has no height of its own to animate.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
 - ◐ [S] Organize Advanced as a compact property list — `main.rs`. More options includes the sparse preset editor. Setup stays outside the list.

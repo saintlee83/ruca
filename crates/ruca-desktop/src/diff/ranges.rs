@@ -361,6 +361,21 @@ impl State {
         self.draft = None;
     }
 
+    /// The first line the note being written is on.
+    pub fn noted(&self) -> Option<usize> {
+        self.draft.as_ref()?;
+        Some(self.selected?.first)
+    }
+
+    /// Goes on with the note of the patch before, whose file moved between these lines.
+    pub fn resume(&mut self, old: &Self, from: usize, to: usize) {
+        self.draft.clone_from(&old.draft);
+        self.selected = old.selected.map(|span| Span {
+            first: span.first - from + to,
+            last: span.last - from + to,
+        });
+    }
+
     fn target(&self, span: Span, text: &str, kinds: &[Line], files: &[File]) -> Option<Note> {
         let (path, start_line, line) =
             if let (Some(start), Some(end)) = (self.points[span.first], self.points[span.last]) {

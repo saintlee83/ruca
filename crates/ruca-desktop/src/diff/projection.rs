@@ -1,6 +1,6 @@
 //! Git owns the patch, paths, counts and note targets. Only the displayed
 //! row order can change when leading/trailing whitespace is ignored.
-use super::{File, Line, alignment, changes, hunk_counts, sections, unchanged};
+use super::{File, Line, alignment, changes, hunk_counts, ink, sections, unchanged};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
@@ -31,6 +31,13 @@ impl Row {
     }
 }
 
+/// A patch with more changed text than this gets no word marks.
+const MARKED_PATCH: usize = 256 * 1024;
+
+/// The changed words of each patch line that has any, as places in its body.
+pub(super) type Marks = HashMap<usize, Vec<Range<usize>>>;
+
+#[derive(Clone)]
 pub(super) struct Projection {
     pub show_whitespace: bool,
     rows: Vec<Row>,
@@ -214,6 +221,46 @@ impl Projection {
             starts,
             show_whitespace,
         }
+    }
+
+    /// The words that differ between the lines shown as replacing each other.
+    pub fn marks(&self, text: &str, kinds: &[Line]) -> Marks {
+        let source: Vec<_> = text.split_inclusive('\n').collect();
+        let mut combined = false;
+        let mut size = 0;
+        let mut lines = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let (line, mut kind) = (source[row.raw], row.kind(kinds));
+            if kind == Line::Hunk {
+                combined = line.starts_with("@@@");
+            }
+            // A conflict's lines have several markers, and no one side to compare with.
+            if combined {
+                kind = Line::Context;
+            }
+            if matches!(kind, Line::Added | Line::Removed) {
+                size += line.len();
+            }
+            lines.push((line, kind));
+        }
+        if size > MARKED_PATCH {
+            return Marks::default();
+        }
+        let mut out = Marks::default();
+        for ((row, (line, _)), mut words) in self.rows.iter().zip(&lines).zip(ink::marks(&lines)) {
+            // Hidden whitespace is no change at either end of a line.
+            let body = ink::body(line);
+            let key = alignment::key(body, self.show_whitespace);
+            let start = body.find(key).unwrap_or(0);
+            for word in &mut words {
+                *word = word.start.max(start)..word.end.min(start + key.len());
+            }
+            words.retain(|word| !word.is_empty());
+            if !words.is_empty() {
+                out.insert(row.raw, words);
+            }
+        }
+        out
     }
 
     pub fn has_changes(&self) -> bool {
