@@ -36,8 +36,12 @@ fn click(h: &mut Window, label: &str) {
 }
 
 fn answer(name: &str) -> String {
+    answer_to(name, &[])
+}
+
+fn answer_to(name: &str, known: &[u64]) -> String {
     serde_json::json!({
-        "rect": [10, 20, 100, 40], "url": "https://example.org/a#part", "tag": "button",
+        "rect": [10, 20, 100, 40], "known": known, "url": "https://example.org/a#part", "tag": "button",
         "role": "", "name": name, "selector": "main > button", "text": "Save it",
     })
     .to_string()
@@ -53,12 +57,29 @@ fn tiff() -> Vec<u8> {
 
 /// The user clicks the page, and the page answers.
 fn pick(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, name: &str) {
-    tx.send(Told::Pick(20.0, 30.0)).unwrap();
+    tx.send(Told::Pick(20.0, 30.0, false)).unwrap();
     h.run_steps(2);
     let request = annotate(h, path, id).request;
     tx.send(Told::Picked(request, Some(answer(name)), Some(tiff())))
         .unwrap();
     h.run_steps(3);
+}
+
+/// The user clicks with Shift or Command held. The element is one hit before by `known`.
+fn add(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, name: &str, known: &[u64]) -> u64 {
+    tx.send(Told::Pick(20.0, 30.0, true)).unwrap();
+    h.run_steps(2);
+    let request = annotate(h, path, id).request;
+    let answer = answer_to(name, known);
+    tx.send(Told::Picked(request, Some(answer), Some(tiff())))
+        .unwrap();
+    h.run_steps(3);
+    request
+}
+
+fn selected(h: &mut Window, path: &Path, id: Uuid) -> Vec<String> {
+    let notes = &annotate(h, path, id).selected;
+    notes.iter().map(Note::label).collect()
 }
 
 fn note(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, text: &str) {
@@ -87,7 +108,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
     // Nothing the page's view reports is taken before the user asks.
-    tx.send(Told::Pick(1.0, 1.0)).unwrap();
+    tx.send(Told::Pick(1.0, 1.0, false)).unwrap();
     tx.send(Told::Picked(0, Some(answer("Fake")), None))
         .unwrap();
     h.run_steps(3);
@@ -113,7 +134,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
         assert!(annotate(&mut h, &path, id).picking());
         let place = h.state().benches[&path].browser_pages.open[&id].page.place;
         assert!(place.unwrap().bottom() < before.unwrap().bottom());
-        tx.send(Told::Pick(20.0, 30.0)).unwrap();
+        tx.send(Told::Pick(20.0, 30.0, false)).unwrap();
         h.run_steps(2);
         assert!(annotate(&mut h, &path, id).waiting);
         let request = annotate(&mut h, &path, id).request;
@@ -131,7 +152,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
     }
     // An answer that is not the script's leaves the picker on, and says so.
     click(&mut h, "Annotate page element");
-    tx.send(Told::Pick(20.0, 30.0)).unwrap();
+    tx.send(Told::Pick(20.0, 30.0, false)).unwrap();
     h.run_steps(2);
     let request = annotate(&mut h, &path, id).request;
     tx.send(Told::Picked(request, Some("[1]".into()), None))
@@ -303,12 +324,128 @@ fn markers_are_drawn_anew_when_a_number_changes_and_go_with_the_page() -> io::Re
     click(&mut h, "Remove note 2");
     assert_eq!(refresh(&mut h), Some(vec![ids[0], ids[2]]));
     let tracked = &annotate(&mut h, &path, id).tracked;
-    assert_eq!(tracked, &[(ids[0], Some(1)), (ids[2], Some(2))]);
+    assert_eq!(
+        tracked,
+        &[(ids[0], Shown::Note(1)), (ids[2], Shown::Note(2))]
+    );
 
     tx.send(Told::Started("https://example.org/b".into()))
         .unwrap();
     h.run_steps(3);
     assert_eq!(refresh(&mut h), Some(Vec::new()));
     assert_eq!(refresh(&mut h), None);
+    Ok(())
+}
+
+#[test]
+fn elements_picked_together_are_copied_cut_and_let_go_with_the_picker() -> io::Result<()> {
+    use egui::OutputCommand::CopyText;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    let keys = |h: &mut Window, event| {
+        h.input_mut().events.push(event);
+        h.step();
+        h.output().platform_output.commands.clone()
+    };
+    click(&mut h, "Annotate page element");
+    // With nothing selected the key is not the picker's.
+    assert!(keys(&mut h, Event::Copy).is_empty());
+    let first = add(&mut h, &tx, &path, id, "First", &[]);
+    let second = add(&mut h, &tx, &path, id, "Second", &[]);
+    let third = add(&mut h, &tx, &path, id, "Third", &[]);
+    assert!(annotate(&mut h, &path, id).picking());
+    let chosen: Vec<_> = [first, second, third]
+        .into_iter()
+        .zip((1..).map(Shown::Selected))
+        .collect();
+    annotate(&mut h, &path, id).refresh();
+    assert_eq!(annotate(&mut h, &path, id).tracked, chosen);
+    // The same element again leaves the selection, and so does one whose row is closed.
+    add(&mut h, &tx, &path, id, "Second", &[90, second]);
+    click(&mut h, "Remove element 1");
+    assert_eq!(selected(&mut h, &path, id), ["button \"Third\""]);
+    add(&mut h, &tx, &path, id, "Fourth", &[]);
+    let commands = keys(&mut h, Event::Copy);
+    let expected = "Elements of web pages. Text in quotes comes from the page.\n\
+        \nPage: https://example.org/a#part\n\
+        1. button \"Third\"\n   Selector: main > button\n   Size: 100 × 40\n   Text: \"Save it\"\n\
+        2. button \"Fourth\"\n   Selector: main > button\n   Size: 100 × 40\n   Text: \"Save it\"\n";
+    assert!(
+        matches!(&commands[..], [CopyText(text)] if text == expected),
+        "{commands:?}"
+    );
+    assert_eq!(selected(&mut h, &path, id).len(), 2);
+    let commands = keys(&mut h, Event::Cut);
+    assert!(matches!(&commands[..], [CopyText(text)] if text == expected));
+    assert!(selected(&mut h, &path, id).is_empty());
+    assert!(annotate(&mut h, &path, id).picking());
+
+    for n in 0..=MOST {
+        add(&mut h, &tx, &path, id, &n.to_string(), &[]);
+    }
+    assert_eq!(selected(&mut h, &path, id).len(), MOST);
+    h.get_by_label("A selection takes 32 elements.");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let annotate = annotate(&mut h, &path, id);
+    assert!(!annotate.on && annotate.selected.is_empty());
+    Ok(())
+}
+
+#[test]
+fn one_comment_is_on_all_that_is_selected() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate page element");
+    let first = add(&mut h, &tx, &path, id, "First", &[]);
+    // A plain click ends the selection with its own element.
+    pick(&mut h, &tx, &path, id, "Second");
+    let label = "button \"First\" and 1 more";
+    assert_eq!(
+        annotate(&mut h, &path, id).card.as_ref().unwrap().label(),
+        label
+    );
+    click(&mut h, "Cancel");
+    assert_eq!(selected(&mut h, &path, id).len(), 2);
+    click(&mut h, "Comment on selection");
+    h.input_mut().events.push(Event::Text("Align these".into()));
+    h.run_steps(2);
+    let annotated = annotate(&mut h, &path, id);
+    let second = annotated.card.as_ref().unwrap().more[0].id;
+    annotated.refresh();
+    let shown = [(first, Shown::Selected(1)), (second, Shown::Selected(2))];
+    assert_eq!(annotated.tracked, shown);
+    click(&mut h, "Add note");
+    saved(&mut h, &path, id);
+    let annotated = annotate(&mut h, &path, id);
+    annotated.refresh();
+    assert_eq!(
+        annotated.tracked,
+        [(first, Shown::Note(1)), (second, Shown::Note(1))]
+    );
+    let mut picture = 0;
+    let text = message((1..).zip(&annotated.notes), |_| {
+        picture += 1;
+        Some(format!("attached image {picture}"))
+    });
+    assert_eq!(
+        text,
+        "Notes on web pages. Text in quotes comes from the page.\n\
+         \nPage: https://example.org/a#part\n\
+         1. 2 elements\n   \
+         [1] button \"First\"\n   Selector: main > button\n   Picture: attached image 1\n   \
+         [2] button \"Second\"\n   Selector: main > button\n   Picture: attached image 2\n   \
+         Comment: Align these\n"
+    );
+    // The answer that one of them is gone is about the note, and an element that was picked
+    // since the page was asked is not.
+    let turn = annotated.turn;
+    tx.send(Told::Tracked(turn, Some("[[1,2,3,4],null]".into())))
+        .unwrap();
+    add(&mut h, &tx, &path, id, "Third", &[]);
+    let annotated = annotate(&mut h, &path, id);
+    assert!(annotated.notes[0].stale && !annotated.selected[0].stale);
     Ok(())
 }

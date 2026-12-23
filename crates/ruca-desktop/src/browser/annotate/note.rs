@@ -28,6 +28,8 @@ pub(super) struct Element {
     pub selector: String,
     text: String,
     pub rect: Place,
+    /// The earlier picks that hit this same element.
+    pub known: Vec<u64>,
 }
 
 /// `text` on one line of at most `max` characters, without hidden ones.
@@ -65,6 +67,7 @@ impl Element {
         #[derive(serde::Deserialize)]
         struct Raw {
             rect: Place,
+            known: Vec<u64>,
             url: String,
             tag: String,
             role: String,
@@ -86,6 +89,7 @@ impl Element {
             selector: line(&raw.selector, 700),
             text: hidden::strip(&text, None, None).0.trim().to_owned(),
             rect: raw.rect,
+            known: raw.known,
         })
     }
 
@@ -179,6 +183,8 @@ pub(crate) struct Note {
     /// The element's name in the page's picker.
     pub(super) id: u64,
     pub(super) element: Element,
+    /// The other elements the comment is on, each without one of its own.
+    pub(super) more: Vec<Note>,
     pub(super) comment: String,
     pub(super) shot: Shot,
     /// The page has gone elsewhere, or the element from it.
@@ -193,6 +199,19 @@ impl Note {
         {
             self.shot = saved.map_or(Shot::Missing, Shot::Ready);
         }
+        self.more.iter_mut().for_each(Note::poll);
+    }
+
+    /// The note for each of its elements.
+    pub(super) fn parts(&self) -> impl Iterator<Item = &Note> {
+        std::iter::once(self).chain(&self.more)
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self.more.len() {
+            0 => self.element.label(),
+            more => format!("{} and {more} more", self.element.label()),
+        }
     }
 
     pub(super) fn picture(&self) -> Option<&Picture> {
@@ -201,6 +220,34 @@ impl Note {
             _ => None,
         }
     }
+}
+
+/// What copying selected elements copies.
+pub(super) fn contents<'a>(notes: impl Iterator<Item = &'a Note>) -> String {
+    let notes: Vec<&Note> = notes.collect();
+    if let [note] = notes[..] {
+        return note.element.contents();
+    }
+    let mut out = String::from("Elements of web pages. Text in quotes comes from the page.\n");
+    let mut page = None;
+    for (number, Note { element, .. }) in (1..).zip(notes) {
+        if page != Some(&element.address) {
+            out += &format!("\nPage: {}\n", element.address);
+            page = Some(&element.address);
+        }
+        out += &format!("{number}. {}\n", element.label());
+        if !element.role.is_empty() {
+            out += &format!("   Role: {}\n", element.role);
+        }
+        out += &format!(
+            "   Selector: {}\n   Size: {:.0} × {:.0}\n",
+            element.selector, element.rect[2], element.rect[3]
+        );
+        if !element.text.is_empty() {
+            out += &format!("   Text: \"{}\"\n", line(&element.text, LINE));
+        }
+    }
+    out
 }
 
 /// The notes as one message for an agent's prompt, each with its number and what `picture`
@@ -217,16 +264,28 @@ pub(super) fn message<'a>(
             out += &format!("\nPage: {}\n", element.address);
             page = Some(&element.address);
         }
-        out += &format!(
-            "{number}. {}\n   Selector: {}\n",
-            element.label(),
-            element.selector
-        );
+        out += &format!("{number}. ");
+        if !note.more.is_empty() {
+            out += &format!("{} elements\n", note.parts().count());
+        }
+        for (at, part) in (1..).zip(note.parts()) {
+            if !note.more.is_empty() {
+                out += &format!("   [{at}] ");
+            }
+            out += &format!(
+                "{}\n   Selector: {}\n",
+                part.element.label(),
+                part.element.selector
+            );
+            if part.element.address != element.address {
+                out += &format!("   Page: {}\n", part.element.address);
+            }
+            if let Some(said) = part.picture().and_then(&mut picture) {
+                out += &format!("   Picture: {said}\n");
+            }
+        }
         if note.stale {
             out += "   The page has changed since this note.\n";
-        }
-        if let Some(said) = note.picture().and_then(&mut picture) {
-            out += &format!("   Picture: {said}\n");
         }
         let (comment, _) = hidden::strip(note.comment.trim(), None, None);
         if !comment.is_empty() {
@@ -242,7 +301,7 @@ mod tests {
 
     fn answer(changes: serde_json::Value) -> String {
         let mut value = serde_json::json!({
-            "rect": [10, 20, 100, 40], "url": "https://example.org/a?q=1#part", "tag": "button",
+            "rect": [10, 20, 100, 40], "known": [], "url": "https://example.org/a?q=1#part", "tag": "button",
             "role": "", "name": "Save", "selector": "main > button", "text": "Save it",
         });
         let fields = value.as_object_mut().unwrap();
@@ -295,6 +354,7 @@ mod tests {
         let note = |url: &str, comment: &str, stale| Note {
             id: 0,
             element: Element::read(&answer(serde_json::json!({ "url": url }))).unwrap(),
+            more: Vec::new(),
             comment: comment.into(),
             shot: Shot::Missing,
             stale,

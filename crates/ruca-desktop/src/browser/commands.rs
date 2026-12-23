@@ -248,7 +248,7 @@ impl Browser {
                     }
                     Choice::Go(action) => self.apply(ctx, action),
                 },
-                Told::Pick(x, y) if eligible => self.annotate.pick(&self.page, (x, y)),
+                Told::Pick(x, y, add) if eligible => self.annotate.pick(&self.page, (x, y), add),
                 Told::Shortcut(_)
                 | Told::Window(_)
                 | Told::Chosen(_)

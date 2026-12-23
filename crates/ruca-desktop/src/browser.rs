@@ -444,8 +444,9 @@ enum Told {
     /// An item the user chose from the page's menu.
     Chosen(page_menu::Choice),
     Focused,
-    /// A click in the page while its elements are picked, and the element it hit.
-    Pick(f64, f64),
+    /// A click in the page while its elements are picked, with whether it adds to the
+    /// selection, and the element it hit.
+    Pick(f64, f64, bool),
     Picked(u64, Option<String>, Option<Vec<u8>>),
     /// Where the elements with notes are now.
     Tracked(u64, Option<String>),

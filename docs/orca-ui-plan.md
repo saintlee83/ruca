@@ -684,7 +684,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
 - ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
-- [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
+- ✓ [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser/annotate.rs`, `browser/annotate/picker.js`. As in Orca, a cut copies and clears the selection, and the page stays as it is.
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
 - ◐ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. The Gemini model list and logos for the three agents are pending.

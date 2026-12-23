@@ -9,6 +9,9 @@ const tag = read(Element, 'localName');
 const shadow = read(Element, 'shadowRoot');
 const host = read(ShadowRoot, 'host');
 const before = read(Element, 'previousElementSibling');
+const after = read(Element, 'nextElementSibling');
+const first = read(Element, 'firstElementChild');
+const within = read(DocumentFragment, 'firstElementChild');
 const visible = read(HTMLElement, 'innerText');
 // Half a surrogate pair, from the cut or from the page, would make the whole answer unreadable.
 const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udfff]/gu, '');
@@ -19,7 +22,7 @@ const bounds = (el) => {
 };
 if (!Object.hasOwn(globalThis, 'rucaPicker')) {
   Object.defineProperty(globalThis, 'rucaPicker', {
-    value: { elements: new Map(), latest: null, turn: 0, last: null }
+    value: { elements: new Map(), latest: null, turn: 0, last: null, steps: null }
   });
 }
 const state = globalThis.rucaPicker;
@@ -33,6 +36,57 @@ const at = (x, y) => {
     el = inner;
   }
   return el;
+};
+
+// The element at a point, or the one the arrow keys went to until the pointer really moves.
+const aim = (x, y) => {
+  const steps = state.steps;
+  if (steps && connected.call(steps.el) && Math.hypot(x - steps.x, y - steps.y) < 6) return steps.el;
+  state.steps = null;
+  return at(x, y);
+};
+
+const above = (el) => {
+  const up = parent.call(el);
+  const root = up ? null : Node.prototype.getRootNode.call(el);
+  return root instanceof ShadowRoot ? host.call(root) : up;
+};
+
+const unseen = ['html', 'body', 'head', 'script', 'style', 'noscript', 'template', 'link', 'meta'];
+const pickable = (el) => el && connected.call(el) && !unseen.includes(tag.call(el));
+
+// The first element from `el` on that has a box, or else the first that could have one.
+const along = (el, next) => {
+  let spare = null;
+  for (let n = 0; el && n < 10000; n++, el = next.call(el)) {
+    if (!pickable(el)) continue;
+    const [, , width, height] = bounds(el);
+    if (width > 0 || height > 0) return el;
+    spare ??= el;
+  }
+  return spare;
+};
+
+const beside = (el, way, path) => {
+  if (way === 'up') {
+    const up = above(el);
+    if (!pickable(up)) return null;
+    if (path.push(el) > 64) path.shift();
+    return up;
+  }
+  if (way === 'down') {
+    // Back to where the way up came from.
+    while (path.length) {
+      const child = path.pop();
+      if (pickable(child) && above(child) === el) return child;
+    }
+    const root = shadow.call(el);
+    return (root && along(within.call(root), after)) ?? along(first.call(el), after);
+  }
+  const next = way === 'left' ? before : after;
+  const found = along(next.call(el), next);
+  if (found) path.length = 0;
+  return found;
 };
 
 const selector = (el) => {
@@ -73,17 +127,26 @@ const changed = () =>
 
 const picker = {
   hover(x, y) {
-    const el = at(x, y);
+    const el = aim(x, y);
     return el ? JSON.stringify({ rect: bounds(el) }) : null;
   },
-  pick(id, x, y) {
-    const el = at(x, y);
+  step(way, x, y) {
+    const el = aim(x, y);
     if (!el) return null;
+    state.steps ??= { el, x, y, path: [] };
+    state.steps.el = beside(el, way, state.steps.path) ?? el;
+    return JSON.stringify({ rect: bounds(state.steps.el) });
+  },
+  pick(id, x, y) {
+    const el = aim(x, y);
+    if (!el) return null;
+    const known = [...state.elements].filter(([, other]) => other === el).map(([id]) => id);
     state.elements.set(id, el);
     state.latest = id;
     const text = (el instanceof HTMLElement ? visible : content).call(el) ?? '';
     return JSON.stringify({
       rect: bounds(el),
+      known,
       url: cut(location.href, 8193),
       tag: cut(tag.call(el), 100),
       role: attribute(el, 'role'),

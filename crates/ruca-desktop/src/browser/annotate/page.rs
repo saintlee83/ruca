@@ -21,7 +21,14 @@ pub type Place = [f64; 4];
 pub struct Overlay {
     web: Retained<WKWebView>,
     outline: Retained<NSBox>,
-    marks: RefCell<Vec<Retained<NSTextField>>>,
+    marks: RefCell<Vec<(Retained<NSTextField>, Retained<NSBox>)>>,
+}
+
+/// A number at its element, with an outline round one that is selected.
+pub struct Mark {
+    pub number: usize,
+    pub place: Place,
+    pub selected: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -86,36 +93,52 @@ impl Overlay {
         if !known {
             return None;
         }
-        let outline = NSBox::new(web.mtm());
-        outline.setBoxType(NSBoxType::Custom);
-        outline.setTitlePosition(NSTitlePosition::NoTitle);
-        outline.setBorderWidth(2.0);
-        outline.setBorderColor(&NSColor::systemBlueColor());
-        outline.setFillColor(&NSColor::systemBlueColor().colorWithAlphaComponent(0.15));
-        outline.setHidden(true);
-        web.addSubview(&outline);
         Some(Self {
+            outline: outline(&web),
             web,
-            outline,
             marks: RefCell::default(),
         })
     }
 
     /// Outlines the element under the pointer while `live`.
     pub fn hover(&self, live: impl Fn() -> bool + 'static) {
-        let Some(window) = self.web.window() else {
-            return;
-        };
-        let at = window.mouseLocationOutsideOfEventStream();
-        let at = self.web.convertPoint_fromView(at, None);
-        let size = self.web.bounds().size;
-        if !(0.0..size.width).contains(&at.x) || !(0.0..size.height).contains(&at.y) {
+        let Some(at) = self.pointer() else {
             self.outline.setHidden(true);
             return;
-        }
-        let [x, y] = self.page_point((at.x, at.y));
+        };
+        let [x, y] = self.page_point(at);
+        self.point_out(&format!("hover({x}, {y})"), live);
+    }
+
+    /// Outlines the element that is `way` of the outlined one in the document while `live`.
+    pub fn step(&self, way: &'static str, live: impl Fn() -> bool + 'static) {
+        let [x, y] = self.page_point(self.aim());
+        self.point_out(&format!("step('{way}', {x}, {y})"), live);
+    }
+
+    /// Where a key picks, once there is something outlined.
+    pub fn aimed(&self) -> Option<(f64, f64)> {
+        (!self.outline.isHidden()).then(|| self.aim())
+    }
+
+    /// The pointer's place, or the middle of the view for one that is elsewhere.
+    fn aim(&self) -> (f64, f64) {
+        let size = self.web.bounds().size;
+        self.pointer()
+            .unwrap_or((size.width / 2.0, size.height / 2.0))
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let at = self.web.window()?.mouseLocationOutsideOfEventStream();
+        let at = self.web.convertPoint_fromView(at, None);
+        let size = self.web.bounds().size;
+        ((0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y))
+            .then_some((at.x, at.y))
+    }
+
+    fn point_out(&self, call: &str, live: impl Fn() -> bool + 'static) {
         let (web, outline) = (self.web.clone(), self.outline.clone());
-        ask(&self.web, &format!("hover({x}, {y})"), move |answer| {
+        ask(&self.web, call, move |answer| {
             if live() {
                 let hit = answer.and_then(|json| serde_json::from_str::<Hit>(&json).ok());
                 frame(&outline, hit.and_then(|hit| within(&web, hit.rect)));
@@ -180,7 +203,7 @@ impl Overlay {
 
     /// Puts each number at its element, and the outline round the picked one if there is one.
     /// Without one the outline is the pointer's, and stays.
-    pub fn show(&self, marks: &[(usize, Place)], picked: Option<Option<Place>>) {
+    pub fn show(&self, marks: &[Mark], picked: Option<Option<Place>>) {
         if let Some(picked) = picked {
             frame(
                 &self.outline,
@@ -189,24 +212,27 @@ impl Overlay {
         }
         let mut shown = self.marks.borrow_mut();
         while shown.len() > marks.len() {
-            if let Some(mark) = shown.pop() {
-                mark.removeFromSuperview();
+            if let Some((label, edge)) = shown.pop() {
+                label.removeFromSuperview();
+                edge.removeFromSuperview();
             }
         }
-        for (at, (number, rect)) in marks.iter().enumerate() {
+        for (at, wanted) in marks.iter().enumerate() {
             if at == shown.len() {
+                let edge = outline(&self.web);
                 let mark = NSTextField::labelWithString(&NSString::new(), self.web.mtm());
                 mark.setFont(Some(&NSFont::boldSystemFontOfSize(12.0)));
                 mark.setTextColor(Some(&NSColor::whiteColor()));
                 mark.setBackgroundColor(Some(&NSColor::systemBlueColor()));
                 mark.setDrawsBackground(true);
                 self.web.addSubview(&mark);
-                shown.push(mark);
+                shown.push((mark, edge));
             }
-            let mark = &shown[at];
-            mark.setStringValue(&NSString::from_str(&format!(" {number} ")));
+            let (mark, edge) = &shown[at];
+            mark.setStringValue(&NSString::from_str(&format!(" {} ", wanted.number)));
             mark.sizeToFit();
-            let place = within(&self.web, *rect);
+            let place = within(&self.web, wanted.place);
+            frame(edge, place.filter(|_| wanted.selected));
             mark.setHidden(place.is_none());
             if let Some(place) = place {
                 // The view does not clip what is over it.
@@ -218,6 +244,19 @@ impl Overlay {
             }
         }
     }
+}
+
+/// A hidden outline over the page.
+fn outline(web: &WKWebView) -> Retained<NSBox> {
+    let outline = NSBox::new(web.mtm());
+    outline.setBoxType(NSBoxType::Custom);
+    outline.setTitlePosition(NSTitlePosition::NoTitle);
+    outline.setBorderWidth(2.0);
+    outline.setBorderColor(&NSColor::systemBlueColor());
+    outline.setFillColor(&NSColor::systemBlueColor().colorWithAlphaComponent(0.15));
+    outline.setHidden(true);
+    web.addSubview(&outline);
+    outline
 }
 
 fn frame(outline: &NSBox, rect: Option<NSRect>) {
