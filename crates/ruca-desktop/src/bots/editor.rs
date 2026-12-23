@@ -334,6 +334,7 @@ impl Desktop {
         }
         self.bot_list.pictures.dialog(ctx, &self.sessions);
         self.group_dialogs(ctx);
+        self.hand_over_dialog(ctx);
         if let Some(history) = &mut self.bot_list.history {
             let (close, visit) = history.show(ctx, &self.sessions);
             if close {

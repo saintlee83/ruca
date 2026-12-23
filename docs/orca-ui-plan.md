@@ -442,7 +442,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ◐ [L] Render bot cards and rows in chat — `chat/bot_cards.rs`, `bots/record.rs`. A bot's chat shows its item changes, the questions it asked its owner and its handoffs. New automations and memory changes are not recorded with their chat, so they have no row.
 - ✓ [M] Render agent-to-agent message cards — `chat/bot_cards.rs`. Handoffs between bots, a run's questions and answers in its worker's chat, and where a group's message was posted.
 - [L] Add Look around suggestions — `bots.rs`
-- [M] Add Hand to bot on cards — `sidebar.rs`
+- ◐ [M] Add Hand to bot on cards — `sidebar.rs`, `bots/hand_over.rs`. A Git workspace's card menu starts one new chat of the picked bot with the workspace's path and an optional goal. The workspace stays where it is, its running agents are not handed over, and a new bot cannot be made in the dialog.
 - [M] Import bots from another app or an export folder — `bots.rs`
 
 ### 27. Plugins (local)

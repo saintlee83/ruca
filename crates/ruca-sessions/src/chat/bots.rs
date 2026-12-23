@@ -9,7 +9,7 @@ pub mod resend;
 pub mod suggestions;
 mod tools;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Role {
     pub name: String,
     pub purpose: String,
@@ -67,7 +67,7 @@ impl Role {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Bot {
     pub id: Uuid,
     #[serde(flatten)]
