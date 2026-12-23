@@ -257,7 +257,7 @@ impl Desktop {
             self.storage_notice.reviewing = false;
             return;
         };
-        let mut settings = false;
+        let (mut settings, mut cleanup) = (false, false);
         let available = amount(reading.disk.available);
         let total = amount(reading.disk.total);
         let modal = egui::Modal::new(egui::Id::new(REVIEW)).show(ctx, |ui| {
@@ -276,16 +276,20 @@ impl Desktop {
                     toast::copy(ctx, reading.at.display().to_string(), "path");
                 }
                 settings = ui.button("Workspace settings").clicked();
+                cleanup = ui.button("Review workspaces").clicked();
                 if controls::primary_button(ui, true, "Done").clicked() {
                     ui.close();
                 }
             });
         });
-        if settings || modal.should_close() {
+        if settings || cleanup || modal.should_close() {
             self.storage_notice.reviewing = false;
             self.storage_notice.warning = None;
             if settings {
                 self.open_settings(ctx, Some(crate::settings::Pane::General));
+            }
+            if cleanup {
+                self.open_cleanup(ctx);
             }
         }
     }

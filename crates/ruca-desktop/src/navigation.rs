@@ -61,6 +61,21 @@ pub enum Navigation {
     Recover(crate::state::Repair),
 }
 
+impl Navigation {
+    /// Whether it stays in the open workspace and touches only its files.
+    fn in_place(&self) -> bool {
+        matches!(
+            self,
+            Self::File(_)
+                | Self::FileInGroup { .. }
+                | Self::TerminalFile { .. }
+                | Self::Directory(_)
+                | Self::Reload
+                | Self::CloseFile { .. }
+        )
+    }
+}
+
 /// Orca's Default Markdown view, for a Markdown file opened afresh.
 pub(crate) fn opens_rendered(settings: &crate::state::Settings, path: &std::path::Path) -> bool {
     settings.markdown_view == "preview"
@@ -275,7 +290,10 @@ impl Desktop {
         let requested = ctx.input(|i| i.viewport().close_requested());
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
-        if self.file_copy.pasting() {
+        // One worktree of a cleanup is deleted to its end too, and no workspace opens meanwhile:
+        // the deletion holds the catalog that opening one writes to.
+        let deleting = self.cleanup.deleting();
+        if self.file_copy.pasting() || deleting {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
@@ -291,6 +309,9 @@ impl Desktop {
             ) {
                 return;
             }
+        }
+        if deleting && self.next.as_ref().is_some_and(|nav| !nav.in_place()) {
+            return;
         }
         if requested {
             let dirty = self.has_edits();

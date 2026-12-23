@@ -884,6 +884,7 @@ struct Desktop {
     blame: blame::Blame,
     usage: status_bar::Usage,
     storage_notice: storage_notice::Monitor,
+    cleanup: sidebar::cleanup::Cleanup,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
@@ -1212,6 +1213,7 @@ impl Desktop {
             blame: Default::default(),
             usage: Default::default(),
             storage_notice: Default::default(),
+            cleanup: Default::default(),
             stats: None,
             rebinding: None,
             shortcut_search: String::new(),
@@ -3616,6 +3618,7 @@ impl Desktop {
         self.updates.show(ctx);
         self.dialog(ctx);
         self.prompt_dialog(ctx);
+        self.cleanup_frame(ctx);
         self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
