@@ -269,3 +269,36 @@ fn a_purpose_keeps_its_heading_and_a_name_is_checked_as_shown() {
     let key = "Name: s\u{200b}k-proj\u{200b}ect1234567890abcdef";
     assert_eq!(given_name(key), None);
 }
+
+#[test]
+fn a_secret_in_a_table_is_left_out_with_its_rows() {
+    let parsed = parse(concat!(
+        "| Password | abc123 |\n\n",
+        "| Service | API key |\n|---|---|\n| Mail | abc123 |\n\n",
+        "| Day | Task |\n|---|---|\n| Monday | Report |\n",
+    ));
+    assert_eq!(parsed.secrets, 2);
+    assert_eq!(
+        parsed.facts,
+        ["| Day | Task | |---|---| | Monday | Report |"]
+    );
+}
+
+#[test]
+fn a_long_heading_or_lead_is_not_copied_whole_to_each_line() {
+    let long = "word ".repeat(20_000);
+    for start in [
+        format!("## {long}never\n"),
+        format!("{long}never:\n"),
+        format!("1. {long}never:\n"),
+    ] {
+        let parsed = parse(&(start + &"- send mail\n".repeat(1000)));
+        assert_eq!(parsed.facts.len(), memory::MAX_CONTEXT_FACTS);
+        assert_eq!(parsed.over, 1000 - memory::MAX_CONTEXT_FACTS);
+        for fact in &parsed.facts {
+            assert!(fact.starts_with("… word") && fact.len() <= FACT, "{fact}");
+            let said = fact.trim_end_matches("send mail").trim_end();
+            assert!(said.trim_end_matches(':').ends_with("never"), "{fact}");
+        }
+    }
+}

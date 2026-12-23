@@ -41,9 +41,13 @@ static PRIVATE_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 const SECRET_WORD: &str = r"(?i)\b(passwords?|passwd|passcodes?|pins?|api ?keys?|secrets?|tokens?|private ?keys?|cookies?|credentials?|authorization)\b";
-/// A secret's name and, later on the same line, a value.
-static SECRET_LINE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}.*?(:|=|\bis\b)\s*\S|\bbearer\s+\S")));
+/// A secret's name and, later on the same line, a value; or its name in a table, whose values can
+/// be in the rows below.
+static SECRET_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        r"{SECRET_WORD}.*?(:|=|\bis\b)\s*\S|\bbearer\s+\S|{SECRET_WORD}.*\||\|.*{SECRET_WORD}"
+    ))
+});
 /// A secret's name with its value right after it, once lines and headings are joined.
 static SECRET_PAIR: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}\W{{0,3}}(:|=|\bis\b)\s*\S")));
@@ -203,6 +207,8 @@ pub(super) struct Note {
     pub file: String,
     pub take: bool,
     facts: Vec<String>,
+    /// Lines past what a conversation can be given, not kept.
+    over: usize,
 }
 
 /// What a bot's folder holds for a Ruca bot, and what stays there.
@@ -221,6 +227,7 @@ impl Files {
         let mut kept = vec![];
         let (mut bytes, mut over) = (0, 0);
         for (at, note) in self.notes.iter().enumerate().filter(|(_, note)| note.take) {
+            over += note.over;
             for fact in &note.facts {
                 if !seen.insert(fact) {
                     continue;
@@ -271,6 +278,24 @@ fn parts(text: &str, limit: usize) -> Vec<String> {
     parts
 }
 
+/// The end of a text longer than `limit`: what a heading or lead forbids tends to stand there.
+fn ending(text: &str, limit: usize) -> String {
+    if text.encode_utf16().count() <= limit {
+        return text.to_owned();
+    }
+    let mut room = limit - 1;
+    let words = text.split_whitespace().rev().take_while(|word| {
+        let units = word.encode_utf16().count() + 1;
+        let fits = units <= room;
+        room = room.saturating_sub(units);
+        fits
+    });
+    let mut words: Vec<&str> = words.collect();
+    words.push("…");
+    words.reverse();
+    words.join(" ")
+}
+
 fn secret(text: &str, rule: &Regex) -> bool {
     let words = WORD_BREAK
         .replace_all(text, "$1 $2")
@@ -293,6 +318,7 @@ fn given_name(identity: &str) -> Option<String> {
 #[derive(Default)]
 struct Parsed {
     facts: Vec<String>,
+    over: usize,
     /// The first paragraph with what it is under, for what the bot is for.
     opening: Option<String>,
     secrets: usize,
@@ -337,10 +363,9 @@ fn parse(text: &str) -> Parsed {
         if !fenced && let Some(heading) = HEADING.captures(trimmed) {
             let level = heading[1].len();
             heads.retain(|(above, _)| *above < level);
-            heads.push((
-                level,
-                heading[2].trim_end_matches([':', '#', ' ']).to_owned(),
-            ));
+            // Copied to every line below it, so its length is bounded.
+            let heading = heading[2].trim_end_matches([':', '#', ' ']);
+            heads.push((level, ending(heading, FACT / 4)));
             section += 1;
             open = false;
             continue;
@@ -407,7 +432,7 @@ fn parse(text: &str) -> Parsed {
         if block.body.ends_with(':') {
             // A bullet with nothing after its colon is a field nobody filled in.
             if kind < 2 {
-                leads[kind] = if kind == 0 { body } else { block.body };
+                leads[kind] = ending(if kind == 0 { &body } else { &block.body }, FACT);
             }
             continue;
         }
@@ -427,17 +452,20 @@ fn parse(text: &str) -> Parsed {
         let mut pieces = parts(&whole, FACT);
         if pieces.len() > 1 {
             // Every part says what it is under. An unusually long heading gives way to its text.
-            let under = parts(&format!("{under}{before}"), FACT / 4)
-                .into_iter()
-                .next()
-                .unwrap_or_default();
+            let under = ending(format!("{under}{before}").trim(), FACT / 4);
             let room = FACT - under.encode_utf16().count() - 1;
             pieces = parts(&block.body, room)
                 .into_iter()
                 .map(|part| format!("{under} {part}").trim().to_owned())
                 .collect();
         }
-        parsed.facts.extend(pieces);
+        for piece in pieces {
+            if parsed.facts.len() < memory::MAX_CONTEXT_FACTS {
+                parsed.facts.push(piece);
+            } else {
+                parsed.over += 1;
+            }
+        }
     }
     parsed
 }
@@ -596,6 +624,7 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
                 file: clean(&file),
                 take: true,
                 facts: parsed.facts,
+                over: parsed.over,
             });
         }
     }
