@@ -24,7 +24,7 @@ mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
-mod documents;
+pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
 mod find;
@@ -230,12 +230,16 @@ impl Chat {
     /// what went. `before` and `after` are the draft's characters either side of it.
     fn strip_added(&mut self, text: &str, before: Option<char>, after: Option<char>) -> String {
         let (kept, removed) = hidden::strip(text, before, after);
+        self.note_removed(removed);
+        kept
+    }
+
+    fn note_removed(&mut self, removed: Option<hidden::Removal>) {
         match (&mut self.hidden, removed) {
             (Some((shown, _)), Some(removed)) => shown.add(removed),
             (None, Some(removed)) => self.hidden = Some((removed, !self.prompt.is_empty())),
             (_, None) => {}
         }
-        kept
     }
 
     /// What the composer holds.
@@ -810,6 +814,14 @@ impl Chat {
                 self.error = Some(e.to_string());
             }
         }
+        // A bot takes no attachments, so a long paste goes back into the draft.
+        if self.bot.is_some() {
+            for text in self.documents.take_pasted() {
+                self.add_to_composer(&text);
+            }
+        }
+        let removed = self.documents.removed.take();
+        self.note_removed(removed);
         let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
         let active = if replying_on_older_page || self.transcript.off_tail() {
             self.older_active.unwrap_or(false)
@@ -1434,11 +1446,21 @@ impl Chat {
                                 let before = before.and_then(|at| self.prompt.chars().nth(at));
                                 let after = self.prompt.chars().nth(range.end);
                                 ui.input_mut(|i| {
-                                    for event in &mut i.events {
-                                        if let egui::Event::Paste(text) = event {
-                                            *text = self.strip_added(text, before, after);
+                                    i.events.retain_mut(|event| {
+                                        let egui::Event::Paste(text) = event else {
+                                            return true;
+                                        };
+                                        // A goal is kept as typed, so its text stays in the draft.
+                                        if can_paste && documents.is_some() && !self.goal_mode {
+                                            let (clean, removed) = hidden::strip(text, None, None);
+                                            if self.documents.paste(&clean, &self.prompt) {
+                                                self.note_removed(removed);
+                                                return false;
+                                            }
                                         }
-                                    }
+                                        *text = self.strip_added(text, before, after);
+                                        true
+                                    });
                                 });
                             }
                             let field = composer::Field::Message {

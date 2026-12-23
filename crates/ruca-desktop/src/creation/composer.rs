@@ -1,7 +1,8 @@
 //! A first prompt remains a draft until Queue is chosen. Before checkout
 //! there is no chat directory, so this buffer belongs only to this request.
-use crate::{Desktop, chat, controls, egui, theme};
+use crate::{Desktop, chat, controls, egui, theme, toast};
 use ruca_sessions::chat::Provider;
+use std::path::{Path, PathBuf};
 
 pub(crate) struct Composer {
     pub provider: Provider,
@@ -38,7 +39,15 @@ impl Composer {
         self.queued.clear();
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui) {
+    /// Files dropped here are named by their place in `root`; the open workspace's Explorer
+    /// rows can be too. `waiting` is the message of a workspace whose setup is running.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        open: Option<&Path>,
+        waiting: bool,
+    ) {
         let p = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("{:?} · Chat", self.provider)).strong());
@@ -90,6 +99,16 @@ impl Composer {
         field.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "New workspace message")
         });
+        if let Some(open) = open {
+            crate::workbench::file_drop::new_workspace(ui, field.rect, open, waiting);
+        }
+        if ui.rect_contains_pointer(field.interact_rect) {
+            let dropped = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+            let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
+            if let Err(error) = super::file_drop::append(&mut self.text, root, paths) {
+                toast::info(ui.ctx(), format!("Could not add the files. {error}"));
+            }
+        }
         if field.changed() {
             let (text, removed) = chat::hidden::strip(&self.text, None, None);
             self.text = text;

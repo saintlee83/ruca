@@ -84,8 +84,8 @@ pub(crate) fn chat_by_default(settings: &Settings, id: &str) -> bool {
 }
 
 pub(crate) struct Waiting {
-    target: Target,
-    composer: Composer,
+    pub(super) target: Target,
+    pub(super) composer: Composer,
     ready: mpsc::Receiver<Uuid>,
     session: Option<Uuid>,
     poll: Option<Job<ruca_sessions::Info>>,
@@ -165,7 +165,9 @@ impl Desktop {
                     .on_hover_text("Keep setup running without sending queued messages.")
                     .clicked();
             });
-            self.waiting_setups[index].composer.show(ui);
+            let setup = &mut self.waiting_setups[index];
+            let path = &setup.target.workspace.path;
+            setup.composer.show(ui, path, Some(path), true);
         });
         if stop {
             let mut pending = self.waiting_setups.remove(index);
@@ -223,6 +225,10 @@ mod tests {
             if case == "failed" {
                 drop(sender);
                 app.waiting_setups.push(pending);
+                app.drop_on_new_workspace(&path, true, vec!["notes".into()])?;
+                let text = &mut app.waiting_setups[0].composer.text;
+                assert_eq!(text, "unsent @notes ");
+                *text = "unsent".into();
                 app.poll_setups(&ctx);
                 assert!(app.waiting_setups.is_empty());
             } else {

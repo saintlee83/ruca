@@ -164,7 +164,9 @@ Choose **Attach files** or drop a document, then decide how to include it.
 - **Use @reference** adds the workspace-relative path. An agent with file access can read the file at that location.
 - **Review contents** shows the text. Choose **Include contents** to send that copy with the message and save it in chat history. An external file contributes its name and approved text. Check for sensitive information before including it.
 
-Ruca checks the file again before sending. If it changed, review it again. Text attachments must be complete UTF-8 documents of at most 64 KiB each. Attach up to 16 files within the 128 KiB limit for the full message.
+Ruca checks the file again before sending. If it changed, review it again. Text attachments must be complete UTF-8 documents of at most 64 KiB each. Attach up to 16 files within the 128 KiB limit for the full message. Hidden characters in the text are removed, with a warning.
+
+A paste of 32 KiB or more becomes a **Pasted text** attachment beside the draft. Choose **Review contents** to read it. The full text is sent in the message. A paste that would exceed the 128 KiB limit stays in the draft, where you can shorten it.
 
 To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers.
 

@@ -1,6 +1,6 @@
 //! Only a native picker or drop supplies a path. The other possible
-//! source is an existing attachment selected from this conversation.
-//! Neither transcript strings nor clipboard text reach this loader.
+//! sources are an existing attachment selected from this conversation and
+//! a long paste, whose text is kept here. Transcript strings never reach this loader.
 
 use super::{Destination, Text};
 use crate::{
@@ -16,6 +16,7 @@ use ruca_sessions::{
     },
 };
 use std::{
+    borrow::Cow,
     io,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -25,7 +26,16 @@ use std::{
 pub(super) enum Source {
     Workspace(PathBuf),
     External(PathBuf),
-    Stored { chat: Uuid, id: Uuid, name: String },
+    Stored {
+        chat: Uuid,
+        id: Uuid,
+        name: String,
+    },
+    /// Orca's long paste, its hidden characters already taken out.
+    Pasted {
+        id: Uuid,
+        text: Arc<str>,
+    },
 }
 
 #[derive(Clone)]
@@ -62,10 +72,35 @@ fn validate_name(name: &str) -> bool {
 }
 
 pub(in crate::chat) fn eligible(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= CHUNK
-        && !text.contains('\0')
-        && hidden::strip(text, None, None).1.is_none()
+    !text.is_empty() && text.len() <= CHUNK && !text.contains('\0') && !cleaned(text).0.is_empty()
+}
+
+/// A document's text as it is sent: without its hidden characters, and what went.
+pub(super) fn cleaned(text: &str) -> (Cow<'_, str>, Option<hidden::Removal>) {
+    match hidden::strip(text, None, None) {
+        (clean, Some(removed)) => (clean.into(), Some(removed)),
+        (_, None) => (text.into(), None),
+    }
+}
+
+/// A path as a prompt names it, or none if it cannot be written there.
+fn mention(path: &Path) -> Option<String> {
+    let path = crate::slash_path(path);
+    if path.len() > 2048 {
+        return None;
+    }
+    if path
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || "-_./".contains(ch))
+    {
+        Some(format!("@{path}"))
+    } else if !path.contains('"') {
+        Some(format!("@\"{path}\""))
+    } else if !path.contains('\'') {
+        Some(format!("@'{path}'"))
+    } else {
+        None
+    }
 }
 
 impl Source {
@@ -120,6 +155,7 @@ impl Source {
                 file.file_name().and_then(|s| s.to_str()).unwrap_or("file")
             }
             Self::Stored { name, .. } => name,
+            Self::Pasted { .. } => "Pasted text",
         }
     }
 
@@ -127,22 +163,16 @@ impl Source {
         let Self::Workspace(path) = self else {
             return None;
         };
-        let path = crate::slash_path(path);
-        if path.len() > 2048 {
-            return None;
+        mention(path)
+    }
+
+    /// The reference written into plain text: outside the workspace, the whole path.
+    pub fn written(&self) -> io::Result<String> {
+        match self {
+            Self::Workspace(path) | Self::External(path) => mention(path),
+            _ => None,
         }
-        if path
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || "-_./".contains(ch))
-        {
-            Some(format!("@{path}"))
-        } else if !path.contains('"') {
-            Some(format!("@\"{path}\""))
-        } else if !path.contains('\'') {
-            Some(format!("@'{path}'"))
-        } else {
-            None
-        }
+        .ok_or_else(refused)
     }
 
     pub fn root(&self, destination: Destination<'_>) -> io::Result<Option<Dir>> {
@@ -161,7 +191,7 @@ impl Source {
                     .map_err(|_| refused())?;
                 Ok((dir, Path::new(file.file_name().ok_or_else(refused)?)))
             }
-            Self::Stored { .. } => Err(refused()),
+            Self::Stored { .. } | Self::Pasted { .. } => Err(refused()),
         }
     }
 
@@ -200,6 +230,8 @@ impl Source {
                 return Err(changed());
             }
             (bytes, None)
+        } else if let Self::Pasted { text, .. } = self {
+            (text.as_bytes().to_vec(), None)
         } else {
             let (dir, path) = self.file(root)?;
             let initial = Revision::read(&dir, path).ok_or_else(refused)?;
@@ -222,6 +254,10 @@ impl Source {
         current: Option<Uuid>,
         root: Option<&Dir>,
     ) -> io::Result<()> {
+        // A paste is its own copy: nothing on disk can have changed under it.
+        if matches!(self, Self::Pasted { .. }) {
+            return Ok(());
+        }
         match permission {
             Permission::Reference { token, stamp } => {
                 let version = self.inspect_reference(root.ok_or_else(refused)?)?;
@@ -239,7 +275,10 @@ impl Source {
                     }
                 }
                 let read = self.review(chats, current, root).map_err(|_| changed())?;
-                if &read.stamp != stamp || read.text.partial || read.text.body != text.as_ref() {
+                if &read.stamp != stamp
+                    || read.text.partial
+                    || cleaned(&read.text.body).0 != text.as_ref()
+                {
                     return Err(changed());
                 }
             }
@@ -249,12 +288,10 @@ impl Source {
 
     pub fn approve(&self, body: &str, stamp: Option<Arc<Revision>>) -> io::Result<Permission> {
         if !validate_name(self.name()) || !eligible(body) {
-            return Err(io::Error::other(
-                "Choose complete UTF-8 text up to 64 KiB without hidden characters.",
-            ));
+            return Err(io::Error::other("Choose complete UTF-8 text up to 64 KiB."));
         }
         Ok(Permission::Contents {
-            text: Arc::from(body),
+            text: Arc::from(cleaned(body).0),
             stamp,
         })
     }

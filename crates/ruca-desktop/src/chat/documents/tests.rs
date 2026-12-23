@@ -11,7 +11,7 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use ruca_sessions::chat::Provider;
+use ruca_sessions::chat::{Provider, attachments::CHUNK};
 use std::{
     fs,
     path::Path,
@@ -325,7 +325,7 @@ fn unsafe_names_hidden_instructions_and_overflow_cannot_be_delivered() -> io::Re
     ] {
         assert!(Source::chosen(path, name.into()).is_err(), "{name}");
     }
-    assert!(!source::eligible("hidden\u{200b}instructions"));
+    assert!(!source::eligible("\u{200b}\u{feff}"));
     assert!(!source::eligible("binary\0"));
     assert!(!source::eligible(&"x".repeat(CHUNK + 1)));
     let store = Store::at(&path.join("profile"))?;
@@ -535,5 +535,124 @@ fn approved_file_contents_never_enter_saved_text_and_only_accepted_delivery_clea
             .join("chat-drafts/text.sqlite3"),
     )?;
     assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-"));
+    Ok(())
+}
+
+fn paste(h: &mut Window, f: &Fixture, text: &str) {
+    let input = f.chat(h).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.run_steps(1);
+    h.input_mut().events.push(Event::Paste(text.into()));
+    h.run_steps(3);
+}
+
+#[test]
+fn a_long_paste_becomes_an_attachment_and_is_sent_whole() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let short = "s".repeat(LONG_PASTE - 1);
+    paste(&mut h, &f, &short);
+    assert_eq!(f.choices(&h), 0);
+    assert!(f.chat(&h).composer().contains(&short));
+    h.state_mut()
+        .conversations
+        .get_mut(&f.id)
+        .unwrap()
+        .prompt
+        .truncate(6);
+    // Past the limit of one chosen document, which a paste is not held to.
+    let long = format!("first line\n{}", "한".repeat(CHUNK / 3));
+    paste(&mut h, &f, &format!("\u{200b}{long}"));
+    assert_eq!(f.choices(&h), 1);
+    let draft = f.chat(&h).composer().to_owned();
+    assert!(draft.len() <= 6, "{}", draft.len());
+    h.get_by_label(&format!("Pasted text · {} bytes", long.len()));
+    h.get_by_label_contains("1 hidden character removed");
+    // What is sent can be read before it is sent.
+    review(&mut h, "first line");
+    assert!(h.query_by_label("Include contents").is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    f.submit(&mut h);
+    assert_eq!(
+        f.queued()?[0].prompt,
+        format!("{draft}\n\nAttachment: Pasted text\n{long}")
+    );
+    assert_eq!(f.choices(&h), 0);
+    Ok(())
+}
+
+#[test]
+fn a_paste_that_cannot_be_attached_stays_in_the_draft() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let huge = "x".repeat(MAX_PROMPT);
+    paste(&mut h, &f, &huge);
+    assert_eq!(f.choices(&h), 0);
+    assert!(f.chat(&h).composer().contains(&huge));
+    h.get_by_label(PASTE_TOO_LONG);
+    // A goal is kept as typed, so its text is not moved out of it.
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    chat.goal_mode = true;
+    let long = "y".repeat(LONG_PASTE);
+    paste(&mut h, &f, &long);
+    assert_eq!(f.choices(&h), 0);
+    assert_eq!(f.chat(&h).composer(), long);
+    Ok(())
+}
+
+#[test]
+fn pasted_text_follows_a_new_draft_to_another_provider_and_into_a_bots_draft() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    h.state_mut().benches.get_mut(&f.path).unwrap().focus(1);
+    h.run_steps(4);
+    let Tab::Draft(draft) = h.state().benches[&f.path].list[1] else {
+        unreachable!()
+    };
+    let chat = |h: &mut Window, change: &dyn Fn(&mut Chat)| {
+        let tabs = h.state_mut().benches.get_mut(&f.path).unwrap();
+        change(tabs.chat_drafts.get_mut(&draft).unwrap());
+        h.run_steps(3);
+        let chat = &h.state().benches[&f.path].chat_drafts[&draft];
+        (chat.documents.active.items.len(), chat.prompt.clone())
+    };
+    let long = "z".repeat(LONG_PASTE);
+    chat(&mut h, &|chat| {
+        assert!(chat.documents.paste(&long, ""));
+        let file = Source::Workspace("notes.txt".into());
+        chat.documents.insert(file, None).unwrap();
+        chat.provider = match chat.provider {
+            Provider::Claude => Provider::Codex,
+            _ => Provider::Claude,
+        };
+    });
+    // The file was chosen for the other destination; the paste is the draft's own text.
+    let (items, prompt) = chat(&mut h, &|_| ());
+    assert_eq!((items, prompt.as_str()), (1, ""));
+    h.get_by_label_contains("Pasted text · ");
+    let (items, prompt) = chat(&mut h, &|chat| chat.start_with_bot(Uuid::new_v4()));
+    assert_eq!(items, 0);
+    assert_eq!(prompt, long);
+    Ok(())
+}
+
+#[test]
+fn a_dropped_documents_hidden_characters_are_taken_out_with_a_warning() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let path = root.path().join("notes.txt");
+    fs::write(&path, "\u{feff}read\u{e0041} this\r\n")?;
+    f.drop_at(&mut h, 610., vec![path]);
+    h.get_by_label("Review contents").click();
+    wait(&mut h, |h| h.query_by_label("Include contents").is_some());
+    approve(&mut h);
+    h.get_by_label_contains("2 hidden characters removed (zero-width characters, Unicode tags).");
+    f.submit(&mut h);
+    assert_eq!(
+        f.queued()?[0].prompt,
+        "Review\n\nAttachment: notes.txt\nread this\n"
+    );
     Ok(())
 }
