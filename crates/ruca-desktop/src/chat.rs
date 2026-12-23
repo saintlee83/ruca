@@ -2439,7 +2439,6 @@ fn is_active(turn: &Turn) -> bool {
     matches!(turn.state.as_str(), "running" | "queued")
 }
 
-/// Orca's round composer button: filled while it can act.
 /// Orca folds a long message to its start.
 fn folded(text: &str) -> Option<String> {
     (text.lines().count() > 12 || text.len() > 1200).then(|| {
@@ -2449,6 +2448,7 @@ fn folded(text: &str) -> Option<String> {
     })
 }
 
+/// Orca's round composer button: filled while it can act.
 fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
     let p = appearance::palette(ui);
     let sense = if enabled {
