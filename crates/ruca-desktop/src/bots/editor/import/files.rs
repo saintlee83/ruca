@@ -393,7 +393,7 @@ fn parse(text: &str) -> Parsed {
                 let under: Vec<&str> = heads
                     .iter()
                     .map(|(_, head)| head.as_str())
-                    .filter(|head| !head.to_lowercase().contains(".md"))
+                    .filter(|head| !file_title(head))
                     .collect();
                 blocks.push(Block {
                     under: under.join(": "),
@@ -500,6 +500,12 @@ fn rank(name: &str) -> Option<usize> {
                 .strip_suffix(".md")
                 .is_some_and(|stem| stem == *known)
         })
+}
+
+/// Whether a heading only names the file it is in: "SOUL.md", or "SOUL.md - Who You Are".
+fn file_title(heading: &str) -> bool {
+    let (file, rest) = heading.split_once(' ').unwrap_or((heading, ""));
+    rank(file).is_some() && (rest.is_empty() || rest.starts_with(['-', '\u{2013}', '\u{2014}']))
 }
 
 /// The order notes are taken in: 4 is the memory folder's, before how it worked in its app.

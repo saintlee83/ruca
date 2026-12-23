@@ -265,6 +265,10 @@ fn a_purpose_keeps_its_heading_and_a_name_is_checked_as_shown() {
         opening("# SOUL.md\n\n## Never\n\nSend mail.").as_deref(),
         Some("Never: Send mail.")
     );
+    assert_eq!(
+        opening("# Never do this in MEMORY.md\n\nRemove a line.").as_deref(),
+        Some("Never do this in MEMORY.md: Remove a line.")
+    );
     assert_eq!(given_name("Name: Molty").as_deref(), Some("Molty"));
     let key = "Name: s\u{200b}k-proj\u{200b}ect1234567890abcdef";
     assert_eq!(given_name(key), None);
