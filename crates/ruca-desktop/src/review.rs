@@ -242,8 +242,16 @@ pub(crate) fn run_headless(
 }
 
 /// Codex's read-only sandbox covers neither the owner's MCP servers nor apps and plugins, and
-/// what a one-off run reads can hold instructions for them.
-const NO_APPS: [&str; 4] = ["-c", "features.apps=false", "-c", "features.plugins=false"];
+/// what a one-off run reads can hold instructions for them. Nor does it cover hooks, whose
+/// scripts can come from the repository.
+const NOTHING_OUTSIDE: [&str; 6] = [
+    "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-c",
+    "features.hooks=false",
+];
 
 /// The setting that keeps Codex from starting the servers `mcp list --json` named. The owner's
 /// other settings stay: the model may come from a provider set up there.
@@ -274,11 +282,11 @@ pub(crate) fn run_headless_until(
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
     args.extend(extra.iter().map(|arg| (*arg).to_owned()));
     if agent.id == "codex" {
-        let list = [&NO_APPS[..], &["mcp", "list", "--json"]].concat();
+        let list = [&NOTHING_OUTSIDE[..], &["mcp", "list", "--json"]].concat();
         let list: Vec<String> = list.into_iter().map(str::to_owned).collect();
         let what = "the list of its MCP servers";
         let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
-        args.extend(NO_APPS.map(str::to_owned));
+        args.extend(NOTHING_OUTSIDE.map(str::to_owned));
         args.extend(["-c".to_owned(), servers_off(&listed)?]);
     }
     run_agent(worktree, agent, &args, prompt, what, stop)
@@ -3125,7 +3133,7 @@ mod commit_message_tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_codex_run_starts_no_server_app_or_plugin_of_the_owner_s() -> std::io::Result<()> {
+    fn a_codex_run_starts_no_server_app_plugin_or_hook() -> std::io::Result<()> {
         use std::{fs, os::unix::fs::PermissionsExt};
         let dir = tempfile::tempdir()?;
         let program = dir.path().join("codex");
@@ -3151,6 +3159,7 @@ esac
         for off in [
             "features.apps=false",
             "features.plugins=false",
+            "features.hooks=false",
             r#"mcp_servers={"mail"={enabled=false},"notes.example"={enabled=false}}"#,
         ] {
             assert!(args.contains(&format!("-c {off}")), "{args}");

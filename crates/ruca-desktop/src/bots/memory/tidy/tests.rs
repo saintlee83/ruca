@@ -105,7 +105,9 @@ const BEFORE: [&str; 4] = [
 fn only_the_ticked_lines_are_saved_and_history_undoes_them() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, bot) = window(root.path())?;
-    h.get_by_label_contains("uses its tokens");
+    until(&mut h, |h| {
+        h.query_by_label_contains("uses its tokens").is_some()
+    });
     // Showing the memory starts nothing.
     assert!(!root.path().join("args").exists());
     fs::write(root.path().join("answer"), answer(&h, bot))?;
