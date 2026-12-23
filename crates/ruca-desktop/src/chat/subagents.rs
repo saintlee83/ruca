@@ -36,6 +36,7 @@ pub(super) struct Steps<'a> {
     pub turn: &'a Turn,
     pub cwd: &'a Path,
     pub leading: f32,
+    pub previews: bool,
     pub folds: &'a mut Folds,
     pub cards: &'a mut EditCards,
     pub markdown: &'a mut egui_commonmark::CommonMarkCache,
@@ -259,7 +260,8 @@ impl Steps<'_> {
     /// What a subagent wrote, drawn as a reply is.
     fn words(&mut self, ui: &mut Ui, text: &str, place: &Place) {
         let id = (self.turn.session, place);
-        let message = message::Message::new(id, self.leading, appearance::palette(ui), self.cwd);
+        let p = appearance::palette(ui);
+        let message = message::Message::new(id, self.leading, p, self.cwd, self.previews);
         message.show(ui, self.markdown, text);
         if let Some(action) = message.file() {
             *self.action = Some(action);

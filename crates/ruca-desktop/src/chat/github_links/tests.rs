@@ -21,7 +21,7 @@ fn pull(checks: Option<Outcome>) -> Preview {
 }
 
 /// Answers from this repository, `acme/app`, whose #404 cannot be read.
-fn answer(_: &Path, link: &Link) -> Found {
+pub(in crate::chat) fn answer(_: &Path, link: &Link) -> Found {
     let own = link.repository() == "acme/app";
     let preview = (link.number != 404).then(|| pull(Some(Outcome::Failing)));
     Found { own, preview }
@@ -34,7 +34,7 @@ fn previews(read: fn(&Path, &Link) -> Found) -> Previews {
     }
 }
 
-fn install(ctx: &egui::Context, read: fn(&Path, &Link) -> Found) {
+pub(in crate::chat) fn install(ctx: &egui::Context, read: fn(&Path, &Link) -> Found) {
     *Previews::shared(ctx).lock().unwrap() = previews(read);
 }
 
@@ -85,7 +85,7 @@ fn a_turn_names_the_pull_request_it_opened_with_its_checks_and_links_to_it() {
     );
     let mut h = Harness::builder()
         .with_size(vec2(700.0, 200.0))
-        .build_ui(|ui| opened(ui, &turn, Path::new("/w"), 2));
+        .build_ui(|ui| opened(ui, &turn, Path::new("/w"), 2, true));
     install(&h.ctx, answer);
     wait_for(&mut h, "Opened app#404");
     assert_eq!(h.get_all_by_label("Opened app#12").count(), 1);
@@ -116,7 +116,7 @@ fn a_hovered_link_shows_its_card_once_read_and_one_that_cannot_be_read_stays_pla
         .with_size(vec2(700.0, 400.0))
         .build_ui(move |ui| {
             let p = theme::palette(ui.ctx());
-            super::super::message::Message::new(1, 20.0, p, Path::new("/w"))
+            super::super::message::Message::new(1, 20.0, p, Path::new("/w"), true)
                 .show(ui, &mut cache, &text);
         });
     install(&h.ctx, counted);
@@ -233,35 +233,118 @@ fn only_awaited_checks_are_read_often_and_a_finished_pull_request_never() {
     assert_eq!(card_age(&found("Merged", None)), BACKGROUND);
 }
 
-#[test]
-fn a_chat_shows_the_line_under_the_turn_that_opened_the_pull_request() -> std::io::Result<()> {
+/// A window on one chat, whose turn has `steps` and ends with `reply`.
+fn chat(
+    root: &Path,
+    steps: &[Step],
+    reply: &str,
+) -> std::io::Result<Harness<'static, crate::Desktop>> {
     use crate::tabs::{Tab, Tabs};
     use ruca_sessions::{Uuid, chat::Provider};
-    let temp = tempfile::tempdir()?;
-    let mut h = crate::tests::window(temp.path())?;
-    install(&h.ctx, answer);
+    let mut h = crate::tests::window(root)?;
     let app = h.state_mut();
     let path = app.workspace.clone().unwrap();
     app.sidebar_open = false;
     app.right_sidebar_open = false;
     let id = app.sessions.chats()?.create(&path, Provider::Codex)?;
     let db = app.store.profile_dir().join("sessions/chats.sqlite3");
-    let steps = serde_json::to_string(&[step(&[URL])])?;
+    let steps = serde_json::to_string(steps)?;
     rusqlite::Connection::open(db)
         .and_then(|db| {
             db.execute(
                 "INSERT INTO turns(chat,session,state,prompt,answer,created,steps,finished)
-                 VALUES(?,?,'completed','Ship it','See [the fix](https://github.com/acme/app/pull/12).',1,?,2)",
-                [id.to_string(), Uuid::new_v4().to_string(), steps],
+                 VALUES(?,?,'completed','Ship it',?,1,?,2)",
+                [
+                    id.to_string(),
+                    Uuid::new_v4().to_string(),
+                    reply.into(),
+                    steps,
+                ],
             )
         })
         .unwrap();
     let tabs = Tabs::new(vec![Tab::Conversation(id, "Answer".into())], 0);
     app.benches.insert(path, tabs);
     h.set_size(vec2(1000.0, 700.0));
+    Ok(h)
+}
+
+#[test]
+fn a_chat_shows_the_line_under_the_turn_that_opened_the_pull_request() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = chat(
+        temp.path(),
+        &[step(&[URL])],
+        &format!("See [the fix]({URL})."),
+    )?;
+    install(&h.ctx, answer);
     wait_for(&mut h, "Opened app#12");
     let answer = h.get_by_role_and_label(Role::Link, "the fix").rect();
     let line = h.get_by_label("Opened app#12").rect();
     assert!(line.top() > answer.bottom());
+    Ok(())
+}
+
+/// Points at the link for longer than its card waits.
+pub(in crate::chat) fn hover<T>(h: &mut Harness<'_, T>, name: &str) {
+    let at = h.get_all_by_label(name).next().unwrap().rect().center();
+    // From elsewhere, so that a card already shown starts again.
+    for at in [egui::pos2(1.0, 1.0), at] {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.run_steps(60);
+    }
+}
+
+#[test]
+fn an_open_chat_reads_nothing_for_what_is_turned_off_and_shows_it_once_on() -> std::io::Result<()> {
+    static READS: Mutex<Vec<u64>> = Mutex::new(vec![]);
+    fn noted(cwd: &Path, link: &Link) -> Found {
+        READS.lock().unwrap().push(link.number);
+        answer(cwd, link)
+    }
+    let link = |n: u64| format!("https://github.com/acme/app/pull/{n}");
+    let said = Step {
+        action: super::super::steps::MESSAGE.into(),
+        detail: Some(format!("See [the plan]({}).", link(21))),
+        ..Step::default()
+    };
+    let reply = format!("See [the fix]({}).", link(22));
+    let temp = tempfile::tempdir()?;
+    let mut h = chat(temp.path(), &[said, step(&[URL])], &reply)?;
+    install(&h.ctx, noted);
+    let behavior = &mut h.state_mut().settings.chat_behavior;
+    behavior.link_previews = false;
+    behavior.opened_pulls = false;
+    for _ in 0..1000 {
+        h.run_steps(1);
+        if h.query_by_label_contains("Worked").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.get_by_label_contains("Worked").click();
+    h.run_steps(5);
+    hover(&mut h, "the plan");
+    hover(&mut h, "the fix");
+    assert!(h.query_by_label_contains("Opened app").is_none());
+    assert_eq!(*READS.lock().unwrap(), [0; 0]);
+
+    // The line is read for itself, while pointing at its link still shows no card.
+    h.state_mut().settings.chat_behavior.opened_pulls = true;
+    wait_for(&mut h, "Opened app#12");
+    hover(&mut h, "Opened app#12");
+    assert!(h.query_by_label("acme/app").is_none());
+    assert_eq!(*READS.lock().unwrap(), [12]);
+
+    let behavior = &mut h.state_mut().settings.chat_behavior;
+    behavior.link_previews = true;
+    behavior.opened_pulls = false;
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Opened app").is_none());
+    for name in ["the plan", "the fix"] {
+        hover(&mut h, name);
+        wait_for(&mut h, "Fix the build");
+    }
+    assert_eq!(*READS.lock().unwrap(), [12, 21, 22]);
     Ok(())
 }

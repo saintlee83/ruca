@@ -306,8 +306,8 @@ fn again(found: &Found, new: bool) -> Option<Duration> {
 }
 
 /// Orca's `Opened app#3 · title` line for each pull request a turn opened in the repository of
-/// its workspace, with its checks.
-pub(super) fn opened(ui: &mut Ui, turn: &Turn, cwd: &Path, now_ms: u64) {
+/// its workspace, with its checks. `cards` lets the line show its card too.
+pub(super) fn opened(ui: &mut Ui, turn: &Turn, cwd: &Path, now_ms: u64, cards: bool) {
     let mut urls = vec![];
     addresses(&turn.steps, &mut urls);
     if urls.is_empty() {
@@ -332,12 +332,12 @@ pub(super) fn opened(ui: &mut Ui, turn: &Turn, cwd: &Path, now_ms: u64) {
         };
         // The command may have worked in another repository, or printed another's address.
         if let Some(found) = found.filter(|found| found.own) {
-            line(ui, &link, found.preview.as_ref(), cwd);
+            line(ui, &link, found.preview.as_ref(), cwd, cards);
         }
     }
 }
 
-fn line(ui: &mut Ui, link: &Link, preview: Option<&Preview>, cwd: &Path) {
+fn line(ui: &mut Ui, link: &Link, preview: Option<&Preview>, cwd: &Path, cards: bool) {
     let p = appearance::palette(ui);
     let quiet = p.muted_foreground;
     let font = appearance::activity_font(ui);
@@ -350,7 +350,9 @@ fn line(ui: &mut Ui, link: &Link, preview: Option<&Preview>, cwd: &Path) {
         let name = controls::truncated(ui, &name, font.clone(), quiet, ui.available_width());
         let url = link.url();
         let response = ui.hyperlink_to(name, &url);
-        peek(ui, &response, cwd, &url);
+        if cards {
+            peek(ui, &response, cwd, &url);
+        }
         let Some(preview) = preview else {
             return;
         };
@@ -376,4 +378,4 @@ fn line(ui: &mut Ui, link: &Link, preview: Option<&Preview>, cwd: &Path) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

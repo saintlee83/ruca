@@ -161,6 +161,12 @@ impl Desktop {
         group(ui, "Turn activity", |ui| {
             controls::switch_row(ui, &mut self.settings.chat_changed_files, CHANGED_FILES);
             quiet(ui, "List changed files and line counts below each reply.");
+            let opened = &mut self.settings.chat_behavior.opened_pulls;
+            controls::switch_row(ui, opened, super::behavior::OPENED_PULLS);
+            quiet(
+                ui,
+                "List pull requests opened each turn with titles and check results.",
+            );
         });
         group(ui, "Drafts", |ui| {
             let now = controls::switch_row(ui, &mut self.settings.remember_chat_text, LABEL);
