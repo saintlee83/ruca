@@ -636,20 +636,20 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### E′ tab and split-pane redesign (Orca #57460)
 
 - ✓ [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
-- ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — Pill tabs, dividers, and unfocused group styling are in place. Tabs shrink evenly and the chevron is hidden below 260 px. Pinning the selected tab is pending.
-- ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Each group owns its tab strip and creation menu. Cards have a 6 px gutter. Inner corner rounding still differs.
-- ◐ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — Cards have 6 px gaps and an active border. The focus flash is pending.
+- ✓ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — Pill tabs, dividers, and unfocused group styling are in place. Tabs shrink evenly and the chevron is hidden below 260 px. The selected tab stays at the edge of a scrolled strip, beside that end's chevron.
+- ✓ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Each group owns its tab strip and creation menu. Cards have a 6 px gutter. Every card has 8 px corners, at the seams too, and its toolbar or page no longer covers them.
+- ✓ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — Cards have 6 px gaps and an active border. A pane reached from an agent row, a notice or the pane shortcuts flashes at its edge. Orca flashes it for the first two only.
 - ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — Includes header and title rules for narrow panes and folder-based tab names with a · 2 suffix for duplicates. Titles derived from sessions or prompts are pending.
 - ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
-- ◐ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — As in the upstream revision, the sidebar sits directly on the frame and the selected tab uses a pill. The light-theme edge is pending.
-- ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — Editor insets, the browser toolbar tint and the address field are in place. The toolbar stays 32 pt tall.
-- ◐ [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs` — Group gutters show the handle band and line after a 200 ms delay. Sidebar and split-pane dividers have no line. The grab area is egui's own, and there is no keyboard focus band.
+- ✓ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — As in the upstream revision, the sidebar sits directly on the frame and the selected tab uses a pill. That revision's shell hides the light-only edge, so there is none here either.
+- ✓ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — Editor insets, the browser toolbar tint and the address field are in place. The toolbar is 41 pt tall, as Orca's.
+- ✓ [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs` — Group and split-pane gutters show the handle band and line after a 200 ms delay. As in Orca, a sidebar's edge has only the cursor. The arrows, Shift with them, Home and End move a focused divider or the right sidebar's edge, which then shows a line. The grab area is egui's own.
 
 #### Other UI changes
 
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
 - ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — A 'Keep main up to date?' suggestion toast is in place. It is not offered for a checked-out base.
-- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing. Diff files do not fold.
+- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. Diff files do not fold.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
 - ◐ [S] Organize Advanced as a compact property list — `main.rs`. More options includes the sparse preset editor. Setup stays outside the list.
@@ -660,7 +660,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 - ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — New profiles already enable the rail, and auto-hide is complete. Activity Center depends on the Activity inbox.
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
-- ◐ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board shortcut and a notice about the move are pending.
+- ✓ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board has a shortcut command, unbound as in Orca. Orca's one-time notice says the board moved to the bottom bar and shows only without the rail, where Ruca's board has always been, so it is left out.
 - ◐ [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. The machine name and branch picker are pending.
 - ◐ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. Card onboarding remains open.
 

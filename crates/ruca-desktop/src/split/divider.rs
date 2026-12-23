@@ -133,11 +133,39 @@ impl Divider {
                     .inner
             }
         });
+        let handle = controls::panel_handle(ui.ctx(), self.id);
+        if max > min
+            && let Some(handle) = &handle
+        {
+            let keys = if self.down {
+                [egui::Key::ArrowUp, egui::Key::ArrowDown]
+            } else {
+                [egui::Key::ArrowLeft, egui::Key::ArrowRight]
+            };
+            // The arrows move the line, so a panel after it shrinks as the line goes its way.
+            let line = |extent: f32| {
+                if self.before {
+                    extent / available
+                } else {
+                    1. - extent / available
+                }
+            };
+            let (a, b) = (line(min), line(max));
+            let at = line(extent);
+            let steps = [0.02, 0.1];
+            let range = a.min(b)..=a.max(b);
+            if let Some(at) =
+                controls::resize_key(ui.ctx(), handle, "Resize split", keys, at, steps, range)
+            {
+                ratio.0 = Some(if self.before { at } else { 1. - at });
+                ui.ctx().request_repaint();
+            }
+        }
         // Children can overflow their allocation. Read the seam directly.
         // Temporary constraints (small windows or toolbars) never overwrite
         // the user's choice unless the handle actually moves.
         if max > min
-            && let Some(handle) = controls::panel_handle(ui.ctx(), self.id)
+            && let Some(handle) = handle
             && handle.dragged()
             && axis(handle.drag_delta()) != 0.
         {
