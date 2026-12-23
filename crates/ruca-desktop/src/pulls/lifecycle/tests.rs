@@ -268,15 +268,17 @@ fn a_refresh_reads_the_status_again_and_withdraws_a_question_about_an_older_page
     let (mut ui, sent, _reply) = window(header(&[]), status(MergeState::Ready));
     click(&mut ui, "More actions");
     click(&mut ui, "Close pull request");
-    let refresh = |ui: &mut Window, next: Header| {
+    let refresh = |ui: &mut Window, next: Header, kept: bool| {
         let detail = ui.state_mut().detail.take().unwrap().on_return(next);
-        assert!(detail.lifecycle.status.is_none() && detail.lifecycle.reading.is_none());
+        assert!(detail.lifecycle.stale && detail.lifecycle.reading.is_none());
+        assert_eq!(detail.lifecycle.status.is_some(), kept);
         ui.state_mut().detail = Some(detail);
         ui.run_steps(3);
     };
-    refresh(&mut ui, header(&[]));
+    refresh(&mut ui, header(&[]), true);
+    assert!(!ui.state().detail.as_ref().unwrap().lifecycle.stale);
     ui.get_by_label("Close PR #7?");
-    refresh(&mut ui, header(&[("state", json!("closed"))]));
+    refresh(&mut ui, header(&[("state", json!("closed"))]), false);
     assert!(ui.query_by_label("Close PR #7?").is_none());
     ui.get_by_label("The pull request changed. Review it again before changing its state.");
     assert!(sent.lock().unwrap().is_empty());

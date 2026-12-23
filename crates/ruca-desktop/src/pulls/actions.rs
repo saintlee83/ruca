@@ -208,7 +208,10 @@ impl Desktop {
             })
             .filter(|w| w.head.is_some() && w.head == request.review.head)
             .filter(|w| {
+                let linked = self.metadata.get(&w.path).and_then(|m| m.pull.as_ref());
                 w.branch.as_ref() == Some(&request.branch)
+                    || linked.and_then(|link| link.linked(Some(&request.review.repo)))
+                        == Some(request.review.number)
                     || self
                         .store
                         .references(&project.path, &w.path)

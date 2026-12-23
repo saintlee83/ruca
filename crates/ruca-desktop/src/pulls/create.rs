@@ -39,8 +39,15 @@ impl Pulls {
         }
     }
 
-    pub(crate) fn opened(path: &Path, number: u64, ctx: &egui::Context) -> Self {
+    /// `repo` is the repository the number was read from, when the caller knows it.
+    pub(crate) fn opened(
+        path: &Path,
+        repo: Option<&str>,
+        number: u64,
+        ctx: &egui::Context,
+    ) -> Self {
         let mut pane = Self {
+            expected: repo.map(str::to_owned),
             path: path.to_owned(),
             list_stale: true,
             ..Self::default()

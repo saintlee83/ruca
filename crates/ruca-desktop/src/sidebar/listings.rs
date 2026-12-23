@@ -1,6 +1,6 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
-use super::{Desktop, Job, Listing, PULLS_FRESH, ProjectKind, egui};
+use super::{Desktop, Job, Listing, PULLS_FRESH, Project, ProjectKind, PullLink, Workspace, egui};
 use std::{path::Path, time::Instant};
 
 const READERS: usize = 2;
@@ -16,12 +16,29 @@ impl Desktop {
 
     /// The open pull requests Source Control can offer to open for this checkout.
     pub(crate) fn share_known_pulls(&mut self, worktree: &std::path::Path) {
-        self.review.known_pulls = self
+        let row = self
             .listings
             .values()
-            .find(|row| row.workspaces.iter().any(|w| w.path == worktree))
-            .map(|row| row.pulls.clone())
-            .unwrap_or_default();
+            .find(|row| row.workspaces.iter().any(|w| w.path == worktree));
+        let pulls = row.map(|row| row.pulls.clone()).unwrap_or_default();
+        self.review.pull_link = self.pull_link(worktree).cloned();
+        self.review.known_pulls = pulls;
+    }
+
+    /// The project and workspace of a checkout in any project's list.
+    pub(crate) fn listed_owner(&self, worktree: &Path) -> Option<(&Project, &Workspace)> {
+        let open = self.project.iter().chain(&self.projects);
+        open.into_iter().find_map(|project| {
+            let (workspaces, _) = self.listed(project);
+            let workspace = workspaces.iter().find(|w| w.path == worktree)?;
+            Some((project, workspace))
+        })
+    }
+
+    /// The pull request the user linked to a checkout or unlinked from it.
+    pub(crate) fn pull_link(&self, worktree: &Path) -> Option<&PullLink> {
+        let (project, _) = self.listed_owner(worktree)?;
+        self.listed(project).1.get(worktree)?.pull.as_ref()
     }
 
     /// Reads a project's cards and the Checks panel again after a pull request was
@@ -121,16 +138,28 @@ impl Desktop {
                 continue;
             }
             row.with_history = history;
+            let metadata = if Some(project) == current {
+                &self.metadata
+            } else {
+                &row.metadata
+            };
             let project = project.path.clone();
             let branches = row
                 .workspaces
                 .iter()
                 .filter_map(|w| w.branch.clone())
                 .collect::<Vec<_>>();
+            let mut linked: Vec<_> = metadata
+                .values()
+                .filter_map(|m| m.pull.as_ref()?.linked(None))
+                .collect();
+            linked.sort_unstable();
+            linked.dedup();
             let sessions = self.sessions.clone();
             row.pulls_job = Some(Job::start(ctx, move || {
-                let reviews =
-                    ruca_workspace::github::sidebar::reviews(&project, history, &branches)?;
+                let reviews = ruca_workspace::github::sidebar::reviews(
+                    &project, history, &branches, &linked,
+                )?;
                 if let Some(repo) = &reviews.repo {
                     // Bot items linked to an open pull request stay open. The badges don't depend on it.
                     let seen = &reviews.seen;
