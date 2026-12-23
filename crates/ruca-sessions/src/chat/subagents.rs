@@ -1,9 +1,9 @@
 //! The subagents a turn started. Each event is put with its subagent by the provider's ids, never
 //! by order, since several run at once.
 //!
-//! Claude gives a subagent's own tool calls. Codex names a subagent, its prompt and how it stands,
-//! OpenCode a finished one with its result, neither what it did. Gemini's stream shows a tool call
-//! like any other, so it keeps its line.
+//! Claude gives a subagent's own tool calls and the tokens it used. Codex names a subagent, its
+//! prompt and how it stands, OpenCode a finished one with its result, neither what it did. Gemini's
+//! stream shows a tool call like any other, so it keeps its line.
 use super::{
     Provider,
     steps::{self, Step},
@@ -49,6 +49,9 @@ pub struct Subagent {
     /// The tool calls it made, also those not kept; none when the provider does not report them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<usize>,
+    /// The tokens it used, when the provider reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
     /// Its final reply, or why it failed.
     pub answer: Text,
     /// The id by which Codex's later events name it.
@@ -82,6 +85,7 @@ pub(super) struct Reply {
     launched: bool,
     text: Text,
     calls: Option<usize>,
+    tokens: Option<u64>,
 }
 
 pub(super) fn reply(result: &Value, words: &str) -> Reply {
@@ -100,6 +104,7 @@ pub(super) fn reply(result: &Value, words: &str) -> Reply {
         launched,
         text: Text::of(&text),
         calls: count(&result["totalToolUseCount"]),
+        tokens: tokens(&result["totalTokens"]),
     }
 }
 
@@ -122,11 +127,17 @@ fn count(value: &Value) -> Option<usize> {
     value.as_u64().map(|n| n as usize)
 }
 
+fn tokens(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|tokens| *tokens > 0)
+}
+
 impl Subagent {
     /// The subagent a call asks for, by Claude's and OpenCode's names for its parts.
     fn of(input: &Value) -> Self {
         let text = |key: &str| input[key].as_str().unwrap_or("");
-        let role = steps::step("", text("subagent_type")).target;
+        // OpenCode 2 calls the type `agent`.
+        let role = input["subagent_type"].as_str().or(input["agent"].as_str());
+        let role = steps::step("", role.unwrap_or("")).target;
         let name = steps::step("", text("description")).target;
         Self {
             name: [name, role.clone(), "Subagent".to_owned()]
@@ -149,6 +160,7 @@ impl Subagent {
         } else {
             State::Completed
         };
+        self.tokens = reply.tokens.or(self.tokens);
         self.end(state, reply.text, reply.calls);
     }
 
@@ -192,23 +204,31 @@ pub(super) fn codex(item: &Value) -> Vec<Step> {
 /// The step of an OpenCode task, which is reported once it ended.
 pub(super) fn opencode(part: &Value) -> Vec<Step> {
     let state = &part["state"];
-    if part["tool"] != "task" {
-        return vec![];
-    }
     let (end, answer) = match state["status"].as_str() {
+        // Sent to the background, the run never says how it ended.
+        Some("completed") if state["metadata"]["metadata"]["status"] == "running" => {
+            (State::Working, "")
+        }
         Some("completed") => (State::Completed, state["output"].as_str().unwrap_or("")),
         Some("error") => (State::Failed, state["error"].as_str().unwrap_or("")),
         _ => return vec![],
     };
-    // The reply stands in a tag, after the id of its session.
-    let answer = answer
-        .split_once("<task_result>")
-        .map_or(answer, |(_, rest)| {
-            rest.rsplit_once("</task_result>").map_or(rest, |r| r.0)
-        });
+    // The reply stands in a tag, after or beside the id of its session.
+    let answer = if let Some((_, rest)) = answer.split_once("<task_result>") {
+        rest.rsplit_once("</task_result>").map_or(rest, |r| r.0)
+    } else if let Some((_, rest)) = answer
+        .strip_prefix("<subagent ")
+        .and_then(|tag| tag.split_once('>'))
+    {
+        rest.rsplit_once("</subagent>").map_or(rest, |r| r.0)
+    } else {
+        answer
+    };
     let mut agent = Subagent::of(&state["input"]);
     agent.end(end, Text::of(answer), None);
-    vec![started(&part["callID"], agent)]
+    let id = [&part["callID"], &part["id"]];
+    let id = id.into_iter().find(|id| id.is_string());
+    vec![started(id.unwrap_or(&Value::Null), agent)]
 }
 
 /// A turn's step with this id, and how many subagents it stands in.
@@ -299,6 +319,7 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
                 return false;
             };
             let answer = Text::of(event["summary"].as_str().unwrap_or(""));
+            agent.tokens = tokens(&event["usage"]["total_tokens"]).or(agent.tokens);
             agent.end(state, answer, count(&event["usage"]["tool_uses"]));
             true
         }
@@ -340,6 +361,21 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             changed
         }
         _ => false,
+    }
+}
+
+/// Ends each subagent's step when the subagent ended, which is not when its call was answered:
+/// one in the background is answered at once.
+pub(super) fn clock(steps: &mut [Step], now: u64) {
+    for step in steps {
+        if let Some(agent) = &mut step.agent {
+            if agent.state == State::Working {
+                step.ended_ms = None;
+            } else {
+                step.ended_ms.get_or_insert(now);
+            }
+            clock(&mut agent.steps, now);
+        }
     }
 }
 

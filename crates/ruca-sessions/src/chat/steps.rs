@@ -11,6 +11,8 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod opencode;
+
 /// At most this many are kept per turn; later ones are dropped.
 pub const LIMIT: usize = 200;
 
@@ -88,7 +90,11 @@ pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value, 
     // A tool's result goes onto the step of its call.
     changed |= answer(steps, results(provider, event), now);
     changed |= timing::think(steps, provider, event, now);
-    changed | subagents::report(steps, provider, event)
+    changed |= subagents::report(steps, provider, event);
+    if changed {
+        subagents::clock(steps, now);
+    }
+    changed
 }
 
 /// The tool results an event reports. Claude and Gemini report them apart from the call.
@@ -207,7 +213,7 @@ fn compaction(event: &Value) -> Vec<Step> {
 
 /// Orca's sizes line: `152k → 9.8k tokens`, `from 152k tokens` or `now 9.8k tokens`, or
 /// nothing when Claude gave neither.
-fn sizes_said(before: &Value, after: &Value) -> String {
+pub(super) fn sizes_said(before: &Value, after: &Value) -> String {
     let count = |value: &Value| {
         let count = value.as_f64().filter(|n| n.is_finite() && *n >= 1.0)?;
         Some(tokens(count.round() as u64))
@@ -368,11 +374,7 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         {
             subagents::codex(&event["item"])
         }
-        (Provider::OpenCode, "tool_use") => {
-            let mut found = subagents::opencode(&event["part"]);
-            found.extend(edits::opencode(&event["part"]));
-            found
-        }
+        (Provider::OpenCode, "tool_use") => opencode::opencode(&event["part"]),
         // The item that is done takes the place of the one that started, by its id.
         (Provider::Codex, "item.started" | "item.updated" | "item.completed")
             if ty == "item.completed" || event["item"]["id"].is_string() =>

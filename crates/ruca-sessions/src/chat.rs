@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod attachments;
 pub mod bots;
 pub mod codex;
+mod codex_rollout;
 mod completion;
 pub use completion::CompletionReader;
 pub mod config;
@@ -1032,6 +1033,16 @@ pub(super) fn run_turn_if_requested() -> bool {
 }
 
 impl Chats {
+    fn store_steps(&self, sid: Uuid, taken: &[steps::Step]) -> io::Result<()> {
+        self.db
+            .execute(
+                "UPDATE turns SET steps=? WHERE session=?",
+                params![serde_json::to_string(taken)?, sid.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
         let (id, prompt, previous, handoff, image_ids): (String, String, Option<String>, bool, String) = self.db.query_row(
             "SELECT chat,prompt,thread,EXISTS(SELECT 1 FROM bot_handoffs WHERE turn=turns.number), turns.image_ids
@@ -1088,6 +1099,7 @@ impl Chats {
             return Err(invalid("invalid saved provider session ID"));
         }
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
+        let mut context = context_usage::Tracker::new(&self.db, info.id);
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
@@ -1106,6 +1118,7 @@ impl Chats {
             Provider::Unsupported => {}
             Provider::OpenCode => {
                 opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                context.open_code(&exe);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }
@@ -1187,6 +1200,7 @@ impl Chats {
                 }
             }
         }
+        let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let mut child = if info.account.is_some() {
             self.spawn_with_account(info.id, provider, &mut cmd)?
         } else {
@@ -1262,7 +1276,6 @@ impl Chats {
         let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
         let mut token_usage = usage::Capture::default();
-        let mut context = context_usage::Tracker::new(&self.db, info.id);
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
@@ -1273,15 +1286,6 @@ impl Chats {
                     params![answer, sid.to_string()],
                 )
                 .map_err(db_err)
-        };
-        let store_steps = |taken: &[steps::Step]| -> io::Result<()> {
-            self.db
-                .execute(
-                    "UPDATE turns SET steps=? WHERE session=?",
-                    params![serde_json::to_string(taken)?, sid.to_string()],
-                )
-                .map_err(db_err)?;
-            Ok(())
         };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
@@ -1305,7 +1309,7 @@ impl Chats {
                 context.observe(provider, &e);
                 limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
-                    store_steps(&taken)?;
+                    self.store_steps(sid, &taken)?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
@@ -1378,6 +1382,9 @@ impl Chats {
                         thread_id = Some(t.into());
                     }
                 }
+                if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
+                    self.store_steps(sid, &taken)?;
+                }
                 if provider == Provider::OpenCode {
                     answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
                 }
@@ -1434,6 +1441,11 @@ impl Chats {
                 "provider ended before confirming the turn and session ID",
             ));
         }
+        // Codex writes the last of its session file as it ends.
+        if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
+            self.store_steps(sid, &taken)?;
+        }
+        context.finish(provider);
         let _ = token_usage.save(&self.db, sid);
         Ok(())
     }

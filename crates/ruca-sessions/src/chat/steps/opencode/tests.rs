@@ -1,0 +1,134 @@
+use super::super::observe;
+use super::*;
+use crate::chat::{Provider, steps::LIMIT};
+use serde_json::json;
+
+fn told(part: Value) -> Vec<Step> {
+    let event = json!({"type": "tool_use", "timestamp": 9, "sessionID": "ses_1", "part": part});
+    let mut kept = vec![];
+    // Told twice, as when OpenCode goes over the turn again at its end, it stays one step.
+    observe(&mut kept, Provider::OpenCode, &event, 50);
+    observe(&mut kept, Provider::OpenCode, &event, 60);
+    kept
+}
+
+fn line(step: &Step) -> (&str, &str, Option<&str>) {
+    (&step.action, &step.target, step.output.as_deref())
+}
+
+#[test]
+fn both_opencodes_tell_a_command_with_its_exit_code_and_time() {
+    let time = json!({"start": 1000, "end": 3500});
+    let two = json!({"id": "call_1", "partID": "prt_1", "type": "tool", "tool": "shell", "state": {
+        "status": "completed", "input": {"command": "cargo test\n--quiet"}, "output": "1 failed\n",
+        "title": "shell", "time": time,
+        "metadata": {"metadata": {"exit": 101, "truncated": false}, "content": []}}});
+    let one = json!({"id": "prt_1", "callID": "call_1", "type": "tool", "tool": "bash", "state": {
+        "status": "completed", "input": {"command": "cargo test\n--quiet", "description": "Test"},
+        "output": "1 failed\n", "title": "Test", "time": time,
+        "metadata": {"output": "1 failed\n", "exit": 101, "truncated": false}}});
+    for part in [two, one] {
+        let steps = told(part);
+        assert_eq!(steps.len(), 1);
+        let step = &steps[0];
+        assert_eq!(line(step), ("Ran", "cargo test", Some("1 failed")));
+        assert_eq!((step.exit, step.failed), (Some(101), true));
+        assert_eq!((step.started_ms, step.ended_ms), (Some(1000), Some(3500)));
+        assert_eq!(step.id.as_deref(), Some("call_1"));
+    }
+}
+
+#[test]
+fn each_tool_reads_in_orcas_words() {
+    let ok = |tool: &str, input: Value| {
+        told(json!({"id": tool, "tool": tool, "state": {
+            "status": "completed", "input": input, "output": "said"}}))
+        .remove(0)
+    };
+    let cases = [
+        (
+            ok("read", json!({"filePath": "/w/src/a.rs"})),
+            "Read",
+            "a.rs",
+        ),
+        (ok("read", json!({"path": "src/b.rs"})), "Read", "b.rs"),
+        (
+            ok("grep", json!({"pattern": "fn", "path": "src"})),
+            "Searched",
+            "fn",
+        ),
+        (
+            ok("websearch", json!({"query": "egui"})),
+            "Searched",
+            "egui",
+        ),
+        (
+            ok("webfetch", json!({"url": "https://a.example"})),
+            "Fetched",
+            "https://a.example",
+        ),
+        (ok("skill", json!({"name": "review"})), "skill", "review"),
+        (
+            ok("github_list_issues", json!({})),
+            "github_list_issues",
+            "",
+        ),
+    ];
+    for (step, action, target) in &cases {
+        assert_eq!(line(step), (*action, *target, Some("said")));
+        // Without times there is no claim of any.
+        assert_eq!((step.started_ms, step.ended_ms), (None, None));
+    }
+    let todo = json!({"todos": [{"content": "Read", "status": "completed", "priority": "high"}]});
+    let list = ok("todowrite", todo);
+    assert_eq!(
+        (list.action.as_str(), list.todos[0].text.as_str()),
+        ("Updated todos", "Read")
+    );
+    let denied = told(
+        json!({"id": "1", "tool": "webfetch", "state": {"status": "error",
+        "input": {"url": "https://a.example"}, "error": "Denied"}}),
+    );
+    assert_eq!(line(&denied[0]).2, Some("Denied"));
+    assert!(denied[0].failed && denied[0].exit.is_none());
+}
+
+#[test]
+fn a_pull_request_opened_in_opencode_is_kept() {
+    let url = "https://github.com/acme/app/pull/42";
+    let steps = told(
+        json!({"id": "1", "tool": "shell", "state": {"status": "completed",
+        "input": {"command": "gh pr create --fill"}, "output": url}}),
+    );
+    assert_eq!(steps[0].pulls, [url]);
+}
+
+#[test]
+fn odd_calls_are_left_out_or_bounded() {
+    for part in [
+        Value::Null,
+        json!({"tool": "read"}),
+        json!({"tool": " ", "state": {"status": "completed"}}),
+        json!({"tool": 4, "state": {"status": "completed"}}),
+        json!({"tool": "read", "state": {"status": "running", "input": {"path": "a"}}}),
+    ] {
+        assert!(told(part.clone()).is_empty(), "{part}");
+    }
+    let long = "é".repeat(9000);
+    let steps = told(
+        json!({"id": "1", "tool": long, "state": {"status": "completed",
+        "input": {"path": long}, "output": long, "metadata": 7,
+        "time": {"start": 9, "end": 3}}}),
+    );
+    let count = |text: &str| text.chars().count();
+    assert_eq!(
+        (count(&steps[0].action), count(&steps[0].target)),
+        (201, 201)
+    );
+    assert_eq!(count(steps[0].output.as_deref().unwrap()), 4 * 1024 + 1);
+    assert_eq!(steps[0].started_ms, None);
+    let mut full = vec![step("Read", "a"); LIMIT];
+    let event = json!({"type": "tool_use", "part": {"id": "1", "tool": "read",
+        "state": {"status": "completed"}}});
+    assert!(!observe(&mut full, Provider::OpenCode, &event, 1));
+}

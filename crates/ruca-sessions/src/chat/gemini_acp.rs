@@ -1,5 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
-use super::{Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, db_err, invalid};
+use super::{
+    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, context_usage, db_err, invalid,
+};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::{
@@ -14,6 +16,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod tools;
 
 // A reloaded user-message notification can carry a previous 8 MiB image in base64.
 const FRAME_LIMIT: usize = 12 * 1024 * 1024;
@@ -342,6 +346,9 @@ impl Chats {
             thread.to_owned()
         };
         let mut answer = String::new();
+        let mut taken = Vec::new();
+        let mut calls = tools::Calls::default();
+        let mut context = context_usage::Tracker::new(&self.db, chat.id);
         let mut last_update: Option<Instant> = None;
         let store = |text: &str| {
             self.db
@@ -359,6 +366,10 @@ impl Chats {
         let outcome = peer.request(3, "session/prompt", prompt, |event| {
             check_session(event, &thread)?;
             let update = &event["update"];
+            context.observe(Provider::Gemini, update);
+            if calls.observe(&mut taken, update, crate::now()) {
+                self.store_steps(sid, &taken)?;
+            }
             if update["sessionUpdate"] == "agent_message_chunk"
                 && update["content"]["type"] == "text"
             {

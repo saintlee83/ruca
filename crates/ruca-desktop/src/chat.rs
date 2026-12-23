@@ -2645,12 +2645,13 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                     let (mark, word, ink) = match todo.status.as_str() {
                         "completed" => ("✓", "Completed", p.muted_foreground),
                         "in_progress" => ("›", "In progress", p.foreground),
+                        "cancelled" => ("–", "Cancelled", p.muted_foreground),
                         _ => ("○", "Pending", p.foreground),
                     };
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(mark).color(ink)).on_hover_text(word);
                         let text = RichText::new(&todo.text).size(13.0).color(ink);
-                        let text = if todo.status == "completed" {
+                        let text = if ["completed", "cancelled"].contains(&todo.status.as_str()) {
                             text.strikethrough()
                         } else {
                             text
@@ -2688,10 +2689,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let clock = timing::clock(step, live, now_ms);
+        let clock = timing::clock(step, live, timing::now_ms());
         if !step.target.is_empty() {
             // Room for the exit code and the time after a long target.
             let beside = [(step.failed, 60.0), (clock.is_some(), 80.0)];
