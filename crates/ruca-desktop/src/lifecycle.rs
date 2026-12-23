@@ -75,6 +75,16 @@ pub(super) fn bring_forward() {
     }
 }
 
+/// Show the app again after it was hidden, and leave the keyboard where it is.
+pub(super) fn show_behind() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        if app.isHidden() {
+            app.unhideWithoutActivation();
+        }
+    }
+}
+
 pub(super) fn record(event: &CStr) {
     // SAFETY: the fixed format has one %s and both C strings live through the call.
     unsafe {
