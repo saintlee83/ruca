@@ -17,6 +17,13 @@ pub(super) const AGENTS: [(&str, &str); 5] = [
     ("copilot", "Copilot"),
 ];
 
+pub(super) fn agent_name(agent: &str) -> &str {
+    AGENTS
+        .iter()
+        .find(|(id, _)| *id == agent)
+        .map_or(agent, |(_, name)| name)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Group {
@@ -150,12 +157,9 @@ impl View {
         let mut sections: Vec<Section<'a>> = Vec::new();
         let mut indexes = HashMap::new();
         for &row in rows {
-            let folder = normalize(&row.cwd);
+            let folder = normalize(&row.place);
             let (key, label) = if self.group == Group::Agent {
-                let label = AGENTS
-                    .iter()
-                    .find(|(id, _)| *id == row.agent)
-                    .map_or(row.agent.as_str(), |(_, s)| s);
+                let label = agent_name(&row.agent);
                 (Key::Agent(row.agent.clone()), label.to_owned())
             } else if let Some(p) = folder.ancestors().find_map(|path| roots.get(path)) {
                 (Key::Project(p.path.clone()), p.name.clone())
@@ -177,7 +181,7 @@ impl View {
     }
 }
 
-fn normalize(path: &Path) -> PathBuf {
+pub(super) fn normalize(path: &Path) -> PathBuf {
     let normalized: String = path.to_string_lossy().nfc().collect();
     #[cfg(windows)]
     let normalized = normalized.to_lowercase();

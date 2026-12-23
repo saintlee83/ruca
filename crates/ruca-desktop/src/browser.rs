@@ -444,9 +444,12 @@ enum Told {
     /// An item the user chose from the page's menu.
     Chosen(page_menu::Choice),
     Focused,
-    /// A click in the page while its elements are picked, and the element it hit.
-    Pick(f64, f64),
+    /// A click in the page while its elements are picked, with whether it adds to the
+    /// selection, and the element it hit.
+    Pick(f64, f64, bool),
     Picked(u64, Option<String>, Option<Vec<u8>>),
+    /// The picture of the page to draw on.
+    Captured(u64, Option<Vec<u8>>),
     /// Where the elements with notes are now.
     Tracked(u64, Option<String>),
     Provisional(Option<String>),
@@ -920,10 +923,14 @@ impl Browser {
             return;
         }
         let drawn = self.page.place.take();
-        let place = drawn.filter(|place| !covered(ctx, *place));
+        let mut place = drawn.filter(|place| !covered(ctx, *place));
         if drawn != place {
             // Nothing else may draw the frame in which what covers the page is gone.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if self.annotate.drawing() {
+            // A picture of the page is in its place.
+            place = None;
         }
         if drawn.is_none() {
             // Do not replay new-window requests or keys on a future visit.
@@ -1216,7 +1223,11 @@ impl Browser {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
         self.downloads.show(ui);
-        self.annotate.show(ui, &self.page, focused, self.find.open);
+        let space = ui.available_rect_before_wrap();
+        if self.annotate.show(ui, &self.page, focused, self.find.open) {
+            self.page.place = space.is_positive().then_some(space);
+            return;
+        }
         if self.failure.is_some() {
             self.page.place = None;
             self.failure_panel(ui);

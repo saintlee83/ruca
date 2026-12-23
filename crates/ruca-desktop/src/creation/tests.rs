@@ -452,3 +452,111 @@ fn changing_project_keeps_manual_choices_and_returns_imported_text_only_to_its_o
     assert!(app.sessions.list()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn files_dropped_on_the_dialog_are_written_on_the_prompt_or_note_as_references() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let repo = app.project.clone().unwrap().path;
+    let outside = temp.path().join("two words.txt");
+    fs::write(&outside, "")?;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280., 900.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.state_mut().open_worktree_form();
+    h.run_steps(4);
+    let drop = |h: &mut Harness<'_, Desktop>, path: &Path| {
+        h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_owned()),
+            ..Default::default()
+        });
+        h.run_steps(3);
+        let Some(Form::Worktree { prompt, note, .. }) = &h.state().form else {
+            panic!("no dialog")
+        };
+        (prompt.clone(), note.clone())
+    };
+    // No field for them is on show.
+    if let Some(Form::Worktree { agent, .. }) = &mut h.state_mut().form {
+        *agent = None;
+    }
+    h.run_steps(2);
+    assert_eq!(drop(&mut h, &outside), Default::default());
+    h.get_by_label("Advanced").click();
+    h.run_steps(4);
+    h.get_by_label("More options").click();
+    h.run_steps(6);
+    let (_, note) = drop(&mut h, &repo.join("notes"));
+    assert_eq!(note, "@notes ");
+    if let Some(Form::Worktree { agent, source, .. }) = &mut h.state_mut().form {
+        *agent = Some("codex");
+        source.chat = Some(true);
+    }
+    h.run_steps(6);
+    let outside_reference = format!("@\"{}\" ", crate::slash_path(&outside));
+    // The pointer stands on neither field, so the prompt takes them.
+    let (prompt, note) = drop(&mut h, &outside);
+    assert_eq!(
+        (prompt.as_str(), note.as_str()),
+        (&*outside_reference, "@notes ")
+    );
+    let at = h
+        .get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Note")
+        .rect()
+        .center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    let (prompt, note) = drop(&mut h, &outside);
+    assert_eq!(prompt, outside_reference);
+    assert_eq!(note, format!("@notes {outside_reference}"));
+    // A name that hides text is refused, and nothing is added.
+    let (_, unchanged) = drop(&mut h, &temp.path().join("a\u{202e}b.txt"));
+    assert_eq!(unchanged, note);
+    Ok(())
+}
+
+#[test]
+fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "waiting");
+    request.opening.chat.as_mut().unwrap().text = "Read".into();
+    let (_held, wait) = std::sync::mpsc::channel::<()>();
+    let file = request.project.path.join("notes");
+    app.creation = Some(Creation {
+        project: request.project,
+        branch: "waiting".into(),
+        progress: Progress::default(),
+        opening: request.opening,
+        argv: vec![],
+        title: None,
+        result: job::Job::start(&ctx, move || {
+            let _ = wait.recv();
+            Err(io::Error::other("ended"))
+        }),
+    });
+    let mut h = preview(app);
+    let drop = |h: &mut Harness<'_, Desktop>| {
+        h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(file.clone()),
+            ..Default::default()
+        });
+        h.run_steps(2);
+        let job = h.state().creation.as_ref().unwrap();
+        job.opening.chat.as_ref().unwrap().text.clone()
+    };
+    assert_eq!(h.ctx.pointer_latest_pos(), None);
+    assert_eq!(drop(&mut h), "Read @notes ");
+    // On the panel beside the field, and then below the panel, where it is not meant.
+    let at = h.get_by_label("Queue message").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    assert_eq!(drop(&mut h), "Read @notes @notes ");
+    let below = egui::pos2(400., 500.);
+    h.input_mut().events.push(egui::Event::PointerMoved(below));
+    h.run_steps(1);
+    assert_eq!(drop(&mut h), "Read @notes @notes ");
+    Ok(())
+}

@@ -807,6 +807,9 @@ struct Launch {
     replaces: bool,
     /// Repeated Continue in CLI requests join a pending launch.
     source: Option<ruca_sessions::TerminalChat>,
+    /// The command that resumes a session from an agent's own file: a repeated request
+    /// joins the pending launch.
+    resumes: Option<Vec<std::ffi::OsString>>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
     /// Only a claimed, fresh tab may receive the saved command.
@@ -991,15 +994,16 @@ struct Desktop {
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
-    /// scroll to, whether the tree takes its keys, and the last rename or move, to undo.
+    /// scroll to, and whether the tree takes its keys.
     tree_selection: Vec<PathBuf>,
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     file_copy: right_sidebar::file_copy::FileCopy,
-    /// The explorer's last rename or move, as where it is now and where it was, in the
-    /// workspace it was made in.
-    tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
+    /// The explorer's last rename, move or deletion, in the workspace it was made in.
+    tree_undo: Option<(PathBuf, right_sidebar::put_back::Undo)>,
+    bin: right_sidebar::put_back::Bin,
+    putting_back: Option<right_sidebar::put_back::Pending>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<navigation::FailedOpen>,
@@ -1082,6 +1086,7 @@ struct Desktop {
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
     bot_list: bots::Catalog,
+    composer_row: std::rc::Rc<std::cell::RefCell<chat::details::Shared>>,
     new_bot: Option<bots::NewBot>,
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's Skills page.
@@ -1291,6 +1296,8 @@ impl Desktop {
             tree_keys: false,
             file_copy: Default::default(),
             tree_undo: None,
+            bin: right_sidebar::put_back::system(),
+            putting_back: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -1327,6 +1334,7 @@ impl Desktop {
             chat_completions: Default::default(),
             stopped: Default::default(),
             bot_list: Default::default(),
+            composer_row: Default::default(),
             skills: Default::default(),
             plugins: Default::default(),
             artifacts: Default::default(),
@@ -2717,9 +2725,10 @@ impl Desktop {
                             .agents
                             .iter()
                             .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
+                        let mut prompt_field = None;
                         if prompted || source.chat_provider(*agent,&self.settings).is_some() {
                             ui.add_space(4.0);
-                            ui.add(
+                            let field = ui.add(
                                 egui::TextEdit::multiline(prompt)
                                     .id_salt(("new-worktree-prompt", &form_project.path))
                                     .hint_text("What should the agent do first?")
@@ -2727,6 +2736,7 @@ impl Desktop {
                                     .desired_width(f32::INFINITY),
                             )
                             .on_hover_text("First prompt");
+                            prompt_field = Some(field);
                         }
                         // Full access, a choice for this launch: off for an issue's prompt.
                         if agent.is_some() {
@@ -2743,7 +2753,7 @@ impl Desktop {
                             }
                         }
                         ui.add_space(8.0);
-                        let mut destination = None;
+                        let (mut destination, mut note_field) = (None, None);
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
@@ -2856,7 +2866,7 @@ impl Desktop {
                                             .response
                                             .labelled_by(key)
                                     });
-                                    property_row(ui, "Note", |ui, key| {
+                                    note_field = Some(property_row(ui, "Note", |ui, key| {
                                         ui.add(
                                             egui::TextEdit::multiline(note)
                                                 .hint_text("Add note")
@@ -2865,7 +2875,7 @@ impl Desktop {
                                                 .desired_width(f32::INFINITY),
                                         )
                                         .labelled_by(key)
-                                    });
+                                    }));
                                     destination = Some(property_row(ui, "Destination", |ui, key| {
                                         ui.add(
                                             egui::TextEdit::singleline(path)
@@ -2977,6 +2987,8 @@ impl Desktop {
                                     more.0 = !more.0;
                                 }
                             });
+                        let fields = [(prompt_field, prompt), (note_field, note)];
+                        creation::file_drop::fields(ui, &form_project.path, fields);
                         let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some(SetupChoice {
                             script,
@@ -3407,6 +3419,7 @@ impl Desktop {
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
+        creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.
         if toast::acted(ctx, shortcuts::OPEN_POLICY) {
@@ -3540,6 +3553,7 @@ impl Desktop {
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
         self.dispatch_automations(ctx);
+        self.finish_branch_switch(ctx);
         // The Open in menus are drawn by free functions; they read the apps from the context.
         let apps = sidebar::OpenIn {
             hidden: self.settings.open_in_hidden.clone(),
@@ -3616,6 +3630,7 @@ impl Desktop {
         self.finish_terminal_keys(ctx);
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
+        self.finish_put_back();
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -4918,7 +4933,8 @@ mod tests {
         // Under the composer: the main checkout, named by its branch as its card is, and the
         // branch.
         open_chat(&mut harness);
-        assert_eq!(harness.get_all_by_label("Copy main").count(), 2);
+        harness.get_by_label("Copy main");
+        harness.get_by_label("Switch branch: main");
         // A worktree on no branch: its folder and the commit, copied whole.
         let workspaces = &harness.state().workspaces;
         let loose = workspaces.iter().find(|w| !w.is_main).unwrap().path.clone();
@@ -9717,7 +9733,7 @@ mod tests {
         assert!(folder.join("gamma").is_file());
         // A rename made in another workspace is not undone in this one.
         let made = harness.state().tree_undo.clone().unwrap();
-        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone(), made.2.clone()));
+        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
         harness.state_mut().tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);

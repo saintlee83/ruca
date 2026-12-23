@@ -1,25 +1,51 @@
 //! Orca's element picker for a page inside the window, and the notes made with it. The user
 //! starts it from the toolbar; a click then picks an element to copy or to comment on, and
 //! the notes wait below the page until the user hands them to an agent.
+mod draw;
 mod note;
 pub(super) mod page;
 
 use super::{Page, Uuid, egui};
 use crate::{Desktop, controls, icons::Icon, job::Job, tabs::Tab, theme, toast};
-use egui::{Key, Modifiers, RichText, Ui};
+use draw::{Drawing, End};
+use egui::{Event, Key, Modifiers, RichText, Ui};
 pub(super) use note::Note;
-use note::{COMMENT, Element, Picture, Shot, message};
-use page::Place;
+use note::{COMMENT, Element, Picture, Shot, contents, message};
+use page::{Mark, Place};
 use std::path::{Path, PathBuf};
+use wry::WebViewExtMacOS;
 
-/// Orca's limit for a page.
+/// Orca's limits for a page and for a selection.
 const MAX: usize = 20;
+const MOST: usize = 32;
+/// The toast that offers a discarded drawing again, and the seconds it stays.
+const DISCARDED: &str = "page-drawing-discarded";
+const AGAIN: f64 = 5.0;
 
 /// Where the user sends the notes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Target {
     Terminal(Uuid),
     Chat,
+}
+
+/// What the page shows at a tracked element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    /// The number of its note.
+    Note(usize),
+    /// Its number in the selection, or among the elements of the card.
+    Selected(usize),
+    /// The outline alone: the card is on no other element.
+    Card,
+}
+
+/// The picture of the page to draw on, until it is there.
+enum Capture {
+    /// Asked for by the user. A page that a menu still covers would give none.
+    Wanted,
+    Asked(u64),
+    Reading(Job<Drawing>),
 }
 
 #[derive(Default)]
@@ -29,6 +55,10 @@ pub(super) struct Annotate {
     /// The last pick asked for. A stop outdates it, so a late answer finds no taker.
     request: u64,
     waiting: bool,
+    /// The pick asked for adds its element to the selection, or takes it out.
+    adding: bool,
+    /// Elements picked together, before the user copies or comments on them.
+    selected: Vec<Note>,
     problem: Option<&'static str>,
     /// The picked element, while the user decides what to do with it.
     card: Option<Note>,
@@ -38,13 +68,16 @@ pub(super) struct Annotate {
     folded: bool,
     clearing: bool,
     copying: Option<Job<egui::ColorImage>>,
-    /// The elements whose places the page was last asked for, each with the number it shows,
-    /// none for the card's; and which asking it was.
-    tracked: Vec<(u64, Option<usize>)>,
+    /// The elements whose places the page was last asked for, and which asking it was.
+    tracked: Vec<(u64, Shown)>,
     turn: u64,
     /// The terminals notes can go to.
     pub targets: Vec<(Uuid, String)>,
     ask: Option<Target>,
+    capture: Option<Capture>,
+    /// It stays when the page goes on, for only its picture is drawn on.
+    drawing: Option<Drawing>,
+    discarded: Option<Drawing>,
 }
 
 impl Annotate {
@@ -53,9 +86,91 @@ impl Annotate {
         self.on && self.card.is_none()
     }
 
+    /// Whether a drawing is shown in the page's place.
+    pub fn drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
     fn start(&mut self) {
         self.on = true;
         self.problem = None;
+    }
+
+    fn draw(&mut self) {
+        self.stop();
+        self.capture = Some(Capture::Wanted);
+    }
+
+    pub fn captured(&mut self, ctx: &egui::Context, request: u64, picture: Option<Vec<u8>>) {
+        if !matches!(self.capture, Some(Capture::Asked(asked)) if asked == request) {
+            return;
+        }
+        let draw = ctx.clone();
+        self.capture = picture
+            .map(|tiff| Capture::Reading(Job::start(ctx, move || Drawing::read(&draw, &tiff))));
+        if self.capture.is_none() {
+            toast::info(ctx, "The page could not be captured to draw on. Try again.");
+        }
+    }
+
+    /// Ends the drawing, and offers one with marks again for a moment.
+    fn discard(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        if let Some(drawing) = self.drawing.take()
+            && !drawing.is_empty()
+        {
+            self.discarded = Some(drawing);
+            toast::action(ctx, "Drawing discarded", "", "Undo", DISCARDED, AGAIN);
+        }
+    }
+
+    /// Whether the drawing took all of the page's space.
+    fn draw_over(&mut self, ui: &mut Ui, page: &Page, focused: bool) -> bool {
+        let ctx = ui.ctx().clone();
+        if matches!(self.capture, Some(Capture::Wanted)) {
+            if page.shown.is_some() {
+                self.request += 1;
+                self.capture = Some(Capture::Asked(self.request));
+                if let Some(native) = &page.native {
+                    native.capture(self.request);
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+        if self.discarded.is_some() {
+            if toast::acted(&ctx, DISCARDED) {
+                self.stop();
+                self.drawing = self.discarded.take();
+            } else if !toast::showing(&ctx, DISCARDED) {
+                self.discarded = None;
+            }
+        }
+        if let Some(Capture::Reading(job)) = &self.capture
+            && let Some(read) = job.poll()
+        {
+            self.capture = None;
+            match read {
+                Ok(drawing) => self.drawing = Some(drawing),
+                Err(e) => toast::info(&ctx, format!("The page could not be drawn on. {e}")),
+            }
+        }
+        let Some(drawing) = &mut self.drawing else {
+            return false;
+        };
+        match drawing.show(ui, focused) {
+            None => (),
+            Some(End::Left) => self.discard(&ctx),
+            Some(End::Copied(image)) => {
+                self.drawing = None;
+                ctx.copy_image(image);
+                toast::info(&ctx, "Drawing copied. Paste it into your agent with ⌘V.");
+            }
+            Some(End::Failed(e)) => {
+                toast::info(&ctx, format!("The drawing was not copied. {e} Try again."));
+            }
+        }
+        true
     }
 
     /// Ends the picker. A comment being written is the user's, and stays.
@@ -63,6 +178,8 @@ impl Annotate {
         self.on = false;
         self.waiting = false;
         self.request += 1;
+        self.capture = None;
+        self.selected.clear();
         self.card.take_if(|card| card.comment.trim().is_empty());
     }
 
@@ -82,13 +199,15 @@ impl Annotate {
         self.notes
     }
 
-    /// The user clicked at a point of the page while picking.
-    pub fn pick(&mut self, page: &Page, at: (f64, f64)) {
+    /// The user picks what is at a point of the page, to `add` it to the selection or for all
+    /// that is selected.
+    pub fn pick(&mut self, page: &Page, at: (f64, f64), add: bool) {
         if !self.picking() || self.waiting {
             return;
         }
         self.request += 1;
         self.waiting = true;
+        self.adding = add;
         self.problem = None;
         if let Some(native) = &page.native {
             native.pick(self.request, at);
@@ -111,16 +230,42 @@ impl Annotate {
             self.problem = Some("This element could not be read. Click another one.");
             return;
         };
+        let before = |note: &Note| element.known.contains(&note.id);
+        if let Some(at) = self.selected.iter().position(before) {
+            if self.adding {
+                self.selected.remove(at);
+            } else {
+                self.comment(page);
+            }
+            return;
+        }
+        if self.selected.len() >= MOST {
+            self.problem = Some("A selection takes 32 elements.");
+            return;
+        }
         let draw = ctx.clone();
-        self.card = Some(Note {
+        self.selected.push(Note {
             id: request,
             element,
+            more: Vec::new(),
             comment: String::new(),
             shot: picture.map_or(Shot::Missing, |tiff| {
                 Shot::Saving(Job::start(ctx, move || Picture::save(&draw, &tiff)))
             }),
             stale: false,
             sent: false,
+        });
+        if !self.adding {
+            self.comment(page);
+        }
+    }
+
+    /// Opens the card on all that is selected.
+    fn comment(&mut self, page: &Page) {
+        let mut parts = std::mem::take(&mut self.selected).into_iter();
+        self.card = parts.next().map(|mut note| {
+            note.more = parts.collect();
+            note
         });
         self.focus = true;
         if let Some(view) = &page.view {
@@ -138,25 +283,32 @@ impl Annotate {
         let Some(places) = places.filter(|places| places.len() == self.tracked.len()) else {
             return;
         };
-        let place = |id| {
-            let at = self
-                .tracked
-                .iter()
-                .position(|(tracked, _)| *tracked == id)?;
-            places[at]
-        };
-        let mut marks = Vec::new();
-        for (at, note) in self.notes.iter_mut().enumerate().filter(|(_, n)| !n.stale) {
-            match place(note.id) {
-                Some(rect) => marks.push((at + 1, rect)),
-                None => note.stale = true,
-            }
+        let (mut marks, mut gone, mut picked) = (Vec::new(), Vec::new(), None);
+        for ((id, shown), place) in self.tracked.iter().zip(places) {
+            let Some(place) = place else {
+                gone.push(*id);
+                continue;
+            };
+            let (number, selected) = match *shown {
+                Shown::Note(number) => (number, false),
+                Shown::Selected(number) => (number, true),
+                Shown::Card => {
+                    picked = Some(place);
+                    continue;
+                }
+            };
+            marks.push(Mark {
+                number,
+                place,
+                selected,
+            });
         }
-        let card = self.card.as_mut().filter(|card| !card.stale).map(|card| {
-            let rect = place(card.id);
-            card.stale = rect.is_none();
-            rect
-        });
+        let notes = self.notes.iter_mut().chain(&mut self.selected);
+        for note in notes.chain(&mut self.card) {
+            let left = note.parts().any(|part| gone.contains(&part.id));
+            note.stale |= left;
+        }
+        let card = self.card.as_ref().map(|_| picked);
         if let Some(native) = &page.native {
             native.mark(&marks, card);
             if !self.tracked.is_empty() {
@@ -171,6 +323,13 @@ impl Annotate {
         let Some(native) = &page.native else {
             return;
         };
+        // The picker's keys come to the window, and what the user types never to the page.
+        if self.picking()
+            && let Some(view) = &page.view
+            && super::native::has_keys(&view.webview())
+        {
+            let _ = view.focus_parent();
+        }
         native.picker(
             self.on,
             self.picking(),
@@ -186,12 +345,23 @@ impl Annotate {
 
     /// The elements to ask the page about anew, once what the markers show has changed.
     fn refresh(&mut self) -> Option<Vec<u64>> {
-        let notes = (1..).zip(&self.notes).map(|(n, note)| (note, Some(n)));
-        let shown: Vec<_> = notes
-            .chain(self.card.iter().map(|card| (card, None)))
-            .filter(|(note, _)| !note.stale)
-            .map(|(note, number)| (note.id, number))
-            .collect();
+        let mut shown = Vec::new();
+        for (number, note) in (1..).zip(&self.notes).filter(|(_, note)| !note.stale) {
+            shown.extend(note.parts().map(|part| (part.id, Shown::Note(number))));
+        }
+        match &self.card {
+            Some(card) if card.stale => (),
+            Some(card) if card.more.is_empty() => shown.push((card.id, Shown::Card)),
+            card => {
+                let parts = card.iter().flat_map(Note::parts).chain(&self.selected);
+                shown.extend(
+                    (1..)
+                        .zip(parts)
+                        .filter(|(_, part)| !part.stale)
+                        .map(|(number, part)| (part.id, Shown::Selected(number))),
+                );
+            }
+        }
         if shown == self.tracked {
             return None;
         }
@@ -205,10 +375,11 @@ impl Annotate {
             (_, Some(native)) => native.picks(),
             (view, None) => view.is_none(),
         };
-        let label = if self.on {
+        let active = self.on || self.capture.is_some() || self.drawing();
+        let label = if active {
             "Stop annotating"
         } else {
-            "Annotate page element"
+            "Annotate, grab or draw"
         };
         let button = ui
             .add_enabled_ui(ready && known, |ui| {
@@ -220,24 +391,44 @@ impl Annotate {
             } else {
                 "Annotating a page needs macOS 11 or later."
             });
-        if self.on {
+        if active {
             let edge = egui::Stroke::new(1.0_f32, theme::palette(ui.ctx()).link);
             let inside = egui::StrokeKind::Inside;
             ui.painter().rect_stroke(button.rect, 4, edge, inside);
         }
         if button.clicked() {
-            if self.on {
-                self.stop();
-            } else {
+            self.discard(ui.ctx());
+            self.stop();
+            if !active {
                 self.start();
             }
         }
+        button.context_menu(|ui| {
+            for (icon, label, draw) in [
+                ("SquareMousePointer", "Annotate page element", false),
+                ("PenTool", "Draw on screenshot", true),
+            ] {
+                let icon = Icon::named(icon);
+                if ui
+                    .add_enabled(!active, controls::menu_row(ui, icon, label))
+                    .clicked()
+                {
+                    if draw {
+                        self.draw();
+                    } else {
+                        self.start();
+                    }
+                    ui.close();
+                }
+            }
+        });
     }
 
     /// The card and the notes, in a strip of their own: the page is a native view, which
-    /// nothing drawn here can lie over.
-    pub fn show(&mut self, ui: &mut Ui, page: &Page, focused: bool, find_open: bool) {
-        for note in self.notes.iter_mut().chain(&mut self.card) {
+    /// nothing drawn here can lie over. A drawing takes the page's space too, and says so.
+    pub fn show(&mut self, ui: &mut Ui, page: &Page, focused: bool, find_open: bool) -> bool {
+        let notes = self.notes.iter_mut().chain(&mut self.selected);
+        for note in notes.chain(&mut self.card) {
             note.poll();
         }
         if let Some(done) = self.copying.as_ref().and_then(Job::poll) {
@@ -250,20 +441,27 @@ impl Annotate {
                 Err(e) => toast::info(ui.ctx(), format!("The screenshot was not copied. {e}")),
             }
         }
+        if self.draw_over(ui, page, focused) {
+            self.sync(page);
+            return true;
+        }
         let field = ui.id().with("page-note");
         let owns = ui.memory(|m| m.has_focus(field));
         let composed = controls::ime_navigation(ui, &mut self.composing, owns);
-        if self.on
+        if (self.on || self.capture.is_some())
             && focused
             && !find_open
             && !composed
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.top_modal_layer().is_none())
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
-            self.stop();
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.stop();
+            } else if self.picking() && ui.memory(|m| m.focused().is_none()) {
+                self.keys(ui, page);
+            }
         }
-        if self.on || self.card.is_some() || !self.notes.is_empty() {
+        if self.on || self.capture.is_some() || self.card.is_some() || !self.notes.is_empty() {
             let most = ui.available_height() * 0.5;
             egui::TopBottomPanel::bottom(ui.id().with("annotate"))
                 .frame(
@@ -282,8 +480,13 @@ impl Annotate {
                         .show(ui, |ui| {
                             if self.card.is_some() {
                                 self.card(ui, field, focused);
+                            } else if self.capture.is_some() {
+                                ui.weak("Capturing the page to draw on it…");
                             } else if self.on {
                                 self.hint(ui);
+                                if !self.selected.is_empty() {
+                                    self.selection(ui, page);
+                                }
                             }
                             if !self.notes.is_empty() {
                                 self.tray(ui);
@@ -292,6 +495,91 @@ impl Annotate {
                 });
         }
         self.sync(page);
+        false
+    }
+
+    /// The keys of the picker, while nothing in the window is typed in.
+    fn keys(&mut self, ui: &Ui, page: &Page) {
+        for (key, way) in [
+            (Key::ArrowUp, "up"),
+            (Key::ArrowDown, "down"),
+            (Key::ArrowLeft, "left"),
+            (Key::ArrowRight, "right"),
+        ] {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key))
+                && !self.waiting
+                && let Some(native) = &page.native
+            {
+                native.step(way);
+            }
+        }
+        let (add, pick) = ui.input_mut(|i| {
+            let add = i.consume_key(Modifiers::SHIFT, Key::Enter)
+                || i.consume_key(Modifiers::COMMAND, Key::Enter);
+            (add, add || i.consume_key(Modifiers::NONE, Key::Enter))
+        });
+        if pick && let Some(at) = page.native.as_ref().and_then(|native| native.aimed()) {
+            self.pick(page, at, add);
+        }
+        if self.selected.is_empty() {
+            return;
+        }
+        let taken = ui.input_mut(|i| {
+            let asked = |event: &Event| matches!(event, Event::Copy | Event::Cut);
+            let at = i.events.iter().position(asked)?;
+            Some(i.events.remove(at))
+        });
+        if let Some(event) = taken {
+            self.copy(ui.ctx(), event == Event::Cut);
+        }
+    }
+
+    /// Copies what is selected. To cut lets go of the selection too, as Orca does, and
+    /// leaves the page as it is.
+    fn copy(&mut self, ctx: &egui::Context, cut: bool) {
+        ctx.copy_text(contents(self.selected.iter()));
+        let done = if cut { "Cut" } else { "Copied" };
+        toast::info(
+            ctx,
+            match self.selected.len() {
+                1 => format!("{done} 1 element"),
+                n => format!("{done} {n} elements"),
+            },
+        );
+        if cut {
+            self.selected.clear();
+        }
+    }
+
+    fn selection(&mut self, ui: &mut Ui, page: &Page) {
+        controls::category(ui, "Selected elements");
+        let mut removed = None;
+        for (at, note) in self.selected.iter().enumerate() {
+            if head(ui, Some((at + 1, "element")), note) {
+                removed = Some(at);
+            }
+        }
+        if let Some(at) = removed {
+            self.selected.remove(at);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let ready = !self.waiting && !self.selected.is_empty();
+            if controls::primary_button(ui, ready, "Comment on selection").clicked() {
+                self.comment(page);
+            }
+            if controls::ghost_button(ui, true, "Copy selection").clicked() {
+                self.copy(ui.ctx(), false);
+            }
+            if controls::ghost_button(ui, true, "Cut selection")
+                .on_hover_text("Copies the elements and clears the selection. The page stays.")
+                .clicked()
+            {
+                self.copy(ui.ctx(), true);
+            }
+            if controls::ghost_button(ui, true, "Clear selection").clicked() {
+                self.selected.clear();
+            }
+        });
     }
 
     fn hint(&mut self, ui: &mut Ui) {
@@ -301,9 +589,15 @@ impl Annotate {
             } else if self.waiting {
                 ui.weak("Reading the element…");
             } else {
-                ui.weak("Click an element of the page to copy it or comment on it. Esc stops.");
+                ui.weak(
+                    "Click an element to copy it or comment on it. Shift-click selects several. \
+                     The arrow keys move through the page, and Return picks. Esc stops.",
+                );
             }
         });
+        if controls::ghost_button(ui, !self.waiting, "Draw on screenshot").clicked() {
+            self.draw();
+        }
     }
 
     fn card(&mut self, ui: &mut Ui, field: egui::Id, focused: bool) {
@@ -340,7 +634,7 @@ impl Annotate {
                 })
                 .clicked();
             if controls::ghost_button(ui, true, "Copy contents").clicked() {
-                toast::copy(ui.ctx(), card.element.contents(), "contents");
+                toast::copy(ui.ctx(), contents(card.parts()), "contents");
             }
             let picture = card.picture().map(|picture| picture.file.clone());
             let ready = picture.is_some() && self.copying.is_none();
@@ -354,8 +648,15 @@ impl Annotate {
         if add {
             self.notes.extend(self.card.take());
             self.folded = false;
-        } else if cancel {
-            self.card = None;
+        } else if cancel
+            && let Some(mut card) = self.card.take()
+            && self.on
+            && !card.more.is_empty()
+        {
+            // Back to the selection the comment was for.
+            let more = std::mem::take(&mut card.more);
+            card.comment.clear();
+            self.selected = std::iter::once(card).chain(more).collect();
         }
     }
 
@@ -380,7 +681,7 @@ impl Annotate {
             let mut removed = None;
             for (at, note) in self.notes.iter_mut().enumerate() {
                 ui.push_id(note.id, |ui| {
-                    if head(ui, Some(at + 1), note) {
+                    if head(ui, Some((at + 1, "note")), note) {
                         removed = Some(at);
                     }
                     ui.horizontal(|ui| {
@@ -405,7 +706,7 @@ impl Annotate {
             }
         }
         let saving = |note: &Note| matches!(note.shot, Shot::Saving(_));
-        let ready = !self.notes.iter().any(saving);
+        let ready = !self.notes.iter().flat_map(Note::parts).any(saving);
         ui.horizontal_wrapped(|ui| {
             if self.clearing {
                 ui.label("Clear all notes of this page?");
@@ -455,13 +756,13 @@ impl Annotate {
     }
 }
 
-/// A note's first line: its number, the element, and what became of it. Whether the user
-/// removes the note.
-fn head(ui: &mut Ui, number: Option<usize>, note: &Note) -> bool {
+/// A note's first line: its number among others of its kind, the element, and what became of
+/// it. Whether the user removes it.
+fn head(ui: &mut Ui, number: Option<(usize, &str)>, note: &Note) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let removed = number.is_some_and(|number| {
-                controls::small_icon_button(ui, Icon::Close, &format!("Remove note {number}"))
+            let removed = number.is_some_and(|(number, kind)| {
+                controls::small_icon_button(ui, Icon::Close, &format!("Remove {kind} {number}"))
                     .clicked()
             });
             if note.sent {
@@ -472,8 +773,11 @@ fn head(ui: &mut Ui, number: Option<usize>, note: &Note) -> bool {
                     .on_hover_text("The page has changed since this note.");
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let label = note.element.label();
-                let label = number.map_or(label.clone(), |number| format!("{number}. {label}"));
+                let label = note.label();
+                let label = match number {
+                    Some((number, _)) => format!("{number}. {label}"),
+                    None => label,
+                };
                 ui.add(egui::Label::new(RichText::new(label).size(12.5)).truncate())
                     .on_hover_text(format!(
                         "{}\n{}",

@@ -2,7 +2,7 @@
 //! and history navigation. No typed query or shortcut is sent to page scripts.
 use super::{
     Told,
-    annotate::page::{Overlay, Place},
+    annotate::page::{Mark, Overlay, Place},
     commands::{Action, Overrides},
     egui,
     page_menu::RucaBrowserMenus,
@@ -242,12 +242,32 @@ impl Native {
         }
     }
 
+    /// Outlines the element that is `way` of the outlined one, for an arrow key.
+    pub fn step(&self, way: &'static str) {
+        if let Some(overlay) = &self.overlay {
+            let input = self.sink.input.clone();
+            overlay.step(way, move || input.picking.get());
+        }
+    }
+
+    /// Where a key picks: none while nothing is outlined.
+    pub fn aimed(&self) -> Option<(f64, f64)> {
+        self.overlay.as_ref().and_then(Overlay::aimed)
+    }
+
     pub fn pick(&self, request: u64, at: (f64, f64)) {
         if let Some(overlay) = &self.overlay {
             let sink = self.sink.clone();
             overlay.pick(request, at, move |answer, picture| {
                 sink.tell(Told::Picked(request, answer, picture));
             });
+        }
+    }
+
+    pub fn capture(&self, request: u64) {
+        if let Some(overlay) = &self.overlay {
+            let sink = self.sink.clone();
+            overlay.capture(move |picture| sink.tell(Told::Captured(request, picture)));
         }
     }
 
@@ -260,7 +280,7 @@ impl Native {
         }
     }
 
-    pub fn mark(&self, marks: &[(usize, Place)], picked: Option<Option<Place>>) {
+    pub fn mark(&self, marks: &[Mark], picked: Option<Option<Place>>) {
         if let Some(overlay) = &self.overlay {
             overlay.show(marks, picked);
         }
@@ -325,6 +345,16 @@ impl Native {
             );
         }
     }
+}
+
+/// Whether what is typed goes to the page.
+pub(super) fn has_keys(web: &NSView) -> bool {
+    web.window()
+        .and_then(|window| window.firstResponder())
+        .is_some_and(|r| {
+            r.downcast_ref::<NSView>()
+                .is_some_and(|v| v.isDescendantOf(web))
+        })
 }
 
 struct Monitor {
@@ -399,7 +429,9 @@ impl Monitor {
                     sink.input.interacted.set(true);
                     if event.r#type() == NSEventType::LeftMouseDown && !again {
                         sink.tell(Told::Focused);
-                        sink.tell(Told::Pick(at.x, at.y));
+                        let add = NSEventModifierFlags::Shift | NSEventModifierFlags::Command;
+                        let add = event.modifierFlags().intersects(add);
+                        sink.tell(Told::Pick(at.x, at.y, add));
                     }
                     return null;
                 }
@@ -412,10 +444,7 @@ impl Monitor {
                 }
                 return untouched;
             }
-            if !window.firstResponder().is_some_and(|r| {
-                r.downcast_ref::<NSView>()
-                    .is_some_and(|v| v.isDescendantOf(&web))
-            }) {
+            if !has_keys(&web) {
                 return untouched;
             }
             sink.input.interacted.set(true);

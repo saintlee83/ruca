@@ -72,8 +72,28 @@ pub fn read_changes_against(
     bounded_output(git)
 }
 
-pub(crate) fn bounded_output(git: std::process::Command) -> io::Result<Changes> {
-    let (bytes, truncated) = bounded_bytes(git, 256 * 1024)?;
+/// The most of a patch with whole files that is read.
+const COMPLETE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// A patch that holds the unchanged lines of its files too, so a viewer can fold and open
+/// them. With files too large for that, or a patch cut off as it is, Git's usual context.
+pub(crate) fn complete_patch(mut git: std::process::Command) -> io::Result<Changes> {
+    let usual = output_up_to(&mut git, 256 * 1024)?;
+    if usual.truncated || usual.text.is_empty() {
+        return Ok(usual);
+    }
+    // The variable reaches Git's own patch writer without changing the caller's arguments.
+    git.env("GIT_DIFF_OPTS", "--unified=1000000");
+    let complete = output_up_to(&mut git, COMPLETE_LIMIT)?;
+    Ok(if complete.truncated { usual } else { complete })
+}
+
+pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Changes> {
+    output_up_to(&mut git, 256 * 1024)
+}
+
+fn output_up_to(git: &mut std::process::Command, limit: usize) -> io::Result<Changes> {
+    let (bytes, truncated) = bounded_bytes(git, limit)?;
     Ok(Changes {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         truncated,
@@ -82,7 +102,7 @@ pub(crate) fn bounded_output(git: std::process::Command) -> io::Result<Changes> 
 
 /// An editor must decode raw blob bytes with the same rules as its draft.
 pub(crate) fn bounded_bytes(
-    mut git: std::process::Command,
+    git: &mut std::process::Command,
     limit: usize,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut child = git.stdout(Stdio::piped()).spawn()?;

@@ -337,17 +337,75 @@ enum Op {
     Remote(Vec<Operation>),
     /// Orca's Rebase from Base: onto the remote's default branch.
     RebaseFromBase,
-    Switch(String),
-    /// Starts a local branch at a remote branch's commit and switches to it.
-    Track(String, String),
-    /// Starts a branch at the checked-out commit and switches to it.
-    CreateBranch(String),
+    Switch(SwitchTo),
     /// Merges the named branch, given with its commit, into the checked-out one.
     Merge(String, String),
     /// Replays the checked-out branch onto the named one.
     Rebase(String, String),
     Continue(SequenceOperation),
     Abort(SequenceOperation),
+}
+
+/// The branch a checkout is switched to.
+#[derive(Clone)]
+pub(crate) enum SwitchTo {
+    Local(String),
+    /// A local branch started at a remote branch's commit.
+    Track(String, String),
+    /// A new branch at the checked-out commit.
+    New(String),
+}
+
+impl SwitchTo {
+    pub(crate) fn name(&self) -> &str {
+        let (Self::Local(name) | Self::Track(name, _) | Self::New(name)) = self;
+        name
+    }
+
+    /// Switches `path` to the branch and says so. Git refuses to overwrite uncommitted changes.
+    pub(crate) fn switch(&self, path: &Path) -> io::Result<String> {
+        let name = self.name();
+        let mut done = format!("Switched to {name}.");
+        match self {
+            Self::Local(_) => {}
+            Self::Track(_, start) => {
+                change_branch(path, BranchAction::Create { name, start })?;
+            }
+            Self::New(_) => {
+                let head = GitInspect::History {
+                    limit: 1,
+                    skip: 0,
+                    path: None,
+                };
+                let log = inspect_git(path, head)?;
+                let start = log.text.split(' ').next().unwrap_or_default();
+                change_branch(path, BranchAction::Create { name, start })?;
+                done = format!("Created {name}.");
+            }
+        }
+        change_branch(path, BranchAction::Switch { name }).map(|_| done)
+    }
+}
+
+/// Why `path` must not be switched to another branch, as Orca says it, and whether uncommitted
+/// changes are the only reason.
+pub(crate) fn switch_blocker(path: &Path) -> io::Result<Option<(String, bool)>> {
+    let operation = ruca_workspace::index::activity::conflict_operation(path)?;
+    if operation != "unknown" {
+        let why = format!("Finish or abort the {operation} before switching branches.");
+        return Ok(Some((why, false)));
+    }
+    let status = parse_status(&comparison::file::status(path)?.text);
+    let changed: std::collections::BTreeSet<_> = status
+        .staged
+        .iter()
+        .chain(&status.unstaged)
+        .map(|entry| &entry.path)
+        .collect();
+    let count = changed.len();
+    let files = if count == 1 { "file" } else { "files" };
+    let why = format!("Commit or discard {count} changed {files} before switching branches.");
+    Ok((count > 0).then_some((why, true)))
 }
 
 /// What choosing a branch in the branch menu does.
@@ -371,15 +429,38 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Branch {
-    name: String,
+pub(crate) struct Branch {
+    pub name: String,
     /// The commit the branch points at.
     head: String,
-    current: bool,
+    pub current: bool,
     /// Checked out in another worktree, where Git refuses a second checkout.
-    elsewhere: bool,
+    pub elsewhere: bool,
     /// A remote's branch, named with its remote, such as `origin/main`.
-    remote: bool,
+    pub remote: bool,
+}
+
+impl Branch {
+    /// Its local name: a remote's branch becomes a local one.
+    pub(crate) fn local_name(&self) -> &str {
+        match self.name.split_once('/') {
+            Some((_, short)) if self.remote => short,
+            _ => &self.name,
+        }
+    }
+
+    pub(crate) fn target(&self, branches: &[Self]) -> SwitchTo {
+        let name = self.local_name();
+        if self.remote && !branches.iter().any(|b| !b.remote && b.name == name) {
+            SwitchTo::Track(name.to_owned(), self.head.clone())
+        } else {
+            SwitchTo::Local(name.to_owned())
+        }
+    }
+}
+
+pub(crate) fn branches(path: &Path) -> io::Result<Vec<Branch>> {
+    inspect_git(path, GitInspect::AllBranches).map(|data| parse_branches(&data.text))
 }
 
 /// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
@@ -799,7 +880,7 @@ pub struct Review {
     /// Paths waiting for the user to confirm a discard.
     discarding: Option<Vec<PathBuf>>,
     /// The local branches, read when the branch menu opens.
-    branches: Option<Job<Changes>>,
+    branches: Option<Job<Vec<Branch>>>,
     branch_list: Result<Vec<Branch>, String>,
     new_branch: String,
     pick: Pick,
@@ -1065,31 +1146,7 @@ impl Review {
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
-                Op::Track(name, head) => {
-                    change_branch(
-                        &path,
-                        BranchAction::Create {
-                            name: &name,
-                            start: &head,
-                        },
-                    )?;
-                    change_branch(&path, BranchAction::Switch { name: &name })?;
-                    Ok(format!("Switched to {name}."))
-                }
-                Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
-                    .map(|_| format!("Switched to {name}.")),
-                Op::CreateBranch(name) => {
-                    let head = GitInspect::History {
-                        limit: 1,
-                        skip: 0,
-                        path: None,
-                    };
-                    let log = inspect_git(&path, head)?;
-                    let start = log.text.split(' ').next().unwrap_or_default();
-                    change_branch(&path, BranchAction::Create { name: &name, start })?;
-                    change_branch(&path, BranchAction::Switch { name: &name })?;
-                    Ok(format!("Created {name}."))
-                }
+                Op::Switch(target) => target.switch(&path),
                 Op::Merge(name, head) => {
                     change_branch(&path, BranchAction::Merge { commit: &head })
                         .map(|_| format!("Merged {name}."))
@@ -1653,7 +1710,7 @@ impl Review {
                         if branch_row.clicked() {
                             let path = worktree.to_owned();
                             self.branches = Some(Job::start(ui.ctx(), move || {
-                                inspect_git(&path, GitInspect::AllBranches)
+                                branches(&path)
                             }));
                         }
                         // The menu holds a text field, so a click inside must not close it.
@@ -1664,9 +1721,7 @@ impl Review {
                                 if let Some(job) = &self.branches
                                     && let Some(result) = job.poll()
                                 {
-                                    self.branch_list = result
-                                        .map(|data| parse_branches(&data.text))
-                                        .map_err(|e| e.to_string());
+                                    self.branch_list = result.map_err(|e| e.to_string());
                                     self.branches = None;
                                 }
                                 ui.horizontal(|ui| {
@@ -1678,7 +1733,7 @@ impl Review {
                                     let name = self.new_branch.trim();
                                     let ready = !working && !name.is_empty();
                                     if controls::ghost_button(ui, ready, "Create").clicked() {
-                                        request = Some(Op::CreateBranch(name.to_owned()));
+                                        request = Some(Op::Switch(SwitchTo::New(name.to_owned())));
                                         ui.close();
                                     }
                                 });
@@ -1737,17 +1792,7 @@ impl Review {
                                                 let (name, head) =
                                                     (branch.name.clone(), branch.head.clone());
                                                 request = Some(match self.pick {
-                                                    // A remote's branch becomes a local one there.
-                                                    Pick::Switch if branch.remote => {
-                                                        let short = name.split_once('/').map_or(name.as_str(), |(_, b)| b).to_owned();
-                                                        let local = branches.iter().any(|b| !b.remote && b.name == short);
-                                                        if local {
-                                                            Op::Switch(short)
-                                                        } else {
-                                                            Op::Track(short, head)
-                                                        }
-                                                    }
-                                                    Pick::Switch => Op::Switch(name),
+                                                    Pick::Switch => Op::Switch(branch.target(branches)),
                                                     Pick::Merge => Op::Merge(name, head),
                                                     Pick::Rebase => Op::Rebase(name, head),
                                                 });

@@ -2,12 +2,22 @@
 //! response of the main thread says what the model read; the totals of a turn count that
 //! context once for each model call, so they are never used here.
 //!
-//! Only Claude's stream gives both numbers. Codex and Gemini end a turn with totals, and
-//! OpenCode gives each step's tokens, but none of them names the window's size.
-use super::{Chats, Connection, Provider, Uuid, codex::has_table, db_err, params, usage::count};
+//! Claude's stream gives both numbers, and so does Gemini's protocol for turns with pictures.
+//! Codex keeps them in its session file, which `codex_rollout` follows. OpenCode gives each step's
+//! tokens, and its API the model that answered and that model's window. Gemini's other turns end
+//! with totals only.
+use super::{
+    Chats, Connection, Provider, Uuid, codex::has_table, db_err, opencode, params, usage::count,
+};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use std::io;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextUsage {
@@ -23,6 +33,13 @@ pub(super) struct Tracker<'a> {
     init: Option<String>,
     /// The newest reading, and the model that gave it.
     last: Option<(u64, String)>,
+    /// Whether this turn gave a reading of its own.
+    measured: bool,
+    /// What OpenCode's newest step used, the program to ask, and its answer: the model that
+    /// answers with its window.
+    step: Option<u64>,
+    exe: Option<PathBuf>,
+    window: Option<mpsc::Receiver<(String, u64)>>,
 }
 
 impl<'a> Tracker<'a> {
@@ -32,14 +49,38 @@ impl<'a> Tracker<'a> {
             chat: chat.to_string(),
             init: None,
             last: None,
+            measured: false,
+            step: None,
+            exe: None,
+            window: None,
         }
     }
 
     /// Best effort: a reading that cannot be kept must not fail the turn.
     pub(super) fn observe(&mut self, provider: Provider, e: &Value) {
-        // A subagent fills a window of its own.
-        if provider != Provider::Claude || e["parent_tool_use_id"].is_string() {
-            return;
+        match provider {
+            // A subagent fills a window of its own.
+            Provider::Claude if !e["parent_tool_use_id"].is_string() => {}
+            Provider::Gemini if e["sessionUpdate"] == "usage_update" => {
+                if let (Some(used), Some(window)) = (count(&e["used"]), count(&e["size"])) {
+                    self.measured(ContextUsage { used, window }, None);
+                }
+                return;
+            }
+            // A turn that is not measured makes what an earlier one read out of date.
+            Provider::Gemini if e["type"] == "init" => {
+                let _ = forget(self.db, &self.chat);
+                return;
+            }
+            Provider::OpenCode if e["type"] == "step_finish" => {
+                self.step = step_used(&e["part"]["tokens"]);
+                return;
+            }
+            Provider::OpenCode if e["type"] == "step_start" => {
+                self.ask(e);
+                return;
+            }
+            _ => return,
         }
         let _ = match (e["type"].as_str(), e["subtype"].as_str()) {
             (Some("system"), Some("init")) => {
@@ -54,6 +95,76 @@ impl<'a> Tracker<'a> {
             (Some("result"), _) => self.result(&e["modelUsage"]),
             _ => Ok(()),
         };
+    }
+
+    /// Keeps a reading that came with its window.
+    pub(super) fn measured(&mut self, usage: ContextUsage, model: Option<&str>) {
+        if usage.used == 0 || usage.window == 0 {
+            return;
+        }
+        self.measured = true;
+        let _ = self.write(
+            "INSERT INTO chat_context_usage(chat,used,window,model,picked)
+             VALUES(?1,?2,?3,?4,(SELECT o.model FROM chat_options o WHERE o.chat=?1))
+             ON CONFLICT(chat) DO UPDATE SET used=excluded.used,window=excluded.window,
+               model=excluded.model,picked=excluded.picked",
+            params![self.chat, usage.used, usage.window, model],
+        );
+    }
+
+    /// Lets the tracker ask OpenCode which model answers and how large its window is.
+    pub(super) fn open_code(&mut self, exe: &Path) {
+        self.exe = Some(exe.to_owned());
+    }
+
+    /// Asks while the turn runs, once: the stream names neither.
+    fn ask(&mut self, e: &Value) {
+        let (session, message) = (&e["sessionID"], &e["part"]["messageID"]);
+        let (Some(session), Some(message)) = (session.as_str(), message.as_str()) else {
+            return;
+        };
+        let Some(exe) = self.exe.take() else {
+            return;
+        };
+        let (session, message) = (session.to_owned(), message.to_owned());
+        let known = self.known().unwrap_or(None);
+        let (send, answer) = mpsc::channel();
+        let asked = thread::Builder::new().spawn(move || {
+            if let Some(found) = opencode::window(&exe, &session, &message, known) {
+                let _ = send.send(found);
+            }
+        });
+        self.window = asked.is_ok().then_some(answer);
+    }
+
+    /// The model measured last and its window.
+    fn known(&self) -> io::Result<Option<(String, u64)>> {
+        if !has_table(self.db, "chat_context_usage")? {
+            return Ok(None);
+        }
+        let sql = "SELECT model,window FROM chat_context_usage
+            WHERE chat=? AND window>0 AND model IS NOT NULL";
+        let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+        let known = self.db.query_row(sql, [&self.chat], row);
+        known.optional().map_err(db_err)
+    }
+
+    /// Settles the reading of a turn that completed. One without a reading of its own makes what
+    /// an earlier turn read out of date.
+    pub(super) fn finish(&mut self, provider: Provider) {
+        // The answer is stored already, so a slow OpenCode only keeps the turn open this long.
+        self.settle(provider, Duration::from_secs(3));
+    }
+
+    fn settle(&mut self, provider: Provider, wait: Duration) {
+        let answer = self.window.take();
+        let found = answer.and_then(|found| found.recv_timeout(wait).ok());
+        if let (Some(used), Some((model, window))) = (self.step, found) {
+            self.measured(ContextUsage { used, window }, Some(&model));
+        }
+        if matches!(provider, Provider::Codex | Provider::OpenCode) && !self.measured {
+            let _ = forget(self.db, &self.chat);
+        }
     }
 
     fn write(&self, sql: &str, values: impl rusqlite::Params) -> io::Result<()> {
@@ -123,6 +234,22 @@ fn used(usage: &Value) -> Option<u64> {
     count(&usage["input_tokens"])?
         .checked_add(cache("cache_creation_input_tokens")?)?
         .checked_add(cache("cache_read_input_tokens")?)
+        .filter(|used| *used > 0)
+}
+
+/// Everything OpenCode counts for one response, as its own meter adds it up.
+fn step_used(tokens: &Value) -> Option<u64> {
+    let cache = &tokens["cache"];
+    let parts = [
+        &tokens["input"],
+        &tokens["output"],
+        &tokens["reasoning"],
+        &cache["read"],
+        &cache["write"],
+    ];
+    parts
+        .into_iter()
+        .try_fold(0u64, |sum, part| sum.checked_add(count(part)?))
         .filter(|used| *used > 0)
 }
 
@@ -351,6 +478,96 @@ mod tests {
         // A gateway's own name for the only model still gives its size.
         let gateway = json!({"us.anthropic.opus":{"contextWindow":200000}});
         assert_eq!(window(&gateway, None, MODEL), Some(200_000));
+        Ok(())
+    }
+
+    #[test]
+    fn gemini_measures_a_turn_with_pictures_until_one_without() -> io::Result<()> {
+        let f = fixture()?;
+        let told = |used: Value, size: Value| json!({"sessionUpdate":"usage_update","used":used,"size":size});
+        let turn = [told(json!(12_000), json!(1_048_576))];
+        assert_eq!(f.play(Provider::Gemini, &turn)?, reading(12_000, 1_048_576));
+        for odd in [
+            told(json!(0), json!(9)),
+            told(json!(9), json!(0)),
+            told(json!("9"), json!(-1)),
+        ] {
+            assert_eq!(
+                f.play(Provider::Gemini, &[odd])?,
+                reading(12_000, 1_048_576)
+            );
+        }
+        let init = json!({"type":"init","session_id":"x","model":"auto"});
+        assert_eq!(f.play(Provider::Gemini, &[init])?, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opencode_is_asked_for_the_model_that_answered_and_its_window() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture()?;
+        let exe = f.root.path().join("opencode");
+        let dir = f.root.path().display();
+        let script = format!(
+            r#"#!/bin/sh
+cd '{dir}'
+echo "$*" >> asked
+case "$3" in
+session.message.get) cat message ;;
+model.list) cat models ;;
+esac
+"#
+        );
+        std::fs::write(&exe, script)?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        let write =
+            |name: &str, text: Value| std::fs::write(f.root.path().join(name), text.to_string());
+        let model = |provider: &str| json!({"data":{"type":"assistant","model":{"id":"m","providerID":provider}}});
+        write("message", model("a"))?;
+        write(
+            "models",
+            json!({"location":{}, "data":[
+                {"id":"m","providerID":"b","limit":{"context":400_000,"output":1}},
+                {"id":"m","providerID":"a","limit":{"context":200_000,"output":1}}]}),
+        )?;
+        let turn = |tokens: Value| -> io::Result<Option<ContextUsage>> {
+            let mut tracker = Tracker::new(&f.chats.db, f.chat);
+            tracker.open_code(&exe);
+            let part = json!({"messageID":"msg_1"});
+            for _ in 0..2 {
+                tracker.observe(
+                    Provider::OpenCode,
+                    &json!({"type":"step_start","sessionID":"ses_1","part":part}),
+                );
+            }
+            tracker.observe(
+                Provider::OpenCode,
+                &json!({"type":"step_finish","part":{"tokens":tokens}}),
+            );
+            tracker.settle(Provider::OpenCode, Duration::from_secs(90));
+            f.chats.context_usage(f.chat)
+        };
+        let tokens =
+            json!({"input":77,"output":25,"reasoning":28,"cache":{"read":11904,"write":0}});
+        assert_eq!(turn(tokens.clone())?, reading(12_034, 200_000));
+        assert_eq!(turn(tokens.clone())?, reading(12_034, 200_000));
+        // The window of a model is asked for once, and the model once a turn.
+        let asked = std::fs::read_to_string(f.root.path().join("asked"))?;
+        let message =
+            "api --standalone session.message.get --param sessionID=ses_1 --param messageID=msg_1";
+        assert_eq!(
+            asked.lines().collect::<Vec<_>>(),
+            [message, "api --standalone model.list", message]
+        );
+        write("message", model("b"))?;
+        assert_eq!(turn(tokens.clone())?, reading(12_034, 400_000));
+        // A model that is not in the list, or a step without numbers, leaves nothing to show.
+        write("message", model("c"))?;
+        assert_eq!(turn(tokens.clone())?, None);
+        write("message", model("a"))?;
+        assert_eq!(turn(tokens)?, reading(12_034, 200_000));
+        assert_eq!(turn(json!({"input":"9"}))?, None);
         Ok(())
     }
 

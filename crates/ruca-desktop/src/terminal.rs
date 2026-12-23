@@ -14,7 +14,10 @@ mod search;
 mod session_title;
 use crate::terminal_session::Attachment;
 use crate::theme;
+pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+pub(crate) use session_title::{clean as clean_title, home_folder};
+
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
 pub(crate) use links::{
     Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
@@ -57,6 +60,8 @@ pub struct Terminal {
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
+    /// Set while the program still has the conversation its command named.
+    conversation: Option<session_title::Typed>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -220,14 +225,24 @@ impl Terminal {
             sessions.start_for_desktop(workspace, cwd, argv, &std::env::current_exe()?)?,
             scrollback,
         )?;
-        terminal.argv = Some(argv.to_vec());
-        terminal.session_title = session_title::Follow::launched(argv);
+        terminal.started_with(argv);
         Ok(terminal)
+    }
+
+    pub(crate) fn started_with(&mut self, argv: &[OsString]) {
+        self.argv = Some(argv.to_vec());
+        self.session_title = session_title::Follow::launched(argv);
+        self.conversation = (!argv.is_empty()).then(Default::default);
     }
 
     /// The startup directory comes from the session record, independent of OSC 7 reports.
     pub(crate) fn startup_cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// Whether it was started here with this command and still has its conversation.
+    pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
+        self.conversation.is_some() && self.argv.as_deref() == Some(argv)
     }
 
     /// The command that starts the session again.
@@ -261,6 +276,7 @@ impl Terminal {
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            conversation: None,
             argv: None,
             ended: false,
             working: false,
@@ -1485,7 +1501,7 @@ fn drop_words(root: &Path, paths: &[std::path::PathBuf]) -> io::Result<String> {
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
 /// Nothing for a path no quoting makes safe to type.
-fn shell_word(path: &Path) -> Option<String> {
+pub(crate) fn shell_word(path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         return windows_word(&text);

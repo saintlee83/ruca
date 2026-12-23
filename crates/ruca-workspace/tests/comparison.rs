@@ -537,3 +537,41 @@ fn changes_mode_rejects_redirected_parents_and_non_file_tree_entries() -> io::Re
     );
     Ok(())
 }
+
+#[test]
+fn viewer_patches_hold_whole_files_until_those_are_too_large() -> io::Result<()> {
+    use ruca_workspace::{
+        ChangeView,
+        comparison::file::{Source, Target},
+    };
+    let tmp = repo()?;
+    let path = tmp.path();
+    let read = |lines: usize| -> io::Result<[String; 2]> {
+        let whole = |word: &str| {
+            let rows = (1..=lines).map(|n| format!("line {n}\n"));
+            rows.collect::<String>().replacen("line 50\n", word, 1)
+        };
+        fs::write(path.join("file"), whole("before\n"))?;
+        git(path, &["commit", "-qam", "whole"]);
+        fs::write(path.join("file"), whole("after\n"))?;
+        let view = ChangeView::Unstaged;
+        let (_, all) = comparison::review_patch(path, view, &Base::Primary, Scope::WorkingTree)?;
+        let target = Target {
+            path: "file".into(),
+            old_path: None,
+            source: Source::Unstaged,
+        };
+        let one = target.read(path)?;
+        assert!(!all.truncated && !one.truncated);
+        Ok([all.text, one.text])
+    };
+    for text in read(200)? {
+        assert!(text.contains("@@ -1,200 +1,200 @@"), "{text}");
+        assert!(text.contains("\n line 1\n") && text.contains("\n line 200\n"));
+    }
+    for text in read(300_000)? {
+        assert!(text.contains("@@ -47,7 +47,7 @@"));
+        assert!(!text.contains("\n line 200\n"));
+    }
+    Ok(())
+}

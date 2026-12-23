@@ -251,6 +251,12 @@ fn last_run_uses_actual_launch_order_and_history_shows_the_original_turn_only() 
     assert!(h.query_by_label("Actual latest").is_none());
     click(&mut h, "Newer run");
     wait(&mut h, "Actual latest");
+    // The output is as large as the chat's text.
+    let height = |h: &Window| h.get_by_label("Actual latest").rect().height();
+    let before = height(&h);
+    h.state_mut().settings.chat_appearance.step(12.);
+    h.run_steps(2);
+    assert!(height(&h) > before * 1.6, "{before} {}", height(&h));
     click(&mut h, "Back to automation");
     h.get_by_label("Recent runs");
     h.get_by_label("Edit");

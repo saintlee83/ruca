@@ -25,7 +25,8 @@ mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
-mod documents;
+pub(crate) mod details;
+pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
 mod find;
@@ -235,12 +236,23 @@ impl Chat {
     /// what went. `before` and `after` are the draft's characters either side of it.
     fn strip_added(&mut self, text: &str, before: Option<char>, after: Option<char>) -> String {
         let (kept, removed) = hidden::strip(text, before, after);
+        self.note_removed(removed);
+        kept
+    }
+
+    /// Puts the attached pastes back into the draft, after what is typed.
+    fn return_pasted(&mut self) {
+        for text in self.documents.take_pasted() {
+            self.add_to_composer(&text);
+        }
+    }
+
+    fn note_removed(&mut self, removed: Option<hidden::Removal>) {
         match (&mut self.hidden, removed) {
             (Some((shown, _)), Some(removed)) => shown.add(removed),
             (None, Some(removed)) => self.hidden = Some((removed, !self.prompt.is_empty())),
             (_, None) => {}
         }
-        kept
     }
 
     /// What the composer holds.
@@ -637,7 +649,8 @@ impl Chat {
         if self.goal_mode || reply::command(provider, &self.prompt, skills) {
             (self.prompt.clone(), None)
         } else {
-            self.replies.compose(self.current, &self.prompt)
+            let pasted = self.documents.has_pasted();
+            self.replies.compose(self.current, &self.prompt, pasted)
         }
     }
 
@@ -763,7 +776,7 @@ impl Chat {
         sessions: &Store,
         cwd: &Path,
         width: &mut String,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         self.show_styled(
             ui,
@@ -789,7 +802,7 @@ impl Chat {
         workspace: Workspace<'_>,
         width: &mut String,
         preferences: &mut appearance::Preferences,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         let cwd = workspace.cwd;
         let pane_height = ui.available_height();
@@ -836,6 +849,13 @@ impl Chat {
                 self.error = Some(e.to_string());
             }
         }
+        // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
+        // written to: a long paste goes back into the draft.
+        if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
+            self.return_pasted();
+        }
+        let removed = self.documents.removed.take();
+        self.note_removed(removed);
         let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
         let active = if replying_on_older_page || self.transcript.off_tail() {
             self.older_active.unwrap_or(false)
@@ -1323,7 +1343,7 @@ impl Chat {
                             if let Some(query)=&mention && slash.is_none()
                                 && self.current.is_none() && editable && !submitting
                                 && self.loaded_workspace.as_deref()==Some(cwd)
-                                && !self.goal_mode && self.pictures.is_empty() && self.documents.is_empty()
+                                && !self.goal_mode && self.pictures.is_empty() && !self.documents.has_files()
                                 && crate::bots::enabled(ui.ctx())
                             {
                                 for bot in self.bots.iter().filter(|bot|bot.role.name.to_lowercase().contains(query)).take(3) {
@@ -1455,20 +1475,39 @@ impl Chat {
                             }
                             // Orca takes the hidden characters out of a paste, judged against
                             // the draft either side of where it goes.
+                            let mut replaced = None;
                             if editable && focused {
                                 let end = self.prompt.chars().count();
-                                let range = egui::TextEdit::load_state(ui.ctx(), field_id)
-                                    .and_then(|state| state.cursor.char_range())
+                                let selection = egui::TextEdit::load_state(ui.ctx(), field_id)
+                                    .and_then(|state| state.cursor.char_range());
+                                let range = selection
                                     .map_or(end..end, |range| range.as_sorted_char_range());
                                 let before = range.start.checked_sub(1);
                                 let before = before.and_then(|at| self.prompt.chars().nth(at));
                                 let after = self.prompt.chars().nth(range.end);
                                 ui.input_mut(|i| {
-                                    for event in &mut i.events {
-                                        if let egui::Event::Paste(text) = event {
-                                            *text = self.strip_added(text, before, after);
+                                    i.events.retain_mut(|event| {
+                                        let egui::Event::Paste(text) = event else {
+                                            return true;
+                                        };
+                                        // A goal is kept as typed, so its text stays in the draft.
+                                        if can_paste && !composing && documents.is_some() && !self.goal_mode {
+                                            let (clean, removed) = hidden::strip(text, None, None);
+                                            let mut rest = self.prompt.clone();
+                                            composer::cut(&mut rest, range.clone());
+                                            // An attachment is not saved, and unsent text is to be kept.
+                                            if !self.recovery.saves(&rest, &clean)
+                                                && self.documents.paste(&clean, &rest)
+                                            {
+                                                // It still replaces what was selected.
+                                                replaced = selection.filter(|range| !range.is_empty());
+                                                self.note_removed(removed);
+                                                return false;
+                                            }
                                         }
-                                    }
+                                        *text = self.strip_added(text, before, after);
+                                        true
+                                    });
                                 });
                             }
                             let field = composer::Field::Message {
@@ -1479,6 +1518,9 @@ impl Chat {
                             };
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             self.recovery.before(&self.prompt);
+                            if let Some(selection) = replaced {
+                                composer::remove(ui, field_id, &mut self.prompt, selection);
+                            }
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
                                 self.behavior.markdown,
@@ -1494,8 +1536,9 @@ impl Chat {
                                 self.transcript.dismiss(self.current);
                             }
                             let has_text = !self.prompt.trim().is_empty();
-                            let attachments_only = (self.pictures.has_notes() || !self.documents.is_empty())
-                                && !self.replies.selected(self.current) && !self.goal_mode;
+                            let attachments_only = !self.goal_mode && (self.documents.has_pasted()
+                                || (self.pictures.has_notes() || !self.documents.is_empty())
+                                    && !self.replies.selected(self.current));
                             let ready = editable && !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
@@ -1739,7 +1782,9 @@ impl Chat {
                     // Orca's details row under the composer: where the agent works.
                     if let Some(details) = details {
                         ui.add_space(4.0);
-                        details_row(ui, details, cwd);
+                        let turn = self.pending.is_some()
+                            || self.turns.iter().any(|t| matches!(t.state.as_str(), "running" | "queued"));
+                        details.show(ui, cwd, turn);
                     }
                 });
             });
@@ -2621,12 +2666,13 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                     let (mark, word, ink) = match todo.status.as_str() {
                         "completed" => ("✓", "Completed", p.muted_foreground),
                         "in_progress" => ("›", "In progress", p.foreground),
+                        "cancelled" => ("–", "Cancelled", p.muted_foreground),
                         _ => ("○", "Pending", p.foreground),
                     };
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(mark).color(ink)).on_hover_text(word);
                         let text = RichText::new(&todo.text).size(13.0).color(ink);
-                        let text = if todo.status == "completed" {
+                        let text = if ["completed", "cancelled"].contains(&todo.status.as_str()) {
                             text.strikethrough()
                         } else {
                             text
@@ -2664,10 +2710,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let clock = timing::clock(step, live, now_ms);
+        let clock = timing::clock(step, live, timing::now_ms());
         if !step.target.is_empty() {
             // Room for the exit code and the time after a long target.
             let beside = [(step.failed, 60.0), (clock.is_some(), 80.0)];
@@ -2728,72 +2771,6 @@ fn take_mention(prompt: &mut String, file: &str) {
 
 /// The workspace a file list was read for, the read still under way, and the files.
 type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
-
-/// Orca's details row under the composer: the workspace as its card names it, Main checkout
-/// or Worktree (none for a plain folder, whose icon says so), and the branch or the commit
-/// checked out.
-pub(crate) struct Details {
-    pub name: String,
-    pub kind: Option<&'static str>,
-    pub branch: Option<String>,
-    pub head: Option<String>,
-}
-
-/// Draws Orca's details row: each part, its icon and text, is named for what it copies when
-/// clicked, with more on hover.
-fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
-    let ink = ui.visuals().weak_text_color();
-    let name = &details.name;
-    let kind = details.kind.map(|k| format!(" · {k}")).unwrap_or_default();
-    let folder = (
-        Icon::Folder,
-        RichText::new(format!("{name}{kind}")).size(11.0),
-        name.clone(),
-        name.clone(),
-        cwd.display().to_string(),
-    );
-    // The branch, or the commit of a checkout on none.
-    let identity = match (&details.branch, &details.head) {
-        (Some(branch), _) => Some((
-            Icon::GitBranch,
-            RichText::new(branch).monospace().size(11.),
-            branch.clone(),
-            branch.clone(),
-            branch.clone(),
-        )),
-        (None, Some(head)) => {
-            let short = head.get(..7).unwrap_or(head);
-            let label = format!("Commit {short} (not a branch)");
-            Some((
-                Icon::GitCommit,
-                RichText::new(&label).monospace().size(11.),
-                label,
-                head.clone(),
-                format!("Detached HEAD at {short}. You are viewing a commit, not a branch."),
-            ))
-        }
-        (None, None) => None,
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // A narrow row keeps the branch, as Orca's does.
-        let narrow = identity.is_some() && ui.available_width() < 384.0;
-        let parts = (!narrow).then_some(folder).into_iter().chain(identity);
-        for (icon, text, shown, value, tip) in parts {
-            let button =
-                egui::Button::image_and_text(icons::widget(icon, 12.0, ink), text.color(ink));
-            let button = ui.add(button.frame(false));
-            button.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Copy {shown}"))
-            });
-            if button.on_hover_text(tip).clicked() {
-                ui.ctx().copy_text(value);
-                crate::toast::info(ui.ctx(), "Copied");
-            }
-        }
-    });
-}
 
 /// A selection quoted as Orca adds one to the composer, for the agent to read as context.
 /// Every line break counts, so a Unicode paragraph separator cannot carry text out of it.

@@ -30,6 +30,8 @@ pub enum Navigation {
         ruca_sessions::Uuid,
         crate::workbench::agent_drop::SessionTarget,
     ),
+    /// A session from an agent's own file: the workspace, the session's folder and command.
+    ResumeTranscript(PathBuf, PathBuf, Vec<std::ffi::OsString>),
     Activity(PathBuf, Option<crate::activity::ThreadKey>),
     ChatActivity(PathBuf, ChatTarget),
     Bot(crate::bots::Visit),
@@ -334,6 +336,7 @@ impl Desktop {
                 nav,
                 Navigation::CloseFile { .. }
                     | Navigation::ResumeConversation(..)
+                    | Navigation::ResumeTranscript(..)
                     | Navigation::ChatActivity(..)
                     | Navigation::Bot(..)
                     | Navigation::OpenTab(..)
@@ -381,6 +384,7 @@ impl Desktop {
                     self.next,
                     Some(
                         Navigation::ResumeConversation(..)
+                            | Navigation::ResumeTranscript(..)
                             | Navigation::ChatActivity(..)
                             | Navigation::Bot(..)
                             | Navigation::OpenTab(..)
@@ -413,6 +417,9 @@ impl Desktop {
             Navigation::OpenTab(target) => self.visit_open_tab(target),
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)
+            }
+            Navigation::ResumeTranscript(path, cwd, argv) => {
+                self.resume_transcript(ctx, path, cwd, argv)
             }
             Navigation::Created(new) => self.open_created(ctx, *new),
             Navigation::Attached(visit) => self.visit_attached(ctx, *visit),

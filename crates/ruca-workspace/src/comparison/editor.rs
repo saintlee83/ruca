@@ -30,7 +30,7 @@ fn git(path: &Path) -> Command {
 fn blob(path: &Path, commit: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     let mut ls = git(path);
     ls.args(["ls-tree", "-z", commit, "--", name]);
-    let (record, truncated) = bounded_bytes(ls, 64 * 1024)?;
+    let (record, truncated) = bounded_bytes(&mut ls, 64 * 1024)?;
     if record.is_empty() {
         return Ok(None);
     }
@@ -51,7 +51,7 @@ fn blob(path: &Path, commit: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     // filters. A missing local object is an error, not an empty file.
     let mut cat = git(path);
     cat.args(["cat-file", "blob", oid]);
-    let (bytes, truncated) = bounded_bytes(cat, BLOB_LIMIT)?;
+    let (bytes, truncated) = bounded_bytes(&mut cat, BLOB_LIMIT)?;
     if truncated {
         return Err(invalid(
             "The committed file exceeds the 4 MiB editor limit.",

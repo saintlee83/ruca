@@ -91,6 +91,26 @@ fn byte_at(text: &str, index: usize) -> usize {
         .map_or(text.len(), |(at, _)| at)
 }
 
+/// Takes the characters of `range` out of `text`.
+pub(super) fn cut(text: &mut String, range: std::ops::Range<usize>) {
+    let bytes = byte_at(text, range.start)..byte_at(text, range.end);
+    text.replace_range(bytes, "");
+}
+
+/// Deletes the selection as typing over it does: undo brings it back.
+pub(super) fn remove(ui: &Ui, id: Id, text: &mut String, selection: CCursorRange) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let mut undo = state.undoer();
+    undo.add_undo(&(selection, text.clone()));
+    state.set_undoer(undo);
+    let range = selection.as_sorted_char_range();
+    let start = CCursor::new(range.start);
+    cut(text, range);
+    state.cursor.set_char_range(Some(CCursorRange::one(start)));
+    state.store(ui.ctx(), id);
+    ui.ctx().request_repaint();
+}
+
 fn change(
     ui: &Ui,
     id: Id,
@@ -244,6 +264,7 @@ pub(super) fn show(
                         .show(ui)
                 })
                 .inner;
+            crate::text_menu::drawn(&output, markdown);
             Styling::remember(ui, id, held.as_ref(), &output.galley.job);
             if ui
                 .data_mut(|d| d.remove_temp::<bool>(id.with("markdown-reveal")))
@@ -368,6 +389,22 @@ mod tests {
         h.key_press(Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().text, "a\n\n");
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn the_context_menu_formats_the_draft() {
+        use crate::text_menu::tests::{choose, right_click};
+        let mut h = editor("one");
+        crate::text_menu::install(&h.ctx);
+        h.run_steps(2);
+        let field = h.ctx.read_response(field_id()).unwrap().rect;
+        right_click(&mut h, field.left_top() + egui::vec2(12.0, 12.0));
+        choose(&mut h, "Format");
+        h.run_steps(3);
+        choose(&mut h, "Checklist");
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- [ ] one");
         assert!(h.state().sent.is_empty());
     }
 

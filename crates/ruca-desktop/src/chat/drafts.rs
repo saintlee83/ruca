@@ -340,6 +340,14 @@ impl Slot {
         record.write(save.then_some(text));
     }
 
+    /// Whether `added` would still be saved as part of the draft.
+    pub fn saves(&self, prompt: &str, added: &str) -> bool {
+        self.record.is_some()
+            && self.excluded.is_none()
+            && prompt.len() + added.len() <= MAX_BYTES
+            && eligible(added)
+    }
+
     pub fn ticket(&self) -> Option<worker::Ticket> {
         self.record.as_ref().map(Record::ticket)
     }

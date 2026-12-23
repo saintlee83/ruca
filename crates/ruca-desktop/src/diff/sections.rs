@@ -138,13 +138,23 @@ impl DiffView {
     pub(crate) fn restore_sections(&mut self, old: &Self, was_truncated: bool, truncated: bool) {
         self.initialized = old.initialized;
         self.tree.closed.clone_from(&old.tree.closed);
-        if old.folded.is_empty() && old.viewed.is_empty() {
+        if old.folded.is_empty() && old.viewed.is_empty() && old.opened.is_empty() {
             return;
         }
         let mut states = HashMap::new();
         for (header, text) in old.complete_sections(was_truncated) {
             if !text.contains('\u{fffd}') {
-                let state = (old.folded.contains(&header), old.viewed.contains(&header));
+                let end = header + text.lines().count();
+                // Opened lines move with their file.
+                let opened: Vec<_> = (old.opened.iter())
+                    .filter(|lines| (header..end).contains(&lines.start))
+                    .map(|lines| lines.start - header..lines.end - header)
+                    .collect();
+                let state = (
+                    old.folded.contains(&header),
+                    old.viewed.contains(&header),
+                    opened,
+                );
                 states
                     .entry(text)
                     .and_modify(|state| *state = None)
@@ -153,8 +163,12 @@ impl DiffView {
         }
         let mut folded = BTreeSet::new();
         let mut viewed = BTreeSet::new();
+        let mut shown_again = vec![];
         for (header, section) in self.complete_sections(truncated) {
-            if let Some(Some((collapse, mark))) = states.remove(section) {
+            if let Some(Some((collapse, mark, opened))) = states.remove(section) {
+                let moved =
+                    |lines: std::ops::Range<usize>| lines.start + header..lines.end + header;
+                shown_again.extend(opened.into_iter().map(moved));
                 if collapse {
                     folded.insert(header);
                 }
@@ -165,5 +179,6 @@ impl DiffView {
         }
         self.folded = folded;
         self.viewed = viewed;
+        self.opened = shown_again;
     }
 }
