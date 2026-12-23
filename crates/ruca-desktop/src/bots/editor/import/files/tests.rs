@@ -186,7 +186,7 @@ fn a_line_keeps_the_heading_and_lead_that_give_it_its_meaning() {
             "Later: Rest",
         ]
     );
-    assert_eq!(parsed.opening.as_deref(), Some("Intro goes on."));
+    assert_eq!(parsed.opening.as_deref(), Some("Rules: Intro goes on."));
     let long = parse(&format!("## Never\n{}", "send it ".repeat(300)));
     assert!(long.facts.len() > 2);
     for fact in &long.facts {
@@ -256,4 +256,16 @@ fn links_out_of_the_folder_are_not_followed() -> io::Result<()> {
     symlink(root.path().join("outside"), apps.join("workspace"))?;
     assert!(find(&[("OpenClaw", apps)]).is_empty());
     Ok(())
+}
+
+#[test]
+fn a_purpose_keeps_its_heading_and_a_name_is_checked_as_shown() {
+    let opening = |text| parse(text).opening;
+    assert_eq!(
+        opening("# SOUL.md\n\n## Never\n\nSend mail.").as_deref(),
+        Some("Never: Send mail.")
+    );
+    assert_eq!(given_name("Name: Molty").as_deref(), Some("Molty"));
+    let key = "Name: s\u{200b}k-proj\u{200b}ect1234567890abcdef";
+    assert_eq!(given_name(key), None);
 }

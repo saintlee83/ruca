@@ -280,7 +280,8 @@ fn secret(text: &str, rule: &Regex) -> bool {
 
 fn given_name(identity: &str) -> Option<String> {
     let line = NAME_LINE.captures(identity)?;
-    if secret(line[0].trim(), &SECRET_LINE) {
+    // Checked as it will be shown: a hidden character can split a key.
+    if secret(clean(&line[0]).trim(), &SECRET_LINE) {
         return None;
     }
     let name = clean(&line[1]);
@@ -292,7 +293,7 @@ fn given_name(identity: &str) -> Option<String> {
 #[derive(Default)]
 struct Parsed {
     facts: Vec<String>,
-    /// The first paragraph, for what the bot is for.
+    /// The first paragraph with what it is under, for what the bot is for.
     opening: Option<String>,
     secrets: usize,
 }
@@ -421,7 +422,7 @@ fn parse(text: &str) -> Parsed {
             continue;
         }
         if kind == 0 && parsed.opening.is_none() {
-            parsed.opening = Some(body.clone());
+            parsed.opening = Some(whole.clone());
         }
         let mut pieces = parts(&whole, FACT);
         if pieces.len() > 1 {
