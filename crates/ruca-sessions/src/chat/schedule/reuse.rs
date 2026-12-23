@@ -171,7 +171,7 @@ impl Chats {
             .transpose()
     }
 
-    /// Whether a run whose precheck passed can start now. While its bot is paused or the user's
+    /// Whether a run whose precheck passed, or could not start yet, can go on now. While its bot is paused or the user's
     /// turn runs in its conversation it is deferred, which keeps the precheck's answer, until its
     /// grace is over.
     /// Caller holds the transaction.

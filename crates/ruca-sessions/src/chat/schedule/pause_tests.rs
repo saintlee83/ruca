@@ -3,11 +3,6 @@
 use super::*;
 use crate::chat::{
     bots::settings::Settings,
-    events::EventTarget,
-    runs::{
-        Plan,
-        coordinator::{Progress, Ticket},
-    },
     schedule::local::{Save, Target, Timing},
 };
 
@@ -47,6 +42,7 @@ fn hourly(chats: &Chats, cwd: &Path, options: Options) -> io::Result<Schedule> {
     )
 }
 
+#[cfg(unix)]
 fn turns(chats: &Chats) -> u64 {
     chats
         .db
@@ -125,7 +121,7 @@ fn a_claimed_run_waits_when_the_pause_comes_before_its_turn() -> io::Result<()> 
         .chat
         .unwrap();
     let state = |to: &str| {
-        let sql = "UPDATE schedule_run_options SET state=?,branch='run' WHERE chat=?";
+        let sql = "UPDATE schedule_run_options SET state=?,branch='run',stdout='' WHERE chat=?";
         chats.db.execute(sql, [to, &run.to_string()]).unwrap()
     };
     state("passed");
@@ -156,6 +152,39 @@ fn a_claimed_run_waits_when_the_pause_comes_before_its_turn() -> io::Result<()> 
             .unwrap();
         assert_eq!(branch, None);
     }
+    Ok(())
+}
+
+#[test]
+fn a_precheck_that_has_not_started_waits_for_the_pause_to_end() -> io::Result<()> {
+    let (root, chats, _) = setup(Provider::Claude)?;
+    let options = Options {
+        precheck: Some(Precheck {
+            command: "exit 0".into(),
+            timeout_seconds: 5,
+        }),
+        ..Default::default()
+    };
+    let job = hourly(&chats, root.path(), options)?;
+    let claim = chats.claim_due(job.next_ms)?.unwrap();
+    assert!(claim.precheck);
+    let run = claim.dispatch.chat.unwrap();
+    chats.pause_bot(job.bot, true)?;
+    chats.run_precheck(run)?;
+    assert_eq!(chats.precheck_output(run)?, None);
+    assert!(chats.deferred(&run.to_string())?);
+    assert!(chats.claim_checked()?.is_none());
+    // Long after the time the check had.
+    let old = "UPDATE bot_work SET created=1 WHERE chat=?";
+    chats.db.execute(old, [run.to_string()]).unwrap();
+    chats.pause_bot(job.bot, false)?;
+    let again = chats.claim_checked()?.unwrap();
+    assert!(again.precheck && again.dispatch.chat == Some(run));
+    assert!(chats.claim_checked()?.is_none());
+    chats.run_precheck(run)?;
+    assert!(chats.run_precheck(run).is_err());
+    let checked = chats.claim_checked()?.unwrap();
+    assert!(!checked.precheck && checked.dispatch.chat == Some(run));
     Ok(())
 }
 
@@ -193,6 +222,13 @@ fn nothing_else_starts_a_paused_bot_and_accepted_work_is_kept() -> io::Result<()
 
 #[cfg(unix)]
 fn paused_bot_is_refused() -> io::Result<()> {
+    use crate::chat::{
+        events::EventTarget,
+        runs::{
+            Plan,
+            coordinator::{Progress, Ticket},
+        },
+    };
     let worker = std::env::current_dir()?.join("worker");
     let (root, chats, bot) = setup(Provider::Claude)?;
     let other = register(&chats, root.path(), Provider::Claude, "Helper")?;
