@@ -471,6 +471,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Show creation phases, cancellation and draft-based retry — `creation.rs`, `creation/progress.rs`.
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
+- ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. The branch and child workspaces stay. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
 - ✓ [M] Set project initials, emoji, color or a PNG and open the project preview — `sidebar/marks.rs`.
@@ -824,7 +825,7 @@ The [usage guide](usage.md#workspaces) covers these controls. The table describe
 
 ## Open decisions
 
-- **Force delete and bulk workspace cleanup** (21 features). Ruca refuses to delete a worktree with local files and has no force path. Should we add force delete, multi-select batch delete, the Review workspaces cleanup dialog, size scan and automatic cleanup rules (all of which can remove uncommitted work)?
+- **Bulk workspace cleanup** (21 features with the force delete of one worktree, which is built). Decided on 2026-11-30 in a practical form: a cleanup list to review, and no deletion without a confirmation. Still open are multi-select batch delete, the Review workspaces cleanup dialog, size scan and automatic cleanup rules (all of which can remove uncommitted work).
 - **Ending sessions in bulk** (4 features). Add Kill all sessions, the PTY list with End selected, and terminal-service restart banners? Ruca has one worker per session and no daemon, so this is new destructive behavior.
 - **Deleting data outside the workspace** (3 features). Should Ruca delete agent history (~/.claude, ~/.codex) with a workspace, delete skill folders from agent directories, and offer an Uninstall that removes app data and hooks?
 - **Interactive chat provider protocol and MCP** (8 features). Steer, plan mode, approval and question cards, the worker dock, MCP tray, repo MCP configs and fork/rewind need providers run interactively instead of today's --print / exec mode. Take on that rewrite of the chat runner?
