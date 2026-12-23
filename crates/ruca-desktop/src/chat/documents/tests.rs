@@ -599,6 +599,18 @@ fn a_paste_that_cannot_be_attached_stays_in_the_draft() -> io::Result<()> {
     paste(&mut h, &f, &long);
     assert_eq!(f.choices(&h), 0);
     assert_eq!(f.chat(&h).composer(), long);
+    // Nor what is saved as unsent text, which an attachment is not.
+    h.state_mut().settings.remember_chat_text = true;
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    chat.goal_mode = false;
+    h.run_steps(4);
+    paste(&mut h, &f, &long);
+    assert_eq!(f.choices(&h), 0);
+    assert_eq!(f.chat(&h).composer(), long);
+    paste(&mut h, &f, &long);
+    paste(&mut h, &f, &long);
+    assert_eq!(f.choices(&h), 1, "past what is saved");
     Ok(())
 }
 

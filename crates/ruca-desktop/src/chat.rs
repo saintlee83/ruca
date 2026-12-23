@@ -1453,7 +1453,10 @@ impl Chat {
                                         // A goal is kept as typed, so its text stays in the draft.
                                         if can_paste && documents.is_some() && !self.goal_mode {
                                             let (clean, removed) = hidden::strip(text, None, None);
-                                            if self.documents.paste(&clean, &self.prompt) {
+                                            // An attachment is not saved, and unsent text is to be kept.
+                                            if !self.recovery.saves(&self.prompt, &clean)
+                                                && self.documents.paste(&clean, &self.prompt)
+                                            {
                                                 self.note_removed(removed);
                                                 return false;
                                             }
