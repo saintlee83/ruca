@@ -40,6 +40,7 @@ mod navigation;
 mod new_markdown;
 mod notify;
 mod onboarding;
+mod open_files;
 mod picker;
 mod plugins;
 mod ports;
@@ -101,7 +102,8 @@ fn main() -> eframe::Result {
     // profile. Worker and browser entry points are handled above.
     let mut background = false;
     if let Some(arg) = std::env::args_os().nth(1) {
-        const USAGE: &str = "Usage: ruca-desktop [--help | --version | --background | FOLDER]";
+        const USAGE: &str =
+            "Usage: ruca-desktop [--help | --version | --background | FOLDER | FILE]";
         match arg.to_str() {
             Some("--version" | "-V") => {
                 println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -156,6 +158,7 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "macos")]
     {
+        open_files::mac::install();
         lifecycle::run(|| run_desktop(store, instance, folder, background))
     }
     #[cfg(not(target_os = "macos"))]
@@ -220,8 +223,10 @@ fn run_desktop(
                 instance.publish_window(cc);
                 instance.listen(&cc.egui_ctx);
             }
+            #[cfg(target_os = "macos")]
+            notify::introduce(&cc.egui_ctx, &mut desktop.settings);
             if let Some(folder) = folder {
-                desktop.open_launched(folder);
+                desktop.open_launched(&cc.egui_ctx, folder);
             }
             Ok(Box::new(desktop))
         }),
@@ -916,6 +921,7 @@ struct Desktop {
     updates: updates::Updates,
     remote: remote::Remote,
     next: Option<Navigation>,
+    file_launched: Option<job::Job<open_files::Found>>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
     chat_text: chat::drafts::Window,
@@ -1225,6 +1231,7 @@ impl Desktop {
             },
             updates: Default::default(),
             next: None,
+            file_launched: None,
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
             chat_text: Default::default(),
@@ -2199,6 +2206,7 @@ impl Desktop {
                             format!("{} is waiting for you.", terminal.label()),
                             place.to_owned(),
                             path.clone(),
+                            activity::ThreadKey::Terminal(terminal.id()),
                         ));
                     }
                     let rang = terminal.rang();
@@ -2209,6 +2217,7 @@ impl Desktop {
                             format!("{} rang the bell.", terminal.label()),
                             place.to_owned(),
                             path.clone(),
+                            activity::ThreadKey::Terminal(terminal.id()),
                         ));
                     }
                     live |= !terminal.ended;
@@ -2242,7 +2251,8 @@ impl Desktop {
                         .file_name()
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
-                    quiet.push((format!("{title} {said}"), place, info.cwd.clone()));
+                    let thread = activity::ThreadKey::Chat(info.id);
+                    quiet.push((format!("{title} {said}"), place, info.cwd.clone(), thread));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);
@@ -2258,7 +2268,7 @@ impl Desktop {
                 egui::UserAttentionType::Informational,
             ));
         }
-        for (pane, place, path) in quiet.iter().filter(|_| self.settings.notifications) {
+        for (pane, place, path, thread) in quiet.iter().filter(|_| self.settings.notifications) {
             // Orca's Suppress while focused: the workspace in front is already seen.
             let seen = focused && self.workspace.as_ref() == Some(path);
             if (seen && self.settings.notify_suppress_focused)
@@ -2269,10 +2279,12 @@ impl Desktop {
             let place = place.to_string_lossy();
             let s = &self.settings;
             notify::send(
+                ctx,
                 &format!("Ruca · {place}"),
                 pane,
                 &s.notify_sound,
                 s.notify_volume,
+                Some((path.clone(), *thread)),
             );
         }
     }
@@ -3378,6 +3390,13 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.later_launches(ctx);
+        self.poll_open_files(ctx);
+        if let Some(target) = notify::clicked() {
+            single_instance::bring_forward(ctx);
+            if let Some(target) = target {
+                self.open_notified(target);
+            }
+        }
         self.poll_keybindings(ctx);
         self.observe_tab_traversal(ctx);
         self.observe_tab_ime(ctx);

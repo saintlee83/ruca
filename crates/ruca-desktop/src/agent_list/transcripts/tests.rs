@@ -1,10 +1,5 @@
 use super::{super::*, Cache, PASS, Root, resume};
-use crate::{
-    Desktop,
-    right_sidebar::Activity,
-    tabs::{Tab, Tabs},
-    tests::window,
-};
+use crate::{Desktop, right_sidebar::Activity, tests::window};
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
 use std::{fs, time::SystemTime};
@@ -565,6 +560,7 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     let mut terminal = crate::terminal::Terminal::attach(session).unwrap();
     terminal.started_with(&argv);
     let pane = terminal.id();
+    use crate::tabs::{Tab, Tabs};
     let tabs = vec![
         Tab::Terminal(crate::split::Split::Leaf(terminal)),
         Tab::Browser,
