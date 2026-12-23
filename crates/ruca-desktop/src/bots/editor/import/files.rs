@@ -59,6 +59,8 @@ static SECRET_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// A secret's name with its value right after it, once lines and headings are joined.
 static SECRET_PAIR: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}\W{{0,3}}(:|=|\bis\b)\s*\S")));
+static SECRET_LABEL: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"^\W*(\w+\W+)?{SECRET_WORD}\W*$")));
 static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"\b(sk-[\w-]{8,}|xox[abprse]-[\w-]{8,}|xapp-[\w-]{8,}|gh[opsu]_\w{8,}|github_pat_\w{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tvly-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})",
@@ -288,29 +290,30 @@ fn parts(text: &str, limit: usize) -> Vec<String> {
     parts
 }
 
-/// The end of a text longer than `limit`: what a heading or lead forbids tends to stand there.
-fn ending(text: &str, limit: usize) -> String {
-    if text.encode_utf16().count() <= limit {
-        return text.to_owned();
-    }
-    let mut room = limit - 1;
-    let words = text.split_whitespace().rev().take_while(|word| {
-        let units = word.encode_utf16().count() + 1;
-        let fits = units <= room;
-        room = room.saturating_sub(units);
-        fits
-    });
-    let mut words: Vec<&str> = words.collect();
-    words.push("…");
-    words.reverse();
-    words.join(" ")
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// A heading or a lead, or what makes each line under it too long to be a fact. Without its
+/// start or its end such a line could mean the opposite.
+fn bounded(text: &str) -> String {
+    text.chars().take(FACT + 1).collect()
+}
+
+fn words(text: &str) -> String {
+    WORD_BREAK
+        .replace_all(text, "$1 $2")
+        .replace(['_', '-'], " ")
+}
+
+/// Whether a text only names a secret, whose value then stands below it. A paragraph asks this
+/// again for each of its lines, so a long one is not read each time.
+fn label(text: &str) -> bool {
+    text.len() <= 200 && SECRET_LABEL.is_match(&words(text))
 }
 
 fn secret(text: &str, rule: &Regex) -> bool {
-    let words = WORD_BREAK
-        .replace_all(text, "$1 $2")
-        .replace(['_', '-'], " ");
-    memory::credential_like(text) || rule.is_match(&words) || SECRET_SHAPE.is_match(text)
+    memory::credential_like(text) || rule.is_match(&words(text)) || SECRET_SHAPE.is_match(text)
 }
 
 fn given_name(identity: &str) -> Option<String> {
@@ -342,8 +345,19 @@ impl Parsed {
         // "I never:" belongs to each item of the list after it.
         let mut leads = [String::new(), String::new()];
         let mut after_lead = false;
+        let under_units = units(&under);
+        // 1 right after a secret's name, 2 in the list of its values.
+        let mut told = 0;
         for block in blocks {
             let kind = block.kind;
+            let value = told == 1 || told == 2 && kind > 0;
+            told = if label(&block.body) {
+                1
+            } else if value && kind > 0 {
+                2
+            } else {
+                0
+            };
             let before = match kind {
                 // The list has ended, unless the paragraph itself follows the colon.
                 0 if !after_lead => String::new(),
@@ -360,19 +374,24 @@ impl Parsed {
             if block.body.ends_with(':') {
                 // A bullet with nothing after its colon is a field nobody filled in.
                 if kind < 2 {
-                    leads[kind] = ending(if kind == 0 { &body } else { &block.body }, FACT);
+                    leads[kind] = bounded(if kind == 0 { &body } else { &block.body });
                 }
                 continue;
             }
-            if block.secret || hidden {
+            if block.secret || hidden || value {
                 self.secrets += 1;
                 continue;
             }
-            if self.facts.len() == memory::MAX_CONTEXT_FACTS || self.secrets >= SECRETS {
+            // A part of a longer one could lose the "never" at its start.
+            if self.facts.len() == memory::MAX_CONTEXT_FACTS
+                || self.secrets >= SECRETS
+                || under_units + units(&body) > FACT
+            {
                 self.over += 1;
                 continue;
             }
             let whole = format!("{under}{body}");
+            let whole = whole.split_whitespace().collect::<Vec<_>>().join(" ");
             if secret(&whole, &SECRET_PAIR) {
                 self.secrets += 1;
                 continue;
@@ -380,23 +399,7 @@ impl Parsed {
             if kind == 0 && self.opening.is_none() {
                 self.opening = Some(whole.clone());
             }
-            let mut pieces = parts(&whole, FACT);
-            if pieces.len() > 1 {
-                // Every part says what it is under. An unusually long heading gives way to its text.
-                let under = ending(format!("{under}{before}").trim(), FACT / 4);
-                let room = FACT - under.encode_utf16().count() - 1;
-                pieces = parts(&block.body, room)
-                    .into_iter()
-                    .map(|part| format!("{under} {part}").trim().to_owned())
-                    .collect();
-            }
-            for piece in pieces {
-                if self.facts.len() < memory::MAX_CONTEXT_FACTS {
-                    self.facts.push(piece);
-                } else {
-                    self.over += 1;
-                }
-            }
+            self.facts.push(whole);
         }
     }
 }
@@ -415,9 +418,13 @@ struct Heads(Vec<(usize, String, bool)>);
 impl Heads {
     fn enter(&mut self, level: usize, text: &str, hidden: bool) {
         self.0.retain(|(above, ..)| *above < level);
-        let hidden = hidden || secret(text, &SECRET_LINE);
-        // Copied to every line below it, so its length is bounded.
-        let text = ending(text.trim_end_matches([':', '#', ' ']), FACT / 4);
+        // The part after a file's name is not shown with the lines, but it can name a secret.
+        let own = match text.split_once(' ') {
+            Some((_, rest)) if file_title(text) => rest,
+            _ => text,
+        };
+        let hidden = hidden || secret(text, &SECRET_LINE) || label(own);
+        let text = bounded(text.trim_end_matches([':', '#', ' ']));
         self.0.push((level, text, hidden));
     }
 
@@ -491,9 +498,9 @@ fn parse(text: &str) -> Parsed {
         let hidden = secret(trimmed, &SECRET_LINE);
         match blocks.last_mut() {
             Some(block) if fenced || line.starts_with(' ') || (open && item.is_none()) => {
+                block.secret |= hidden || label(&block.body);
                 block.body.push(' ');
                 block.body.push_str(trimmed);
-                block.secret |= hidden;
             }
             _ => {
                 let (kind, body) = item.map_or((0, trimmed.to_owned()), |item| {

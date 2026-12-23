@@ -187,12 +187,9 @@ fn a_line_keeps_the_heading_and_lead_that_give_it_its_meaning() {
         ]
     );
     assert_eq!(parsed.opening.as_deref(), Some("Rules: Intro goes on."));
-    let long = parse(&format!("## Never\n{}", "send it ".repeat(300)));
-    assert!(long.facts.len() > 2);
-    for fact in &long.facts {
-        assert!(fact.starts_with("Never: send") || fact.starts_with("Never: it"));
-        assert!(fact.encode_utf16().count() <= FACT);
-    }
+    // A part of a longer entry would not say what it forbids.
+    let long = parse(&format!("Never: {}\n\nHi", "send it, ".repeat(300)));
+    assert_eq!((long.facts, long.over), (vec!["Hi".to_owned()], 1));
 }
 
 #[test]
@@ -289,37 +286,33 @@ fn a_secret_in_a_table_is_left_out_with_its_rows() {
 }
 
 #[test]
-fn a_long_heading_or_lead_is_not_copied_whole_to_each_line() {
+fn lines_under_a_heading_or_lead_too_long_to_repeat_are_left_out() {
     let long = "word ".repeat(20_000);
     for start in [
-        format!("## {long}never\n"),
-        format!("{long}never:\n"),
-        format!("1. {long}never:\n"),
+        format!("## Never {long}\n"),
+        format!("Never {long}:\n"),
+        format!("1. Never {long}:\n"),
     ] {
-        let parsed = parse(&(start + &"- send mail\n".repeat(1000)));
-        assert_eq!(parsed.facts.len(), memory::MAX_CONTEXT_FACTS);
-        assert_eq!(parsed.over, 1000 - memory::MAX_CONTEXT_FACTS);
-        for fact in &parsed.facts {
-            assert!(fact.starts_with("… word") && fact.len() <= FACT, "{fact}");
-            let said = fact.trim_end_matches("send mail").trim_end();
-            assert!(said.trim_end_matches(':').ends_with("never"), "{fact}");
-        }
+        let parsed = parse(&(start + &"- send mail\n".repeat(1000) + "# Later\nHi"));
+        assert_eq!(parsed.over, 1000);
+        assert!(parsed.facts[0].ends_with("Hi"));
     }
 }
 
 #[test]
 fn a_note_of_tiny_entries_under_long_headings_is_not_read_to_the_end() {
     let heads = |count| -> String {
-        let head = |level| format!("{} {}\n", "#".repeat(level), "한 ".repeat(124));
+        let head = |level| format!("{} {}\n", "#".repeat(level), "한 ".repeat(62));
         (1..=count).map(head).collect()
     };
     // Paragraphs and leads under six headings, sections under five, secrets told by a heading.
     for (text, facts, over, secrets) in [
         (heads(6) + &"a\n\n".repeat(40_000), 200, 39_800, 0),
         (heads(6) + &"a:\n\n".repeat(10_000), 0, 0, 0),
+        ("a\n".repeat(100_000), 0, 1, 0),
         (heads(5) + &"###### b\na\n".repeat(10_000), 200, 9_800, 0),
         (
-            heads(5) + "###### password\n" + &": a\n\n".repeat(10_000),
+            heads(5) + "###### my old password\n" + &": a\n\n".repeat(10_000),
             0,
             9_000,
             SECRETS,
@@ -349,6 +342,24 @@ fn an_underlined_heading_is_a_heading() {
         ["vibe: calm", "Hello: There"]
     );
     assert_eq!(facts("- One\n---\nTwo"), ["One", "Two"]);
+}
+
+#[test]
+fn a_secret_s_name_alone_takes_what_follows_with_it() {
+    for text in [
+        "**Password**\n\nhunter2\n\nHi",
+        "Mail password\nhunter2\n\nHi",
+        "API_KEY\n```\nhunter2\n```\n\nHi",
+        "Passwords\n\n- hunter2\n- hunter3\n\nHi",
+        "# MEMORY.md - Passwords\nhunter2\n# Rest\nHi",
+        "## Tokens\n\n- hunter2\n## Rest\nHi",
+    ] {
+        let parsed = parse(text);
+        let said = parsed.facts.join(" ");
+        assert!(said.ends_with("Hi") && !said.contains("hunter"), "{said}");
+        assert!(parsed.secrets > 0);
+    }
+    assert_eq!(parse("- Never share passwords\n- Be brief").facts.len(), 2);
 }
 
 #[test]
