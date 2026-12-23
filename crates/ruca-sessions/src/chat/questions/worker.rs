@@ -229,6 +229,19 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// Call it in a transaction, so that the turn still owns the chat when this is written.
+    fn save_session(&self) -> io::Result<()> {
+        self.chats.check_question_owner(self.chat, self.sid)?;
+        self.chats
+            .db
+            .execute(
+                "UPDATE chats SET thread=? WHERE id=?",
+                params![self.native, self.chat.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     fn run(&mut self, previous: Option<&str>, prompt: String) -> io::Result<usage::Capture> {
         self.send(&json!({"type":"user","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
@@ -236,6 +249,7 @@ impl Turn<'_> {
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
+        let mut responded = false;
         loop {
             let frame = self.next()?;
             let kind = frame["type"].as_str().ok_or_else(disconnected)?;
@@ -270,12 +284,21 @@ impl Turn<'_> {
                     let p = self.pending.take().unwrap();
                     self.chats.finish_question(&p.offer, false)?;
                 }
-                "assistant" => self.observe(&frame)?,
+                "assistant" => {
+                    responded = true;
+                    self.observe(&frame)?;
+                }
                 "user" => self.result(&frame)?,
                 "result" => {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
                         limit.record(self.chats, Provider::Claude, self.sid, text);
+                        // Before its first response Claude may have no session to resume.
+                        if responded {
+                            let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
+                            self.save_session()?;
+                            tx.commit().map_err(db_err)?;
+                        }
                         return Err(io::Error::other(
                             "Claude did not complete the interactive turn",
                         ));
@@ -286,12 +309,7 @@ impl Turn<'_> {
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
                     capture.observe(Provider::Claude, &frame);
                     let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
-                    self.chats.check_question_owner(self.chat, self.sid)?;
-                    tx.execute(
-                        "UPDATE chats SET thread=? WHERE id=?",
-                        params![self.native, self.chat.to_string()],
-                    )
-                    .map_err(db_err)?;
+                    self.save_session()?;
                     tx.execute(
                         "UPDATE turns SET answer=? WHERE session=?",
                         params![answer, self.sid.to_string()],

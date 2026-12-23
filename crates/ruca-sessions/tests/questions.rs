@@ -267,3 +267,16 @@ fn provider_withdrawal_mismatch_and_other_tools_never_receive_permission() -> io
     );
     Ok(())
 }
+
+#[test]
+fn a_first_turn_that_hits_the_usage_limit_keeps_its_session() -> io::Result<()> {
+    for (mode, kept) in [("limit", true), ("unanswered", false)] {
+        let f = Fixture::new()?;
+        f.send(mode)?;
+        assert_eq!(f.settled()?.state, "failed", "{mode}");
+        assert_eq!(f.chats.thread(f.chat)?.is_some(), kept, "{mode}");
+        let limit = f.chats.usage_limit(f.chat)?.unwrap();
+        assert_eq!(limit.resumable, kept, "{mode}");
+    }
+    Ok(())
+}

@@ -53,6 +53,15 @@ start = read()
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][0]["text"]
 emit({"type": "system", "subtype": "init", "session_id": thread})
+if mode in ("limit", "unanswered"):
+    limit = "You've hit your session limit"
+    if mode == "limit":
+        emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+              "error": "rate_limit", "message": {"role": "assistant",
+              "content": [{"type": "text", "text": limit}]}})
+    emit({"type": "result", "subtype": "success", "is_error": True,
+          "session_id": thread, "result": limit})
+    sys.exit(1)
 card = {"questions": [{"header": "Language", "question": "Which language?",
                        "multiSelect": False, "options": [{"label": "English"},
                        {"label": "한국어", "description": "한글로 작성"}]}]}
