@@ -149,7 +149,8 @@ pub struct Session {
 }
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
-    Turn(&'a str),
+    /// Its title, and the shell variables its worker gets.
+    Turn(&'a str, &'a [(OsString, OsString)]),
     Continue(TerminalChat),
     Desktop(&'a Path),
 }
@@ -400,7 +401,7 @@ impl Store {
             return Err(invalid("workspace must be a directory"));
         }
         let title = match purpose {
-            Some(Purpose::Turn(title)) => Some(title),
+            Some(Purpose::Turn(title, _)) => Some(title),
             Some(Purpose::Continue(source)) => {
                 source.verify(&self.chats()?, &cwd)?;
                 None
@@ -522,6 +523,15 @@ impl Store {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            // A shell makes its own from its profile.
+            if !boot.argv.is_empty()
+                && let Some(path) = ruca_terminal::agents::search_path()
+            {
+                command.env("PATH", path);
+            }
+            if let Some(Purpose::Turn(_, variables)) = purpose {
+                command.envs(variables.iter().map(|(name, value)| (name, value)));
+            }
             if interactive_workspace {
                 // The launcher may be a colorless log client or another agent.
                 // Its output preferences should not disable the workspace PTY.

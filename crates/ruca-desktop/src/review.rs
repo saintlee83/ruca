@@ -308,6 +308,9 @@ fn run_agent(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    if let Some(path) = ruca_terminal::agents::search_path() {
+        command.env("PATH", path);
+    }
     // Codex's launcher runs the agent as a child of its own, which has to end with it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
