@@ -41,6 +41,7 @@ for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     [ "$(plutil -extract CFBundleName raw -o - "$plist")" = ruca ]
     [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = app.ruca.desktop ]
     [ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = ruca-desktop ]
+    [ "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$plist")" = ruca ]
     for tool in ruca ruca-desktop ruca-host ruca-remote ruca-session ruca-update; do
         cmp "$reference/$tool" "$directory/$app/Contents/MacOS/$tool"
     done
