@@ -36,6 +36,21 @@ impl Settings {
         }
     }
 
+    /// The options a new chat gets from these.
+    pub(super) fn for_new_chat(&self) -> options::Options {
+        // Another version of Ruca may have stored a level this one does not know.
+        let effort = self
+            .effort
+            .clone()
+            .filter(|_| self.codex().validate().is_ok());
+        options::Options {
+            model: self.model.clone(),
+            reasoning_effort: effort,
+            goal: None,
+            permission: self.permission.clone().filter(|p| p == "ask"),
+        }
+    }
+
     pub fn validate(&self, provider: Provider) -> io::Result<()> {
         if let Some(model) = &self.model {
             options::validate_model(provider, model)?;
@@ -99,20 +114,18 @@ impl Chats {
 
     /// Caller holds the transaction that creates the chat.
     pub(in crate::chat) fn start_with_settings(&self, chat: Uuid, bot: &Bot) -> io::Result<()> {
-        let settings = &bot.settings;
-        let ask = settings.permission.as_deref().filter(|p| *p == "ask");
-        if settings.model.is_none() && settings.effort.is_none() && ask.is_none() {
+        let fresh = bot.settings.for_new_chat();
+        if fresh == options::Options::default() {
             return Ok(());
         }
         self.db
             .execute(
                 "INSERT INTO chat_options(chat,model,permission) VALUES(?,?,?)",
-                params![chat.to_string(), settings.model, ask],
+                params![chat.to_string(), fresh.model, fresh.permission],
             )
             .map_err(db_err)?;
-        // Another version of Ruca may have stored a level this one does not know.
-        if settings.effort.is_some() && settings.codex().validate().is_ok() {
-            crate::chat::codex::write_effort(&self.db, chat, &settings.codex())?;
+        if fresh.reasoning_effort.is_some() {
+            crate::chat::codex::write_effort(&self.db, chat, &bot.settings.codex())?;
         }
         Ok(())
     }
