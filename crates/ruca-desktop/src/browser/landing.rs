@@ -114,6 +114,7 @@ impl Desktop {
         workspace: &Path,
         id: Option<Uuid>,
         focused: bool,
+        terminals: &[(Uuid, String)],
     ) {
         let mut landing = self.browser_landing(workspace, id);
         let browser = match id {
@@ -139,6 +140,13 @@ impl Desktop {
         }
         browser.engine = self.settings.search_engine.clone();
         #[cfg(target_os = "macos")]
+        {
+            browser.annotate.targets = terminals.to_vec();
+        }
+        // Pages open in windows of their own here, where nothing is annotated.
+        #[cfg(not(target_os = "macos"))]
+        let _ = terminals;
+        #[cfg(target_os = "macos")]
         if browser.watch_servers() {
             let scan = self.ports.watch_browser(ui.ctx(), &self.store, workspace);
             browser.servers = self.ports.live(workspace).iter().map(|l| l.port).collect();
@@ -150,6 +158,8 @@ impl Desktop {
             browser.show(ui, workspace, focused, &mut landing)
         });
         let settings = std::mem::take(&mut browser.wants_settings);
+        #[cfg(target_os = "macos")]
+        let ask = browser.annotate.take_ask();
         if let Some(url) = landing.clicked {
             // Legacy link tabs are shared between workspaces. A workspace
             // task opened there gets an independent browser in this strip.
@@ -174,6 +184,10 @@ impl Desktop {
         }
         if settings {
             self.open_settings(ui.ctx(), Some(crate::settings::Pane::General));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(target) = ask {
+            self.send_page_notes(ui.ctx(), workspace, id, target);
         }
     }
 }

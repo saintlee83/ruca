@@ -90,6 +90,9 @@ pub(super) struct Images {
     files: Vec<TempPath>,
     size: u64,
     pending: Option<Pending>,
+    /// The pictures of page notes, which the notes hold too.
+    #[cfg(target_os = "macos")]
+    notes: Vec<std::sync::Arc<TempPath>>,
 }
 
 impl Images {
@@ -196,6 +199,19 @@ impl Terminal {
         {
             self.error = Some(format!("Image paste failed. {err}"));
         }
+        true
+    }
+
+    /// Pastes notes that quote a page and name `files`, which stay until the pane closes.
+    /// Refused where the program takes a pasted line as entered: the page's words would run.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn paste_notes(&mut self, text: &str, files: Vec<std::sync::Arc<TempPath>>) -> bool {
+        if !self.session.with_screen(|s| s.bracketed_paste()) {
+            return false;
+        }
+        let images = self.pasted.get_or_insert_with(Default::default);
+        images.notes.extend(files);
+        self.paste(text);
         true
     }
 

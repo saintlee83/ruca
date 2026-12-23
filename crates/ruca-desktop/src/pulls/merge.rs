@@ -164,6 +164,7 @@ impl Pulls {
     pub(super) fn merge_finished(&mut self, result: io::Result<()>, ctx: &egui::Context) {
         self.list_stale = true;
         if let Some(detail) = &mut self.detail {
+            detail.lifecycle.forget();
             detail.merge.notice = result.err().map(|error| error.to_string());
             let number = detail.revision().number;
             self.load(Read::ReturnToPull(number), ctx);

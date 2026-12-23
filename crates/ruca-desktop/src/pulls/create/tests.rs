@@ -604,6 +604,13 @@ fn a_known_open_pull_request_is_opened_instead() {
     f.window.state_mut().review.known_pulls = known.into();
     f.wait("Open PR #12");
     assert!(f.window.query_by_label(PUSH).is_none());
+    // The pull request the user linked goes before the branch's own.
+    f.window.state_mut().review.pull_link = Some(ruca_workspace::workspace_meta::PullLink {
+        repo: "a/b".into(),
+        number: 40,
+        hidden: false,
+    });
+    f.wait("Open PR #40");
 }
 
 #[test]
