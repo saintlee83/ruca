@@ -179,6 +179,7 @@ static AGENT_PICTURES: &[(&str, &[u8])] = &[
     ("droid", include_bytes!("../assets/agents/droid.png")),
     ("dsh", include_bytes!("../assets/agents/dsh.png")),
     ("freebuff", include_bytes!("../assets/agents/freebuff.png")),
+    ("gemini", include_bytes!("../assets/agents/gemini.png")),
     ("goose", include_bytes!("../assets/agents/goose.png")),
     ("grok", include_bytes!("../assets/agents/grok.png")),
     ("hermes", include_bytes!("../assets/agents/hermes.png")),
@@ -189,6 +190,10 @@ static AGENT_PICTURES: &[(&str, &[u8])] = &[
     (
         "mimo-code",
         include_bytes!("../assets/agents/mimo-code.png"),
+    ),
+    (
+        "minimax-code",
+        include_bytes!("../assets/agents/minimax-code.png"),
     ),
     (
         "mistral-vibe",
@@ -211,6 +216,7 @@ static AGENT_PICTURES: &[(&str, &[u8])] = &[
         "qwen-code",
         include_bytes!("../assets/agents/qwen-code.png"),
     ),
+    ("reasonix", include_bytes!("../assets/agents/reasonix.png")),
     ("rovo", include_bytes!("../assets/agents/rovo.png")),
     ("trae", include_bytes!("../assets/agents/trae.png")),
     ("zcode", include_bytes!("../assets/agents/zcode.png")),

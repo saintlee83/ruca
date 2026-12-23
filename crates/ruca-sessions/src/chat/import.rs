@@ -3,6 +3,7 @@ mod journal;
 mod opencode;
 mod sqlite;
 mod transcript;
+pub use opencode::visible_text as opencode_text;
 
 use super::*;
 use serde_json::Value;

@@ -1,7 +1,8 @@
 //! General settings, in the same order as the search results. A nested
 //! result can land inside Workspace folder without switching workspaces.
 use super::{
-    Desktop, Margin, Pane, RichText, Ui, WORKSPACE_FOLDER, controls, egui, nav_row, section, theme,
+    Desktop, Pane, RichText, Ui, WORKSPACE_FOLDER, controls, egui, group, nav_row, quiet, row,
+    theme,
 };
 use crate::updates::Updates;
 
@@ -45,19 +46,6 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
     words.contains(wanted)
 }
 
-fn group(ui: &mut Ui, title: &str, draw: impl FnOnce(&mut Ui)) {
-    let p = theme::palette(ui.ctx());
-    section(ui, title);
-    ui.push_id(title, |ui| {
-        controls::card(p.card, p.border)
-            .inner_margin(Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                draw(ui);
-            });
-    });
-}
-
 fn update_row(ui: &mut Ui, enabled: bool) -> bool {
     let clicked = ui
         .horizontal_wrapped(|ui| {
@@ -66,7 +54,7 @@ fn update_row(ui: &mut Ui, enabled: bool) -> bool {
         })
         .inner;
     if !enabled {
-        ui.weak("This build has no configured update source.");
+        quiet(ui, "This build has no configured update source.");
     }
     clicked
 }
@@ -109,21 +97,19 @@ impl Desktop {
         });
         group(ui, "Browser", |ui| {
             let compact = ui.available_width() < 320.;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Default search engine").size(14.0));
-                let current: &'static str = crate::browser::ENGINES
-                    .iter()
-                    .find(|(e, _)| *e == self.settings.search_engine)
-                    .map_or("google", |(e, _)| e);
-                if let Some(engine) = engine_choice(ui, current, compact) {
-                    self.settings.search_engine = engine.to_owned();
-                }
-            });
-            ui.label(
-                RichText::new("Search engine used when typing non-URL text in the address bar.")
-                    .size(12.5)
-                    .weak(),
+            let current: &'static str = crate::browser::ENGINES
+                .iter()
+                .find(|(e, _)| *e == self.settings.search_engine)
+                .map_or("google", |(e, _)| e);
+            let engine = row(
+                ui,
+                "Default search engine",
+                "Search engine used when typing non-URL text in the address bar.",
+                |ui| engine_choice(ui, current, compact),
             );
+            if let Some(engine) = engine {
+                self.settings.search_engine = engine.to_owned();
+            }
             #[cfg(target_os = "macos")]
             crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
         });
@@ -140,6 +126,7 @@ impl Desktop {
             }
             let mut removed = None;
             for (at, (name, command)) in self.settings.open_in_apps.iter().enumerate() {
+                controls::rule(ui);
                 ui.horizontal_wrapped(|ui| {
                     ui.add(egui::Label::new(RichText::new(name).size(14.0)).truncate())
                         .on_hover_text(name);
@@ -161,6 +148,7 @@ impl Desktop {
             let (mut name, mut command): (String, String) =
                 ui.data(|d| d.get_temp(id)).unwrap_or_default();
             let width = ui.available_width();
+            controls::rule(ui);
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut name)
@@ -184,20 +172,15 @@ impl Desktop {
                     (name, command) = Default::default();
                 }
             });
-            ui.label(
-                RichText::new("The command you would type in Terminal to open this app.")
-                    .size(12.5)
-                    .weak(),
+            quiet(
+                ui,
+                "The command you would type in Terminal to open this app.",
             );
             ui.data_mut(|d| d.insert_temp(id, (name, command)));
         });
         group(ui, "Confirmations", |ui| {
             if self.settings.skipped_confirmations.is_empty() {
-                ui.label(
-                    RichText::new("Every confirmation is asked.")
-                        .size(12.5)
-                        .weak(),
-                );
+                quiet(ui, "Every confirmation is asked.");
             }
             let mut again = None;
             for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
@@ -238,13 +221,10 @@ impl Desktop {
                     self.settings.workspace_directory = folder.display().to_string();
                 }
             });
-            ui.label(
-            RichText::new(
+            quiet(
+                ui,
                 "Root directory where workspace folders are created. Use a relative path (e.g. .ruca/worktrees) for a per-project location, or an absolute path for one shared folder.",
-            )
-            .size(12.5)
-            .weak(),
-        );
+            );
             let relative = std::path::Path::new(self.settings.workspace_directory.trim())
                 .is_relative()
                 && !self.settings.workspace_directory.trim().is_empty();

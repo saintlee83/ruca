@@ -1,5 +1,6 @@
 //! Appearance settings and their live sample, scoped to one panel.
 use super::*;
+use crate::settings::{end_row_before_combo, quiet, row};
 
 fn number(
     ui: &mut Ui,
@@ -10,8 +11,7 @@ fn number(
     range: std::ops::RangeInclusive<f32>,
     step: f32,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(label).on_hover_text(description);
+    row(ui, label, description, |ui| {
         let field = ui.add(
             egui::DragValue::new(value)
                 .range(range)
@@ -38,9 +38,8 @@ fn font_family(ui: &mut Ui, prefs: &mut Preferences) {
     let mut typed = ui
         .data_mut(|data| data.remove_temp::<String>(id))
         .unwrap_or_else(|| prefs.font_family.clone());
-    ui.horizontal(|ui| {
-        ui.label("Font family")
-            .on_hover_text("Choose a preset or type an installed font family and press Enter.");
+    let about = "Choose a preset or type an installed font family and press Enter.";
+    row(ui, "Font family", about, |ui| {
         let field = ui.add(
             egui::TextEdit::singleline(&mut typed)
                 .id(id)
@@ -56,6 +55,7 @@ fn font_family(ui: &mut Ui, prefs: &mut Preferences) {
         if field.has_focus() {
             ui.data_mut(|d| d.insert_temp(id, typed));
         }
+        end_row_before_combo(ui);
         egui::ComboBox::from_id_salt("chat-font-choices")
             .selected_text("Choose")
             .show_ui(ui, |ui| {
@@ -72,15 +72,15 @@ fn font_family(ui: &mut Ui, prefs: &mut Preferences) {
 }
 
 pub(crate) fn settings(ui: &mut Ui, prefs: &mut Preferences, width: &mut String) {
-    controls::switch_row(ui, &mut prefs.match_terminal, "Match terminal interface")
-        .on_hover_text("Keep chat fonts and colors in sync with your terminal.");
+    controls::switch_row(ui, &mut prefs.match_terminal, "Match terminal interface");
+    quiet(ui, "Keep chat fonts and colors in sync with your terminal.");
     if prefs.match_terminal {
-        ui.label(RichText::new("Set by terminal interface.").weak());
+        quiet(ui, "Set by terminal interface.");
     }
+    controls::rule(ui);
     ui.add_enabled_ui(!prefs.match_terminal, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Contrast")
-                .on_hover_text("Adjust text brightness against the chat background.");
+        let about = "Adjust text brightness against the chat background.";
+        row(ui, "Contrast", about, |ui| {
             ui.label(RichText::new("Softer").small().weak());
             let response = ui.add(
                 egui::Slider::new(&mut prefs.contrast, 50.0..=150.0)
@@ -120,9 +120,8 @@ pub(crate) fn settings(ui: &mut Ui, prefs: &mut Preferences, width: &mut String)
         1.2..=2.2,
         0.1,
     );
-    ui.horizontal(|ui| {
-        ui.label("Width")
-            .on_hover_text("Limit the width of messages and the message box.");
+    let about = "Limit the width of messages and the message box.";
+    row(ui, "Width", about, |ui| {
         if let Some(value) = controls::segmented(ui, width.as_str(), &WIDTHS) {
             *width = value.to_owned();
         }
@@ -150,8 +149,7 @@ pub(crate) fn settings(ui: &mut Ui, prefs: &mut Preferences, width: &mut String)
     ui.ctx().accesskit_node_builder(sample.response.id, |node| {
         node.set_label("Chat font preview")
     });
-    ui.horizontal(|ui| {
-        ui.label("Reset chat appearance");
+    row(ui, "Reset chat appearance", "", |ui| {
         if controls::ghost_button(ui, true, "Reset").clicked() {
             *prefs = Preferences::default();
             *width = "comfortable".into();

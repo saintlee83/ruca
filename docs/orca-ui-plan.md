@@ -182,7 +182,7 @@ Project admission and grouping, all on existing Store functions — 6 tasks (S 1
 
 Settings chrome and the default-visible sections that need no new backend — 15 tasks (S 5 · M 10 · L 0)
 
-- ◐ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/general.rs` — General uses bordered groups and switch rows. Search results can open Workspace folder settings directly. Some other sections still use the earlier layout.
+- ✓ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/layout.rs, settings/panes.rs` — Every section and the project page use bordered groups with titles, descriptions and switch rows. Search results can open Workspace folder settings directly.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
 - ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, sidebar.rs Prompt::Project`
@@ -202,7 +202,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 
 Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 6 tasks (S 0 · M 4 · L 2)
 
-- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings` — The list of agents available to install and the **Docs** and **Install** actions are pending.
+- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action is pending.
 - ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
 - ✓ [M] Choose Chat or terminal for each agent, including the first prompt in a new workspace — `settings.rs`, `creation/source.rs`.
 - ◐ [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. The model list is fixed.
@@ -307,7 +307,7 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 
 Agents panel and session moves, built on chat vault and transcript APIs — 10 tasks (S 2 · M 5 · L 3)
 
-- ◐ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, with resume in a terminal. OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files are pending.
+- ✓ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, including OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files, with resume in a terminal.
 - ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`.
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
 - ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs`. Deleting provider history remains an open decision.
@@ -687,7 +687,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser/annotate.rs`, `browser/annotate/picker.js`. As in Orca, a cut copies and clears the selection, and the page stays as it is.
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
-- ◐ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. The Gemini model list and logos for the three agents are pending.
+- ✓ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. Gemini chats offer Orca's model list, and the three agents have their logos.
 - ◐ [M] Continue a Copilot CLI terminal session in chat — `chat.rs, chat/copilot.rs, ruca-sessions` — Copilot is a chat agent over `copilot --acp`, and a conversation opened with Continue in CLI goes on in chat. A terminal session that Copilot started by itself cannot be linked yet. Requests for approval are refused, and there is no Assisted mode or model picker. Not yet run against a signed-in Copilot CLI.
 
 ## Using the latest desktop features

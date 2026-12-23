@@ -1,8 +1,11 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
 //! history files. Read only, bounded, and never copied into the profile, a log or an API.
+mod opencode;
 mod parse;
 mod places;
 pub(crate) mod resume;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +38,8 @@ struct File {
     path: PathBuf,
     size: u64,
     modified: SystemTime,
+    /// Set for a session of OpenCode's database, whose path is the database's and its ID.
+    stored: Option<opencode::Stored>,
 }
 
 /// What a file held at a size and time; no row for one that is not a conversation of the user's.
@@ -66,10 +71,8 @@ impl Default for Scan {
 }
 
 /// Where the agents keep their history. `home_folder` finds none in a test.
-// shortcut: OpenCode's SQLite database is not read, only the JSON files of its earlier
-// releases; reading it while OpenCode runs can write beside it.
 fn roots() -> Vec<Root> {
-    [
+    let mut roots: Vec<Root> = [
         ("claude", Some("CLAUDE_CONFIG_DIR"), ".claude", "projects"),
         ("codex", Some("CODEX_HOME"), ".codex", "sessions"),
         ("gemini", None, ".gemini", "tmp"),
@@ -80,12 +83,26 @@ fn roots() -> Vec<Root> {
             ".local/share",
             "opencode/storage/session",
         ),
+        // Newer releases keep the sessions in a database instead.
+        (
+            "opencode",
+            Some("XDG_DATA_HOME"),
+            ".local/share",
+            "opencode/opencode.db",
+        ),
     ]
     .into_iter()
     .filter_map(|(agent, variable, folder, history)| {
         Some((agent, home_folder(variable, folder)?.join(history)))
     })
-    .collect()
+    .collect();
+    if let Some(name) = std::env::var_os("OPENCODE_DB").filter(|name| !name.is_empty())
+        && let Some((_, database)) = roots.last_mut()
+    {
+        // As OpenCode reads it: a name in its folder, or a path.
+        *database = database.with_file_name("").join(name);
+    }
+    roots
 }
 
 impl Scan {
@@ -133,35 +150,67 @@ impl Cache {
         for (agent, root) in roots {
             files.extend(find(agent, root));
         }
+        let mut unread = Vec::new();
+        for (_, root) in roots
+            .iter()
+            .filter(|(agent, root)| *agent == "opencode" && root.is_file())
+        {
+            match opencode::sessions(root) {
+                Ok((held, sessions)) => {
+                    // OpenCode leaves the files it took into the database behind, even those
+                    // of sessions archived since.
+                    files.retain(|file| {
+                        let id = file.path.file_stem().and_then(|id| id.to_str());
+                        file.agent != "opencode" || !id.is_some_and(|id| held.contains(id))
+                    });
+                    files.extend(sessions);
+                }
+                Err(_) => unread.push(root),
+            }
+        }
         files.sort_by(|a, b| (b.modified, &a.path).cmp(&(a.modified, &b.path)));
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        files.retain(|file| {
+            let count = counts.entry(file.agent).or_default();
+            *count += 1;
+            *count <= MAX_FILES
+        });
         let deadline = Instant::now() + pass;
         let mut read = 0;
         let mut more = false;
         let mut seen = HashMap::with_capacity(files.len());
         for file in files {
-            let known = self
-                .0
-                .remove(&file.path)
-                .filter(|(size, modified, _)| (*size, *modified) == (file.size, file.modified));
-            let row = match known {
-                Some((_, _, row)) => row,
+            let old = self.0.remove(&file.path);
+            let row = match old {
+                Some((size, modified, row)) if (size, modified) == (file.size, file.modified) => {
+                    row
+                }
                 // Always read one, so that every pass gets further.
-                None if read > 0 && Instant::now() >= deadline => {
+                _ if read > 0 && Instant::now() >= deadline => {
                     more = true;
                     continue;
                 }
-                None => {
+                old => {
                     read += 1;
                     match parse::row(&file) {
                         Ok(row) => row,
                         // Gone or unreadable now: tried again on the next look.
-                        Err(_) => continue,
+                        Err(_) => {
+                            // A database can be busy: its session is still there.
+                            if let Some(old) = old.filter(|_| file.stored.is_some()) {
+                                seen.insert(file.path, old);
+                            }
+                            continue;
+                        }
                     }
                 }
             };
             seen.insert(file.path, (file.size, file.modified, row));
         }
-        self.0 = seen;
+        // What a database held stays listed while it cannot be read.
+        self.0
+            .retain(|path, _| unread.iter().any(|database| path.starts_with(database)));
+        self.0.extend(seen);
 
         let names = roots
             .iter()
@@ -197,7 +246,7 @@ impl Cache {
     }
 }
 
-/// The agent's newest history files. A folder that cannot be read has none.
+/// The agent's history files. A folder that cannot be read has none.
 fn find(agent: &'static str, root: &Path) -> Vec<File> {
     let mut files = Vec::new();
     // The root itself may be a link, as people keep their settings elsewhere. None is
@@ -236,12 +285,17 @@ fn find(agent: &'static str, root: &Path) -> Vec<File> {
                     path: entry.path(),
                     size: meta.len(),
                     modified,
+                    stored: None,
                 });
             }
         }
     }
-    files.sort_by_key(|file| std::cmp::Reverse(file.modified));
-    files.truncate(MAX_FILES);
+    // Codex can leave both forms of a file for a moment, and goes by the plain one.
+    let paths: HashSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+    files.retain(|file| {
+        file.path.extension().is_none_or(|e| e != "zst")
+            || !paths.contains(&file.path.with_extension(""))
+    });
     files
 }
 
@@ -255,8 +309,9 @@ fn wanted(agent: &str, names: &[String], folder: bool) -> bool {
         // Codex files are in a folder for each day.
         ("codex", true) => depth <= 3,
         // Codex packs files that were idle for a week as .jsonl.zst.
-        // shortcut: those are not listed; read them once Ruca has a zstd decoder.
-        ("codex", false) => name.starts_with("rollout-") && extension == "jsonl",
+        ("codex", false) => {
+            name.starts_with("rollout-") && (extension == "jsonl" || name.ends_with(".jsonl.zst"))
+        }
         ("gemini", true) => depth == 1 || (depth == 2 && name == "chats"),
         ("gemini", false) => depth == 3 && matches!(extension, "json" | "jsonl"),
         ("copilot", false) if depth == 2 => name == "events.jsonl",
