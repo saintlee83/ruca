@@ -1,0 +1,231 @@
+use super::*;
+use crate::Store;
+use std::{fs, os::unix::fs::PermissionsExt};
+
+/// macOS can take many seconds to check a script before its first run.
+const PATIENT: Duration = Duration::from_secs(90);
+
+struct Fixture {
+    root: tempfile::TempDir,
+    chats: Chats,
+}
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        let root = tempfile::tempdir()?;
+        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        Ok(Self { root, chats })
+    }
+
+    /// A stand-in for an agent, which keeps the arguments it was given.
+    fn agent(&self, name: &str, script: &str) -> io::Result<Program> {
+        let executable = self.root.path().join(name);
+        let dir = self.root.path().display();
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\necho \"$*\" >> '{dir}/asked'\n{script}\n"),
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let env = vec![("OWNER_SETTING".to_owned(), "kept".to_owned())];
+        Ok(Program { executable, env })
+    }
+
+    fn ask(&self, provider: Provider, agent: &Program) -> io::Result<Vec<Listed>> {
+        let cwd = self.root.path();
+        self.chats
+            .models_within(provider, Some(agent), None, cwd, PATIENT)
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.root.path().join(name)).unwrap_or_default()
+    }
+}
+
+fn listed(rows: &[(&str, &str)]) -> Vec<Listed> {
+    rows.iter()
+        .map(|(id, label)| (id.to_string(), label.to_string()))
+        .collect()
+}
+
+#[test]
+fn claude_lists_its_picker_without_a_conversation() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let answer = json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":"ruca-models","response":{"models":[
+            {"value":"default","displayName":"Default (recommended)"},
+            {"value":"opus","displayName":"Opus 5.5"},
+            {"value":"opus[1m]","displayName":"Opus\u{1b}\u{202e} (1M context)"},
+            {"value":"opus","displayName":"Again"},
+            {"value":"claude-opus-5-5","displayName":"Opus 5.5"},
+            {"value":"cc-update-required-1","displayName":"Update","disabled":true},
+            {"value":"--dangerous","displayName":"No name"},
+            {"value":"x y","displayName":"No name either"},
+            {"value":"long","displayName":"l".repeat(500)},
+            {"value":"plain"}]}}});
+    fs::write(f.root.path().join("answer"), format!("{answer}\n"))?;
+    let agent = f.agent(
+        "claude",
+        r#"pwd -P > folder; echo "$OWNER_SETTING" > setting
+read -r line; echo "$line" > request
+echo 'not JSON'; echo '{"type":"control_response","response":{"request_id":"other"}}'
+cat answer; cat > /dev/null"#,
+    )?;
+    let long = "l".repeat(LABEL_CHARS);
+    assert_eq!(
+        f.ask(Provider::Claude, &agent)?,
+        listed(&[
+            ("opus", "Opus 5.5"),
+            ("opus[1m]", "Opus (1M context)"),
+            ("claude-opus-5-5", "Opus 5.5 (claude-opus-5-5)"),
+            ("long", &long),
+            ("plain", "plain"),
+        ])
+    );
+    let request: Value = serde_json::from_str(&f.read("request"))?;
+    assert_eq!(request["type"], "control_request");
+    assert_eq!(request["request"], json!({"subtype":"list_models"}));
+    let asked = f.read("asked");
+    assert!(asked.contains("--no-session-persistence") && asked.contains("disableAllHooks"));
+    let folder = f.root.path().canonicalize()?;
+    assert_eq!(f.read("folder").trim(), folder.to_str().unwrap());
+    assert_eq!(f.read("setting").trim(), "kept");
+    Ok(())
+}
+
+#[test]
+fn codex_lists_every_page_and_says_why_it_cannot() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let agent = f.agent(
+        "codex",
+        r#"read -r line; echo '{"id":1,"result":{}}'
+read -r line; case "$line" in *'"initialized"'*) ;; *) exit 9;; esac
+if [ -f broken ]; then
+  read -r line; echo '{"id":2,"error":{"code":1,"message":"no sign-in"}}'; exit 0
+fi
+read -r line; case "$line" in *'"model/list"'*'"cursor":null'*) ;; *) exit 9;; esac
+echo '{"method":"remoteControl/status","params":{}}'
+echo '{"id":2,"result":{"data":[{"id":"a","model":"gpt-next","displayName":"GPT Next","hidden":false},{"id":"b","model":"gpt-inner","displayName":"Inner","hidden":true}],"nextCursor":"more"}}'
+read -r line; case "$line" in *'"cursor":"more"'*) ;; *) exit 9;; esac
+echo '{"id":3,"result":{"data":[{"id":"c","model":"gpt-last","displayName":"GPT Last","hidden":false}],"nextCursor":null}}'
+cat > /dev/null; echo done > ended"#,
+    )?;
+    assert_eq!(
+        f.ask(Provider::Codex, &agent)?,
+        listed(&[("gpt-next", "GPT Next"), ("gpt-last", "GPT Last")])
+    );
+    assert!(f.read("asked").trim().ends_with("app-server"));
+    // Its input closes after the answer, so that it ends by itself.
+    let deadline = Instant::now() + PATIENT;
+    while f.read("ended").is_empty() {
+        assert!(Instant::now() < deadline, "Codex was not let go");
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(f.root.path().join("broken"), "")?;
+    let error = f.ask(Provider::Codex, &agent).unwrap_err();
+    assert_eq!(error.to_string(), "Codex: no sign-in");
+    Ok(())
+}
+
+#[test]
+fn each_opencode_is_asked_its_own_way() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let script = r#"case "$*" in
+models) echo 'Loading'; echo 'openai/gpt-5.5'; echo 'router/a/b:free'; [ ! -f broken ] ;;
+'api --standalone model.list') cat list ;;
+*) exit 9 ;;
+esac"#;
+    let list = json!({"data":[{"id":"m","providerID":"b"},{"id":"","providerID":"c"}]});
+    fs::write(f.root.path().join("list"), format!("{list:#}"))?;
+    let first = f.agent("opencode", script)?;
+    let names = ["openai/gpt-5.5", "router/a/b:free"].map(|name| (name, name));
+    assert_eq!(f.ask(Provider::OpenCode, &first)?, listed(&names));
+    let second = f.agent("opencode2", script)?;
+    assert_eq!(
+        f.ask(Provider::OpenCode, &second)?,
+        listed(&[("b/m", "b/m")])
+    );
+    fs::write(f.root.path().join("broken"), "")?;
+    assert!(f.ask(Provider::OpenCode, &first).is_err());
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_does_not_answer_is_stopped_with_what_it_started() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let agent = f.agent(
+        "codex",
+        "[ \"$OWNER_SETTING\" = check ] && exit\nsleep 300 &\necho $$ $! > pids; wait",
+    )?;
+    // The system's check of a new script would use up the short limit.
+    let checked = Command::new(&agent.executable)
+        .env("OWNER_SETTING", "check")
+        .status()?;
+    assert!(checked.success());
+    let limit = Duration::from_secs(5);
+    let cwd = f.root.path();
+    let error = f
+        .chats
+        .models_within(Provider::Codex, Some(&agent), None, cwd, limit)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let pids = f.read("pids");
+    let pids: Vec<i32> = pids
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // SAFETY: signal 0 only asks whether the process is there.
+    while pids.iter().any(|pid| unsafe { libc::kill(*pid, 0) } == 0) {
+        assert!(Instant::now() < deadline, "{pids:?} still run");
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_without_an_end_is_refused_and_one_too_long_is_cut() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let agent = f.agent("opencode", "exec head -c 40000000 /dev/zero")?;
+    let error = f.ask(Provider::OpenCode, &agent).unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
+    let rows = (0..MODELS + 5).map(|n| (format!("a/{n}"), format!("{n}")));
+    assert_eq!(offered(Provider::OpenCode, rows.collect()).len(), MODELS);
+    Ok(())
+}
+
+#[test]
+fn a_bound_conversation_asks_its_own_account() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let cwd = f.root.path();
+    let account = f.chats.add_account(Provider::Codex, "work", None)?;
+    let chat = f
+        .chats
+        .create_with_account(cwd, Provider::Codex, Some("work"))?;
+    let agent = f.agent(
+        "codex",
+        r#"read -r line; echo '{"id":1,"result":{}}'; read -r line; read -r line
+printf '{"id":2,"result":{"data":[{"model":"%s"}],"nextCursor":null}}\n' "$(basename "$CODEX_HOME")""#,
+    )?;
+    let ask = || {
+        f.chats
+            .models_within(Provider::Codex, Some(&agent), Some(chat), cwd, PATIENT)
+    };
+    let home = account.home.file_name().unwrap().to_str().unwrap();
+    assert_eq!(ask()?, listed(&[(home, home)]));
+    f.chats.remove_account(Provider::Codex, "work")?;
+    assert!(ask().is_err());
+    Ok(())
+}
+
+#[test]
+fn agents_that_need_a_conversation_to_list_are_never_started() -> io::Result<()> {
+    let f = Fixture::new()?;
+    for provider in [Provider::Gemini, Provider::Copilot] {
+        let agent = f.agent(provider.name(), "exit 0")?;
+        assert!(!lists_models(provider));
+        assert!(f.ask(provider, &agent).is_err());
+    }
+    assert_eq!(f.read("asked"), "");
+    Ok(())
+}

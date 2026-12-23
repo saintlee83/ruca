@@ -275,10 +275,13 @@ impl Desktop {
                 }
                 let provider = chat::provider_of(id);
                 if let Some(provider) = provider
-                    && let Err(error) =
-                        launch
-                            .model_picker
-                            .show(ui, &self.sessions, id, provider, launch.chat)
+                    && let Err(error) = launch.model_picker.show(
+                        ui,
+                        &self.sessions,
+                        &launch.workspace,
+                        (id, provider),
+                        (!launch.chat).then(|| models::program(&self.agents[at], &self.settings)),
+                    )
                 {
                     ui.colored_label(ui.visuals().error_fg_color, error.to_string());
                     return;

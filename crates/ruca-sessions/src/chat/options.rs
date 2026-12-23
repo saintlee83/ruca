@@ -66,12 +66,23 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
     Ok(options)
 }
 
+/// Whether a conversation of `provider` can be given a model.
+pub fn takes_model(provider: Provider) -> bool {
+    matches!(
+        provider,
+        Provider::Codex | Provider::Claude | Provider::Gemini | Provider::OpenCode
+    )
+}
+
 /// Whether `provider` can be given the model name `m`, listed or not.
 pub fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
-    if !matches!(
-        provider,
-        Provider::Codex | Provider::Claude | Provider::Gemini
-    ) || m.is_empty()
+    // Claude's own names for its models with the long context window end so.
+    let m = match provider {
+        Provider::Claude => m.strip_suffix("[1m]").unwrap_or(m),
+        _ => m,
+    };
+    if !takes_model(provider)
+        || m.is_empty()
         || m.starts_with('-')
         || m.len() > 160
         || !m
@@ -79,7 +90,7 @@ pub fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b".:_/@-".contains(&b))
     {
         return Err(invalid(
-            "Choose a Codex, Claude or Gemini model identifier of 1 to 160 characters",
+            "Choose a Codex, Claude, Gemini or OpenCode model identifier of 1 to 160 characters",
         ));
     }
     Ok(())
