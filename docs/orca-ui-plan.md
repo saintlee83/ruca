@@ -572,7 +572,7 @@ Other read/write sources on existing github::projects and gitlab clients — 10 
 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
 - ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it.
-- ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available, and a card moves to another column by drag and drop or from its menu. Roadmaps use the table with a link to GitHub.
+- ✓ [L] Add Projects board and roadmap views — `issues/projects.rs`, `issues/projects/roadmap.rs` — Board columns are available, and a card moves to another column by drag and drop or from its menu. Roadmap views show a timeline by month, quarter or year, with today's line and foldable groups. Without a date or iteration field they list their items.
 - ✓ [M] Add the GitLab source views in Tasks and the create dialog — `issues/gitlab.rs, issues/pick.rs, creation/lookup.rs` — Tasks and New workspace both have a source picker. The dialog searches merge requests and issues together.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
 - ✓ [S] Add GitLab My Todos — `issues/gitlab.rs` — My Todos covers the account, including projects outside the current workspace.

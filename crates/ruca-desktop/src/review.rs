@@ -241,6 +241,34 @@ pub(crate) fn run_headless(
     )
 }
 
+/// Codex's read-only sandbox covers neither the owner's MCP servers nor apps and plugins, and
+/// what a one-off run reads can hold instructions for them. Nor does it cover hooks, whose
+/// scripts can come from the repository.
+const NOTHING_OUTSIDE: [&str; 6] = [
+    "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-c",
+    "features.hooks=false",
+];
+
+/// The setting that keeps Codex from starting the servers `mcp list --json` named. The owner's
+/// other settings stay: the model may come from a provider set up there.
+fn servers_off(listed: &str) -> io::Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Server {
+        name: String,
+    }
+    let servers: Vec<Server> = serde_json::from_str(listed)?;
+    // A table, as a name can hold a dot, which a dotted path would split. Codex merges it.
+    let off: Vec<_> = servers
+        .iter()
+        .map(|server| format!("{}={{enabled=false}}", serde_json::json!(server.name)))
+        .collect();
+    Ok(format!("mcp_servers={{{}}}", off.join(",")))
+}
+
 /// The same, ended with the processes it started once `stop` is set.
 pub(crate) fn run_headless_until(
     worktree: &Path,
@@ -250,13 +278,32 @@ pub(crate) fn run_headless_until(
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
-    use std::io::{Read, Write};
-    let args = headless_args(agent.id, agent.model.as_deref())
+    let mut args = headless_args(agent.id, agent.model.as_deref())
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    if agent.id == "codex" {
+        let list = [&NOTHING_OUTSIDE[..], &["mcp", "list", "--json"]].concat();
+        let list: Vec<String> = list.into_iter().map(str::to_owned).collect();
+        let what = "the list of its MCP servers";
+        let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
+        args.extend(NOTHING_OUTSIDE.map(str::to_owned));
+        args.extend(["-c".to_owned(), servers_off(&listed)?]);
+    }
+    run_agent(worktree, agent, &args, prompt, what, stop)
+}
+
+fn run_agent(
+    worktree: &Path,
+    agent: &CommitAgent,
+    args: &[String],
+    prompt: String,
+    what: &str,
+    stop: &AtomicBool,
+) -> io::Result<String> {
+    use std::io::{Read, Write};
     let mut command = std::process::Command::new(&agent.program);
     command
-        .args(&args)
-        .args(extra)
+        .args(args)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -3082,6 +3129,46 @@ mod commit_message_tests {
                 .contains(&"gpt-5.5".to_owned())
         );
         assert!(headless_args("aider", None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_run_starts_no_server_app_plugin_or_hook() -> std::io::Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("codex");
+        let script = r#"#!/bin/sh
+case "$*" in
+  *'mcp list --json') [ -f broken ] && { echo 'no such command' >&2; exit 2; }
+    echo '[{"name":"mail","enabled":true},{"name":"notes.example","enabled":false}]' ;;
+  *) cat; echo; echo "$*"; echo x >> runs ;;
+esac
+"#;
+        fs::write(&program, script)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        let agent = super::CommitAgent {
+            id: "codex",
+            program,
+            model: None,
+        };
+        let run = || super::run_headless(dir.path(), &agent, &[], "Diff".into(), "a message");
+        let said = run()?;
+        let (prompt, args) = said.trim().split_once('\n').unwrap();
+        assert_eq!(prompt, "Diff");
+        assert!(args.starts_with("exec --ephemeral"), "{args}");
+        for off in [
+            "features.apps=false",
+            "features.plugins=false",
+            "features.hooks=false",
+            r#"mcp_servers={"mail"={enabled=false},"notes.example"={enabled=false}}"#,
+        ] {
+            assert!(args.contains(&format!("-c {off}")), "{args}");
+        }
+        // Without the list, it is not known what the run would start.
+        fs::write(dir.path().join("broken"), "")?;
+        assert!(run().unwrap_err().to_string().contains("no such command"));
+        assert_eq!(fs::read_to_string(dir.path().join("runs"))?, "x\n");
+        Ok(())
     }
 }
 
