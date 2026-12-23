@@ -16,7 +16,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -24,7 +24,19 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-pub(in crate::bots) struct Run {
+/// The runs whose agents have not ended, also of those stopped and forgotten.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct Live;
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Stops its agent when dropped.
+struct Run {
     job: Job<(Snapshot, Vec<Change>)>,
     stop: Arc<AtomicBool>,
 }
@@ -87,7 +99,12 @@ impl Tidy {
     fn start(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, agent: &CommitAgent) {
         let stop = Arc::new(AtomicBool::new(false));
         let (store, agent, stopped) = (sessions.clone(), agent.clone(), stop.clone());
-        let job = Job::start(ctx, move || propose(&store, bot, &agent, &stopped));
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        let live = Live;
+        let job = Job::start(ctx, move || {
+            let _live = live;
+            propose(&store, bot, &agent, &stopped)
+        });
         *self = Self {
             state: State::Running(Run { job, stop }),
             ..Self::default()
@@ -95,17 +112,10 @@ impl Tidy {
     }
 
     /// Stops a run whose page is no longer shown. Unanswered proposals stay.
-    pub(super) fn leave(&mut self) -> Option<Run> {
-        if !matches!(self.state, State::Running(_)) {
-            return None;
-        }
-        self.note = Some("The tidy-up stopped when you left it. Nothing was changed.".into());
-        match std::mem::take(&mut self.state) {
-            State::Running(run) => {
-                run.stop.store(true, Ordering::Relaxed);
-                Some(run)
-            }
-            _ => None,
+    pub(super) fn leave(&mut self) {
+        if matches!(self.state, State::Running(_)) {
+            self.state = State::Idle;
+            self.note = Some("The tidy-up stopped when you left it. Nothing was changed.".into());
         }
     }
 
@@ -285,11 +295,9 @@ impl Review {
 }
 
 /// Waits for stopped runs to end their agents, as the app is about to exit.
-pub(in crate::bots) fn finish(runs: Vec<Run>) {
+pub(in crate::bots) fn finish() {
     let deadline = Instant::now() + Duration::from_secs(2);
-    for run in runs {
-        while run.job.poll().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    while LIVE.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }

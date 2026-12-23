@@ -104,7 +104,8 @@ impl Desktop {
     }
 
     pub(crate) fn finish_tidy_ups(&mut self) {
-        memory::tidy::finish(self.bot_list.panel.stop_tidying());
+        self.bot_list.panel.stop_tidying();
+        memory::tidy::finish();
     }
 
     fn clear_bot_filters(&mut self) {

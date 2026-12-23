@@ -55,11 +55,8 @@ pub(super) struct Panel {
 
 impl Panel {
     /// Ends the tidy-ups under way: Settings no longer shows them.
-    pub(super) fn stop_tidying(&mut self) -> Vec<super::memory::tidy::Run> {
-        self.memories
-            .values_mut()
-            .filter_map(Memory::leave)
-            .collect()
+    pub(super) fn stop_tidying(&mut self) {
+        self.memories.values_mut().for_each(Memory::leave);
     }
 
     #[cfg(test)]

@@ -123,8 +123,8 @@ impl Memory {
     }
 
     /// Stops a tidy-up that is no longer shown.
-    pub(super) fn leave(&mut self) -> Option<tidy::Run> {
-        self.tidy.leave()
+    pub(super) fn leave(&mut self) {
+        self.tidy.leave();
     }
 
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {

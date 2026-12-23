@@ -171,11 +171,18 @@ fn a_run_ends_with_its_processes_when_canceled_left_or_at_exit() -> io::Result<(
         // SAFETY: signal 0 only asks whether the process exists.
         unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
     };
-    let ways: [fn(&mut Window); 4] = [
+    let ways: [fn(&mut Window); 5] = [
         |h| click(h, "Cancel tidy-up"),
         |h| click(h, "Hide memory"),
         |h| h.state_mut().page = Page::Workbench,
         |h| eframe::App::on_exit(h.state_mut(), None),
+        // The agent of a canceled run can still be ending when the app exits.
+        |h| {
+            h.get_by_label("Cancel tidy-up").click_accesskit();
+            h.run_steps(2);
+            h.get_by_label_contains("Tidy-up canceled");
+            eframe::App::on_exit(h.state_mut(), None);
+        },
     ];
     for (way, end) in ways.into_iter().enumerate() {
         if way == 2 {
@@ -194,7 +201,7 @@ fn a_run_ends_with_its_processes_when_canceled_left_or_at_exit() -> io::Result<(
             2
         );
         end(&mut h);
-        if way == 3 {
+        if way >= 3 {
             // Nothing runs after this callback, so the script is gone when it returns.
             assert!(!alive(started.split_whitespace().next().unwrap()));
         }
