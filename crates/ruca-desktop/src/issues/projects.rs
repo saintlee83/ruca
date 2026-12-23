@@ -1,6 +1,7 @@
 //! GitHub Projects in Tasks. The workspace owns the picker, view selection and
 //! every pending read and write, alongside the Issues and PRs lists.
 
+mod board;
 mod cells;
 mod data;
 mod render;
@@ -263,14 +264,16 @@ impl Selection {
         }
         let view = &list.views[at];
         let next = match &self.table {
-            Read::Ready(table) if write.current => {
+            // A table read after the change was sent may not have it yet. It shows what
+            // GitHub confirmed until it is read again.
+            Read::Ready(table) => {
                 let (item, field) = (&write.edit.item, &write.edit.field);
                 let cell = write.cell.as_ref();
                 let filter = self.filters.get(&view.id).unwrap_or(&table.filter);
-                self.stale |= !filter.trim().is_empty();
+                self.stale |= !write.current || !filter.trim().is_empty();
                 table.with_cell(&list.project, view, item, field, cell)
             }
-            Read::Ready(_) | Read::Pending(_) => {
+            Read::Pending(_) => {
                 self.stale = true;
                 return;
             }

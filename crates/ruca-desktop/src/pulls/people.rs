@@ -1,10 +1,14 @@
 //! The assignees, labels and reviewers of the open pull request.
 
 use super::detail::Pages;
-use crate::{controls, icons::Icon, issues::people::editor};
+use crate::{
+    controls,
+    icons::Icon,
+    issues::people::{self, editor},
+};
 use eframe::egui::{self, Ui};
 use ruca_workspace::github::{
-    people::{Change, Item, Kind, has, names},
+    people::{self as github, Change, Item, Kind, has, names},
     pull_details::{Header, Revision},
 };
 use serde_json::Value;
@@ -25,6 +29,55 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
         ] {
             header.item[key] = item[key].clone();
         }
+    }
+}
+
+/// The labels and assignees of a list row.
+pub(super) struct Listed {
+    item: Item,
+    loaded: Instant,
+    labels: Vec<String>,
+    assignees: Vec<String>,
+}
+
+impl Listed {
+    pub(super) fn from_item(item: &Value) -> Option<Self> {
+        Some(Self {
+            item: Item::Listed(github::Listed::from_item(item)?),
+            loaded: Instant::now(),
+            labels: names(item, Kind::Label),
+            assignees: names(item, Kind::Assignee),
+        })
+    }
+
+    pub(super) fn item(&self) -> Item {
+        self.item.clone()
+    }
+
+    /// Shows a change made here before the list is read again.
+    pub(super) fn apply(&mut self, ctx: &egui::Context, updated: &mut String) {
+        let shared = editor(ctx, &self.item);
+        let mut editor = shared.lock().unwrap();
+        if let Some(item) = editor.confirmed(ctx, updated, self.loaded) {
+            self.labels = names(item, Kind::Label);
+            self.assignees = names(item, Kind::Assignee);
+            *updated = item["updated_at"].as_str().unwrap_or_default().into();
+        }
+    }
+
+    /// `detail` with the labels and assignees after it.
+    pub(super) fn summary(&self, detail: &str) -> String {
+        std::iter::once(detail.to_owned())
+            .chain(self.labels.iter().cloned())
+            .chain(people::assigned(&self.assignees))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    pub(super) fn tools(&self, ui: &mut Ui, rect: egui::Rect, path: &Path) {
+        let shared = editor(ui.ctx(), &self.item);
+        let mut editor = shared.lock().unwrap();
+        editor.row(ui, rect, path, &self.item, &self.labels, &self.assignees);
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::github::service_test::serve;
+use crate::github::service_test::{serve, serve_raw};
 fn ok(p: Value) -> (u16, String) {
     let mut project =
         json!({"id":"P","number":3,"title":"작업","url":"https://github.com/orgs/Acme/projects/3"});
@@ -202,4 +202,50 @@ fn an_older_schema_rejects_a_nonempty_filter_without_reading_unfiltered_items() 
     );
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[2].payload["variables"]["filter"], "is:open");
+}
+#[test]
+fn only_an_open_project_this_account_and_token_may_change_is_editable() {
+    let open = json!({"viewerCanUpdate":true,"closed":false});
+    for (project, scopes, editable) in [
+        (&open, None, true),
+        (&open, Some("gist, project"), true),
+        (&open, Some("repo, read:project"), false),
+        (&open, Some(""), false),
+        (&json!({"viewerCanUpdate":true,"closed":true}), None, false),
+        (
+            &json!({"viewerCanUpdate":false,"closed":false}),
+            None,
+            false,
+        ),
+        (&json!({}), None, false),
+    ] {
+        let mut config = project.clone();
+        config["view"] = view_config("BOARD_LAYOUT", conn(json!([]), None));
+        let replies = [
+            json!({"views":conn(json!([view("BOARD_LAYOUT")]),None)}),
+            config,
+            json!({"items":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false}}}),
+        ]
+        .map(|reply| {
+            let (status, body) = ok(reply);
+            let header = scopes.map(|s| ("X-OAuth-Scopes".to_owned(), s.to_owned()));
+            (status, Vec::from_iter(header), body.into_bytes())
+        });
+        let (result, _) = serve_raw(replies.into(), |root| {
+            let base = format!("{root}/repos/other/repo");
+            read_at(
+                &base,
+                Some("qa"),
+                &req(),
+                Some(&id()),
+                &Selector::default(),
+                || Ok(()),
+            )
+        });
+        let result = result.unwrap();
+        assert_eq!(
+            result["data"]["project"]["editable"], editable,
+            "{project} {scopes:?} {result}"
+        );
+    }
 }
