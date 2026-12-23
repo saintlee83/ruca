@@ -24,7 +24,7 @@ mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
-mod documents;
+pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
 mod find;
@@ -233,12 +233,23 @@ impl Chat {
     /// what went. `before` and `after` are the draft's characters either side of it.
     fn strip_added(&mut self, text: &str, before: Option<char>, after: Option<char>) -> String {
         let (kept, removed) = hidden::strip(text, before, after);
+        self.note_removed(removed);
+        kept
+    }
+
+    /// Puts the attached pastes back into the draft, after what is typed.
+    fn return_pasted(&mut self) {
+        for text in self.documents.take_pasted() {
+            self.add_to_composer(&text);
+        }
+    }
+
+    fn note_removed(&mut self, removed: Option<hidden::Removal>) {
         match (&mut self.hidden, removed) {
             (Some((shown, _)), Some(removed)) => shown.add(removed),
             (None, Some(removed)) => self.hidden = Some((removed, !self.prompt.is_empty())),
             (_, None) => {}
         }
-        kept
     }
 
     /// What the composer holds.
@@ -623,7 +634,8 @@ impl Chat {
         if self.goal_mode || reply::command(provider, &self.prompt, skills) {
             (self.prompt.clone(), None)
         } else {
-            self.replies.compose(self.current, &self.prompt)
+            let pasted = self.documents.has_pasted();
+            self.replies.compose(self.current, &self.prompt, pasted)
         }
     }
 
@@ -822,6 +834,13 @@ impl Chat {
                 self.error = Some(e.to_string());
             }
         }
+        // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
+        // written to: a long paste goes back into the draft.
+        if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
+            self.return_pasted();
+        }
+        let removed = self.documents.removed.take();
+        self.note_removed(removed);
         let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
         let active = if replying_on_older_page || self.transcript.off_tail() {
             self.older_active.unwrap_or(false)
@@ -1309,7 +1328,7 @@ impl Chat {
                             if let Some(query)=&mention && slash.is_none()
                                 && self.current.is_none() && editable && !submitting
                                 && self.loaded_workspace.as_deref()==Some(cwd)
-                                && !self.goal_mode && self.pictures.is_empty() && self.documents.is_empty()
+                                && !self.goal_mode && self.pictures.is_empty() && !self.documents.has_files()
                                 && crate::bots::enabled(ui.ctx())
                             {
                                 for bot in self.bots.iter().filter(|bot|bot.role.name.to_lowercase().contains(query)).take(3) {
@@ -1441,20 +1460,39 @@ impl Chat {
                             }
                             // Orca takes the hidden characters out of a paste, judged against
                             // the draft either side of where it goes.
+                            let mut replaced = None;
                             if editable && focused {
                                 let end = self.prompt.chars().count();
-                                let range = egui::TextEdit::load_state(ui.ctx(), field_id)
-                                    .and_then(|state| state.cursor.char_range())
+                                let selection = egui::TextEdit::load_state(ui.ctx(), field_id)
+                                    .and_then(|state| state.cursor.char_range());
+                                let range = selection
                                     .map_or(end..end, |range| range.as_sorted_char_range());
                                 let before = range.start.checked_sub(1);
                                 let before = before.and_then(|at| self.prompt.chars().nth(at));
                                 let after = self.prompt.chars().nth(range.end);
                                 ui.input_mut(|i| {
-                                    for event in &mut i.events {
-                                        if let egui::Event::Paste(text) = event {
-                                            *text = self.strip_added(text, before, after);
+                                    i.events.retain_mut(|event| {
+                                        let egui::Event::Paste(text) = event else {
+                                            return true;
+                                        };
+                                        // A goal is kept as typed, so its text stays in the draft.
+                                        if can_paste && !composing && documents.is_some() && !self.goal_mode {
+                                            let (clean, removed) = hidden::strip(text, None, None);
+                                            let mut rest = self.prompt.clone();
+                                            composer::cut(&mut rest, range.clone());
+                                            // An attachment is not saved, and unsent text is to be kept.
+                                            if !self.recovery.saves(&rest, &clean)
+                                                && self.documents.paste(&clean, &rest)
+                                            {
+                                                // It still replaces what was selected.
+                                                replaced = selection.filter(|range| !range.is_empty());
+                                                self.note_removed(removed);
+                                                return false;
+                                            }
                                         }
-                                    }
+                                        *text = self.strip_added(text, before, after);
+                                        true
+                                    });
                                 });
                             }
                             let field = composer::Field::Message {
@@ -1465,6 +1503,9 @@ impl Chat {
                             };
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             self.recovery.before(&self.prompt);
+                            if let Some(selection) = replaced {
+                                composer::remove(ui, field_id, &mut self.prompt, selection);
+                            }
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
                                 self.behavior.markdown,
@@ -1480,8 +1521,9 @@ impl Chat {
                                 self.transcript.dismiss(self.current);
                             }
                             let has_text = !self.prompt.trim().is_empty();
-                            let attachments_only = (self.pictures.has_notes() || !self.documents.is_empty())
-                                && !self.replies.selected(self.current) && !self.goal_mode;
+                            let attachments_only = !self.goal_mode && (self.documents.has_pasted()
+                                || (self.pictures.has_notes() || !self.documents.is_empty())
+                                    && !self.replies.selected(self.current));
                             let ready = editable && !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)

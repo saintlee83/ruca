@@ -2720,9 +2720,10 @@ impl Desktop {
                             .agents
                             .iter()
                             .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
+                        let mut prompt_field = None;
                         if prompted || source.chat_provider(*agent,&self.settings).is_some() {
                             ui.add_space(4.0);
-                            ui.add(
+                            let field = ui.add(
                                 egui::TextEdit::multiline(prompt)
                                     .id_salt(("new-worktree-prompt", &form_project.path))
                                     .hint_text("What should the agent do first?")
@@ -2730,6 +2731,7 @@ impl Desktop {
                                     .desired_width(f32::INFINITY),
                             )
                             .on_hover_text("First prompt");
+                            prompt_field = Some(field);
                         }
                         // Full access, a choice for this launch: off for an issue's prompt.
                         if agent.is_some() {
@@ -2746,7 +2748,7 @@ impl Desktop {
                             }
                         }
                         ui.add_space(8.0);
-                        let mut destination = None;
+                        let (mut destination, mut note_field) = (None, None);
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
@@ -2859,7 +2861,7 @@ impl Desktop {
                                             .response
                                             .labelled_by(key)
                                     });
-                                    property_row(ui, "Note", |ui, key| {
+                                    note_field = Some(property_row(ui, "Note", |ui, key| {
                                         ui.add(
                                             egui::TextEdit::multiline(note)
                                                 .hint_text("Add note")
@@ -2868,7 +2870,7 @@ impl Desktop {
                                                 .desired_width(f32::INFINITY),
                                         )
                                         .labelled_by(key)
-                                    });
+                                    }));
                                     destination = Some(property_row(ui, "Destination", |ui, key| {
                                         ui.add(
                                             egui::TextEdit::singleline(path)
@@ -2980,6 +2982,8 @@ impl Desktop {
                                     more.0 = !more.0;
                                 }
                             });
+                        let fields = [(prompt_field, prompt), (note_field, note)];
+                        creation::file_drop::fields(ui, &form_project.path, fields);
                         let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some(SetupChoice {
                             script,
@@ -3410,6 +3414,7 @@ impl Desktop {
             self.refresh_after_pull(ctx, &path);
         }
         self.poll_picker(ctx);
+        creation::file_drop::hold(ctx, matches!(self.form, Some(Form::Worktree { .. })));
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.
         if toast::acted(ctx, shortcuts::OPEN_POLICY) {

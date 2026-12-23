@@ -873,3 +873,47 @@ fn drop_review_existing_beside_files_keep_their_own_half_without_a_duplicate() -
     assert!(editor(&h, "left.md").x < editor(&h, "right.md").x);
     Ok(())
 }
+
+#[test]
+fn explorer_files_dropped_on_the_waiting_message_are_added_as_references() -> io::Result<()> {
+    use crate::creation::{Composer, Opening, Progress};
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(temp.path(), false)?;
+    let chat = Composer::new(
+        ruca_sessions::chat::Provider::Codex,
+        false,
+        "Read".to_owned(),
+    );
+    let (opening, argv, title) = Opening::prepare(Some(chat), None, Some("codex"), vec![]);
+    let (_held, wait) = std::sync::mpsc::channel::<()>();
+    let project = h.state().project.clone().unwrap();
+    h.state_mut().creation = Some(crate::Creation {
+        project,
+        branch: "next".into(),
+        progress: Progress::default(),
+        opening,
+        argv,
+        title,
+        result: crate::job::Job::start(&h.ctx, move || {
+            let _ = wait.recv();
+            Err(io::Error::other("ended"))
+        }),
+    });
+    h.run_steps(4);
+    let text = |h: &Panel| {
+        let job = h.state().creation.as_ref().unwrap();
+        job.opening.chat.as_ref().unwrap().text.clone()
+    };
+    let to = h.get_by_label("New workspace message").rect().center();
+    drop_to(&mut h, "alpha.txt", to);
+    assert_eq!(text(&h), "Read @alpha.txt ");
+    assert_eq!(tabs(&h).list.len(), 2);
+    // The new checkout of another project has no such file at that place.
+    h.state_mut().creation.as_mut().unwrap().project.path = temp.path().join("other");
+    let to = h.get_by_label("New workspace message").rect().center();
+    drop_to(&mut h, "beta.txt", to);
+    let whole =
+        crate::chat::documents::reference(&temp.path().join("other"), path.join("beta.txt"))?;
+    assert_eq!(text(&h), format!("Read @alpha.txt {whole} "));
+    Ok(())
+}

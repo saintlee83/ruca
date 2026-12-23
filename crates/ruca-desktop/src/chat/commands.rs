@@ -177,8 +177,10 @@ impl Chat {
             }
             Action::Goal => {
                 self.goal_mode = true;
+                let ends = rest.is_empty();
                 self.prompt = rest;
-                return self.prompt.is_empty();
+                self.return_pasted();
+                return ends;
             }
             Action::Model | Action::Effort | Action::Permissions => {
                 self.commands.open = Some(action);
