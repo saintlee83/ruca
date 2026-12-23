@@ -696,7 +696,7 @@ impl Room {
                     .inner_margin(Margin::symmetric(16, 12))
                     .show(ui, |ui| {
                         controls::column(ui, style.width, |ui| {
-                            self.transcript(ui, sessions, workspace.cwd, &style)
+                            self.transcript(ui, sessions, workspace, &style)
                         })
                     });
             });
@@ -719,9 +719,10 @@ impl Room {
         &mut self,
         ui: &mut Ui,
         sessions: &Store,
-        cwd: &Path,
+        workspace: Workspace<'_>,
         style: &appearance::Resolved,
     ) {
+        let cwd = workspace.cwd;
         let p = style.palette;
         if let Some(error) = &self.read_error {
             ui.colored_label(p.destructive, format!("Could not load this room: {error}"));
@@ -869,7 +870,13 @@ impl Room {
                     });
                     if !reply.answer.is_empty() {
                         let folder = bot.map_or(cwd, |bot| bot.cwd.as_path());
-                        let message = Message::new(("room", reply.turn), style.leading, p, folder);
+                        let message = Message::new(
+                            ("room", reply.turn),
+                            style.leading,
+                            p,
+                            folder,
+                            workspace.behavior.link_previews,
+                        );
                         self.find.message(
                             ui,
                             find::part(post.sequence, index + 1),

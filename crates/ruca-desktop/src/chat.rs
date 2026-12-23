@@ -2098,6 +2098,7 @@ impl Chat {
                                             turn: t,
                                             cwd,
                                             leading: style.leading,
+                                            previews: self.behavior.link_previews,
                                             folds: &mut self.subagents,
                                             cards: &mut self.edit_cards,
                                             markdown: &mut self.markdown,
@@ -2115,8 +2116,13 @@ impl Chat {
                                     }
                                 }
                                 if !t.answer.is_empty() {
-                                    let message =
-                                        message::Message::new(t.session, style.leading, p, cwd);
+                                    let message = message::Message::new(
+                                        t.session,
+                                        style.leading,
+                                        p,
+                                        cwd,
+                                        self.behavior.link_previews,
+                                    );
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
@@ -2192,7 +2198,10 @@ impl Chat {
                                     let open = self.edit_cards.rollup(ui, t, cwd);
                                     self.file_action = open.or(self.file_action.take());
                                 }
-                                github_links::opened(ui, t, cwd, now_ms);
+                                if self.behavior.opened_pulls {
+                                    let previews = self.behavior.link_previews;
+                                    github_links::opened(ui, t, cwd, now_ms, previews);
+                                }
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
                                 {

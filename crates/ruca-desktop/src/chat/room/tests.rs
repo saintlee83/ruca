@@ -10,6 +10,7 @@ struct View {
     room: Room,
     cwd: PathBuf,
     replies: BTreeMap<Uuid, Replies>,
+    behavior: crate::chat::behavior::Behavior,
 }
 type Window = Harness<'static, View>;
 
@@ -57,6 +58,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
         room: Room::new(group, room),
         cwd: root.path().to_owned(),
         replies: BTreeMap::from([(group, Replies::Bot(bots[0]))]),
+        behavior: Default::default(),
     };
     let mut h = Harness::builder()
         .with_size(egui::vec2(760., 640.))
@@ -66,7 +68,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
                     active: true,
                     drafts: None,
                     changed_files: false,
-                    behavior: Default::default(),
+                    behavior: view.behavior,
                     cwd: &view.cwd,
                     files: None,
                 };
@@ -594,5 +596,28 @@ fn find_reaches_a_match_in_an_older_post_and_in_an_answer() -> io::Result<()> {
     f.h.run_steps(3);
     assert!(!f.h.state().room.find.open);
     f.h.get_by_label("Show more");
+    Ok(())
+}
+
+#[test]
+fn an_answer_s_link_is_read_for_its_card_only_while_link_previews_are_on() -> io::Result<()> {
+    use crate::chat::github_links::tests::{answer, hover, install};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let mut f = fixture(false)?;
+    install(&f.h.ctx, |cwd, link| {
+        READS.fetch_add(1, Ordering::SeqCst);
+        answer(cwd, link)
+    });
+    let said = "See [the fix](https://github.com/acme/app/pull/12).";
+    f.post("Fix it", &[(f.bots[0], "completed", said, None)])?;
+    f.h.state_mut().behavior.link_previews = false;
+    f.refresh();
+    hover(&mut f.h, "the fix");
+    assert_eq!(READS.load(Ordering::SeqCst), 0);
+    f.h.state_mut().behavior.link_previews = true;
+    hover(&mut f.h, "the fix");
+    wait(&mut f.h, |h| h.query_by_label("Fix the build").is_some());
+    assert_eq!(READS.load(Ordering::SeqCst), 1);
     Ok(())
 }

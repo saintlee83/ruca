@@ -194,6 +194,7 @@ impl Pane {
             ],
             Self::Chat => &[
                 crate::chat::drafts::CHANGED_FILES,
+                crate::chat::behavior::OPENED_PULLS,
                 crate::chat::drafts::LABEL,
                 crate::chat::naming::LABEL,
                 crate::chat::behavior::PERMISSION,
@@ -201,6 +202,7 @@ impl Pane {
                 crate::chat::behavior::COMPACT_IDLE,
                 crate::chat::behavior::SCROLL,
                 crate::chat::behavior::MARK_NEW,
+                crate::chat::behavior::LINK_PREVIEWS,
                 crate::chat::behavior::MARKDOWN,
                 crate::chat::behavior::CONTINUE,
             ],
