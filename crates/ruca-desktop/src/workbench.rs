@@ -2025,13 +2025,14 @@ impl Desktop {
         } else {
             Color32::TRANSPARENT
         };
-        controls::card(fill, edge)
+        let card = controls::card(fill, edge)
             .inner_margin(inset)
             .outer_margin(gap)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.tab_body(ui, path, index, groups);
             });
+        controls::round_card(ui, card.response.rect - gap, edge);
     }
 
     /// What Orca's row under a chat's composer says of the workspace at `path`, unless its

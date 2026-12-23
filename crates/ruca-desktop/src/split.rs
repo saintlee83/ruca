@@ -469,6 +469,7 @@ fn pane(
         })
         .inner;
     // On the pane's own area: contents too wide for it stretch the frame around them.
+    controls::round_card(ui, area, edge);
     flash(ui, terminal, area);
     action
 }

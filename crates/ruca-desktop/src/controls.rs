@@ -68,6 +68,27 @@ pub fn card(fill: Color32, edge: Color32) -> Frame {
         .corner_radius(theme::CARD_RADIUS)
 }
 
+/// Rounds what was drawn in a [`card`]: egui clips to rectangles only, so a toolbar or a page
+/// that fills the card covers its corners. The frame goes over them, then the edge again.
+pub fn round_card(ui: &Ui, card: Rect, edge: Color32) {
+    let frame = theme::palette(ui.ctx()).frame();
+    let painter = ui.painter().with_clip_rect(card);
+    // Wide enough to reach a corner from its arc.
+    let reach = f32::from(theme::CARD_RADIUS) / 2.0;
+    painter.rect_stroke(
+        card,
+        theme::CARD_RADIUS,
+        (reach, frame),
+        egui::StrokeKind::Outside,
+    );
+    painter.rect_stroke(
+        card,
+        theme::CARD_RADIUS,
+        (1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Shows a resizable panel with `hover` and `press` as the line on its edge, where egui
 /// draws the hovered and pressed strokes of the `Ui` the panel is in: Orca's dividers have a
 /// cue of their own, or none. `show` gets that `Ui` and a call that gives the panel's

@@ -244,3 +244,21 @@ fn the_keys_resize_the_right_sidebar_from_its_edge() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_card_keeps_its_round_corners_over_what_fills_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    app.benches
+        .insert(path, Tabs::new(vec![Tab::Image("picture.png".into())], 0));
+    let harness = harness(app);
+    let frame = theme::palette(&harness.ctx).frame();
+    let over = rects(&harness, |shape| {
+        shape.stroke.color == frame && shape.stroke_kind == egui::StrokeKind::Outside
+    });
+    // Drawn on the card itself, which ends a gap before the sidebar.
+    let side = PanelState::load(&harness.ctx, egui::Id::new("right-sidebar")).unwrap();
+    assert_eq!(over.len(), 1);
+    assert_eq!(over[0].right(), side.rect.left() - theme::GUTTER);
+    Ok(())
+}
