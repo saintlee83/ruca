@@ -10,6 +10,7 @@ mod keyboard;
 mod ligatures;
 mod links;
 pub(crate) mod preview;
+mod prompt_title;
 mod search;
 mod session_title;
 use crate::terminal_session::Attachment;
@@ -61,7 +62,10 @@ pub struct Terminal {
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
     /// Set while the program still has the conversation its command named.
-    conversation: Option<session_title::Typed>,
+    conversation: bool,
+    typed: session_title::Typed,
+    /// Made from the conversation's first prompt sent here.
+    prompt: Option<String>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -221,18 +225,22 @@ impl Terminal {
         argv: &[OsString],
         scrollback: usize,
     ) -> io::Result<Self> {
+        let named = session_title::with_id(argv);
+        let launch = named.as_deref().unwrap_or(argv);
         let mut terminal = Self::attach_with_scrollback(
-            sessions.start_for_desktop(workspace, cwd, argv, &std::env::current_exe()?)?,
+            sessions.start_for_desktop(workspace, cwd, launch, &std::env::current_exe()?)?,
             scrollback,
         )?;
+        // Started again, it is a new conversation and needs another ID.
         terminal.started_with(argv);
+        terminal.session_title = session_title::Follow::launched(launch);
         Ok(terminal)
     }
 
     pub(crate) fn started_with(&mut self, argv: &[OsString]) {
         self.argv = Some(argv.to_vec());
-        self.session_title = session_title::Follow::launched(argv);
-        self.conversation = (!argv.is_empty()).then(Default::default);
+        self.conversation = !argv.is_empty();
+        self.prompt = ruca_terminal::agents::prompt(argv).and_then(prompt_title::derive);
     }
 
     /// The startup directory comes from the session record, independent of OSC 7 reports.
@@ -242,7 +250,7 @@ impl Terminal {
 
     /// Whether it was started here with this command and still has its conversation.
     pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
-        self.conversation.is_some() && self.argv.as_deref() == Some(argv)
+        self.conversation && self.argv.as_deref() == Some(argv)
     }
 
     /// The command that starts the session again.
@@ -276,7 +284,9 @@ impl Terminal {
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
-            conversation: None,
+            conversation: false,
+            typed: Default::default(),
+            prompt: None,
             argv: None,
             ended: false,
             working: false,
@@ -345,16 +355,19 @@ impl Terminal {
         self.focus = true;
     }
 
-    /// What the pane is called: the name it was given, or else its program.
-    /// The name the user gave the pane, else the conversation's own title, else the title its
-    /// program set, else the program.
+    /// The name the user gave the pane, else the conversation's own title, else one made from
+    /// its first prompt.
+    fn given_title(&self) -> Option<&str> {
+        let own = prompt_title::program_names(self.agent(), self.session.window_title());
+        let prompt = self.prompt.as_deref().filter(|_| !self.ended && !own);
+        self.name.as_deref().or(self.session_title()).or(prompt)
+    }
+
+    /// What the pane is called: the title given above, else the title its program set, else the
+    /// program.
     pub fn label(&self) -> &str {
         let set = Some(self.session.window_title()).filter(|title| !title.is_empty());
-        self.name
-            .as_deref()
-            .or(self.session_title())
-            .or(set)
-            .unwrap_or(&self.title)
+        self.given_title().or(set).unwrap_or(&self.title)
     }
 
     /// Orca's pane header: the pane's title and the line beside it.
@@ -365,7 +378,7 @@ impl Terminal {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         header_title(
-            self.name.as_deref().or(self.session_title()),
+            self.given_title(),
             self.session.window_title(),
             self.agent(),
             &folder,
