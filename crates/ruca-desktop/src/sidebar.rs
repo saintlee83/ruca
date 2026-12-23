@@ -2347,6 +2347,16 @@ impl Desktop {
         if scroll_to_current {
             self.reveal_card_ancestors();
         }
+        if self.projects.is_empty() && self.catalog_recovery.unreadable() {
+            controls::empty_state(ui, "Ruca cannot read its project list.");
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                if controls::primary_button(ui, true, "Recover project list").clicked() {
+                    self.catalog_recovery.review(ui.ctx(), &self.store);
+                }
+            });
+            return;
+        }
         if self.projects.is_empty() && self.groups.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);

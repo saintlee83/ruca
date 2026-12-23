@@ -267,7 +267,6 @@ pub fn is_agent_program(program: &OsStr) -> bool {
     agent_id(program).is_some()
 }
 
-/// The id of the agent a program runs, such as `claude`, from its path or name.
 /// The program `argv` runs: its first word, or the word after an `env` that sets variables
 /// for it, as an agent with environment overrides is started.
 pub fn program(argv: &[OsString]) -> Option<&OsStr> {
@@ -282,6 +281,29 @@ pub fn program(argv: &[OsString]) -> Option<&OsStr> {
     })
 }
 
+/// The prompt a command made by [`Agent::argv`] carries.
+pub fn prompt(argv: &[OsString]) -> Option<&str> {
+    let program = program(argv)?;
+    let id = agent_id(program)?;
+    let spec = CATALOG.iter().find(|s| s.id == id)?;
+    let mut words = argv.iter().skip_while(|word| *word != program).skip(1);
+    match spec.prompt {
+        InTerminal => None,
+        Hermes => words.find_map(|word| word.to_str()?.strip_prefix("--query=")),
+        Flag(flag) => {
+            words.find(|word| *word == flag)?;
+            let text = words.next()?;
+            words.next().is_none().then(|| text.to_str())?
+        }
+        // The arguments set for an agent are split at spaces, so only a prompt or a path has one.
+        Positional => words
+            .last()?
+            .to_str()
+            .filter(|text| text.contains(char::is_whitespace) && !Path::new(text).is_absolute()),
+    }
+}
+
+/// The id of the agent a program runs, such as `claude`, from its path or name.
 pub fn agent_id(program: &OsStr) -> Option<&'static str> {
     let name = Path::new(program).file_name().and_then(OsStr::to_str)?;
     #[cfg(windows)]
@@ -416,8 +438,21 @@ mod tests {
             ("minimax-code", vec!["--", prompt]),
             ("gemini", vec!["--prompt-interactive", prompt]),
         ] {
-            assert_eq!(&get(id).argv(Some(prompt)).unwrap()[1..], args.as_slice());
+            let argv = get(id).argv(Some(prompt)).unwrap();
+            assert_eq!(&argv[1..], args.as_slice());
+            assert_eq!(super::prompt(&argv), Some(prompt));
         }
+        let hermes = get("hermes").argv(Some(prompt)).unwrap();
+        assert_eq!(super::prompt(&hermes), Some(prompt));
+        for agent in &agents {
+            assert_eq!(super::prompt(&agent.command()), None, "{}", agent.id);
+        }
+        let words = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
+        for line in ["codex resume last", "cbc --model opus", "zsh -c -- x"] {
+            assert_eq!(super::prompt(&words(line)), None, "{line}");
+        }
+        let with_env = words("/usr/bin/env A=1 codex --yolo -- fix");
+        assert_eq!(super::prompt(&with_env), Some("fix"));
         // A prompt that names an mcode subcommand stays a prompt.
         assert_eq!(
             &get("minimax-code").argv(Some("logout")).unwrap()[1..],

@@ -67,8 +67,10 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
 }
 
 pub(super) fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
-    if !matches!(provider, Provider::Codex | Provider::Claude)
-        || m.is_empty()
+    if !matches!(
+        provider,
+        Provider::Codex | Provider::Claude | Provider::Gemini
+    ) || m.is_empty()
         || m.starts_with('-')
         || m.len() > 160
         || !m
@@ -76,7 +78,7 @@ pub(super) fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b".:_/@-".contains(&b))
     {
         return Err(invalid(
-            "Choose a Codex or Claude model identifier of 1 to 160 characters",
+            "Choose a Codex, Claude or Gemini model identifier of 1 to 160 characters",
         ));
     }
     Ok(())
