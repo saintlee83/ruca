@@ -1047,12 +1047,18 @@ impl Desktop {
         }
         self.dispatched_at = Some(Instant::now());
         let (sessions, store) = (self.sessions.clone(), self.store.clone());
+        let behavior = self.settings.chat_behavior;
+        let open = self.idle_open_chats();
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
             let worker = std::env::current_exe()?;
             let chats = sessions.chats()?;
             let runs = chats.dispatch_due(&worker);
             // A schedule that cannot start must not hold back a chat waiting for its usage limit.
-            chats.continue_due_limits(&worker, &store.archived_paths()?)?;
+            let archived = store.archived_paths()?;
+            chats.continue_due_limits(&worker, &archived, behavior.continue_limits)?;
+            if behavior.compact_idle {
+                chats.compact_idle(&worker, &archived, &open)?;
+            }
             Ok(Pass {
                 started: runs?.iter().any(|run| run.chat.is_some()),
                 checking: chats.precheck_pending()?,

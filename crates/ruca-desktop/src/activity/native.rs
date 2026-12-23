@@ -5,7 +5,7 @@ use crate::{Page, chat::Chat, job::Job};
 use eframe::egui::Context;
 use ruca_sessions::{Uuid, chat::activity::Snapshot};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -146,20 +146,42 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn poll_chat_activity(&mut self, ctx: &Context) {
-        let mut targets = BTreeMap::new();
-        for (workspace, tabs) in &self.benches {
-            for tab in &tabs.list {
-                let id = match tab {
-                    Tab::Conversation(id, _) => Some(*id),
-                    Tab::Chat => self.chat_panes.get(workspace).and_then(Chat::conversation),
+    /// The conversation of each chat tab, with its workspace and its pane once it was shown.
+    fn open_chats(&self) -> impl Iterator<Item = (Uuid, &PathBuf, Option<&Chat>)> {
+        self.benches.iter().flat_map(move |(workspace, tabs)| {
+            tabs.list.iter().filter_map(move |tab| {
+                let pane = match tab {
+                    Tab::Conversation(id, _) => self.conversations.get(id),
+                    Tab::Chat => self.chat_panes.get(workspace),
                     _ => None,
                 };
-                if let Some(id) = id {
-                    targets.insert(id, workspace.clone());
-                }
-            }
-        }
+                let id = match tab {
+                    Tab::Conversation(id, _) => Some(*id),
+                    _ => pane.and_then(Chat::conversation),
+                };
+                Some((id?, workspace, pane))
+            })
+        })
+    }
+
+    /// The open chats of the workspaces that are not asleep, without those sending a message.
+    pub(crate) fn idle_open_chats(&self) -> HashSet<Uuid> {
+        let sending: HashSet<_> = self
+            .open_chats()
+            .filter(|(.., pane)| pane.is_some_and(Chat::submitting))
+            .map(|(id, ..)| id)
+            .collect();
+        self.open_chats()
+            .filter(|(id, workspace, _)| !self.benches[*workspace].asleep && !sending.contains(id))
+            .map(|(id, ..)| id)
+            .collect()
+    }
+
+    pub(crate) fn poll_chat_activity(&mut self, ctx: &Context) {
+        let targets: BTreeMap<_, _> = self
+            .open_chats()
+            .map(|(id, workspace, _)| (id, workspace.clone()))
+            .collect();
         let active = self.current_chat_id().filter(|_| ctx.input(|i| i.focused));
         let feed = &mut self.inbox.native;
         if targets.is_empty() {

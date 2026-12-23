@@ -2,7 +2,7 @@
 //! reset. Only what the provider reports as a failure counts, never what an agent wrote.
 use super::{
     Admission, Chats, Connection, OptionalExtension, Provider, Uuid, codex::has_table, db_err,
-    invalid, now, params,
+    idle_compaction, invalid, now, params,
 };
 use jiff::{SignedDuration, Span, Timestamp, Zoned, civil, tz::TimeZone};
 use serde_json::Value;
@@ -28,6 +28,8 @@ pub struct UsageLimit {
     pub resets_ms: Option<u64>,
     /// The person asked for this chat to continue by itself at the reset.
     pub scheduled: bool,
+    /// Nobody chose for this chat, so the setting for every chat decides.
+    unchosen: bool,
     /// The automatic continuation could not be started.
     pub failed: bool,
     /// The provider's conversation can be continued, and nothing else waits to be sent.
@@ -38,11 +40,26 @@ impl UsageLimit {
     pub fn ready(&self, now: u64) -> bool {
         self.resets_ms.is_some_and(|at| at <= now)
     }
+
+    /// Whether the chat continues by itself, with the setting for every chat on or off.
+    pub fn continues(&self, every: bool, now: u64) -> bool {
+        self.scheduled
+            || every
+                && self.unchosen
+                && self.resumable
+                && self
+                    .resets_ms
+                    .is_some_and(|at| now.saturating_sub(at) <= MAX_OVERDUE_MS)
+    }
 }
 
 const LIMITED: &str = "FROM chat_usage_limits l JOIN turns t ON t.session=l.session
     JOIN chats c ON c.id=t.chat LEFT JOIN chat_account_homes a ON a.chat=c.id
     WHERE t.state='failed' AND t.number=(SELECT max(number) FROM turns WHERE chat=t.chat)";
+fn resumable() -> String {
+    // A compaction leaves no work to continue.
+    format!("({RESUMABLE} AND NOT {})", idle_compaction::COMMAND)
+}
 const RESUMABLE: &str = "(c.thread IS NOT NULL AND coalesce(a.active,1)=1
     AND NOT EXISTS(SELECT 1 FROM chat_prompts WHERE chat=c.id)
     AND NOT EXISTS(SELECT 1 FROM chat_imports WHERE chat=c.id)
@@ -60,6 +77,8 @@ pub(super) struct Detector {
     spent: BTreeMap<String, Option<u64>>,
     /// The provider ended the turn with an error that can be a usage limit.
     failed: bool,
+    /// OpenCode's error, whose type, wait and provider's answer tell a limit.
+    open_code: Option<Value>,
 }
 
 impl Detector {
@@ -67,6 +86,10 @@ impl Detector {
         let kind = e["type"].as_str().unwrap_or("");
         match (provider, kind) {
             (Provider::Codex, "turn.failed") => self.failed = true,
+            (Provider::OpenCode, "error") => {
+                self.failed = true;
+                self.open_code = Some(e["error"].clone());
+            }
             // A subagent's refusal does not end the turn.
             (Provider::Claude, _) if e["parent_tool_use_id"].is_string() => {}
             (Provider::Claude, "rate_limit_event") => self.window(&e["rate_limit_info"]),
@@ -110,6 +133,9 @@ impl Detector {
         let line = limit_line(provider, text);
         let ms = now.timestamp().as_millisecond() as u64;
         let known = |at: &u64| *at > ms && *at - ms <= MAX_WAIT_MS;
+        if provider == Provider::OpenCode {
+            return open_code_limit(self.open_code.as_ref()?, ms, known);
+        }
         let written = || line_reset(provider, text, now).filter(known);
         if provider == Provider::Codex {
             return line.then(written);
@@ -132,8 +158,36 @@ impl Detector {
     }
 }
 
+/// OpenCode 2 types its errors and gives the wait from the failure on. Its console names the
+/// reset itself in the answer it refused with.
+fn open_code_limit(error: &Value, ms: u64, known: impl Fn(&u64) -> bool) -> Option<Option<u64>> {
+    /// The longest OpenCode waits before it tries again by itself.
+    const OWN_WAIT_MS: u64 = 15 * 60 * 1000;
+    let named = error["response"]["body"].as_str().and_then(console_reset);
+    let wait = error["retryAfterMs"].as_u64();
+    let reset = named
+        .or_else(|| ms.checked_add(wait?))
+        .filter(|at| known(at));
+    let limit = match error["type"].as_str()?.strip_prefix("provider.")? {
+        "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit" | "chatgpt-limit" => true,
+        // Also what an account without credit gets, which no wait ends.
+        "quota" => reset.is_some() && error["status"] != 402,
+        "rate-limit" => reset.is_some_and(|at| at - ms > OWN_WAIT_MS),
+        _ => false,
+    };
+    limit.then_some(reset)
+}
+
+/// `"resetsAt":"2026-11-20T09:00:00Z"`, which each protocol's envelope has in another place.
+fn console_reset(body: &str) -> Option<u64> {
+    let value = body.split_once("\"resetsAt\"")?.1.trim_start();
+    let value = value.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let at: Timestamp = value.split('"').next()?.parse().ok()?;
+    u64::try_from(at.as_millisecond()).ok()
+}
+
 fn save(db: &Connection, sid: Uuid, resets: Option<u64>) -> io::Result<()> {
-    // auto: 0 off, 1 asked for, 2 asked for and failed to start.
+    // auto: 0 not chosen, 1 asked for, 2 failed to start, 3 declined.
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_usage_limits(
             session TEXT PRIMARY KEY, resets INTEGER, auto INTEGER NOT NULL DEFAULT 0)",
@@ -260,7 +314,10 @@ impl Chats {
         let row = self
             .db
             .query_row(
-                &format!("SELECT l.session,l.resets,l.auto,{RESUMABLE} {LIMITED} AND c.id=?"),
+                &format!(
+                    "SELECT l.session,l.resets,l.auto,{} {LIMITED} AND c.id=?",
+                    resumable()
+                ),
                 [chat.to_string()],
                 |r| {
                     Ok((
@@ -279,6 +336,7 @@ impl Chats {
                 session: session.parse().map_err(io::Error::other)?,
                 resets_ms,
                 scheduled: auto == 1,
+                unchosen: auto == 0,
                 failed: auto == 2,
                 resumable,
             })
@@ -292,9 +350,10 @@ impl Chats {
             .db
             .execute(
                 &format!(
-                    "UPDATE chat_usage_limits SET auto=?1 WHERE session=?2 AND (NOT ?1 OR (
-                        resets IS NOT NULL AND EXISTS(SELECT 1 {LIMITED} AND {RESUMABLE}
-                            AND t.session=?2)))"
+                    "UPDATE chat_usage_limits SET auto=iif(?1,1,3) WHERE session=?2 AND (NOT ?1 OR (
+                        resets IS NOT NULL AND EXISTS(SELECT 1 {LIMITED} AND {}
+                            AND t.session=?2)))",
+                    resumable()
                 ),
                 params![on, limit.session.to_string()],
             )
@@ -312,27 +371,31 @@ impl Chats {
         limit: &UsageLimit,
         worker: &Path,
     ) -> io::Result<Option<u64>> {
-        self.continue_limited(limit, worker, false)
+        self.continue_limited(limit, worker, None)
     }
 
+    /// `automatic`: whether chats nobody chose for continue too. None when a person asked now.
     fn continue_limited(
         &self,
         limit: &UsageLimit,
         worker: &Path,
-        automatic: bool,
+        automatic: Option<bool>,
     ) -> io::Result<Option<u64>> {
         // Runs again under the write lock of the insert, which ends the limit it asks about.
         let current = |db: &Connection| {
             db.query_row(
                 &format!(
-                    "SELECT EXISTS(SELECT 1 {LIMITED} AND {RESUMABLE}
-                        AND l.session=?1 AND c.id=?2 AND l.resets<=?3 AND (NOT ?4 OR l.auto=1))"
+                    "SELECT EXISTS(SELECT 1 {LIMITED} AND {}
+                        AND l.session=?1 AND c.id=?2 AND l.resets<=?3
+                        AND (NOT ?4 OR l.auto=1 OR (?5 AND l.auto=0)))",
+                    resumable()
                 ),
                 params![
                     limit.session.to_string(),
                     limit.chat.to_string(),
                     now(),
-                    automatic
+                    automatic.is_some(),
+                    automatic == Some(true)
                 ],
                 |r| r.get(0),
             )
@@ -351,12 +414,14 @@ impl Chats {
         )
     }
 
-    /// Send every continuation whose reset has passed, each at most once. Chats of an archived
-    /// or missing workspace wait.
+    /// Send every continuation whose reset has passed, each at most once: those asked for, and
+    /// with `every` also those nobody chose for. Chats of an archived or missing workspace wait,
+    /// and so do those that go on in a terminal.
     pub fn continue_due_limits(
         &self,
         worker: &Path,
         archived: &BTreeSet<PathBuf>,
+        every: bool,
     ) -> io::Result<()> {
         if !has_table(&self.db, "chat_usage_limits")? {
             return Ok(());
@@ -365,12 +430,14 @@ impl Chats {
         let due: Vec<String> = self
             .db
             .prepare(&format!(
-                "SELECT c.id {LIMITED} AND l.auto=1 AND l.resets<=?1 AND l.resets>=?2"
+                "SELECT c.id {LIMITED} AND (l.auto=1 OR (?3 AND l.auto=0))
+                    AND l.resets<=?1 AND l.resets>=?2"
             ))
             .and_then(|mut q| {
-                q.query_map(params![now, now.saturating_sub(MAX_OVERDUE_MS)], |r| {
-                    r.get(0)
-                })?
+                q.query_map(
+                    params![now, now.saturating_sub(MAX_OVERDUE_MS), every],
+                    |r| r.get(0),
+                )?
                 .collect()
             })
             .map_err(db_err)?;
@@ -380,16 +447,19 @@ impl Chats {
                 continue;
             };
             let sent = self.info(chat).and_then(|info| {
-                if archived.contains(&info.cwd) || !info.cwd.is_dir() {
+                if archived.contains(&info.cwd)
+                    || !info.cwd.is_dir()
+                    || self.linked_cli(chat, &info.cwd).unwrap_or(true)
+                {
                     return Ok(None);
                 }
-                self.continue_limited(&limit, worker, true)
+                self.continue_limited(&limit, worker, Some(every))
             });
             // Say so in the chat instead of trying again behind the person's back.
             if sent.is_err() {
                 self.db
                     .execute(
-                        "UPDATE chat_usage_limits SET auto=2 WHERE session=? AND auto=1",
+                        "UPDATE chat_usage_limits SET auto=2 WHERE session=? AND auto IN (0,1)",
                         [limit.session.to_string()],
                     )
                     .map_err(db_err)?;

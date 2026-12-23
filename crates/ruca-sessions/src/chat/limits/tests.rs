@@ -151,6 +151,89 @@ fn only_a_failure_the_provider_reports_is_a_usage_limit() {
 }
 
 #[test]
+fn open_code_s_typed_errors_tell_a_limit_and_its_reset() {
+    let now = at("2026-11-19T14:00+00:00[UTC]");
+    let read = |error: Value| {
+        let mut detector = Detector::default();
+        let open_code = Provider::OpenCode;
+        detector.observe(open_code, &json!({"type":"error","error":error}));
+        detector.reached(open_code, "You've hit your usage limit.", &now)
+    };
+    let hour = ms("2026-11-19T15:00+00:00[UTC]");
+    let free = json!({"type":"provider.free-limit","status":429,"retryAfterMs":3_600_000});
+    assert_eq!(read(free), Some(Some(hour)));
+    // The console's own time says more than the wait.
+    let body = r#"{"type":"error","metadata":{"resetsAt": "2026-11-20T09:00:00.000Z"}}"#;
+    let budget = json!({"type":"provider.budget-limit","retryAfterMs":1000,
+        "response":{"body":body}});
+    let tomorrow = ms("2026-11-20T09:00+00:00[UTC]");
+    assert_eq!(read(budget), Some(Some(tomorrow)));
+    // Never a guess: no time, or one nobody waits for.
+    assert_eq!(read(json!({"type":"provider.go-limit"})), Some(None));
+    let year = 365 * 24 * 60 * 60 * 1000u64;
+    let far = json!({"type":"provider.go-limit","retryAfterMs":year});
+    assert_eq!(read(far), Some(None));
+    // Missing credit does not come back, and OpenCode waits out a short refusal itself.
+    let quota = json!({"type":"provider.quota","status":429,"retryAfterMs":3_600_000});
+    assert_eq!(read(quota), Some(Some(hour)));
+    for other in [
+        json!({"type":"provider.quota","message":"insufficient_quota"}),
+        json!({"type":"provider.quota","status":402,"retryAfterMs":3_600_000}),
+        json!({"type":"provider.rate-limit","retryAfterMs":45_000}),
+        json!({"type":"provider.internal","retryAfterMs":3_600_000}),
+        json!({"type":"unknown","message":"You've hit your usage limit."}),
+        json!({"name":"APIError","data":{"message":"Rate limited"}}),
+    ] {
+        assert_eq!(read(other.clone()), None, "{other}");
+    }
+}
+
+#[test]
+fn the_setting_for_every_chat_gives_way_to_the_choice_for_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let id = chats.create(root.path(), Provider::Codex)?;
+    let sid = Uuid::new_v4();
+    let set = |sql: &str| chats.db.execute_batch(sql).map_err(db_err);
+    set(&format!(
+        "UPDATE chats SET thread='t';
+         INSERT INTO turns(chat,session,state,prompt,created) VALUES('{id}','{sid}','failed','one',1)"
+    ))?;
+    let reset = now();
+    save(&chats.db, sid, Some(reset))?;
+    // This worker cannot be started, so an attempt fails.
+    let worker = Path::new("missing-worker");
+    let tried = |every: bool| {
+        chats.continue_due_limits(worker, &BTreeSet::new(), every)?;
+        io::Result::Ok(chats.usage_limit(id)?.unwrap().failed)
+    };
+    let continues = |every: bool| {
+        let limit = chats.usage_limit(id)?.unwrap();
+        io::Result::Ok(limit.continues(every, reset))
+    };
+    assert!(!continues(false)? && continues(true)?);
+    let limit = chats.usage_limit(id)?.unwrap();
+    assert!(!limit.continues(true, reset + MAX_OVERDUE_MS + 1));
+    assert!(!tried(false)?);
+
+    chats.schedule_after_limit(&limit, false)?;
+    assert!(!continues(true)? && !tried(true)?, "declined");
+    set("UPDATE chat_usage_limits SET auto=0; UPDATE turns SET prompt='/compact'")?;
+    assert!(!continues(true)? && !tried(true)?, "nothing to continue");
+    set("UPDATE turns SET prompt='one',state='interrupted'")?;
+    chats.continue_due_limits(worker, &BTreeSet::new(), true)?;
+    set("UPDATE turns SET state='failed'")?;
+    assert!(!chats.usage_limit(id)?.unwrap().failed, "stopped");
+    let queued = chats.queue_add(id, "newer".into())?;
+    assert!(!continues(true)? && !tried(true)?, "another message waits");
+    chats.queue_edit(id, queued.id, queued.revision, None)?;
+
+    assert!(tried(true)?);
+    assert!(!continues(true)?, "an attempt is made once");
+    Ok(())
+}
+
+#[test]
 fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let chats = Store::at(&root.path().join("profile"))?.chats()?;
@@ -181,12 +264,12 @@ fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer()
         let limit = chats.usage_limit(id)?.unwrap();
         io::Result::Ok((limit.scheduled, limit.failed))
     };
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (true, false));
     assert_eq!(chats.continue_after_limit(&limit, worker)?, None);
 
     set("UPDATE chat_usage_limits SET resets=1")?;
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (true, false), "missed by more than a day");
     let past = |sql: &str| {
         set(&format!(
@@ -196,23 +279,23 @@ fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer()
     };
     past("")?;
     archived.insert(chats.info(id)?.cwd);
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (true, false), "archived");
     archived.clear();
     let queued = chats.queue_add(id, "newer".into())?;
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (true, false), "another message waits");
     chats.queue_edit(id, queued.id, queued.revision, None)?;
 
     let due = chats.usage_limit(id)?.unwrap();
     chats.schedule_after_limit(&due, false)?;
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (false, false), "cancelled");
     // A cancellation after the sweep read it as due still holds.
-    assert_eq!(chats.continue_limited(&due, worker, true)?, None);
+    assert_eq!(chats.continue_limited(&due, worker, Some(false))?, None);
 
     chats.schedule_after_limit(&due, true)?;
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (false, true), "an attempt is made once");
 
     chats.schedule_after_limit(&due, true)?;
@@ -224,7 +307,7 @@ fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer()
         )
         .map_err(db_err)?;
     assert_eq!(chats.usage_limit(id)?, None);
-    chats.continue_due_limits(worker, &archived)?;
+    chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(chats.continue_after_limit(&due, worker)?, None);
     assert_eq!(chats.history(id, None, 5)?.len(), 2);
     Ok(())
