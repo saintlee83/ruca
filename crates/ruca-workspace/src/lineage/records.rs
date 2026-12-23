@@ -81,6 +81,9 @@ impl Checkout {
             Part::Admin => Some(&id) == self.admin.as_ref(),
         })
     }
+    pub(super) fn is_admin(&self, dir: &cap_std::fs::Dir) -> io::Result<bool> {
+        Ok(self.admin == Some(FileId::from(dir.dir_metadata()?)?))
+    }
     /// Resolve the real Git root of the owner's actual working directory.
     pub fn enclosing(path: &Path) -> io::Result<Option<PathBuf>> {
         git::root(path)
