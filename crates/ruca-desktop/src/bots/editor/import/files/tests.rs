@@ -129,6 +129,16 @@ fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::R
         facts(&files),
         ["Likes trains", "Lives by the sea", "Sage plans trips."]
     );
+
+    // A part of a long opening would lose what restricts it, so the user writes the purpose.
+    let long = format!(
+        "Send updates to {}only after I approve.",
+        "one, ".repeat(50)
+    );
+    put(&export, "about.txt", &long)?;
+    let files = read(&export, None)?;
+    assert_eq!(files.purpose, "");
+    assert!(facts(&files).iter().any(|fact| **fact == long));
     Ok(())
 }
 

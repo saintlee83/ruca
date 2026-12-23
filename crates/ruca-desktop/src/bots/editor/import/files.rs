@@ -263,31 +263,17 @@ fn clean(text: &str) -> String {
         .replace(|c: char| c.is_control(), "")
 }
 
-/// `text` in parts of whole words, each up to `limit` UTF-16 units. A longer word is left out.
-fn parts(text: &str, limit: usize) -> Vec<String> {
-    let mut parts = vec![];
-    let mut part = String::new();
-    let mut used = 0;
+/// The first whole words of `text`, up to `limit` UTF-16 units.
+fn start(text: &str, limit: usize) -> String {
+    let mut start = String::new();
     for word in text.split_whitespace() {
-        let units = word.encode_utf16().count();
-        if units > limit {
-            continue;
+        let longer = format!("{start} {word}").trim_start().to_owned();
+        if units(&longer) > limit {
+            break;
         }
-        if used + 1 + units > limit && used > 0 {
-            parts.push(std::mem::take(&mut part));
-            used = 0;
-        }
-        if used > 0 {
-            part.push(' ');
-            used += 1;
-        }
-        part.push_str(word);
-        used += units;
+        start = longer;
     }
-    if used > 0 {
-        parts.push(part);
-    }
-    parts
+    start
 }
 
 fn units(text: &str) -> usize {
@@ -689,7 +675,10 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
             && !parsed.facts.is_empty()
             && let Some(opening) = &parsed.opening
         {
-            read.purpose = parts(opening, 200).into_iter().next().unwrap_or_default();
+            // Every chat is told the purpose, and a part of it could lose its "only after".
+            if units(opening) <= 200 {
+                read.purpose.clone_from(opening);
+            }
             read.purpose_from = Some(read.notes.len());
         }
         if !parsed.facts.is_empty() {
@@ -711,7 +700,7 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
             .strip_suffix("export")
             .map_or(&*id, |id| id.trim_end_matches(['-', '_', ' ']));
         let name = found.map_or_else(|| name_from(id), str::to_owned);
-        read.name = parts(&name, 64).into_iter().next().unwrap_or_default();
+        read.name = start(&name, 64);
     }
     if secrets > 0 {
         read.left.push(format!(
