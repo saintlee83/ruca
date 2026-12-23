@@ -1207,7 +1207,7 @@ impl Desktop {
                     }
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
-                // Orca's Keep local main up to date, without its fetch of the remote first.
+                // Orca's Keep local main up to date.
                 ui.add_space(8.0);
                 controls::switch_row(
                     ui,
@@ -1216,7 +1216,7 @@ impl Desktop {
                 );
                 ui.label(
                     RichText::new(
-                        "When you create a workspace, Ruca safely fast-forwards your matching local branch, such as main or master, to the remote base as last fetched. This keeps commands like git diff main...HEAD from comparing against stale history. Ruca skips the update if that branch is checked out or has local-only commits.",
+                        "When creating a workspace, refresh the remote base and fast-forward its local branch (e.g. main or master) for accurate comparisons like git diff main...HEAD. Skip branches with uncommitted changes or local-only commits.",
                     )
                     .size(12.5)
                     .weak(),

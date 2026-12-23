@@ -2378,6 +2378,7 @@ impl Desktop {
         let mut return_to_input = false;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
+        let mut hand_over = None;
         let mut wake = false;
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
@@ -3085,6 +3086,13 @@ impl Desktop {
                             }
                         }
                     });
+                    if git && self.settings.bots.enabled {
+                        ui.separator();
+                        if ui.button("Hand to bot…").clicked() {
+                            hand_over = Some((w.path.clone(), card_title(w, meta).to_owned()));
+                            ui.close();
+                        }
+                    }
                     ui.separator();
                     ui.menu_button("Open in", |ui| open_in_menu(ui, &w.path));
                     let parent = meta.and_then(|m| m.parent.clone());
@@ -3341,6 +3349,9 @@ impl Desktop {
         }
         if let Some(project) = create_in {
             self.open_worktree_form_in(Some(project));
+        }
+        if let Some((path, name)) = hand_over {
+            self.open_hand_over(path, name);
         }
         if let Some((project, action)) = project_action {
             match action {

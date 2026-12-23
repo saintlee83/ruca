@@ -190,7 +190,7 @@ pub struct Settings {
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
     /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
-    /// branch such as `origin/main` moves the local branch of that name up to it.
+    /// branch such as `origin/main` fetches it and moves the local branch of that name up to it.
     pub refresh_local_base: bool,
     /// Orca's suggestion to turn it on was closed for good: it is not asked again.
     pub local_base_suggestion_dismissed: bool,

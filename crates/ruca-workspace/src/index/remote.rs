@@ -5,7 +5,8 @@ use serde::Serialize;
 use std::{
     io::{self, BufRead, BufReader, Read},
     path::Path,
-    process::Stdio,
+    process::{Child, Stdio},
+    time::{Duration, Instant},
 };
 
 pub(crate) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
@@ -163,6 +164,73 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// [`run`] for a Git nobody watches: a question it would ask fails it, and past `limit` it is
+/// stopped with whatever it started.
+fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
+    let mut cmd = git::git(path);
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Empty turns the password dialogs off. A program the user named can answer on its own.
+    for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+        if std::env::var_os(key).is_none() {
+            cmd.env(key, "");
+        }
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    let Some(status) = ended_within(&mut child, limit)? else {
+        stop(&mut child);
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("Git {} took longer than {limit:?}", args[0]),
+        ));
+    };
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "Git {} failed ({status}). Check the configured destination, credentials and network.",
+            args[0]
+        )));
+    }
+    Ok(())
+}
+
+fn ended_within(
+    child: &mut Child,
+    limit: Duration,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let status = child.try_wait()?;
+        if status.is_some() || Instant::now() >= deadline {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Stops a child that leads its own process group, and the group with it.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let group = -(child.id() as i32);
+        // SAFETY: the child is not reaped yet, so its group id is still its own.
+        unsafe { libc::kill(group, libc::SIGTERM) };
+        // Asked first, Git removes its lock files.
+        if matches!(ended_within(child, Duration::from_secs(2)), Ok(Some(_))) {
+            return;
+        }
+        // SAFETY: as above.
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[derive(Clone, Copy)]
 pub enum Operation {
     Fetch,
@@ -190,31 +258,40 @@ pub(crate) fn fetch_base(
     path: &Path,
     remote: &str,
     branch: &str,
+    limit: Option<Duration>,
 ) -> io::Result<String> {
     checkout(path)?;
     validate_remote(path, remote, false)?;
     git::check_branch(path, branch)?;
     let reference = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("refs/heads/{branch}:{reference}");
-    fetch_one(profile, path, remote, &refspec)?;
+    fetch_one(profile, path, remote, &refspec, limit)?;
     Ok(reference)
 }
 
-fn fetch_one(profile: &Path, path: &Path, remote: &str, refspec: &str) -> io::Result<()> {
+/// With a `limit` the fetch runs hidden, as [`run_within`] does.
+fn fetch_one(
+    profile: &Path,
+    path: &Path,
+    remote: &str,
+    refspec: &str,
+    limit: Option<Duration>,
+) -> io::Result<()> {
     let _mutation = super::activity::begin_in(profile, path)?;
-    run(
-        path,
-        &[
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--refmap=",
-            "--",
-            remote,
-            refspec,
-        ],
-    )
+    let args = [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "--",
+        remote,
+        refspec,
+    ];
+    match limit {
+        Some(limit) => run_within(path, &args, limit),
+        None => run(path, &args),
+    }
 }
 
 /// Fetch one advertised pull/merge request head and return its exact commit.
@@ -238,7 +315,7 @@ pub fn review_head(
     let identity = Sha256::digest(format!("{remote}\0{origin}").as_bytes());
     let reference = format!("refs/ruca/reviews/{identity:x}/{collection}/{number}");
     let refspec = format!("+refs/{collection}/{number}/head:{reference}");
-    fetch_one(profile, path, remote, &refspec)?;
+    fetch_one(profile, path, remote, &refspec, None)?;
     if url()? != origin {
         return Err(invalid("The review remote changed during the fetch"));
     }
@@ -255,6 +332,7 @@ pub(crate) fn refresh_base(
     profile: &Path,
     project: &crate::Project,
     base: &str,
+    limit: Option<Duration>,
 ) -> io::Result<(String, String, &'static str)> {
     use crate::repo_settings::resolve_base;
     let path = &project.path;
@@ -313,7 +391,7 @@ pub(crate) fn refresh_base(
         _ => return Err(invalid("Could not inspect the remote-tracking reference")),
     };
     let reference = format!("refs/remotes/{remote}/{branch}");
-    let fetched = fetch_base(profile, path, remote, branch);
+    let fetched = fetch_base(profile, path, remote, branch, limit);
     match (fetched, resolve_base(project, &reference)) {
         (Ok(_), result) => Ok((reference, result?, "fetched")),
         (Err(_), Ok(cached)) => Ok((reference, cached, "cached")),
@@ -667,6 +745,33 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     )?;
     result.status = "synced";
     Ok(result)
+}
+
+#[cfg(all(test, unix))]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_git_that_never_answers_is_stopped_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        // An alias stands in for a fetch whose remote never answers.
+        let config = "alias.stall=!sleep 300 & echo $! > started; wait";
+        let init = git::git(dir.path()).args(["init", "-q"]).status().unwrap();
+        assert!(init.success());
+        let asked = Instant::now();
+        let error =
+            run_within(dir.path(), &["-c", config, "stall"], Duration::from_secs(3)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(asked.elapsed() < Duration::from_secs(60));
+        let started = std::fs::read_to_string(dir.path().join("started")).unwrap();
+        let started: i32 = started.trim().parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(started, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the child of Git still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(test)]
