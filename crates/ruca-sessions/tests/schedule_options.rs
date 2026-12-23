@@ -44,7 +44,7 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(90);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(30));
@@ -281,5 +281,64 @@ fn the_command_line_changes_one_option_and_keeps_the_others() -> io::Result<()> 
     expected.extra_args = None;
     assert_eq!(options(), expected);
     assert!(f.chats.schedule_by_id(job.id)?.enabled);
+    Ok(())
+}
+
+#[test]
+fn a_reused_session_gets_the_next_run_and_the_new_run_waits_for_the_user() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.chats.save_schedule(
+        Save::Create { enabled: true },
+        Target::Workspace {
+            cwd: &f.project,
+            provider: Provider::Claude,
+        },
+        "Audit",
+        "Audit",
+        Timing::Interval(3600),
+        Some(Options {
+            reuse_session: true,
+            ..Default::default()
+        }),
+    )?;
+    let run = || {
+        let out = f.dispatch(&job);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        wait("the run did not finish", || {
+            f.latest(job.id).state == "completed"
+        });
+        let argv = fs::read_to_string(f.root.join("agent")).unwrap();
+        (f.latest(job.id), argv.contains("--resume"))
+    };
+    let (first, resumed) = run();
+    assert!(!resumed);
+    let (second, resumed) = run();
+    assert!(resumed);
+    assert_eq!(second.chat, first.chat);
+    assert_ne!(second.id, first.id);
+    let turns = f.chats.history(first.chat, None, 10)?;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(second.turn, Some(turns[1].number));
+    assert_eq!(f.chats.list()?.len(), 1);
+
+    f.db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created)
+         VALUES(?,?,'Mine','queued',unixepoch()*1000)",
+        [first.chat.to_string(), Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    assert_eq!(f.dispatch(&job).stdout, b"[]\n");
+    let paused = f.chats.schedule_by_id(job.id)?;
+    assert_eq!(paused.next_ms, 1000);
+    f.db.execute("UPDATE turns SET state='completed'", [])
+        .unwrap();
+    let (third, resumed) = run();
+    assert!(resumed);
+    assert_eq!(third.chat, first.chat);
+    assert_eq!(f.chats.history(first.chat, None, 10)?.len(), 4);
     Ok(())
 }

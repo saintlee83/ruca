@@ -5,9 +5,9 @@ use super::{
     HttpFailure, PullAction, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
-    manage::validate_reviewers,
+    manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
     pull_details::Revision,
-    read_json, request,
+    read_json, remote_slug, request,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{io, path::Path};
 
 const ACCEPT: &str = "application/vnd.github+json";
+const DUPLICATE: &str = "mutation($issue:ID!,$original:ID!){closeIssue(input:{issueId:$issue,stateReason:DUPLICATE,duplicateIssueId:$original}){issue{id}}}";
 const REVIEWER_LIMIT: usize = 15;
 /// Pages of 100 names that a picker reads.
 const CHOICE_PAGES: u32 = 30;
@@ -24,6 +25,44 @@ const CHOICE_PAGES: u32 = 30;
 pub enum Item {
     Issue(Target, Remote),
     Pull(Revision),
+    Listed(Listed),
+}
+
+/// A pull request as a list has it. A search result does not name its commits.
+#[derive(Clone)]
+pub struct Listed {
+    repo: String,
+    number: u64,
+    node: String,
+}
+
+impl Listed {
+    pub fn from_item(item: &Value) -> Option<Self> {
+        let repo = item["base"]["repo"]["full_name"].as_str().or_else(|| {
+            item["pull_request"].as_object()?;
+            let url = item["repository_url"].as_str()?;
+            url.strip_prefix("https://api.github.com/repos/")
+        })?;
+        (remote_slug(repo)? == repo).then_some(Self {
+            repo: repo.to_owned(),
+            number: item["number"].as_u64().filter(|n| *n > 0)?,
+            node: item["node_id"]
+                .as_str()
+                .filter(|id| node_id(id))?
+                .to_owned(),
+        })
+    }
+
+    fn check_pull(&self, item: &Value) -> io::Result<()> {
+        if Self::from_item(item).is_some_and(|other| {
+            self.node == other.node
+                && self.number == other.number
+                && self.repo.eq_ignore_ascii_case(&other.repo)
+        }) {
+            return Ok(());
+        }
+        Err(invalid("GitHub returned a different pull request."))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +84,8 @@ pub enum Change {
     Add(Kind, String),
     Remove(Kind, String),
     Close(Reason),
+    /// Closes the issue as a duplicate of another issue in its repository.
+    Duplicate(u64),
     Reopen,
 }
 
@@ -90,6 +131,7 @@ impl Change {
             Self::Close(reason) => {
                 item["state"] == "closed" && item["state_reason"] == reason.as_str()
             }
+            Self::Duplicate(_) => item["state"] == "closed" && item["state_reason"] == "duplicate",
             Self::Reopen => item["state"] == "open",
         }
     }
@@ -111,7 +153,8 @@ impl Change {
             Self::Add(_, login) | Self::Remove(_, login) => {
                 validate_reviewers(std::slice::from_ref(login), &[])
             }
-            Self::Close(_) | Self::Reopen => Ok(()),
+            Self::Duplicate(0) => Err(invalid("Use a positive issue number.")),
+            Self::Close(_) | Self::Duplicate(_) | Self::Reopen => Ok(()),
         }
     }
 }
@@ -124,7 +167,7 @@ impl Item {
     fn remote(&self) -> Remote {
         match self {
             Self::Issue(_, remote) => *remote,
-            Self::Pull(_) => Remote::Origin,
+            Self::Pull(_) | Self::Listed(_) => Remote::Origin,
         }
     }
 
@@ -132,6 +175,7 @@ impl Item {
         match self {
             Self::Issue(target, _) => target.url(),
             Self::Pull(revision) => revision.url(),
+            Self::Listed(pull) => format!("https://github.com/{}/pull/{}", pull.repo, pull.number),
         }
     }
 
@@ -139,6 +183,7 @@ impl Item {
         match self {
             Self::Issue(target, _) => target.repository(),
             Self::Pull(revision) => &revision.repo,
+            Self::Listed(pull) => &pull.repo,
         }
     }
 
@@ -172,6 +217,7 @@ impl Item {
     }
 
     fn read(&self, base: &str, token: Option<&str>) -> io::Result<Value> {
+        let pull = |number| PullAction::Show(number).send(&format!("{base}/pulls"), token);
         match self {
             Self::Issue(target, _) => {
                 let path = format!("/issues/{}", target.number);
@@ -180,11 +226,23 @@ impl Item {
                 Ok(item)
             }
             Self::Pull(revision) => {
-                let show = PullAction::Show(revision.number);
-                let item = show.send(&format!("{base}/pulls"), token)?;
+                let item = pull(revision.number)?;
                 revision.check_pull(&item)?;
                 Ok(item)
             }
+            Self::Listed(listed) => {
+                let item = pull(listed.number)?;
+                listed.check_pull(&item)?;
+                Ok(item)
+            }
+        }
+    }
+
+    pub fn number(&self) -> u64 {
+        match self {
+            Self::Issue(target, _) => target.number,
+            Self::Pull(revision) => revision.number,
+            Self::Listed(pull) => pull.number,
         }
     }
 
@@ -209,13 +267,11 @@ impl Item {
             )
         };
         let before = self.read(base, token).map_err(unsent)?;
-        if change.applied(&before) {
+        // One closed as a duplicate already may name another issue.
+        if change.applied(&before) && !matches!(change, Change::Duplicate(_)) {
             return Ok(before);
         }
-        let number = match self {
-            Self::Issue(target, _) => target.number,
-            Self::Pull(revision) => revision.number,
-        };
+        let number = self.number();
         let member = |add: bool| if add { Method::POST } else { Method::DELETE };
         let (method, suffix, body) = match (self, change) {
             (_, Change::Add(Kind::Label, name)) => {
@@ -265,7 +321,9 @@ impl Item {
                 let body = json!({"reviewers":users,"team_reviewers":teams});
                 (member(add), path, Some(body))
             }
-            (Self::Issue(..), Change::Close(_)) if before["state"] != "open" => {
+            (Self::Issue(..), Change::Close(_) | Change::Duplicate(_))
+                if before["state"] != "open" =>
+            {
                 return Err(invalid(
                     "The issue was already closed on GitHub, so nothing was sent. Refresh this page.",
                 ));
@@ -273,6 +331,38 @@ impl Item {
             (Self::Issue(..), Change::Close(reason)) => {
                 let body = json!({"state":"closed","state_reason":reason.as_str()});
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
+            }
+            (Self::Issue(target, _), Change::Duplicate(other)) => {
+                if *other == number {
+                    return Err(invalid("Choose a different issue. Nothing was sent."));
+                }
+                let missing = || {
+                    invalid(format!(
+                        "#{other} is not an issue of this repository. Nothing was sent."
+                    ))
+                };
+                let path = format!("/issues/{other}");
+                let found: Value = request(Method::GET, base, &path, ACCEPT, None, token)
+                    .and_then(read_json)
+                    .map_err(|error| match status(&error) {
+                        Some(404 | 410) => missing(),
+                        _ => unsent(error),
+                    })?;
+                // An issue that was moved to another repository answers from there.
+                Target::from_item(&found)
+                    .filter(|found| {
+                        found.number == *other
+                            && found.repository().eq_ignore_ascii_case(target.repository())
+                    })
+                    .ok_or_else(missing)?;
+                let node = |item: &Value| {
+                    let id = item["node_id"].as_str().filter(|id| node_id(id));
+                    id.map(str::to_owned).ok_or_else(|| {
+                        invalid("GitHub returned an incomplete issue, so nothing was sent.")
+                    })
+                };
+                let body = json!({"issue":node(&before)?,"original":node(&found)?});
+                (Method::POST, String::new(), Some(body))
             }
             (Self::Issue(..), Change::Reopen) => {
                 let body = json!({"state":"open"});
@@ -283,7 +373,13 @@ impl Item {
         if !still_selected() {
             return Err(changed());
         }
-        let sent = request(method, base, &suffix, ACCEPT, body, token);
+        let sent = match (change, body) {
+            // Only GraphQL takes the other issue.
+            (Change::Duplicate(_), Some(ids)) => {
+                graph_operation(base, DUPLICATE, None, ids, token).map(drop)
+            }
+            (_, body) => request(method, base, &suffix, ACCEPT, body, token).map(drop),
+        };
         // GitHub leaves out a change the account may not make and still reports
         // success, so only the item itself tells what happened.
         let after = self.read(base, token);
@@ -294,6 +390,7 @@ impl Item {
             {
                 format!("GitHub refused this change. {error}")
             }
+            (Err(error), Ok(_)) if refused(&error) => format!("GitHub refused this change. {error}"),
             (Ok(_), Ok(_)) => "GitHub accepted the request but did not make this change. Check that the selected account may edit this repository.".into(),
             (Ok(_), Err(error)) => format!(
                 "GitHub accepted this change, but the item could not be read again. Refresh this page. {error}"
@@ -303,6 +400,13 @@ impl Item {
         };
         Err(io::Error::other(message))
     }
+}
+
+/// GraphQL answered with an error instead of a result.
+fn refused(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<GraphFailure>())
 }
 
 fn status(error: &io::Error) -> Option<u16> {
@@ -566,6 +670,81 @@ mod tests {
         );
         assert!(result.unwrap_err().to_string().contains("changed"));
         assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_names_an_issue_of_the_same_repository_and_is_sent_once() {
+        let first = || issue(json!({"node_id":"I_7"}));
+        let other = || issue(json!({"id":90,"number":9,"node_id":"I_9"}));
+        let closed = || issue(json!({"state":"closed","state_reason":"duplicate"}));
+        let error = json!({"errors":[{"type":"FORBIDDEN","message":"No"}]});
+        let sent = json!({"data":{"closeIssue":{"issue":{"id":"I_7"}}}});
+        for (reply, after, expected) in [
+            ((200, sent.clone()), closed(), None),
+            ((502, json!({})), closed(), None),
+            ((502, json!({})), first(), Some("does not show")),
+            ((200, error), first(), Some("refused")),
+            ((200, sent), first(), Some("did not make")),
+        ] {
+            let (result, writes) = run(
+                &on_issue(),
+                Change::Duplicate(9),
+                vec![(200, first()), (200, other()), reply, (200, after)],
+                true,
+            );
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].target, "/graphql");
+            assert_eq!(writes[0].payload["query"], DUPLICATE);
+            assert_eq!(
+                writes[0].payload["variables"],
+                json!({"issue":"I_7","original":"I_9"})
+            );
+            match expected {
+                None => assert_eq!(result.unwrap()["state_reason"], "duplicate"),
+                Some(text) => assert!(result.unwrap_err().to_string().contains(text), "{text}"),
+            }
+        }
+        let moved = json!({"id":90,"number":9,"node_id":"I_9",
+            "repository_url":"https://api.github.com/repos/owner/other"});
+        let pull = json!({"id":90,"number":9,"node_id":"I_9","pull_request":{}});
+        for (number, replies) in [
+            (9, vec![(200, first()), (404, json!({}))]),
+            (9, vec![(200, first()), (200, issue(moved))]),
+            (9, vec![(200, first()), (200, issue(pull))]),
+            (7, vec![(200, first())]),
+            (9, vec![(200, closed())]),
+            (0, vec![]),
+        ] {
+            let (result, writes) = run(&on_issue(), Change::Duplicate(number), replies, true);
+            assert!(result.is_err() && writes.is_empty(), "{number}");
+        }
+    }
+
+    #[test]
+    fn a_listed_pull_request_is_the_one_that_changes() {
+        // A search result has another ID than the pull request and names no commits.
+        let row = json!({"id":4200,"number":7,"node_id":"PR_7","pull_request":{},
+            "repository_url":"https://api.github.com/repos/owner/repo"});
+        let item = Item::Listed(Listed::from_item(&row).unwrap());
+        assert_eq!(item.url(), on_pull().url());
+        let ada = || Change::Add(Kind::Assignee, "ada".into());
+        let now = |changes: Value| {
+            let mut now = pull(changes);
+            now["node_id"] = "PR_7".into();
+            now
+        };
+        let after = now(json!({"assignees":[{"login":"ada"}]}));
+        let replies = vec![(200, now(json!({}))), (201, json!({})), (200, after)];
+        let (result, writes) = run(&item, ada(), replies, true);
+        assert!(result.is_ok());
+        assert_eq!(writes[0].target, "/repos/owner/repo/issues/7/assignees");
+        let mut other = pull(json!({}));
+        other["node_id"] = "PR_8".into();
+        let (result, writes) = run(&item, ada(), vec![(200, other)], true);
+        assert!(result.is_err() && writes.is_empty());
+        let mut issue = row;
+        issue.as_object_mut().unwrap().remove("pull_request");
+        assert!(Listed::from_item(&issue).is_none());
     }
 
     #[test]

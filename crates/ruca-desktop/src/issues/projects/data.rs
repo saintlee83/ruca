@@ -28,6 +28,9 @@ pub(super) struct Project {
     pub number: u32,
     pub title: String,
     pub view_number: Option<u32>,
+    /// Set where a table was read: the project is open and the account and token may change it.
+    #[serde(default)]
+    editable: bool,
 }
 
 #[derive(Clone)]
@@ -160,7 +163,7 @@ impl Project {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Field {
     pub id: String,
@@ -446,6 +449,10 @@ fn compare(a: &Row, b: &Row, sort: &Sort) -> Ordering {
 
 #[derive(Default)]
 pub(super) struct Group {
+    /// The option or iteration, empty for the items without a value.
+    pub id: String,
+    /// The field no longer has this option, so nothing can be moved here.
+    pub retired: bool,
     pub label: String,
     pub color: String,
     pub rows: Vec<usize>,
@@ -463,9 +470,10 @@ fn group(rows: &[Row], field: &Field, board: bool) -> Vec<Group> {
         };
         ids.insert(key.to_owned(), groups.len());
         groups.push(Group {
+            id: key.into(),
             label: label.into(),
             color: text(&choice["color"]).into(),
-            rows: vec![],
+            ..Default::default()
         });
     }
     let mut empty = Group {
@@ -482,8 +490,10 @@ fn group(rows: &[Row], field: &Field, board: bool) -> Vec<Group> {
         if key.is_empty() {
             empty.rows.push(index);
         } else {
-            let at = *ids.entry(key).or_insert_with(|| {
+            let at = *ids.entry(key.clone()).or_insert_with(|| {
                 groups.push(Group {
+                    id: key,
+                    retired: true,
                     label: if label.is_empty() {
                         format!("Unknown {}", field.name)
                     } else {
@@ -522,6 +532,9 @@ pub(super) struct Table {
     pub rows: Vec<Row>,
     pub groups: Vec<Group>,
     pub board: Vec<Group>,
+    /// The field whose values are the columns of the board.
+    pub column: Option<Field>,
+    editable: bool,
     pub total: usize,
     pub parent_missing: bool,
 }
@@ -546,6 +559,12 @@ impl Table {
             &selector,
         )?;
         Self::from_reply(project, view, result)
+    }
+
+    /// The field that moving a card changes. None when the columns cannot be changed here.
+    pub fn movable(&self) -> Option<&Field> {
+        let field = self.column.as_ref()?;
+        (self.editable && field.kind == "single-select").then_some(field)
     }
 
     /// The same table after one cell was saved.
@@ -603,7 +622,9 @@ impl Table {
             .filter(|f| matches!(f.kind.as_str(), "single-select" | "iteration"))
             .or_else(|| single().find(|f| f.name.eq_ignore_ascii_case("status")))
             .or_else(|| single().next());
-        let board = board_field
+        let column = board_field.cloned();
+        let board = column
+            .as_ref()
             .map(|field| group(&rows, field, true))
             .unwrap_or_default();
         let title = config
@@ -619,12 +640,14 @@ impl Table {
             .insert(title + 1, Field::synthetic("ITEM_TYPE", "Type"));
         Ok(Self {
             source,
+            editable: data.project.editable,
             project_id: data.project.id,
             filter: config.filter,
             columns: config.fields,
             rows,
             groups: group_by,
             board,
+            column,
             total: data.total_count,
             parent_missing: data.parent_field_dropped,
         })

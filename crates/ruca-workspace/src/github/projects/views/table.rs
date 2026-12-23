@@ -5,7 +5,10 @@ mod tests;
 use super::{
     Identity, Page, Request, Target, Value, failure, invalid, io, json, node_id, selected_page,
 };
-use crate::github::manage::{graph_data, graph_response};
+use crate::github::{
+    manage::{graph_data, graph_request},
+    read_json,
+};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -179,6 +182,8 @@ struct Read<'a, F> {
     until: Instant,
     remaining: usize,
     omit: BTreeSet<&'static str>,
+    /// The token has the scopes GitHub lists, and none of them lets it edit projects.
+    read_only: bool,
 }
 impl<F: Fn() -> io::Result<()>> Read<'_, F> {
     fn fetch(
@@ -214,7 +219,13 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             let document = format!(
                 "query {op}($owner:String!,$number:Int!{args}){{viewer{{id}} repositoryOwner(login:$owner){{__typename id login ... on ProjectV2Owner{{projectV2(number:$number){{id number title url {fields}}}}}}}}} {fragments}"
             );
-            let raw = graph_response(self.base, &document, Some(op), vars.clone(), self.token)?;
+            let response = graph_request(self.base, &document, Some(op), vars.clone(), self.token)?;
+            // GitHub leaves this header out for fine-grained and app tokens.
+            if let Some(scopes) = response.headers().get("x-oauth-scopes") {
+                let mut scopes = scopes.to_str().unwrap_or_default().split(',');
+                self.read_only = !scopes.any(|scope| scope.trim() == "project");
+            }
+            let raw: Value = read_json(response)?;
             (self.verify)()?;
             if let Some(errors) = raw["errors"].as_array().filter(|a| !a.is_empty()) {
                 if vars.get("filter").is_some()
@@ -347,7 +358,8 @@ impl<F: Fn() -> io::Result<()>> Read<'_, F> {
             if after.is_none() {
                 let mut result = selected.unwrap();
                 result["fields"].as_array_mut().unwrap().extend(additional);
-                let project = json!({"id":page.project["id"],"host":self.req.host,"owner":self.req.owner,"ownerType":page.owner_type,"number":self.req.number,"title":page.project["title"].as_str().unwrap_or_default(),"url":page.project["url"].as_str().unwrap_or_default()});
+                let project = json!({"id":page.project["id"],"host":self.req.host,"owner":self.req.owner,"ownerType":page.owner_type,"number":self.req.number,"title":page.project["title"].as_str().unwrap_or_default(),"url":page.project["url"].as_str().unwrap_or_default(),
+                    "editable":page.project["viewerCanUpdate"] == true && page.project["closed"] == false && !self.read_only});
                 return Ok((project, result));
             }
         }
@@ -507,6 +519,7 @@ pub(crate) fn read_at(
         until: Instant::now() + Duration::from_secs(85),
         remaining: 256,
         omit: BTreeSet::new(),
+        read_only: false,
     };
     let r = read.table(s)?;
     (read.verify)()?;

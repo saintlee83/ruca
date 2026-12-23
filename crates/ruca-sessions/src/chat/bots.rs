@@ -334,16 +334,28 @@ impl Chats {
         worker: &Path,
         schedule: Option<resend::Reservation>,
     ) -> io::Result<u64> {
-        match self.send_turn(
-            chat,
-            prompt,
-            worker,
-            schedule
-                .as_ref()
-                .map_or(Admission::Manual, |r| Admission::Schedule(r.schedule)),
-        ) {
+        let sent = match &schedule {
+            None => self.send_turn(chat, prompt, worker, Admission::Manual),
+            Some(r) => self
+                .schedule_by_id(r.schedule)
+                .and_then(|job| self.free_conversation(&job))
+                .and_then(|continued| {
+                    let admission = Admission::Schedule {
+                        schedule: r.schedule,
+                        run: chat,
+                    };
+                    self.send_turn(continued.unwrap_or(chat), prompt, worker, admission)
+                }),
+        };
+        match sent {
             Ok(turn) => Ok(turn),
             Err(e) => {
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && let Some(r) = &schedule
+                    && self.defer_claimed(r.schedule, chat)?
+                {
+                    return Err(e);
+                }
                 self.record_task_failure(chat, &e, schedule)?;
                 Err(e)
             }
@@ -362,7 +374,12 @@ impl Chats {
         let mut work = Vec::new();
         while let Some(row) = rows.next().map_err(db_err)? {
             let id: String = row.get(0).map_err(db_err)?;
-            let chat = id.parse().map_err(io::Error::other)?;
+            let (held, turn) = self.run_turn(&id)?;
+            // Several runs can share a chat, so each has the state of its own turn. Other tasks
+            // are all of their chat.
+            let scheduled = row.get::<_, Option<String>>(4).map_err(db_err)?.is_some();
+            let turn = turn.filter(|_| scheduled);
+            let chat = held.parse().map_err(io::Error::other)?;
             self.reconcile(chat)?;
             let event = self.last_event(&id)?;
             let created_ms = row.get(2).map_err(db_err)?;
@@ -370,8 +387,8 @@ impl Chats {
             let latest: Option<(String, Option<String>)> = self
                 .db
                 .query_row(
-                    "SELECT state,error FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
-                    [&id],
+                    "SELECT state,error FROM turns WHERE chat=?1 AND (?2 IS NULL OR number=?2) ORDER BY number DESC LIMIT 1",
+                    params![held, turn],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
