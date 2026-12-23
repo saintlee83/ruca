@@ -30,7 +30,7 @@ cat > "$TEST_ROOT/prompt"
 printf '%s ' "$@" > "$TEST_ROOT/args"
 printf '%s\n' '{"type":"thread.started","thread_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a"}'
 printf '%s\n' '{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"I will read the notes."}}'
-printf '%s\n' '{"type":"item.completed","item":{"id":"2","type":"agent_message","text":"```json\n{\"suggestions\":[{\"title\":\"Fix the test\",\"why\":\"It fails.\",\"ask\":\"Fix it.\"}]}\n```"}}'
+printf '%s\n' '{"type":"item.completed","item":{"id":"2","type":"agent_message","text":"```json\n{\"suggestions\":[{\"title\":\"Fix the test\",\"why\":\"It fails.\",\"ask\":\"Fix it.\",\"links\":[\"notes\"]}]}\n```"}}'
 printf '%s\n' '{"type":"turn.completed","usage":{}}'
 "#,
     )?;
@@ -48,6 +48,7 @@ printf '%s\n' '{"type":"turn.completed","usage":{}}'
         },
     )?;
     chats.set_look_around(bot, Some(Every::Morning))?;
+    chats.set_look_focus(bot, "Failing checks on main")?;
     // The last 8 AM can be longer ago than a late run may start.
     let schedule = chats.look_around(bot)?.schedule.unwrap().id;
     let no_grace = Options {
@@ -90,6 +91,8 @@ printf '%s\n' '{"type":"turn.completed","usage":{}}'
     let last = look.last.unwrap();
     assert_eq!(last.state, "completed", "{:?}", last.error);
     assert_eq!(look.suggestions[0].title, "Fix the test");
+    assert_eq!(look.suggestions[0].links, ["notes"]);
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 1);
     let args = fs::read_to_string(root.join("args"))?;
     for only in [
         "--sandbox read-only",
@@ -99,7 +102,11 @@ printf '%s\n' '{"type":"turn.completed","usage":{}}'
         assert!(args.contains(only), "{args}");
     }
     let prompt = fs::read_to_string(root.join("prompt"))?;
-    assert!(prompt.contains("Watch this folder.") && prompt.contains("```json"));
+    assert!(
+        prompt.contains("Watch this folder.")
+            && prompt.contains("Failing checks on main")
+            && prompt.contains("```json")
+    );
     // Its time has passed: another pass starts nothing.
     scheduler();
     assert_eq!(chats.look_around(bot)?.last.unwrap().id, last.id);

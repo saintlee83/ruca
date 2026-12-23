@@ -132,6 +132,8 @@ pub(crate) struct Listed {
     pub(super) more: bool,
     older: Older,
     pub(super) needs: u64,
+    /// Look around suggestions the owner has not seen.
+    pub(super) suggested: u64,
 }
 
 impl Listed {
@@ -170,6 +172,14 @@ impl Listed {
         self.entries
             .iter()
             .filter(|entry| entry.kind != "thread" || entry.title != HOME || entry.turn.is_some())
+    }
+
+    pub(crate) fn new_suggestions(&self) -> Option<String> {
+        match self.suggested {
+            0 => None,
+            1 => Some("1 new suggestion".into()),
+            count => Some(format!("{count} new suggestions")),
+        }
     }
 
     pub(crate) fn description(&self) -> String {
@@ -211,9 +221,16 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
                 0
             }
         };
+        let suggested = chats
+            .unseen_look_suggestions(bot.id)
+            .unwrap_or_else(|failure| {
+                error.get_or_insert_with(|| failure.to_string());
+                0
+            });
         rows.push(Listed {
             bot,
             needs,
+            suggested,
             entries,
             more,
             older,
