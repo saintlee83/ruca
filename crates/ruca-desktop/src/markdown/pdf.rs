@@ -100,7 +100,14 @@ impl Desktop {
     pub(crate) fn export_pdf(&mut self, ctx: &egui::Context, source: Source, to: PathBuf) {
         let page = Job::start(ctx, move || {
             let root = Dir::open_ambient_dir(&source.root, ambient_authority())?;
-            Ok(source.html(|path| crate::document::read_file(&root, path, 16 * 1024 * 1024).ok()))
+            // In all, so a document that shows one large picture many times stays bounded too.
+            let left = std::cell::Cell::new(64 * 1024 * 1024);
+            Ok(source.html(|path| {
+                let limit = left.get().min(16 * 1024 * 1024);
+                let bytes = crate::document::read_file(&root, path, limit).ok()?;
+                left.set(left.get() - bytes.len());
+                Some(bytes)
+            }))
         });
         self.pdf_export = Some(Export {
             to,
