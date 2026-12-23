@@ -1,13 +1,19 @@
 //! Orca's menu for what was right-clicked in a page. WebKit still decides when one opens and
 //! what lies under the pointer, so a page can neither open a menu nor name its target. All that
 //! an item acts on is read before the menu shows, and leaves here only by the user's choice.
-use super::{ENGINES, Url, address, commands, external::web_url, native::Sink, search_address};
+use super::{
+    ENGINES, Url, address, commands,
+    dialogs::{Asked, Kind},
+    external::web_url,
+    native::Sink,
+    search_address,
+};
 use crate::browser::{Told, commands::Action};
 use block2::{Block, RcBlock};
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, ProtocolObject, Sel},
+    runtime::{AnyObject, Bool, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{NSMenu, NSMenuItem};
@@ -270,7 +276,51 @@ define_class!(
         }
     }
 
-    unsafe impl WKUIDelegate for RucaBrowserMenus {}
+    unsafe impl WKUIDelegate for RucaBrowserMenus {
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn()>,
+        ) {
+            let done = done.copy();
+            self.ask(Kind::Alert, frame, message, None, move |_| done.call(()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn(Bool)>,
+        ) {
+            let done = done.copy();
+            self.ask(Kind::Confirm, frame, message, None, move |answer| {
+                done.call((Bool::new(answer.is_some()),));
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            text: Option<&NSString>,
+            frame: &WKFrameInfo,
+            done: &Block<dyn Fn(*mut NSString)>,
+        ) {
+            let done = done.copy();
+            self.ask(Kind::Prompt, frame, message, text, move |answer| {
+                let answer = answer.map(NSString::from_str);
+                done.call((answer.as_deref().map_or(std::ptr::null_mut(), |text| {
+                    std::ptr::from_ref(text).cast_mut()
+                }),));
+            });
+        }
+    }
 
     // An image the user saves is a download like any the page starts, under the same rules.
     unsafe impl WKDownloadDelegate for RucaBrowserMenus {
@@ -369,6 +419,30 @@ impl RucaBrowserMenus {
             web.setUIDelegate(Some(ProtocolObject::from_ref(&*this)));
             Some(this)
         }
+    }
+
+    fn ask(
+        &self,
+        kind: Kind,
+        frame: &WKFrameInfo,
+        message: &NSString,
+        text: Option<&NSString>,
+        answer: impl FnOnce(Option<&str>) + 'static,
+    ) {
+        // SAFETY: Side-effect-free getters of the frame WebKit passed to its delegate. The
+        // frame that asks is named, so an embedded page cannot speak as the site around it.
+        let origin = unsafe {
+            let origin = frame.securityOrigin();
+            let (scheme, host) = (origin.protocol(), origin.host());
+            match origin.port() {
+                0 => format!("{scheme}://{host}"),
+                port => format!("{scheme}://{host}:{port}"),
+            }
+        };
+        let text = text.map(NSString::to_string).unwrap_or_default();
+        let origin = address(&origin).ok();
+        let asked = Asked::new(kind, origin.as_ref(), &message.to_string(), &text, answer);
+        self.ivars().sink.tell(Told::Dialog(asked));
     }
 
     /// Saves the image at `url`, the address the menu showed, to Downloads.

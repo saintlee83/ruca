@@ -41,17 +41,38 @@ fn target(size: Vec2, max_side: usize) -> [u32; 2] {
     }
 }
 
+fn tree(data: &[u8]) -> io::Result<usvg::Tree> {
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let source = std::str::from_utf8(data).map_err(io::Error::other)?;
+    usvg::Tree::from_str(source, &options).map_err(io::Error::other)
+}
+
+/// The picture in the middle of a square, `side` pixels wide.
+#[cfg(target_os = "macos")]
+pub(super) fn icon(data: &[u8], side: u32) -> io::Result<ColorImage> {
+    let tree = tree(data)?;
+    let mut surface = tiny_skia::Pixmap::new(side, side)
+        .ok_or_else(|| io::Error::other("Invalid SVG viewport."))?;
+    let (w, h, side) = (tree.size().width(), tree.size().height(), side as f32);
+    let scale = side / w.max(h);
+    let (x, y) = ((side - w * scale) / 2.0, (side - h * scale) / 2.0);
+    let place = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, x, y);
+    resvg::render(&tree, place, &mut surface.as_mut());
+    Ok(ColorImage::from_rgba_premultiplied(
+        [surface.width() as usize; 2],
+        surface.data(),
+    ))
+}
+
 impl Vector {
     pub(super) fn parse(data: &[u8]) -> io::Result<(ColorImage, Self)> {
-        let options = usvg::Options {
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _| None),
-                resolve_string: Box::new(|_, _| None),
-            },
-            ..Default::default()
-        };
-        let source = std::str::from_utf8(data).map_err(io::Error::other)?;
-        let tree = usvg::Tree::from_str(source, &options).map_err(io::Error::other)?;
+        let tree = tree(data)?;
         let size = tree.size().to_int_size();
         let image = render(&tree, [size.width(), size.height()])?;
         Ok((

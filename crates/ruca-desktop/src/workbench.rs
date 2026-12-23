@@ -278,6 +278,8 @@ fn parse_hex(hex: &str) -> Option<Color32> {
 }
 
 struct TabButton<'a> {
+    /// A web page's own icon, in place of the globe.
+    favicon: Option<egui::TextureId>,
     icon: Icon,
     /// The agent a terminal tab runs, drawn by its mark in place of the icon.
     agent: Option<&'static str>,
@@ -312,6 +314,13 @@ struct TabButton<'a> {
     rung: bool,
     /// Scroll the strip to this tab: it just came to the front.
     reveal: bool,
+}
+
+fn paint_favicon(painter: &egui::Painter, rect: Rect, icon: Option<egui::TextureId>) {
+    if let Some(icon) = icon {
+        let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(icon, rect, all, Color32::WHITE);
+    }
 }
 
 #[derive(PartialEq)]
@@ -468,6 +477,7 @@ fn tab_button(
         };
         match tab.agent {
             Some(agent) => icons::paint_agent(painter, glyph(x), agent, icon_ink),
+            None if tab.favicon.is_some() => paint_favicon(painter, glyph(x), tab.favicon),
             None => icons::paint(painter, glyph(x), tab.icon, icon_ink),
         }
         x += 16.0;
@@ -542,6 +552,7 @@ fn tab_button(
                 let ink = ui.visuals().weak_text_color();
                 match tab.agent {
                     Some(agent) => icons::paint_agent(ui.painter(), mark, agent, ink),
+                    None if tab.favicon.is_some() => paint_favicon(ui.painter(), mark, tab.favicon),
                     None => icons::paint(ui.painter(), mark, tab.icon, ink),
                 }
                 ui.label(RichText::new(program).size(12.0));
@@ -1402,10 +1413,22 @@ impl Desktop {
                 Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.rung),
                 _ => false,
             };
+            let page = match tab {
+                Tab::Browser => Some(&self.browser),
+                Tab::BrowserPage(id) => tabs.browser_pages.get(*id),
+                _ => None,
+            };
+            // A page in view shows its dialog itself.
+            let asks = page.is_some_and(crate::browser::Browser::waiting)
+                && i != tabs.front
+                && tabs.beside() != Some(i)
+                && fronts.is_none_or(|(a, b)| i != a && i != b);
+            let unseen = unseen || asks;
             // Orca's words for an agent's state.
             let state = match (rung, unseen, working) {
                 (true, ..) => Some("Needs attention".to_owned()),
                 (.., true) => Some("Working".to_owned()),
+                (_, true, _) if asks => Some("Page is waiting for a response".to_owned()),
                 (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
@@ -1423,6 +1446,7 @@ impl Desktop {
             let (event, response, natural) = tab_button(
                 ui,
                 &TabButton {
+                    favicon: page.and_then(crate::browser::Browser::icon),
                     cap,
                     icon,
                     agent,
