@@ -440,6 +440,8 @@ fn permissions_only_seed_new_sessions_and_history_reads_the_observed_revision() 
         Some("accept-edits")
     );
     assert_eq!(h.state().benches[&a].pinned, 1);
+    // Its Chats tab can list the same chat behind the dialog.
+    h.state_mut().right_sidebar_open = false;
     let target = chats.open_bot_thread(one, "Branch plan")?;
     let ctx = h.ctx.clone();
     h.state_mut().bot_action(&ctx, Ask::History(one));
