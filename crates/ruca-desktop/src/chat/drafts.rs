@@ -364,6 +364,11 @@ impl Slot {
             && eligible(added)
     }
 
+    /// The name this composer's draft has in the profile, while drafts are kept.
+    pub fn scope(&self) -> Option<String> {
+        self.record.as_ref().map(Record::scope)
+    }
+
     pub fn ticket(&self) -> Option<worker::Ticket> {
         self.record.as_ref().map(Record::ticket)
     }

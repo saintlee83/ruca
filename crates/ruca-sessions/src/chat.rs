@@ -36,6 +36,7 @@ mod opencode;
 mod opened_pulls;
 pub mod options;
 mod paired;
+mod plans;
 pub mod questions;
 pub mod queued;
 pub mod quick;
@@ -864,6 +865,16 @@ impl Chats {
             .transpose()
             .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
+        let plan = match admission {
+            Admission::Queued(..) => plans::on(db, &sid.to_string())?,
+            Admission::Manual if asks => plans::on(db, &id.to_string())?,
+            _ => false,
+        };
+        if plan && !asks {
+            return Err(invalid(
+                "This message was written in Plan mode. Send it from its chat in Ruca on the desktop.",
+            ));
+        }
         // A different client can finish a whole turn between the click and
         // this insert. Check the exact turn to continue under the write lock.
         if let Some(current) = still_current
@@ -920,6 +931,11 @@ impl Chats {
         }
         if asks {
             self.enable_asks(sid)?;
+        }
+        if plan {
+            plans::set(db, &sid.to_string(), true)?;
+            // Also for a queued message: a turn cut short goes on in the chat's mode.
+            plans::set(db, &id.to_string(), true)?;
         }
         if let Some(tx) = tx {
             let lease = if automatic {
@@ -1124,6 +1140,7 @@ impl Chats {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
         let asks = self.asks_enabled(sid)?;
+        let plan = plans::on(&self.db, &sid.to_string())?;
         let (prompt, files) = images::input(
             &self.db,
             info.id,
@@ -1194,10 +1211,11 @@ impl Chats {
                 if asks {
                     cmd.args(["--permission-prompt-tool", "stdio"]);
                 }
-                cmd.args(options::permission_args(
-                    provider,
-                    options.permission.as_deref(),
-                ));
+                cmd.args(if plan {
+                    &plans::ARGS
+                } else {
+                    options::permission_args(provider, options.permission.as_deref())
+                });
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -1312,7 +1330,7 @@ impl Chats {
             let full_access = options.permission.as_deref() == Some("full-access");
             let turn = (info.id, sid);
             let (asker, writing) =
-                asks::Asker::start(self.store.clone(), turn, full_access, input, prompt);
+                asks::Asker::start(self.store.clone(), turn, (full_access, plan), input, prompt);
             (Some(asker), writing)
         } else {
             let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
