@@ -106,6 +106,7 @@ impl Panel {
     /// Goes back to the list on a bot's Home, which its next visit shows.
     pub(super) fn show_list(&mut self, bot: Uuid) {
         self.places.insert(bot, Activity::BotHome);
+        self.closed.remove(&bot);
         if let Some(home) = self.homes.get_mut(&bot) {
             home.shown = None;
         }
