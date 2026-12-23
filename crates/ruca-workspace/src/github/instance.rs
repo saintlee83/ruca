@@ -113,7 +113,11 @@ impl Target {
             account,
         })
     }
-    fn from_checkout(path: &Path, name: &str, account: Option<&References>) -> io::Result<Self> {
+    pub(super) fn from_checkout(
+        path: &Path,
+        name: &str,
+        account: Option<&References>,
+    ) -> io::Result<Self> {
         let path = canonical_path(path)?;
         let key = format!("remote.{name}.url");
         let args: &[&str] = if account

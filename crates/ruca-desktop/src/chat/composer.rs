@@ -19,6 +19,10 @@ pub(super) enum Field {
         picker: bool,
         command: bool,
     },
+    /// A group room's message, in a pane this high.
+    Room {
+        pane: f32,
+    },
     QueueEdit,
 }
 
@@ -26,6 +30,7 @@ impl Field {
     fn height(self, line: f32) -> f32 {
         match self {
             Self::QueueEdit => line * 8.0 + 8.0,
+            Self::Room { pane } => (pane * 0.4).clamp(48.0, 12.0 * line + 8.0),
             Self::Message { pane, images, .. } => {
                 // Orca's chat dock: half the pane including its chrome.
                 // On short panes leave space for the transcript and images.
@@ -221,10 +226,12 @@ pub(super) fn show(
                 .add_enabled_ui(editable, |ui| {
                     egui::TextEdit::multiline(text)
                         .id(id)
-                        .hint_text(if queued {
-                            ""
-                        } else {
-                            "Ask anything, @ to mention files, / for commands"
+                        .hint_text(match field {
+                            Field::QueueEdit => "",
+                            Field::Room { .. } => "Message the group, @ to mention a bot",
+                            Field::Message { .. } => {
+                                "Ask anything, @ to mention files, / for commands"
+                            }
                         })
                         .font(font)
                         .layouter(&mut layouter)
