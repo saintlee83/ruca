@@ -249,11 +249,16 @@ pub(crate) fn multiple(projects: &[ruca_workspace::Project], hidden: &[String]) 
     visible.any(|project| project.path != first.path)
 }
 
-pub(crate) fn options(ui: &mut Ui, settings: &mut crate::state::Settings, multiple: bool) {
-    ui.checkbox(&mut settings.card_project_icon, "Project icon")
+pub(crate) fn options(
+    ui: &mut Ui,
+    settings: &mut crate::state::Settings,
+    multiple: bool,
+    toggle: super::display::Toggle,
+) {
+    toggle(ui, &mut settings.card_project_icon, "Project icon")
         .on_hover_text("Show project marks on shared lists and the workspace board.");
     if multiple && !settings.compact_cards {
-        ui.checkbox(&mut settings.card_project_name, "Project name")
+        toggle(ui, &mut settings.card_project_name, "Project name")
             .on_hover_text("Show project names on shared lists and the workspace board.");
     }
 }

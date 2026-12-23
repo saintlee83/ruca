@@ -980,7 +980,7 @@ fn execute(
             json!({"turn":turn,"state":t.state,"text":&text[offset..end],"next":end,"more":end<text.len()})
         }
         Models {} => {
-            use ruca_sessions::chat::{Provider, codex};
+            use ruca_sessions::chat::{CLAUDE_MODELS, GEMINI_MODELS, Provider, codex};
             let provider = chats.info(id)?.provider;
             let mut models = Vec::new();
             if provider == Provider::Codex {
@@ -991,8 +991,13 @@ fn execute(
                         .collect::<Vec<_>>();
                     models.push(json!({"id":key,"name":name,"efforts":levels}));
                 }
-            } else if provider == Provider::Claude {
-                for &(key, name) in ruca_sessions::chat::CLAUDE_MODELS {
+            } else {
+                let listed = match provider {
+                    Provider::Claude => CLAUDE_MODELS,
+                    Provider::Gemini => GEMINI_MODELS,
+                    _ => &[],
+                };
+                for &(key, name) in listed {
                     models.push(json!({"id":key,"name":name,"efforts":[]}));
                 }
             }

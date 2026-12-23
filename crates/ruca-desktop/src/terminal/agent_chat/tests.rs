@@ -805,5 +805,29 @@ fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Resu
     assert_eq!(titles(&h), ["Fix the parser again", "Program title"]);
     split(&mut h, 0, &|pane| pane.run("/new"));
     assert_eq!(titles(&h)[0], "Program title");
+
+    // A prompt names a pane that has no session name, until its conversation is left.
+    let codex = ["codex", "--", "Fix the lexer. Then test it"].map(Into::into);
+    split(&mut h, 0, &|pane| {
+        pane.started_with(&codex);
+        pane.run("Now write docs");
+    });
+    assert_eq!(titles(&h)[0], "Fix the lexer");
+    let beside = agents[0].pane(&h).header();
+    assert_eq!(beside, ("Fix the lexer".into(), "Codex".into()));
+    let saved = serde_json::to_string(&h.state().snapshot(&h.ctx))?;
+    assert!(!saved.contains("Fix the lexer"));
+    split(&mut h, 0, &|pane| pane.run("/new"));
+    assert_eq!(titles(&h)[0], "Program title");
+    split(&mut h, 0, &|pane| pane.run("1"));
+    assert_eq!(titles(&h)[0], "Program title");
+    split(&mut h, 0, &|pane| pane.run("Write the docs; then stop"));
+    assert_eq!(titles(&h)[0], "Write the docs");
+    split(&mut h, 0, &|pane| {
+        pane.session_title = Some(Follow::at(Provider::Codex, threads[0], history.clone()));
+    });
+    wait(&mut h, ["Fix the parser again", "Write the docs"]);
+    split(&mut h, 0, &|pane| pane.name = Some("Mine".into()));
+    assert_eq!(titles(&h)[0], "Mine");
     Ok(())
 }

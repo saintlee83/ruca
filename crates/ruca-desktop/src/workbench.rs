@@ -1145,7 +1145,9 @@ impl Desktop {
                     .color(p.muted_foreground),
             );
             ui.add_space(16.0);
-            if self.projects.is_empty() {
+            if self.projects.is_empty() && self.catalog_recovery.unreadable() {
+                ui.label(RichText::new("Ruca cannot read its project list.").size(14.0));
+            } else if self.projects.is_empty() {
                 ui.label(RichText::new("Add a project to get started.").size(14.0));
                 ui.add_space(8.0);
                 if controls::primary_button(ui, true, "Add project").clicked() {

@@ -64,7 +64,7 @@ pub struct Row {
     pub preview: Vec<(String, String)>,
     /// The agent's own file, for a session that is not in the store.
     pub log: Option<PathBuf>,
-    /// Only the start and the end of the file were read: it holds more messages.
+    /// Only the start and the end of the file were read, or just the start: it holds more messages.
     pub partial: bool,
 }
 

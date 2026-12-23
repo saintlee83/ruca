@@ -197,7 +197,10 @@ fn titles_are_one_bounded_line_without_hidden_characters() {
 fn a_command_that_leaves_the_conversation_is_noticed() {
     let left = |parts: &[&str]| {
         let mut typed = Typed::default();
-        parts.iter().any(|part| typed.left(part.as_bytes()))
+        parts.iter().any(|part| {
+            let lines = typed.submitted(part.as_bytes());
+            lines.iter().any(|(line, _)| switches(line))
+        })
     };
     assert!(left(&["/", "c", "l", "\r"]));
     assert!(left(&["\u{1b}[200~/resume other\u{1b}[201~", "\r"]));
@@ -238,4 +241,106 @@ fn a_command_that_leaves_the_conversation_is_noticed() {
         "see /clear\r",
         "\u{1b}[A\r"
     ]));
+}
+
+#[test]
+fn a_new_claude_conversation_gets_an_id_and_any_other_command_stays_as_it_is() {
+    for line in [
+        "claude",
+        "/opt/bin/claude --dangerously-skip-permissions --model opus",
+        "claude --model=opus --permission-mode plan -- fix --continue",
+        "/usr/bin/env A=1 claude --effort high",
+    ] {
+        let argv = argv(line);
+        let mut with = with_id(&argv).expect(line);
+        let (provider, id) = launched(&with).expect(line);
+        assert_eq!(provider, Provider::Claude);
+        let at = with.iter().position(|word| word == "--session-id").unwrap();
+        assert_eq!(with[at + 1], id.to_string().as_str());
+        let end = with.iter().position(|word| word == "--");
+        assert!(end.is_none_or(|end| at < end));
+        with.drain(at..at + 2);
+        assert_eq!(with, argv);
+        // Every start is another conversation.
+        assert_ne!(launched(&with_id(&argv).unwrap()), Some((provider, id)));
+    }
+    let id = Uuid::new_v4();
+    for line in [
+        "",
+        "zsh",
+        "zsh -c claude",
+        "claude-work",
+        "npx claude",
+        "codex",
+        "codex -- fix",
+        "gemini",
+        "claude --continue",
+        "claude -c",
+        "claude --resume",
+        "claude mcp serve",
+        "claude fix",
+        "claude -p",
+        "claude --model",
+        "claude --model --continue",
+        "claude --verbose=1",
+        "claude --new-option",
+        "env CLAUDE_CONFIG_DIR=/other claude",
+        "env -u HOME claude",
+        &format!("claude --session-id {id}"),
+        &format!("claude --session-id={id}"),
+        &format!("claude --resume {id}"),
+    ] {
+        assert_eq!(with_id(&argv(line)), None, "{line}");
+    }
+    assert_eq!(with_id(&[]), None);
+}
+
+#[test]
+fn a_line_is_sure_only_when_every_key_in_it_was_followed() {
+    let sent = |parts: &[&str]| {
+        let mut typed = Typed::default();
+        let lines = parts
+            .iter()
+            .flat_map(|part| typed.submitted(part.as_bytes()));
+        lines.collect::<Vec<_>>()
+    };
+    let one = |line: &str, sure| vec![(line.to_owned(), sure)];
+    assert_eq!(sent(&["fix it", "x", "\u{7f}", "\r"]), one("fix it", true));
+    assert_eq!(
+        sent(&["\u{1b}[200~fix it\nnow\u{1b}[201~", "\r"]),
+        one("fix it\u{2028}now", true)
+    );
+    assert_eq!(
+        sent(&["fix it", "\u{1b}[13;2u", "now\r"]),
+        one("fix it\u{2028}now", true)
+    );
+    // Shift on its own, a key let go and the window's focus change nothing.
+    assert_eq!(
+        sent(&[
+            "fix",
+            "\u{1b}[57441;2u",
+            "\u{1b}[97;1:3u",
+            "\u{1b}[I",
+            " it\r"
+        ]),
+        one("fix it", true)
+    );
+    for key in [
+        "\u{1b}[A",
+        "\u{1b}OA",
+        "\u{1b}[3~",
+        "\u{1b}b",
+        "\u{1b}",
+        "\t",
+        "\u{17}",
+        "\u{1b}[119;5u",
+    ] {
+        assert!(!sent(&["fix it", key, "\r"])[0].1, "{key:?}");
+    }
+    // The next line, or the same one cleared, starts over.
+    assert_eq!(
+        sent(&["\u{1b}[A\r", "fix it\r"])[1],
+        ("fix it".into(), true)
+    );
+    assert_eq!(sent(&["\u{1b}[A\u{3}fix it\r"]), one("fix it", true));
 }
