@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 /// is off.
 const CARD: &str = "local-base-ref";
 const STOP: &str = "local-base-ref-stop-checking";
+/// The key of the shallow clone's Unshallow.
+const UNSHALLOW: &str = "local-base-ref-unshallow";
 const OFF: &str = "local-base-ref-off";
 /// How long Orca keeps what Undo needs after a Sync starts.
 const UNDO_FOR: Duration = Duration::from_secs(60 * 60);
@@ -34,6 +36,8 @@ pub struct LocalBase {
     waiting: Option<(PathBuf, Report)>,
     /// The branch the suggestion on show names, until it is answered.
     asking: Option<String>,
+    /// The repository and remote Unshallow was asked for, until the window takes them.
+    pub unshallow: Option<(PathBuf, String)>,
 }
 
 struct Card {
@@ -187,6 +191,12 @@ impl LocalBase {
                 );
             }
         }
+        if toast::acted(ctx, UNSHALLOW)
+            && let Some(card) = &self.card
+            && let Some(remote) = remote_name(&card.report)
+        {
+            self.unshallow = Some((card.repo.clone(), remote.to_owned()));
+        }
         if let Some(card) = &mut self.card {
             if acted {
                 if card.job.is_none() {
@@ -203,6 +213,38 @@ impl LocalBase {
         }
         // Only now: a click made on the card that was up has started its Git, which pins it.
         self.admit(ctx, *keep_up_to_date || *closed);
+    }
+}
+
+impl crate::Desktop {
+    /// Orca's Unshallow: Git runs in a new terminal tab, where it shows its progress and can ask
+    /// for a password. The tab is in the workspace on show when that is one of the repository's.
+    pub(crate) fn unshallow(&mut self, ctx: &egui::Context) {
+        let Some((repo, remote)) = self.local_base.unshallow.take() else {
+            return;
+        };
+        let here = self.project.as_ref().is_some_and(|p| p.path == repo);
+        let workspace = match &self.workspace {
+            Some(open) if here => {
+                self.page = crate::Page::Workbench;
+                open.clone()
+            }
+            _ => {
+                match self.store.get(&repo) {
+                    Ok(project) if self.next.is_none() => {
+                        self.next = Some(crate::navigation::Navigation::Open(project, repo.clone()))
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        return;
+                    }
+                }
+                repo
+            }
+        };
+        let argv = ["git", "fetch", "--unshallow", &remote].map(Into::into);
+        self.start_terminal(ctx, workspace, argv.into(), None);
     }
 }
 
@@ -452,8 +494,15 @@ fn failed(reason: Reason, branch: &str, undo: bool) -> String {
     }
 }
 
+/// `origin` of `origin/main`; none for a name Git could take for an option.
+fn remote_name(report: &Report) -> Option<&str> {
+    let remote = report.remote.strip_suffix(&report.branch)?;
+    let remote = remote.strip_suffix('/')?;
+    (!remote.is_empty() && !remote.starts_with('-')).then_some(remote)
+}
+
 /// Orca's other cards for a branch the check could not update: why, what to do by hand, and
-/// Disable, which stops the check.
+/// Disable, which stops the check. A shallow clone's has Unshallow too.
 fn not_updated(ctx: &egui::Context, report: &Report) {
     let branch = &report.branch;
     let mut more = toast::Card {
@@ -462,18 +511,25 @@ fn not_updated(ctx: &egui::Context, report: &Report) {
     };
     let (title, reason, label) = match report.status {
         Status::Shallow => {
-            more.tip = format!(
-                "Turns off the Ruca setting Keep local main up to date. Ruca will stop updating local {branch} when you create a workspace, and this warning will stop appearing. New workspaces are unaffected. Turn it back on anytime in Settings › Git."
-            );
-            let command = match report.remote.strip_suffix(&format!("/{branch}")) {
-                Some(remote) if !remote.is_empty() => format!("git fetch --unshallow {remote}"),
-                _ => "git fetch --unshallow".to_owned(),
+            more.tip.clear();
+            more.details.push(format!(
+                "Disable Check turns off the Ruca setting Keep local main up to date. Ruca will stop updating local {branch} when you create a workspace, and this warning will stop appearing. New workspaces are unaffected. Turn it back on anytime in Settings › Git."
+            ));
+            let remote = remote_name(report);
+            let command = match remote {
+                Some(remote) => format!("git fetch --unshallow {remote}"),
+                None => "git fetch --unshallow".to_owned(),
             };
             let reason = format!(
                 "Your workspace was created from {} and is unaffected. Ruca could not also update your local {branch} branch because this clone only has recent history, so Git cannot confirm local {branch} is just behind. To fix this for every new workspace, run once: {command}",
                 report.remote
             );
             let title = format!("Local {branch} not updated: shallow clone");
+            if remote.is_some() {
+                more.quiet = Some(("Disable Check".to_owned(), STOP));
+                let action = Some(("Unshallow".to_owned(), UNSHALLOW));
+                return toast::card(ctx, CARD, title, reason, action, more, f64::INFINITY);
+            }
             (title, reason, "Disable Check")
         }
         Status::NotFastForward => {
@@ -555,8 +611,7 @@ mod tests {
                 synced_at: Some(Instant::now()),
                 job: None,
             }),
-            waiting: None,
-            asking: None,
+            ..Default::default()
         };
         click(&ctx);
         cards.report(&ctx, second, report());
@@ -593,6 +648,40 @@ mod tests {
             harness.get_by_label("main restored");
             assert_eq!(harness.query_by_label(told).is_some(), caught);
         }
+    }
+
+    #[test]
+    fn a_shallow_clone_offers_unshallow_of_its_remote_and_the_check_s_end() {
+        let shallow = |remote: &str| Report {
+            branch: "main".into(),
+            remote: remote.into(),
+            status: Status::Shallow,
+        };
+        let (mut on, repo) = (true, PathBuf::from("repo"));
+        let mut harness = egui_kittest::Harness::new(|ctx| {
+            egui::CentralPanel::default().show(ctx, |_| {});
+            toast::show(ctx, &mut None, false);
+        });
+        let ctx = harness.ctx.clone();
+        let mut cards = LocalBase::default();
+        cards.report(&ctx, repo.clone(), shallow("up/stream/main"));
+        cards.poll(&ctx, &mut on, &mut false);
+        harness.run_steps(3);
+        harness.get_by_label("Disable Check");
+        harness.get_by_label("Unshallow").click();
+        harness.run_steps(3);
+        // Another card arrives before the click is taken: it stays with its own repository.
+        cards.report(&ctx, PathBuf::from("other"), shallow("origin/main"));
+        cards.poll(&ctx, &mut on, &mut false);
+        assert_eq!(cards.unshallow.take(), Some((repo, "up/stream".into())));
+        harness.run_steps(3);
+        harness.get_by_label("Disable Check").click();
+        harness.run_steps(3);
+        cards.poll(&ctx, &mut on, &mut false);
+        assert!(!on && cards.unshallow.is_none());
+        // Nothing Git could take for an option is run.
+        assert_eq!(remote_name(&shallow("--upload-pack=x/main")), None);
+        assert_eq!(remote_name(&shallow("/main")), None);
     }
 
     #[test]
