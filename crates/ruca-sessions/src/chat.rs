@@ -1364,9 +1364,8 @@ impl Chats {
         })();
         if let Err(error) = &parsed {
             limit.record(self, provider, sid, &error.to_string());
-            let _ = child.kill();
         }
-        let status = child.wait()?;
+        let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();
         let wrote = writing
             .join()
@@ -1374,7 +1373,9 @@ impl Chats {
         if answer_dirty {
             store_answer(&answer)?;
         }
-        stopped::check(status, parsed.is_err())?;
+        if cut {
+            return Err(stopped::died());
+        }
         parsed?;
         if !status.success() {
             return Err(io::Error::other(format!(

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline Claude stream fixture. Records replies without running any tool."""
 import json
+import os
 from pathlib import Path
 import select
+import signal
 import sys
 import time
 
@@ -53,6 +55,17 @@ start = read()
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][0]["text"]
 emit({"type": "system", "subtype": "init", "session_id": thread})
+if mode in ("killed", "killed-late", "open"):
+    sys.stdout.write('{"cut')
+    sys.stdout.flush()
+    if mode != "killed":
+        # The output ends well before the process does.
+        os.close(1)
+        time.sleep(0.5 if mode == "killed-late" else 60)
+    os.kill(os.getpid(), signal.SIGKILL)
+if mode == "broken":
+    print("not a frame", flush=True)
+    time.sleep(60)
 if mode in ("limit", "unanswered"):
     limit = "You've hit your session limit"
     if mode == "limit":

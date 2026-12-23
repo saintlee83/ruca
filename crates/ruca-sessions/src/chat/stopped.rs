@@ -3,7 +3,15 @@
 use super::{
     Chats, Connection, Conversation, InterruptedTurn, Store, Uuid, codex::has_table, db_err, io,
 };
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    process::{Child, ExitStatus},
+    thread,
+    time::{Duration, Instant},
+};
+
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// One such turn, still the latest of its chat and safe to continue.
 #[derive(Clone, Debug)]
@@ -27,21 +35,43 @@ pub(super) fn record(db: &Connection, session: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// A crash, a logout or a restart can end the provider alone, or just before its worker.
-/// `killed` says that the worker stopped reading and killed it, after an error of its own.
-pub(super) fn check(status: std::process::ExitStatus, killed: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status)
-        && !(killed && matches!(signal, libc::SIGKILL | libc::SIGPIPE))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            super::WORKER_DIED,
-        ));
+/// Wait for the provider after its `outcome`, killing it when that is an error and it still runs.
+/// Also says whether something else cut it off: a crash, a logout or a restart can end the
+/// provider alone, or just before its worker.
+pub(super) fn end<T>(child: &mut Child, outcome: &io::Result<T>) -> io::Result<(ExitStatus, bool)> {
+    let mut killed = false;
+    if let Err(error) = outcome {
+        // Output that ends early, even inside a frame, comes a moment before the exit.
+        let ended = matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+        );
+        let until = Instant::now() + if ended { EXIT_WAIT } else { Duration::ZERO };
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= until {
+                killed = true;
+                let _ = child.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
+    let status = child.wait()?;
+    #[cfg(unix)]
+    let cut = std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|signal| {
+        // The worker stops reading after an error, which can end the provider with SIGPIPE.
+        !(killed && signal == libc::SIGKILL || outcome.is_err() && signal == libc::SIGPIPE)
+    });
     #[cfg(not(unix))]
-    let _ = (status, killed);
-    Ok(())
+    let cut = {
+        let _ = killed;
+        false
+    };
+    Ok((status, cut))
+}
+
+pub(super) fn died() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, super::WORKER_DIED)
 }
 
 impl Store {

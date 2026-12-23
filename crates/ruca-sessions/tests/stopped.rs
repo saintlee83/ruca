@@ -86,6 +86,8 @@ fn exercise() -> io::Result<()> {
     kill(pids[0], libc::SIGSEGV);
     let (provider, pids) = start("provider")?;
     kill(pids[0], libc::SIGTERM);
+    let (killed, pids) = start("killed")?;
+    kill(pids[0], libc::SIGKILL);
     let (whole, pids) = start("worker")?;
     kill(pids[1], libc::SIGKILL);
     let (stopped, _) = start("stopped")?;
@@ -96,12 +98,12 @@ fn exercise() -> io::Result<()> {
         let rows = store.stopped_chats(&none)?;
         Ok(rows.iter().map(|row| row.chat.id).collect())
     };
-    until(|| Ok((offered()?.len() == 3).then_some(())))?;
+    until(|| Ok((offered()?.len() == 4).then_some(())))?;
     until(|| {
         let turn = store.chats()?.history(stopped, None, 1)?.pop().unwrap();
         Ok(turn.was_interrupted().then_some(()))
     })?;
-    assert_eq!(offered()?, [whole, provider, crashed]);
+    assert_eq!(offered()?, [whole, killed, provider, crashed]);
     let live = store.chats()?.history(running, None, 1)?.pop().unwrap();
     assert_eq!(live.state, "running");
     store.chats()?.cancel(running)?;
@@ -110,8 +112,9 @@ fn exercise() -> io::Result<()> {
 
     let rows = store.stopped_chats(&none)?;
     let chats = store.chats()?;
+    chats.dismiss_stopped(&rows[3].cut)?;
+    assert_eq!(offered()?, [whole, killed, provider]);
     chats.dismiss_stopped(&rows[2].cut)?;
-    assert_eq!(offered()?, [whole, provider]);
     chats.dismiss_stopped(&rows[1].cut)?;
     assert_eq!(offered()?, [whole]);
     let waiting = chats.queue_add(whole, "newer".into())?;

@@ -280,3 +280,24 @@ fn a_first_turn_that_hits_the_usage_limit_keeps_its_session() -> io::Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn only_a_provider_killed_from_outside_counts_as_cut_off() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.cli(&["send", &f.chat.to_string(), "--prompt", "ordinary"])?;
+    assert_eq!(f.settled()?.state, "completed");
+    for (mode, state) in [
+        ("killed", "interrupted"),
+        ("killed-late", "interrupted"),
+        // Ruca ends these two itself.
+        ("broken", "failed"),
+        ("open", "failed"),
+    ] {
+        f.send(mode)?;
+        let turn = f.settled()?;
+        assert_eq!(turn.state, state, "{mode} {turn:?}");
+        let offered = Store::at(&f.profile)?.stopped_chats(&Default::default())?;
+        assert_eq!(offered.len(), usize::from(state == "interrupted"), "{mode}");
+    }
+    Ok(())
+}

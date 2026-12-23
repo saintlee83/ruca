@@ -38,7 +38,10 @@ struct Turn<'a> {
 }
 
 fn disconnected() -> io::Error {
-    invalid("Claude ended before confirming the interactive turn")
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "Claude ended before confirming the interactive turn",
+    )
 }
 
 fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
@@ -400,11 +403,10 @@ impl Chats {
             };
             turn.run(previous, prompt)
         })();
-        if outcome.is_err() {
-            let _ = child.kill();
+        let (status, cut) = stopped::end(&mut child, &outcome)?;
+        if cut {
+            return Err(stopped::died());
         }
-        let status = child.wait()?;
-        stopped::check(status, outcome.is_err())?;
         let usage = outcome?;
         if !status.success() {
             return Err(io::Error::other("Claude exited before the turn finished"));
