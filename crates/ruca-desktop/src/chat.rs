@@ -25,6 +25,7 @@ mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
+pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
@@ -775,7 +776,7 @@ impl Chat {
         sessions: &Store,
         cwd: &Path,
         width: &mut String,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         self.show_styled(
             ui,
@@ -801,7 +802,7 @@ impl Chat {
         workspace: Workspace<'_>,
         width: &mut String,
         preferences: &mut appearance::Preferences,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         let cwd = workspace.cwd;
         let pane_height = ui.available_height();
@@ -1781,7 +1782,9 @@ impl Chat {
                     // Orca's details row under the composer: where the agent works.
                     if let Some(details) = details {
                         ui.add_space(4.0);
-                        details_row(ui, details, cwd);
+                        let turn = self.pending.is_some()
+                            || self.turns.iter().any(|t| matches!(t.state.as_str(), "running" | "queued"));
+                        details.show(ui, cwd, turn);
                     }
                 });
             });
@@ -2768,72 +2771,6 @@ fn take_mention(prompt: &mut String, file: &str) {
 
 /// The workspace a file list was read for, the read still under way, and the files.
 type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
-
-/// Orca's details row under the composer: the workspace as its card names it, Main checkout
-/// or Worktree (none for a plain folder, whose icon says so), and the branch or the commit
-/// checked out.
-pub(crate) struct Details {
-    pub name: String,
-    pub kind: Option<&'static str>,
-    pub branch: Option<String>,
-    pub head: Option<String>,
-}
-
-/// Draws Orca's details row: each part, its icon and text, is named for what it copies when
-/// clicked, with more on hover.
-fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
-    let ink = ui.visuals().weak_text_color();
-    let name = &details.name;
-    let kind = details.kind.map(|k| format!(" · {k}")).unwrap_or_default();
-    let folder = (
-        Icon::Folder,
-        RichText::new(format!("{name}{kind}")).size(11.0),
-        name.clone(),
-        name.clone(),
-        cwd.display().to_string(),
-    );
-    // The branch, or the commit of a checkout on none.
-    let identity = match (&details.branch, &details.head) {
-        (Some(branch), _) => Some((
-            Icon::GitBranch,
-            RichText::new(branch).monospace().size(11.),
-            branch.clone(),
-            branch.clone(),
-            branch.clone(),
-        )),
-        (None, Some(head)) => {
-            let short = head.get(..7).unwrap_or(head);
-            let label = format!("Commit {short} (not a branch)");
-            Some((
-                Icon::GitCommit,
-                RichText::new(&label).monospace().size(11.),
-                label,
-                head.clone(),
-                format!("Detached HEAD at {short}. You are viewing a commit, not a branch."),
-            ))
-        }
-        (None, None) => None,
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // A narrow row keeps the branch, as Orca's does.
-        let narrow = identity.is_some() && ui.available_width() < 384.0;
-        let parts = (!narrow).then_some(folder).into_iter().chain(identity);
-        for (icon, text, shown, value, tip) in parts {
-            let button =
-                egui::Button::image_and_text(icons::widget(icon, 12.0, ink), text.color(ink));
-            let button = ui.add(button.frame(false));
-            button.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Copy {shown}"))
-            });
-            if button.on_hover_text(tip).clicked() {
-                ui.ctx().copy_text(value);
-                crate::toast::info(ui.ctx(), "Copied");
-            }
-        }
-    });
-}
 
 /// A selection quoted as Orca adds one to the composer, for the agent to read as context.
 /// Every line break counts, so a Unicode paragraph separator cannot carry text out of it.

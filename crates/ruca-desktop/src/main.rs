@@ -1086,6 +1086,7 @@ struct Desktop {
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
     bot_list: bots::Catalog,
+    composer_row: std::rc::Rc<std::cell::RefCell<chat::details::Shared>>,
     new_bot: Option<bots::NewBot>,
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's Skills page.
@@ -1333,6 +1334,7 @@ impl Desktop {
             chat_completions: Default::default(),
             stopped: Default::default(),
             bot_list: Default::default(),
+            composer_row: Default::default(),
             skills: Default::default(),
             plugins: Default::default(),
             artifacts: Default::default(),
@@ -3551,6 +3553,7 @@ impl Desktop {
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
         self.dispatch_automations(ctx);
+        self.finish_branch_switch(ctx);
         // The Open in menus are drawn by free functions; they read the apps from the context.
         let apps = sidebar::OpenIn {
             hidden: self.settings.open_in_hidden.clone(),
@@ -4930,7 +4933,8 @@ mod tests {
         // Under the composer: the main checkout, named by its branch as its card is, and the
         // branch.
         open_chat(&mut harness);
-        assert_eq!(harness.get_all_by_label("Copy main").count(), 2);
+        harness.get_by_label("Copy main");
+        harness.get_by_label("Switch branch: main");
         // A worktree on no branch: its folder and the commit, copied whole.
         let workspaces = &harness.state().workspaces;
         let loose = workspaces.iter().find(|w| !w.is_main).unwrap().path.clone();

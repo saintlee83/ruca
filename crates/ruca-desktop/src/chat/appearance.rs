@@ -125,6 +125,11 @@ impl Preferences {
         self.text_size as u32
     }
 
+    /// The size of a chat's text, for text shown elsewhere to share.
+    pub(crate) fn size(&self, ctx: &egui::Context) -> f32 {
+        self.resolve(ctx, "").body.size
+    }
+
     pub(super) fn resolve(&self, ctx: &egui::Context, width: &str) -> Resolved {
         self.compute(ctx, width).0
     }

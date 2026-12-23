@@ -10,6 +10,11 @@ mod detail;
 #[cfg(test)]
 mod tests;
 
+/// The style of what a run printed and was asked.
+pub(super) fn output() -> egui::TextStyle {
+    egui::TextStyle::Name("automation-output".into())
+}
+
 const DAY: u64 = 86_400_000;
 pub(super) const PER_SCHEDULE: u16 = 50;
 
