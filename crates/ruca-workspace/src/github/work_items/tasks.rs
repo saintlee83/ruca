@@ -169,8 +169,10 @@ impl Query {
     pub(in crate::github) fn filter(&self, signed_in: bool) -> io::Result<String> {
         if !signed_in
             && self.terms.iter().any(|term| {
-                term.split([' ', '(', ')'])
-                    .any(|word| word.to_ascii_lowercase().ends_with(":@me"))
+                words(term).is_ok_and(|words| {
+                    let me = |word: &String| word.to_ascii_lowercase().ends_with(":@me");
+                    words.iter().any(me)
+                })
             })
         {
             return Err(io::Error::new(
@@ -634,6 +636,8 @@ mod tests {
             sent(Kind::PullRequest, "is:pr is:merged base:main OR head:next"),
             " is:merged (base:main OR head:next)"
         );
+        let quoted = Query::parse(Kind::Issue, r#"("use author:@me here" OR x)"#).unwrap();
+        assert!(quoted.filter(false).is_ok());
         let grouped = Query::parse(Kind::Issue, "(author:@me OR label:bug)").unwrap();
         let (result, reqs) = serve(vec![(200, data(issue(), 1))], |origin| {
             let base = format!("{origin}/repos/acme/tools");

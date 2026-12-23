@@ -23,6 +23,8 @@ pub(crate) struct Scope {
 struct Batch {
     kind: Kind,
     search: Search,
+    /// The list not shown now, with its search.
+    other: Option<(Kind, Search)>,
     order: table::Order,
     todo: VecDeque<Project>,
     jobs: Vec<(Project, Job<Page>)>,
@@ -73,6 +75,9 @@ impl Scope {
             return vec![];
         };
         *queries.of(batch.kind) = batch.search.saved();
+        if let Some((kind, search)) = &batch.other {
+            *queries.of(*kind) = search.saved();
+        }
         self.selected
             .iter()
             .filter_map(|p| p.path.to_str().map(str::to_owned))
@@ -208,6 +213,7 @@ impl Batch {
         Self {
             kind,
             search: Search::new(kind),
+            other: None,
             order: Default::default(),
             todo: selected.iter().cloned().collect(),
             jobs: vec![],
@@ -375,9 +381,13 @@ impl Batch {
                 self.search.field(ui, &selected[0].path, !loading) || super::refresh(ui, !loading);
         });
         if kind != self.kind {
-            *queries.of(self.kind) = self.search.saved();
-            *self = Self::new(selected, kind);
-            self.search = Search::restore(kind, queries);
+            let mut next = Self::new(selected, kind);
+            next.search = match self.other.take() {
+                Some((_, search)) => search,
+                None => Search::restore(kind, queries),
+            };
+            std::mem::swap(self, &mut next);
+            self.other = Some((next.kind, next.search));
             ui.ctx().request_repaint();
             return None;
         }
@@ -856,6 +866,13 @@ mod tests {
         let batch = h.state().project_tasks.batch.as_ref().unwrap();
         assert_eq!(batch.kind, Kind::PullRequest);
         assert_eq!(batch.search.saved(), "base:main");
+        // The workspace's own list, with another search, does not replace the hidden one.
+        h.state_mut().tasks.issues = Some(super::super::Issues::default());
+        assert!(h.state().snapshot(&ctx).task_queries == app.saved.task_queries);
+        h.get_by_label("Issues").click();
+        h.run_steps(4);
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        assert_eq!(batch.search.saved(), "is:closed (crash OR hang)");
         assert!(h.state().snapshot(&ctx).task_queries == app.saved.task_queries);
 
         app.store.remove(&app.projects[1].path)?;
