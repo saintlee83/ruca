@@ -1,5 +1,5 @@
 //! Orca's card for each edit an agent made, and the files a turn changed under its reply.
-use super::{FileAction, Turn, appearance, controls, egui, steps::Step, theme};
+use super::{FileAction, Turn, appearance, controls, egui, message, steps::Step, theme};
 use crate::{
     diff::Hunks,
     icons::{self, Icon},
@@ -107,14 +107,15 @@ fn within(path: &str, folder: &Path) -> String {
     path.display().to_string()
 }
 
-/// Follows the path as a link in a reply does; its own characters stay part of the name.
-fn open(path: &str) -> FileAction {
+/// The path as a link in a reply gives it; its own characters stay part of the name.
+fn link(path: &str) -> String {
     let path = path.replace('%', "%25").replace(' ', "%20");
-    FileAction::Open(format!("#orca-native-chat-file-path={path}"))
+    format!("#orca-native-chat-file-path={path}")
 }
 
-/// The file's name, a link unless the file is gone. Reports a click on the link.
-fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32) -> bool {
+/// The file's name, a link with a reply link's menu unless the file is gone. Reports what was
+/// asked of the file.
+fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32, cwd: &Path) -> Option<FileAction> {
     let p = appearance::palette(ui);
     let font = appearance::activity_font(ui);
     let text = controls::truncated(ui, name(path), font, p.foreground, room);
@@ -126,7 +127,7 @@ fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32) -> bool {
     let label = egui::Label::new(text).selectable(false).sense(sense);
     let response = ui.add(label).on_hover_text(path);
     if deleted {
-        return false;
+        return None;
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -137,7 +138,22 @@ fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32) -> bool {
         let (rect, stroke) = (response.rect, (1.0, p.foreground));
         ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
     }
-    response.clicked()
+    let mut action = None;
+    response.context_menu(|ui| {
+        let path = within(path, &resolved(cwd));
+        if message::preview_item(ui, Path::new(&path)) {
+            action = Some(FileAction::Preview(link(&path)));
+            ui.close();
+        }
+        if controls::menu_item(ui, Icon::Copy, "Copy Path").clicked() {
+            action = Some(FileAction::Copy(link(&path)));
+            ui.close();
+        }
+    });
+    if response.clicked() {
+        action = Some(FileAction::Open(link(&within(path, &resolved(cwd)))));
+    }
+    action
 }
 
 fn counts(ui: &mut Ui, p: &theme::Palette, added: usize, removed: usize) {
@@ -185,7 +201,7 @@ impl EditCards {
         };
         let has_diff = !edit.patch.is_empty();
         let shown = has_diff && self.toggled.contains(&card) != card.1;
-        let mut opened = false;
+        let mut action = None;
         let mut toggle = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -199,7 +215,7 @@ impl EditCards {
             // Room for the counts, the notice and the two buttons after the name.
             let room = ui.available_width() - if edit.cut { 220.0 } else { 130.0 };
             let deleted = edit.kind == Kind::Deleted;
-            opened = file_name(ui, &edit.path, deleted, room.max(60.0));
+            action = file_name(ui, &edit.path, deleted, room.max(60.0), cwd);
             counts(ui, &p, edit.added, edit.removed);
             if edit.cut {
                 faint(ui, "Diff truncated", p.muted_foreground);
@@ -238,7 +254,7 @@ impl EditCards {
             self.diffs.remove(&card);
             flip(&mut self.toggled, card);
         }
-        opened.then(|| open(&within(&edit.path, &resolved(cwd))))
+        action
     }
 
     /// The files a finished turn changed, each once however often it was edited. Reports the
@@ -305,14 +321,14 @@ impl EditCards {
         let p = appearance::palette(ui);
         let key = (turn.number, file.steps[0].clone());
         let shown = self.files.contains(&key);
-        let mut opened = false;
+        let mut action = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
             let mark = egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
             icons::paint(ui.painter(), mark, Icon::File, p.muted_foreground);
             let room = (ui.available_width() - 150.0).max(60.0);
-            opened = file_name(ui, &file.path, file.deleted, room);
+            action = file_name(ui, &file.path, file.deleted, room, cwd);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if file.diff && chevron(ui, &file.path, shown) {
@@ -329,7 +345,6 @@ impl EditCards {
                 });
             });
         });
-        let mut action = opened.then(|| open(&file.path));
         if shown {
             for place in &file.steps {
                 if let Some(edit) = at(&turn.steps, place) {
