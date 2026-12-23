@@ -645,6 +645,7 @@ pub enum SavedTab {
     Chat,
     Draft(Uuid),
     Conversation(Uuid, String),
+    Room(Uuid, Uuid, String),
     Browser,
     BrowserPage(Uuid, Option<String>),
     Changes,

@@ -26,6 +26,7 @@ mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
 mod find;
+mod github_links;
 pub(crate) mod hidden;
 mod message;
 pub(crate) use message::{FileAction, links::resolve as file_link};
@@ -34,6 +35,7 @@ pub(crate) mod naming;
 mod pictures;
 mod queue;
 mod reply;
+pub(crate) mod room;
 mod subagents;
 mod tabs;
 mod timing;
@@ -1977,7 +1979,7 @@ impl Chat {
                                 }
                                 if !t.answer.is_empty() {
                                     let message =
-                                        message::Message::new(t.session, style.leading, p);
+                                        message::Message::new(t.session, style.leading, p, cwd);
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
@@ -2053,6 +2055,7 @@ impl Chat {
                                     let open = self.edit_cards.rollup(ui, t, cwd);
                                     self.file_action = open.or(self.file_action.take());
                                 }
+                                github_links::opened(ui, t, cwd, now_ms);
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
                                 {

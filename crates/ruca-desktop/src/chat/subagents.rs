@@ -234,7 +234,7 @@ impl Steps<'_> {
         };
         ui.label(RichText::new(title).size(12.0).color(ink));
         let id = (self.turn.session, place);
-        let message = message::Message::new(id, self.leading, p);
+        let message = message::Message::new(id, self.leading, p, self.cwd);
         message.show(ui, self.markdown, &agent.answer.text);
         if let Some(action) = message.file() {
             *self.action = Some(action);
