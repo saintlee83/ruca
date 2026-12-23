@@ -153,6 +153,8 @@ const REFERENCES: &[(&str, &str)] = &[
     ("bot_memory_history", "bot"),
     ("bot_avatars", "bot"),
     ("bot_next", "bot"),
+    ("bot_look_arounds", "bot"),
+    ("bot_look_suggestions", "bot"),
     ("bot_chat_seen", "bot"),
     ("bot_board_seen", "bot"),
     ("bot_session_starts", "bot"),
