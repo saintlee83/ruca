@@ -115,13 +115,13 @@ impl Desktop {
             argv,
             title,
             result: job::Job::start(ctx, move || {
-                if !existing && (source.review_head || source.refresh) {
+                if !existing && (source.review_head || source.refresh || refresh) {
                     progress.begin(Phase::Fetching, &notices)?;
                 }
                 let resolved = if existing {
                     None
                 } else {
-                    source.resolve(&store, &target, base.as_deref(), &notices)?
+                    source.resolve(&store, &target, base.as_deref(), refresh, &notices)?
                 };
                 progress.begin(Phase::CheckingOut, &notices)?;
                 let workspace = if existing {
@@ -208,7 +208,12 @@ impl Desktop {
                 let report = if source.review_head || progress.cancelled() {
                     None
                 } else if refresh {
-                    store.refresh_local_base(&target, base.as_deref(), &branch)
+                    let report = store.refresh_local_base(&target, base.as_deref(), &branch);
+                    // Updating the files of a checkout has no time limit, so nothing waits on it.
+                    std::thread::spawn(move || {
+                        store.fast_forward_checked_out_base(&target, base.as_deref(), &branch)
+                    });
+                    report
                 } else if suggest {
                     store.local_base_behind(&target, base.as_deref())
                 } else {

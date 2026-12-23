@@ -442,7 +442,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ◐ [L] Render bot cards and rows in chat — `chat/bot_cards.rs`, `bots/record.rs`. A bot's chat shows its item changes, the questions it asked its owner and its handoffs. New automations and memory changes are not recorded with their chat, so they have no row.
 - ✓ [M] Render agent-to-agent message cards — `chat/bot_cards.rs`. Handoffs between bots, a run's questions and answers in its worker's chat, and where a group's message was posted.
 - [L] Add Look around suggestions — `bots.rs`
-- [M] Add Hand to bot on cards — `sidebar.rs`
+- ◐ [M] Add Hand to bot on cards — `sidebar.rs`, `bots/hand_over.rs`. A Git workspace's card menu starts one new chat of the picked bot with the workspace's path and an optional goal. The workspace stays where it is, its running agents are not handed over, and a new bot cannot be made in the dialog.
 - [M] Import bots from another app or an export folder — `bots.rs`
 
 ### 27. Plugins (local)
@@ -648,7 +648,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### Other UI changes
 
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
-- ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — A 'Keep main up to date?' suggestion toast is in place. It is not offered for a checked-out base.
+- ✓ [S] Local main behind toast redesign (no icons) — `local_base.rs` — The 'Keep main up to date?' suggestion is offered for a checked-out base too.
 - ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. Diff files do not fold.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
@@ -668,7 +668,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 - ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
 - ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms.
-- ◐ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. Fetching before creation, `merge --ff-only` on a checked-out base, a suggestion toast, and Unshallow are pending.
+- ✓ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. While it is on, the base is fetched before a workspace is created (at most 60 seconds, then the copy fetched earlier is used), and a checked-out base without tracked changes is updated with `merge --ff-only`. A shallow clone offers Unshallow, which runs in a terminal tab.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
 - ✓ [M] Reply to a bot item from Activity — `bots/needs.rs`. A local owner comment requires an explicit save against the displayed revision.
 - ✓ [M] Chat: reply to a specific message — `chat/reply.rs` — Reply from a prompt or answer and review the quote in the composer.
