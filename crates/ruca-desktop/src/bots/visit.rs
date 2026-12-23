@@ -16,6 +16,8 @@ pub(crate) struct Visit {
     bot: Uuid,
     folder: PathBuf,
     target: Target,
+    /// Asked for by a `ruca://` link, which any web page can hold.
+    pub(super) linked: bool,
 }
 
 enum Target {
@@ -39,6 +41,7 @@ impl Visit {
             target: Target::Home {
                 just_created: false,
             },
+            linked: false,
         }
     }
 
@@ -47,6 +50,7 @@ impl Visit {
             bot,
             folder,
             target: Target::Home { just_created: true },
+            linked: false,
         }
     }
 
@@ -55,6 +59,7 @@ impl Visit {
             bot,
             folder,
             target: Target::New,
+            linked: false,
         }
     }
 
@@ -69,6 +74,7 @@ impl Visit {
                 version: String::new(),
                 home: false,
             },
+            linked: false,
         }
     }
 
@@ -82,6 +88,7 @@ impl Visit {
                 version: entry.version.clone(),
                 home: entry.kind == "thread" && entry.title == HOME,
             },
+            linked: false,
         }
     }
 }
@@ -103,8 +110,12 @@ impl Desktop {
     }
 
     pub(crate) fn visit_bot(&mut self, visit: Visit) {
+        let on_screen = visit.linked.then(|| self.chats_on_screen());
         if let Err(error) = self.visit_bot_checked(visit) {
             self.error = Some(error.to_string());
+        }
+        if let Some(on_screen) = on_screen {
+            self.hold_queues(&on_screen);
         }
     }
 
@@ -220,10 +231,13 @@ impl Desktop {
         if home {
             tabs.pin(tabs.front);
         }
-        self.conversations
+        let chat = self
+            .conversations
             .entry(session)
-            .or_insert_with(|| Chat::of(session))
-            .focus_after_resume();
+            .or_insert_with(|| Chat::of(session));
+        if !visit.linked {
+            chat.focus_after_resume();
+        }
         self.page = Page::Workbench;
         self.scroll_to_current = true;
         self.activity_view = false;

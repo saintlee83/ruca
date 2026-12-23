@@ -1,8 +1,10 @@
 //! One window per profile. A lock that ends with its process decides which launch owns the
 //! profile. A later launch leaves a request in a private folder there, and the owner removes
-//! the request to accept it: "come forward", with at most one path to open.
+//! the request to accept it: "come forward", with at most one path or link to open.
 
-use crate::{Desktop, Page, cli_requests, egui, navigation::Navigation, watch::Watch};
+use crate::{
+    Desktop, Page, cli_requests, egui, navigation::Navigation, open_files::Open, watch::Watch,
+};
 #[cfg(windows)]
 use ruca_sessions::desktop::WINDOW;
 use ruca_sessions::desktop::{ANSWER_LIMIT, prepare};
@@ -20,7 +22,7 @@ const REQUEST_LIMIT: u64 = 64 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    open: Option<PathBuf>,
+    open: Option<Open>,
 }
 
 /// Held by the process that owns the profile's window.
@@ -29,7 +31,7 @@ pub(crate) struct Instance {
     pub(crate) requests: PathBuf,
     watch: Option<Watch>,
     pub(crate) commands: Box<cli_requests::Requests>,
-    opening: VecDeque<PathBuf>,
+    opening: VecDeque<Open>,
 }
 
 pub(crate) enum Claim {
@@ -45,12 +47,15 @@ pub(crate) enum Claim {
 /// bring it forward.
 pub(crate) fn claim(
     profile: &Path,
-    open: Option<&Path>,
+    open: Option<&Open>,
     limit: Duration,
     background: bool,
 ) -> io::Result<Claim> {
     // Relative to this process's folder, not the running one's.
-    let open = open.map(std::path::absolute).transpose()?;
+    let open = match open {
+        Some(Open::Path(path)) => Some(Open::Path(std::path::absolute(path)?)),
+        other => other.cloned(),
+    };
     let (requests, lock) = match prepare(profile) {
         Ok(ready) => ready,
         Err(e) => return Ok(Claim::Unguarded(e)),
@@ -88,7 +93,7 @@ pub(crate) fn claim(
         }
         match &sent {
             None => {
-                sent = Some(send(&requests, open.as_deref())?);
+                sent = Some(send(&requests, open.clone())?);
                 #[cfg(windows)]
                 ruca_sessions::desktop::restore_minimized(&requests, true);
             }
@@ -111,10 +116,8 @@ pub(crate) fn claim(
     }
 }
 
-fn send(requests: &Path, open: Option<&Path>) -> io::Result<PathBuf> {
-    let bytes = serde_json::to_vec(&Request {
-        open: open.map(Path::to_owned),
-    })?;
+fn send(requests: &Path, open: Option<Open>) -> io::Result<PathBuf> {
+    let bytes = serde_json::to_vec(&Request { open })?;
     if bytes.len() as u64 > REQUEST_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -137,7 +140,7 @@ fn read(path: &Path) -> io::Result<Request> {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     let request: Request = serde_json::from_slice(&bytes)?;
-    if request.open.as_ref().is_some_and(|p| !p.is_absolute()) {
+    if matches!(&request.open, Some(Open::Path(path)) if !path.is_absolute()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(request)
@@ -222,19 +225,21 @@ impl Desktop {
         }
         if self.next.is_none()
             && self.file_launched.is_none()
-            && let Some(path) = instance.opening.pop_front()
+            && let Some(open) = instance.opening.pop_front()
         {
-            self.open_launched(ctx, path);
+            self.open_launched(ctx, open);
         }
     }
 
-    /// Opens the folder or the file a launch named.
-    pub(crate) fn open_launched(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if path.is_dir() {
-            self.page = Page::Workbench;
-            self.next = Some(Navigation::AddProject(path));
-        } else {
-            self.open_file(ctx, path);
+    /// Opens the folder, the file or the link a launch named.
+    pub(crate) fn open_launched(&mut self, ctx: &egui::Context, open: Open) {
+        match open {
+            Open::Link(link) => self.open_bot_link(ctx, link),
+            Open::Path(path) if path.is_dir() => {
+                self.page = Page::Workbench;
+                self.next = Some(Navigation::AddProject(path));
+            }
+            Open::Path(path) => self.open_file(ctx, path),
         }
     }
 }

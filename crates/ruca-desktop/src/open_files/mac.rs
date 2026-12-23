@@ -1,7 +1,8 @@
-//! AppKit hands files to the application delegate, which is winit's and has no method for them.
+//! AppKit hands files and links to the application delegate, which is winit's and has no method for them.
 //! One is added to its class before launch ends, and the delegate itself stays in place.
 
-use crate::egui;
+use super::Open;
+use crate::{egui, links::Link};
 use block2::RcBlock;
 use objc2::{
     MainThreadMarker,
@@ -13,13 +14,12 @@ use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification}
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSURL};
 use std::{
     collections::VecDeque,
-    path::PathBuf,
     ptr::NonNull,
     sync::{Mutex, OnceLock},
 };
 
-/// Files can arrive before the window does.
-static WAITING: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
+/// Files and links can arrive before the window does.
+static WAITING: Mutex<VecDeque<Open>> = Mutex::new(VecDeque::new());
 /// Orca's limit on what one selection can leave waiting.
 const LIMIT: usize = 32;
 static WINDOW: OnceLock<egui::Context> = OnceLock::new();
@@ -34,8 +34,12 @@ unsafe extern "C-unwind" fn open_urls(
     let room = LIMIT.saturating_sub(waiting.len());
     waiting.extend(
         urls.iter()
-            .filter(|url| url.isFileURL())
-            .filter_map(|url| url.to_file_path())
+            .filter_map(|url| {
+                if url.isFileURL() {
+                    return url.to_file_path().map(Open::Path);
+                }
+                Link::of(&url.absoluteString()?.to_string()).map(Open::Link)
+            })
             .take(room),
     );
     if let Some(ctx) = WINDOW.get() {
@@ -43,7 +47,7 @@ unsafe extern "C-unwind" fn open_urls(
     }
 }
 
-/// Teaches a delegate's class to take files. A class that already can is left as it is.
+/// Teaches a delegate's class to take files and links. A class that already can is left as it is.
 pub(super) fn accept_files(class: &AnyClass) {
     type OpenUrls = unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSApplication, &NSArray<NSURL>);
     // SAFETY: AppKit calls the method with the arguments its type encoding names: the
@@ -82,8 +86,8 @@ pub(crate) fn install() {
     std::mem::forget(observer);
 }
 
-/// The next file AppKit handed over. From the first call on, `ctx` is woken for more.
-pub(super) fn next(ctx: &egui::Context) -> Option<PathBuf> {
+/// The next file or link AppKit handed over. From the first call on, `ctx` is woken for more.
+pub(super) fn next(ctx: &egui::Context) -> Option<Open> {
     WINDOW.get_or_init(|| ctx.clone());
     WAITING.lock().unwrap().pop_front()
 }
