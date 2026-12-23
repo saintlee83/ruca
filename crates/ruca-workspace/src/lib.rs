@@ -4,6 +4,8 @@ pub mod activity_stats;
 pub mod agent_preferences;
 mod api;
 pub mod auto_name;
+mod catalog_recovery;
+pub use catalog_recovery::{CatalogBackup, CatalogTrouble, CatalogVersion, UNREADABLE_CATALOG};
 mod changes;
 pub mod cleanup_policy;
 pub mod comparison;
@@ -62,7 +64,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
@@ -322,28 +324,11 @@ impl Store {
 
     /// Pin the current atomic catalog snapshot for one read-only, multi-worktree owner command.
     pub fn catalog_snapshot(&self) -> io::Result<File> {
-        File::open(self.directory.join("projects.json"))
+        File::open(self.directory.join(catalog_recovery::FILE))
     }
 
     fn catalog(&self) -> io::Result<Catalog> {
-        let file = match File::open(self.directory.join("projects.json")) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Ok(Catalog {
-                    version: 1,
-                    ..Catalog::default()
-                });
-            }
-            Err(e) => return Err(e),
-        };
-        let catalog: Catalog = serde_json::from_reader(file)?;
-        if catalog.version != 1 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "Unsupported project catalog version",
-            ));
-        }
-        Ok(catalog)
+        Ok(self.read_catalog()?.1)
     }
 
     pub fn add(&self, path: &Path) -> io::Result<Project> {
@@ -652,7 +637,7 @@ impl Store {
     ) -> io::Result<T> {
         let lock = self.catalog_lock()?;
         lock.lock()?;
-        let mut catalog = self.catalog()?;
+        let (previous, mut catalog) = self.read_catalog()?;
         let (result, changed) = change(&mut catalog)?;
         if !changed {
             return Ok(result);
@@ -664,14 +649,24 @@ impl Store {
                 .checked_add(1)
                 .ok_or_else(|| invalid("GitHub check policy generation exhausted"))?;
         }
-        self.persist_catalog(&catalog)?;
+        self.persist_catalog(&catalog, previous.as_deref())?;
         Ok(result)
     }
-    fn persist_catalog(&self, catalog: &Catalog) -> io::Result<()> {
+
+    /// `previous` is what the catalog was read from under the same lock.
+    fn persist_catalog(&self, catalog: &Catalog, previous: Option<&[u8]>) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(catalog)?;
+        if let Some(previous) = previous {
+            self.keep_backup(previous);
+        }
+        self.replace_catalog(&bytes)
+    }
+
+    fn replace_catalog(&self, bytes: &[u8]) -> io::Result<()> {
         let mut temp = NamedTempFile::new_in(&self.directory)?;
-        serde_json::to_writer_pretty(&mut temp, catalog)?;
+        temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        let path = self.directory.join("projects.json");
+        let path = self.directory.join(catalog_recovery::FILE);
         // Windows refuses to replace a file while someone reads it, which takes a moment.
         let mut tries = if cfg!(windows) { 200 } else { 0 };
         loop {

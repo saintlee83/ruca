@@ -1145,7 +1145,9 @@ impl Desktop {
                     .color(p.muted_foreground),
             );
             ui.add_space(16.0);
-            if self.projects.is_empty() {
+            if self.projects.is_empty() && self.catalog_recovery.unreadable() {
+                ui.label(RichText::new("Ruca cannot read its project list.").size(14.0));
+            } else if self.projects.is_empty() {
                 ui.label(RichText::new("Add a project to get started.").size(14.0));
                 ui.add_space(8.0);
                 if controls::primary_button(ui, true, "Add project").clicked() {
@@ -2331,6 +2333,9 @@ impl Desktop {
                     *title = now.to_owned();
                 }
                 file_action = room.file_action.take();
+                if std::mem::take(&mut room.seen) {
+                    self.bot_list.invalidate();
+                }
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
                 let id = match front {
@@ -4112,6 +4117,11 @@ impl Desktop {
                         .entry(*id)
                         .or_insert_with(|| crate::chat::Chat::of(*id))
                         .open_find();
+                }
+                Some(Tab::Room(_, id, _)) if self.page == Page::Workbench => {
+                    if let Some(room) = self.bot_list.rooms.get_mut(id) {
+                        room.open_find();
+                    }
                 }
                 _ => {}
             },

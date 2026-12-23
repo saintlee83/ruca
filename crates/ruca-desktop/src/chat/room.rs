@@ -7,8 +7,13 @@ mod tests;
 pub(crate) use audience::Replies;
 
 use super::{
-    FileAction, Workspace, appearance, composer, mention_query, message::Message, round_button,
-    take_mention, transcript,
+    FileAction, Workspace, appearance, attach, composer,
+    documents::{Destination, Documents},
+    find::{self, Find},
+    folded, mention_query,
+    message::Message,
+    pictures::{self, Pictures},
+    round_button, take_mention, transcript,
 };
 use crate::{controls, icons::Icon, job::Job, toast};
 use audience::Audience;
@@ -22,9 +27,10 @@ use ruca_sessions::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap},
-    io,
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -68,7 +74,7 @@ fn posts(
     }
     for reply in found.list.iter_mut().flat_map(|post| &mut post.replies) {
         // The room's history cuts a long answer and leaves out why one failed.
-        if active(reply) || (reply.state == "completed" && !reply.truncated) {
+        if !reply.truncated && (active(reply) || reply.state == "completed") {
             continue;
         }
         let chat = reply.chat.parse().map_err(io::Error::other)?;
@@ -120,6 +126,8 @@ fn snapshot(chats: &Chats, group: Uuid, room: Uuid) -> io::Result<Snapshot> {
 struct Read {
     snapshot: Snapshot,
     posts: Posts,
+    /// Answers here that the owner has not seen, all of them among or before `posts`.
+    unseen: Vec<u64>,
     /// The unconfirmed post that was looked up, and whether it is there.
     checked: Option<(Uuid, Option<Post>)>,
 }
@@ -131,7 +139,12 @@ enum Sent {
 }
 
 /// Posts once. After an error only the request ID is looked up: the bots may already run.
-fn deliver(store: &Store, message: groups::Message, worker: &Path) -> Sent {
+fn deliver(
+    store: &Store,
+    message: groups::Message,
+    images: &[(String, Arc<[u8]>)],
+    worker: &Path,
+) -> Sent {
     let chats = match store.chats() {
         Ok(chats) => chats,
         Err(error) => return Sent::Refused(error.to_string()),
@@ -142,7 +155,7 @@ fn deliver(store: &Store, message: groups::Message, worker: &Path) -> Sent {
         message.request,
     );
     let text = message.text.clone();
-    let post = match chats.post_group(message, worker) {
+    let post = match chats.post_group_with_images(message, images, worker) {
         Ok(post) => post,
         Err(error) => match chats.group_post_of(group, room, request) {
             Ok(Some(post)) => post,
@@ -159,6 +172,18 @@ fn deliver(store: &Store, message: groups::Message, worker: &Path) -> Sent {
         let _ = chats.rename_group_thread(group, room, 1, &text);
     }
     Sent::Posted(post)
+}
+
+/// A reference is only a path, so every bot that gets one must work in the same folder.
+fn reachable(token: &str, cwd: &Path, readers: &[(String, PathBuf)]) -> io::Result<()> {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let here = real(cwd);
+    match readers.iter().find(|(_, folder)| real(folder) != here) {
+        Some((name, _)) => Err(io::Error::other(format!(
+            "{name} works in another folder and cannot open {token}. Use Review contents to include the file’s text, or remove the file."
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn explain(error: &str) -> String {
@@ -193,6 +218,16 @@ pub(crate) struct Room {
     /// Content height before older posts were put above it, to keep the reading place.
     height: f32,
     grown: bool,
+    pictures: Pictures,
+    documents: Documents,
+    find: Find,
+    /// Long posts shown whole.
+    unfolded: HashSet<u64>,
+    style: Option<appearance::Resolved>,
+    unseen: Vec<u64>,
+    marking: Option<Job<()>>,
+    /// Answers were marked seen, which the sidebar shows too.
+    pub seen: bool,
     markdown: egui_commonmark::CommonMarkCache,
     pub input: Option<egui::Id>,
     pub file_action: Option<FileAction>,
@@ -222,6 +257,14 @@ impl Room {
             focus: false,
             height: 0.,
             grown: false,
+            pictures: Default::default(),
+            documents: Default::default(),
+            find: Default::default(),
+            unfolded: HashSet::new(),
+            style: None,
+            unseen: Vec::new(),
+            marking: None,
+            seen: false,
             markdown: Default::default(),
             input: None,
             file_action: None,
@@ -247,6 +290,34 @@ impl Room {
         self.focus = true;
     }
 
+    pub(crate) fn open_find(&mut self) {
+        self.find.open();
+    }
+
+    pub(crate) fn release_hidden(&mut self, frame: u64) {
+        self.pictures.release_hidden(frame);
+        self.documents.release_hidden(frame);
+    }
+
+    /// Files dragged from this window's own lists onto the composer.
+    pub(crate) fn accept_file_drop(
+        &mut self,
+        workspace: &Path,
+        input: egui::Id,
+        owner: egui::Id,
+        paths: &[PathBuf],
+    ) -> bool {
+        let taken = self.input == Some(input)
+            && self.editable()
+            && self.documents.accept_drop(workspace, owner, paths);
+        self.focus |= taken;
+        taken
+    }
+
+    fn editable(&self) -> bool {
+        self.sending.is_none() && self.unconfirmed.is_none()
+    }
+
     /// The group was changed elsewhere in this window.
     pub(crate) fn invalidate(&mut self) {
         self.observed = None;
@@ -270,6 +341,14 @@ impl Room {
     }
 
     fn keep(&mut self, posts: Posts) {
+        if posts.list.iter().any(|post| {
+            self.posts.get(&post.sequence).is_none_or(|shown| {
+                let (shown, now) = (shown.replies.iter(), post.replies.iter());
+                !shown.map(|r| &r.answer).eq(now.map(|r| &r.answer))
+            })
+        }) {
+            self.find.stale();
+        }
         self.errors.extend(posts.errors);
         self.posts
             .extend(posts.list.into_iter().map(|post| (post.sequence, post)));
@@ -278,6 +357,9 @@ impl Room {
     fn sent(&mut self, post: Post) {
         self.posts.insert(post.sequence, post);
         self.draft.clear();
+        self.pictures.sent(None, true);
+        self.documents.sent(None, true);
+        self.find.stale();
         self.reply_to = None;
         self.notice = None;
         self.unconfirmed = None;
@@ -294,6 +376,7 @@ impl Room {
                         self.more = read.posts.more;
                     }
                     self.keep(read.posts);
+                    self.unseen = read.unseen;
                     self.current = Some(read.snapshot);
                     self.read_error = None;
                     if let Some((request, post)) = read.checked
@@ -322,6 +405,8 @@ impl Room {
                     self.grown = true;
                 }
                 Err(error) => {
+                    // A match on an older page would ask for it again at once.
+                    self.find.close();
                     self.notice = Some(format!("Could not load earlier messages: {error}"))
                 }
             }
@@ -348,6 +433,11 @@ impl Room {
                 self.notice = Some(format!("Stop could not be confirmed: {error}"));
             }
         }
+        if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
+            self.marking = None;
+            // What could not be marked is read as unseen again.
+            self.seen = result.is_ok();
+        }
         if self.reading.is_some() {
             return;
         }
@@ -370,7 +460,15 @@ impl Room {
             .or_else(|| self.posts.keys().next_back().copied());
         self.reading = Some(Job::start(ctx, move || {
             let chats = store.chats()?;
+            // Read before the posts, so that nothing counts as seen that they leave out.
+            let unseen = chats
+                .unseen_group_answers(group)?
+                .into_iter()
+                .filter(|answer| answer.room == room)
+                .map(|answer| answer.turn)
+                .collect();
             Ok(Read {
+                unseen,
                 checked: check
                     .map(|id| io::Result::Ok((id, chats.group_post_of(group, room, id)?)))
                     .transpose()?,
@@ -380,13 +478,26 @@ impl Room {
         }));
     }
 
-    fn load_earlier(&mut self, ctx: &egui::Context, sessions: &Store) {
+    /// Being on show in the window in use is what makes an answer seen.
+    fn mark_seen(&mut self, ctx: &egui::Context, sessions: &Store) {
+        if self.unseen.is_empty() || self.marking.is_some() || !ctx.input(|i| i.focused) {
+            return;
+        }
+        let turns = std::mem::take(&mut self.unseen);
+        let (store, room) = (sessions.clone(), self.room);
+        self.marking = Some(Job::start(ctx, move || {
+            store.chats()?.mark_group_answers_seen(room, &turns)
+        }));
+    }
+
+    /// One older page, or as many as reach the post `until`.
+    fn load_earlier(&mut self, ctx: &egui::Context, sessions: &Store, until: Option<u64>) {
         let Some(before) = self.posts.keys().next().copied() else {
             return;
         };
         let (store, group, room) = (sessions.clone(), self.group, self.room);
         self.earlier = Some(Job::start(ctx, move || {
-            posts(&store.chats()?, group, room, Some(before), None)
+            posts(&store.chats()?, group, room, Some(before), until)
         }));
     }
 
@@ -401,7 +512,7 @@ impl Room {
         }));
     }
 
-    fn send(&mut self, ctx: &egui::Context, sessions: &Store, replies: Replies) {
+    fn send(&mut self, ctx: &egui::Context, to: Destination<'_>, replies: Replies) {
         let Some(current) = &self.current else {
             return;
         };
@@ -416,6 +527,27 @@ impl Room {
                 return;
             }
         };
+        if ids.is_empty() && !self.pictures.is_empty() {
+            self.notice = Some(
+                "Pictures go only to the bots that answer. Choose who replies, or remove the pictures."
+                    .to_owned(),
+            );
+            return;
+        }
+        let picked = self.documents.snapshot(Some(to));
+        let (files, pictures) =
+            match picked.and_then(|files| Ok((files, self.pictures.snapshot()?))) {
+                Ok(picked) => picked,
+                Err(error) => {
+                    self.notice = Some(error.to_string());
+                    return;
+                }
+            };
+        let readers: Vec<_> = ids
+            .iter()
+            .filter_map(|id| current.bots.get(id))
+            .map(|bot| (bot.role.name.clone(), bot.cwd.clone()))
+            .collect();
         let worker = match self.worker() {
             Ok(worker) => worker,
             Err(error) => {
@@ -424,7 +556,7 @@ impl Room {
             }
         };
         let request = Uuid::new_v4();
-        let message = groups::Message {
+        let mut message = groups::Message {
             group: self.group,
             room: Some(self.room),
             // The members the owner saw: the store refuses the post if they changed since.
@@ -439,10 +571,36 @@ impl Room {
             reply_to: self.reply_to,
         };
         self.notice = None;
-        let store = sessions.clone();
+        let (store, cwd) = (to.sessions.clone(), to.workspace.cwd.to_owned());
         self.sending = Some((
             request,
-            Job::start(ctx, move || Ok(deliver(&store, message, &worker))),
+            Job::start(ctx, move || {
+                // Everything attached is put into the message before anything is stored.
+                let composed = || -> io::Result<_> {
+                    if let Some(token) = files.reference() {
+                        reachable(token, &cwd, &readers)?;
+                    }
+                    let text = files.prepare(&store.chats()?, None, message.text.clone())?;
+                    let (text, pictures) = pictures::prepare(text, pictures)?;
+                    if text.len() > groups::TEXT_LIMIT {
+                        return Err(io::Error::other(
+                            "The message and the text of its files exceed 64 KiB. Shorten the message or remove a file.",
+                        ));
+                    }
+                    let pictures: Vec<_> = pictures
+                        .into_iter()
+                        .map(|picture| (picture.name, picture.bytes))
+                        .collect();
+                    Ok((text, pictures))
+                };
+                Ok(match composed() {
+                    Ok((text, pictures)) => {
+                        message.text = text;
+                        deliver(&store, message, &pictures, &worker)
+                    }
+                    Err(error) => Sent::Refused(error.to_string()),
+                })
+            }),
         ));
     }
 
@@ -456,24 +614,83 @@ impl Room {
         replies: &mut BTreeMap<Uuid, Replies>,
     ) {
         self.poll(ui.ctx(), sessions);
+        self.mark_seen(ui.ctx(), sessions);
         let style = preferences.resolve(ui.ctx(), width);
         style.apply(ui);
+        if self.style.as_ref() != Some(&style) {
+            self.find.restyle();
+            self.style = Some(style.clone());
+        }
         let pane = ui.available_height();
+        let to = Destination {
+            // Files are chosen for the workspace the room is shown in.
+            id: egui::Id::new(("room-files", self.room, workspace.cwd)),
+            workspace,
+            chat: None,
+            identity: None,
+            sessions,
+        };
+        self.pictures.keep_pastes(Some(to.id));
+        let scope = pictures::Scope {
+            owner: self.room,
+            sessions,
+            files: None,
+        };
+        let viewing = self.documents.begin(ui, Some(to))
+            || self.pictures.begin(ui, Some(scope), &[], false, None);
+        if let Some(removed) = self.documents.removed.take() {
+            toast::info(ui.ctx(), removed.notice());
+        }
+        if self.editable() && !viewing && self.current.is_some() {
+            let paths = attach::dropped(ui);
+            if !paths.is_empty() {
+                let (pictures, documents) = (&mut self.pictures, &mut self.documents);
+                let taken = attach::paths(ui.ctx(), Some(to), paths, pictures, documents);
+                self.notice = taken.err().map(|error| error.to_string());
+            }
+        }
+        controls::toolbar(ui, style.palette.card, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
+                    if self.find.open {
+                        self.find.close();
+                    } else {
+                        self.find.open();
+                    }
+                }
+            });
+        });
         let dock = egui::TopBottomPanel::bottom(ui.id().with(("room-dock", self.room)))
             .frame(Frame::new().inner_margin(Margin::symmetric(16, 10)))
             .show_separator_line(false);
         if self.current.is_some() {
             dock.show_inside(ui, |ui| {
                 controls::column(ui, style.width, |ui| {
-                    let markdown = workspace.behavior.markdown;
-                    self.composer(ui, sessions, pane, workspace.active, replies, markdown)
+                    self.composer(ui, to, pane, viewing, replies)
                 })
             });
         }
+        if self.find.open {
+            let source = find::Source::Room(self.group, self.room);
+            let first = self.posts.keys().next().copied();
+            let anchor = find::part(first.unwrap_or_default(), 0);
+            let field = self.field();
+            ui.add_space(-ui.spacing().item_spacing.y);
+            self.find.bar(ui, sessions, Some(source), anchor, field);
+            if let Some((message, _)) = self.find.destination()
+                && first.is_some_and(|first| find::post(message) < first)
+                && self.earlier.is_none()
+            {
+                self.load_earlier(ui.ctx(), sessions, Some(find::post(message)));
+            }
+        }
+        // A jump to a match must win over following new answers.
+        let finding = self.find.destination().is_some();
         let output = egui::ScrollArea::vertical()
             .id_salt(("room", self.room))
             .auto_shrink(false)
-            .stick_to_bottom(true)
+            .animated(!finding)
+            .stick_to_bottom(!self.find.open)
             .show(ui, |ui| {
                 Frame::new()
                     .inner_margin(Margin::symmetric(16, 12))
@@ -484,13 +701,18 @@ impl Room {
                     });
             });
         let height = output.content_size.y;
-        if std::mem::take(&mut self.grown) {
+        if std::mem::take(&mut self.grown) && !finding {
             let mut state = output.state;
             state.offset.y += height - self.height;
             state.store(ui.ctx(), output.id);
             ui.ctx().request_repaint();
         }
         self.height = height;
+        self.pictures.finish(ui);
+    }
+
+    fn field(&self) -> egui::Id {
+        egui::Id::new(("room-composer", self.room))
     }
 
     fn transcript(
@@ -555,16 +777,39 @@ impl Room {
                                 if let Some(quoted) = post.reply_to {
                                     ui.weak(quote(self.posts.get(&quoted)));
                                 }
-                                ui.label(
-                                    RichText::new(&post.text)
-                                        .color(style.prompt_ink)
-                                        .line_height(Some(style.leading)),
-                                );
+                                if let Some((chat, ids)) = &post.images {
+                                    let chat = Some(*chat);
+                                    self.pictures
+                                        .saved_row(ui, sessions, chat, ids, &post.text, None);
+                                }
+                                let key = find::part(post.sequence, 0);
+                                let searching = self.find.expand(key);
+                                let fold = folded(&post.text).filter(|_| !searching);
+                                let whole = self.unfolded.contains(&post.sequence);
+                                let text = match &fold {
+                                    Some(start) if !whole => start,
+                                    _ => &post.text,
+                                };
+                                self.find.message(ui, key, find::Body::Prompt(text), |ui| {
+                                    ui.label(
+                                        RichText::new(text)
+                                            .color(style.prompt_ink)
+                                            .line_height(Some(style.leading)),
+                                    )
+                                });
+                                if fold.is_some() {
+                                    let label = if whole { "Show less" } else { "Show more" };
+                                    if ui.link(label).clicked()
+                                        && !self.unfolded.remove(&post.sequence)
+                                    {
+                                        self.unfolded.insert(post.sequence);
+                                    }
+                                }
                                 transcript::timestamp(ui, post.at_ms, &now);
                             });
                         });
                 });
-                for reply in &post.replies {
+                for (index, reply) in post.replies.iter().enumerate() {
                     let bot = reply.bot.parse().ok().and_then(|id| current.bots.get(&id));
                     let member =
                         bot.filter(|bot| current.members.iter().any(|(id, _)| *id == bot.id));
@@ -625,7 +870,12 @@ impl Room {
                     if !reply.answer.is_empty() {
                         let folder = bot.map_or(cwd, |bot| bot.cwd.as_path());
                         let message = Message::new(("room", reply.turn), style.leading, p, folder);
-                        message.show(ui, &mut self.markdown, &reply.answer);
+                        self.find.message(
+                            ui,
+                            find::part(post.sequence, index + 1),
+                            find::Body::Reply(&reply.answer, &message),
+                            |ui| message.show(ui, &mut self.markdown, &reply.answer),
+                        );
                         if let Some(action) = message.file() {
                             // A member's paths are its own folder's, not this workspace's.
                             let here = bot.is_some_and(|bot| {
@@ -657,7 +907,7 @@ impl Room {
             });
         }
         if earlier {
-            self.load_earlier(ui.ctx(), sessions);
+            self.load_earlier(ui.ctx(), sessions, None);
         }
         if let Some(target) = stop {
             self.stop(ui.ctx(), sessions, vec![target]);
@@ -675,17 +925,17 @@ impl Room {
     fn composer(
         &mut self,
         ui: &mut Ui,
-        sessions: &Store,
+        to: Destination<'_>,
         pane: f32,
-        owns_keyboard: bool,
+        viewing: bool,
         choices: &mut BTreeMap<Uuid, Replies>,
-        markdown: bool,
     ) {
+        let workspace = to.workspace;
+        let field = self.field();
         let Some(current) = &self.current else {
             return;
         };
         let p = appearance::palette(ui);
-        let field = egui::Id::new(("room-composer", self.room));
         self.input = Some(field);
         // Orca starts a group on its first bot, and a bot that left is never replaced.
         let replies = match choices.get(&self.group) {
@@ -712,7 +962,7 @@ impl Room {
                 ui.weak(quote(self.posts.get(&post)));
             });
         }
-        let editable = self.sending.is_none() && self.unconfirmed.is_none();
+        let editable = self.editable() && !viewing;
         if let Some(query) = mention_query(&self.draft).filter(|_| editable) {
             let query = query.to_lowercase();
             let names: Vec<_> = current
@@ -742,19 +992,24 @@ impl Room {
                 self.focus = true;
             }
         }
-        if editable && owns_keyboard && std::mem::take(&mut self.focus) {
+        if editable && workspace.active && std::mem::take(&mut self.focus) {
             ui.memory_mut(|m| m.request_focus(field));
         }
         let working = self.working().next().is_some();
         let mut send = false;
         let mut stop_all = false;
-        Frame::new()
+        let card = Frame::new()
             .fill(p.card)
             .stroke((1., p.border))
             .corner_radius(12)
             .inner_margin(8)
             .show(ui, |ui| {
                 let ime = composer::composing(ui, field);
+                let pasted = editable && !ime && self.pictures.paste(ui, field, to.id);
+                self.documents.rows(ui, Some(to), editable);
+                if !self.pictures.is_empty() {
+                    self.pictures.draft_row(ui, editable);
+                }
                 send = composer::show(
                     ui,
                     field,
@@ -762,10 +1017,22 @@ impl Room {
                     editable,
                     composer::Field::Room { pane },
                     ime,
-                    markdown,
+                    workspace.behavior.markdown,
                 );
+                if editable
+                    && ui.memory(|m| m.has_focus(field))
+                    && !composer::has_preedit(ui, field)
+                {
+                    crate::terminal::image_paste::arm_chat(ui.ctx(), field, to.id);
+                }
                 let audience = audience::of(&self.draft, &current.members, replies, true);
                 ui.horizontal(|ui| {
+                    let (pictures, documents) = (&mut self.pictures, &mut self.documents);
+                    let chosen =
+                        attach::buttons(ui, field, Some(to), editable, true, pictures, documents);
+                    if let Some(chosen) = chosen {
+                        self.notice = chosen.err().map(|error| error.to_string());
+                    }
                     let label = audience::label(&audience, &current.members, replies);
                     let picker = ui
                         .button(format!("Replies: {label}"))
@@ -786,7 +1053,14 @@ impl Room {
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ready = editable && !self.draft.trim().is_empty();
+                        let words = !self.draft.trim().is_empty()
+                            || self.pictures.has_notes()
+                            || !self.documents.is_empty();
+                        let ready = editable
+                            && !pasted
+                            && words
+                            && self.pictures.ready()
+                            && self.documents.ready();
                         send |= round_button(ui, Icon::ArrowUp, "Send", ready)
                             .on_hover_text(composer::hint(ui.ctx(), false))
                             .clicked()
@@ -807,12 +1081,16 @@ impl Room {
                     });
                 });
             });
+        if editable {
+            let (area, cwd) = (card.response.rect, workspace.cwd);
+            crate::workbench::file_drop::composer(ui, area, cwd, field, to.id);
+        }
         if send {
-            self.send(ui.ctx(), sessions, replies);
+            self.send(ui.ctx(), to, replies);
         }
         if stop_all {
             let posts = self.working().map(|post| (post.sequence, None)).collect();
-            self.stop(ui.ctx(), sessions, posts);
+            self.stop(ui.ctx(), to.sessions, posts);
         }
     }
 }

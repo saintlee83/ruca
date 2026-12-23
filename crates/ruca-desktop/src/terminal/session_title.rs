@@ -1,7 +1,7 @@
 //! The name Claude Code or Codex gave the conversation this pane runs, read from the agent's own
 //! history. Only a session ID from the launch command or a verified Continue in CLI link selects
 //! the history: a folder's newest file could belong to another pane.
-use super::{Terminal, claude_panel, egui};
+use super::{Terminal, claude_panel, egui, prompt_title};
 use crate::{chat::hidden, job::Job};
 use ruca_sessions::{
     Uuid,
@@ -62,6 +62,56 @@ fn launched(argv: &[OsString]) -> Option<(Provider, Uuid)> {
         _ => None,
     }
     .map(|id| (Provider::Claude, id))
+}
+
+/// Claude's options that leave a new conversation to this terminal, and whether a value follows.
+const PLAIN: &[(&str, bool)] = &[
+    ("--dangerously-skip-permissions", false),
+    ("--allow-dangerously-skip-permissions", false),
+    ("--permission-mode", true),
+    ("--model", true),
+    ("--effort", true),
+    ("--verbose", false),
+    ("--ide", false),
+    ("--chrome", false),
+    ("--no-chrome", false),
+];
+
+/// The command with a session ID of Ruca's choice, for an agent that takes one and is started
+/// on a new conversation. A command with any other argument stays as the user wrote it.
+// shortcut: Codex has no option for a new session's ID, so its thread names are followed only
+// when a thread is resumed; add it here when it has one.
+pub(super) fn with_id(argv: &[OsString]) -> Option<Vec<OsString>> {
+    let program = ruca_terminal::agents::program(argv)?;
+    if ruca_terminal::agents::agent_id(program) != Some("claude") {
+        return None;
+    }
+    let at = argv.iter().position(|word| word == program)? + 1;
+    let mut words = argv[at..].iter().map(|word| word.to_str());
+    while let Some(word) = words.next() {
+        let word = word?;
+        if word == "--" {
+            break;
+        }
+        let (flag, value) = word
+            .split_once('=')
+            .map_or((word, None), |(flag, value)| (flag, Some(value)));
+        let (_, takes) = PLAIN.iter().find(|(name, _)| *name == flag)?;
+        match (takes, value) {
+            (true, None) => {
+                words.next()?.filter(|value| !value.starts_with('-'))?;
+            }
+            (false, Some(_)) => return None,
+            _ => {}
+        }
+    }
+    let mut with = argv.to_vec();
+    with.splice(
+        at..at,
+        ["--session-id".into(), Uuid::new_v4().to_string().into()],
+    );
+    // An ID is of no use when the history is kept where it is not read.
+    launched(&with).is_some().then_some(with)
 }
 
 /// Where the agent keeps its history.
@@ -313,12 +363,30 @@ pub(super) struct Follow {
     job: Option<Job<History>>,
     checked: Option<Instant>,
     title: Option<String>,
-    typed: Typed,
 }
 
-/// The line being typed, to notice a command that changes the conversation.
+/// The line being typed, to notice a prompt and a command that changes the conversation.
 #[derive(Default)]
-pub(super) struct Typed(String);
+pub(super) struct Typed {
+    line: String,
+    /// A key moved the cursor or let the agent complete the line: it may read differently.
+    unsure: bool,
+}
+
+/// Whether a key report other than text moves in or changes the line.
+fn edits(report: &str) -> bool {
+    let Some(key) = report.strip_suffix('u') else {
+        return report.ends_with(['A', 'B', 'C', 'D', 'F', 'H', 'Z', '~']);
+    };
+    let mut fields = key.split(';');
+    let code = fields.next().and_then(|code| code.split(':').next());
+    // Kitty numbers Shift and the other modifier keys, with the locks, from 57358 and 57441.
+    let alone = code
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_some_and(|code| matches!(code, 57358..=57360 | 57441..=57454));
+    let released = fields.next().is_some_and(|state| state.ends_with(":3"));
+    !alone && !released
+}
 
 impl Follow {
     pub(super) fn launched(argv: &[OsString]) -> Option<Box<Self>> {
@@ -336,7 +404,6 @@ impl Follow {
             job: None,
             checked: None,
             title: None,
-            typed: Typed::default(),
         })
     }
 
@@ -363,23 +430,35 @@ impl Follow {
     }
 }
 
+/// Stands for a key that edits the line in the agent. Tab completes there.
+const EDITED: char = '\t';
+
 impl Typed {
-    /// Follows what this window sends; true once the pane may show another conversation.
+    /// Follows what this window sends: the lines submitted, and whether each is sure to be what
+    /// the agent received.
     // shortcut: a command recalled with the arrow keys or typed in another client is not seen;
     // read the session ID from an agent status hook once Ruca has one.
-    fn left(&mut self, bytes: &[u8]) -> bool {
+    fn submitted(&mut self, bytes: &[u8]) -> Vec<(String, bool)> {
         let sent = String::from_utf8_lossy(bytes);
         let mut chars = sent.chars();
         let mut text = String::new();
         let mut pasted = false;
         while let Some(c) = chars.next() {
             if c != '\u{1b}' {
-                // A pasted line break submits nothing.
-                text.push(if pasted && c.is_control() { ' ' } else { c });
+                text.push(match c {
+                    // A pasted line break submits nothing.
+                    '\r' | '\n' if pasted => '\u{2028}',
+                    c if pasted && c.is_control() => ' ',
+                    c => c,
+                });
                 continue;
             }
             let Some(rest) = chars.as_str().strip_prefix('[') else {
-                chars.next();
+                // Alt with a key, or a key such as an arrow as ESC O and a letter.
+                if chars.next() == Some('O') {
+                    chars.next();
+                }
+                text.push(EDITED);
                 continue;
             };
             let end = rest
@@ -388,27 +467,32 @@ impl Typed {
             match &rest[..end] {
                 "200~" => pasted = true,
                 "201~" => pasted = false,
-                report => text.extend(reported(report)),
+                // Shift+Enter.
+                "13;2u" | "13;2:1u" => text.push('\u{2028}'),
+                report => match reported(report) {
+                    Some(typed) => text.push_str(&typed),
+                    None if edits(report) => text.push(EDITED),
+                    None => {}
+                },
             }
             chars = rest[end..].chars();
         }
+        let mut lines = Vec::new();
         for c in text.chars() {
             match c {
                 '\r' | '\n' => {
-                    let line = std::mem::take(&mut self.0);
-                    if switches(&line) {
-                        return true;
-                    }
+                    let Self { line, unsure } = std::mem::take(self);
+                    lines.push((line, !unsure));
                 }
-                '\u{3}' | '\u{15}' => self.0.clear(),
+                '\u{3}' | '\u{15}' => *self = Self::default(),
                 '\u{7f}' | '\u{8}' => {
-                    self.0.pop();
+                    self.line.pop();
                 }
-                c if !c.is_control() => self.0.push(c),
-                _ => {}
+                c if !c.is_control() => self.line.push(c),
+                _ => self.unsure = true,
             }
         }
-        false
+        lines
     }
 }
 
@@ -428,19 +512,19 @@ impl Terminal {
     }
 
     pub(crate) fn note_input(&mut self, bytes: &[u8]) {
-        if self
-            .session_title
-            .as_mut()
-            .is_some_and(|follow| follow.typed.left(bytes))
-        {
-            self.session_title = None;
+        let agent = self.agent().is_some();
+        // A shell's lines are not followed: they can hold a password.
+        if !agent && !self.conversation && self.session_title.is_none() {
+            return;
         }
-        if self
-            .conversation
-            .as_mut()
-            .is_some_and(|typed| typed.left(bytes))
-        {
-            self.conversation = None;
+        for (line, sure) in self.typed.submitted(bytes) {
+            if switches(&line) {
+                self.session_title = None;
+                self.conversation = false;
+                self.prompt = None;
+            } else if agent && sure && self.prompt.is_none() {
+                self.prompt = prompt_title::typed(&line);
+            }
         }
     }
 }

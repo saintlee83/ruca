@@ -457,6 +457,11 @@ impl Desktop {
             }
             Target::Composer { owner, input } => {
                 let destination = indices.into_iter().flatten().find(|&index| {
+                    if let Some(Tab::Room(_, id, _)) = tabs.list.get(index) {
+                        return self.bot_list.rooms.get_mut(id).is_some_and(|room| {
+                            room.accept_file_drop(workspace, input, owner, &files)
+                        });
+                    }
                     let chat = match tabs.list.get(index) {
                         Some(Tab::Chat) => self.chat_panes.get_mut(workspace),
                         Some(Tab::Draft(id)) => tabs.chat_drafts.get_mut(id),
