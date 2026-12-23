@@ -110,6 +110,7 @@ impl Desktop {
                 | Tab::Chat
                 | Tab::Draft(_)
                 | Tab::Conversation(..)
+                | Tab::Room(..)
                 | Tab::Browser
                 | Tab::BrowserPage(_) => true,
                 Tab::Terminal(split) => split.leaves().iter().any(|t| !t.ended),
@@ -125,6 +126,7 @@ impl Desktop {
                     SavedTab::Chat
                     | SavedTab::Draft(_)
                     | SavedTab::Conversation(..)
+                    | SavedTab::Room(..)
                     | SavedTab::Browser
                     | SavedTab::BrowserPage(..) => true,
                     SavedTab::Terminal(split) => {
