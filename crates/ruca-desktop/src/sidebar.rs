@@ -2142,6 +2142,17 @@ impl Desktop {
             current: p.worktree_sidebar_accent,
         };
         ui.spacing_mut().item_spacing.y = 0.0;
+        if self.scroll_to_current {
+            // As in Orca, revealing a workspace brings their list back.
+            self.activity_view = false;
+        }
+        let rail = self.settings.app_rail;
+        if rail && self.activity_view {
+            // Opened from the rail, Activity has the sidebar and its title to itself.
+            ui.add_space(8.0);
+            self.activity_list(ui);
+            return;
+        }
         self.sidebar_nav(ui);
         let bots_first = self.settings.bots.enabled && self.settings.bots.above_projects;
         if bots_first && !self.activity_view {
@@ -2229,21 +2240,23 @@ impl Desktop {
                 self.workspace_options(ui, &p);
                 self.collapse_button(ui);
                 // Orca's Activity bell: the agents of every workspace in the list's place,
-                // with a dot while some hold something unread.
-                let unread = self.unread_threads();
-                let tip = if unread > 0 {
-                    format!("{unread} unread")
-                } else {
-                    "Activity".to_owned()
-                };
-                let bell = controls::small_icon_button_tip(ui, Icon::Bell, "Activity", &tip);
-                if unread > 0 {
-                    let dot = bell.rect.right_top() + egui::vec2(-4.0, 4.0);
-                    ui.painter().circle_filled(dot, 3.0, p.unread);
-                }
-                if bell.clicked() {
-                    self.activity_view = !self.activity_view;
-                    self.inbox.toggle(self.activity_view);
+                // with a dot while some hold something unread. The rail has its own.
+                if !rail {
+                    let unread = self.unread_threads();
+                    let tip = if unread > 0 {
+                        format!("{unread} unread")
+                    } else {
+                        "Activity".to_owned()
+                    };
+                    let bell = controls::small_icon_button_tip(ui, Icon::Bell, "Activity", &tip);
+                    if unread > 0 {
+                        let dot = bell.rect.right_top() + egui::vec2(-4.0, 4.0);
+                        ui.painter().circle_filled(dot, 3.0, p.unread);
+                    }
+                    if bell.clicked() {
+                        self.activity_view = !self.activity_view;
+                        self.inbox.toggle(self.activity_view);
+                    }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);
