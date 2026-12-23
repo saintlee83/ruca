@@ -234,7 +234,7 @@ Use a `servers[].id` from this host's list. If `complete` is false, review the c
 - `--share-bot-tree BOT` permits `remote bot chat-tree --bot BOT`. Both bots must be shared to show a handoff. The tree exposes no message bodies.
 - `--share-bot-group-turns GROUP` with group read access permits `remote bot turn-rows --group GROUP --operation-id OPERATION [--thread THREAD]`. A separate `--annotate-bot-group GROUP --rename-bot-group-thread GROUP THREAD` permits `remote bot rename-thread --group GROUP --thread THREAD --title TITLE --expected-revision REV`. The original room cannot be renamed.
 - `--mark-bot-items BOT` with board read or edit access permits event-specific read and clear marks. Use the displayed event number. A later event can bring a task back into view. The task revision stays unchanged.
-- `--edit-bot-board BOT --reassign-bot-items BOT` permits ownership transfer within the same board. A human-owned task no longer receives automatic bot suggestions. Returning it to the original bot does not revive old suggestions or launch work.
+- `--edit-bot-board BOT --reassign-bot-items BOT` permits ownership transfer within the same board. Moving an item to another bot needs both grants for both bots. A human-owned task no longer receives automatic bot suggestions. Returning it to the original bot does not revive old suggestions or launch work.
 
 ```sh
 remote bot board --bot "$BOT"

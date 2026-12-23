@@ -2,19 +2,19 @@ use super::*;
 
 // Apply the same hide rule as the board to the Needs you list before LIMIT.
 // All-items and ordinary board reads keep the underlying work item visible.
-pub(in crate::chat::items) fn visible_sql(db: &Connection) -> io::Result<&'static str> {
+pub(in crate::chat::items) fn visible_sql(db: &Connection) -> io::Result<String> {
     if !bots::inbox::has(db, "bot_item_activity_state")? {
-        return Ok("");
+        return Ok(String::new());
     }
-    Ok("AND NOT EXISTS(
+    Ok(format!("AND NOT EXISTS(
         SELECT 1 FROM bot_item_activity_state a
         LEFT JOIN bot_item_activity_marks m ON m.bot=a.bot AND m.item=bot_items.number
         WHERE a.bot=?1 AND (
             (a.cleared>0 AND coalesce((SELECT max(e.event) FROM bot_item_activity_events e
                WHERE e.bot=a.bot AND e.item=bot_items.number),0)<=a.cleared)
             OR (m.cleared IS NOT NULL AND coalesce((SELECT max(e.event) FROM bot_item_activity_events e
-               WHERE e.bot=a.bot AND e.item=bot_items.number AND e.other=1),0)<=m.cleared)
-        ))")
+               WHERE e.bot=a.bot AND e.item=bot_items.number AND {}),0)<=m.cleared)
+        ))", index::NEWS))
 }
 
 pub(in crate::chat::items) fn project(

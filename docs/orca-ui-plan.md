@@ -434,10 +434,10 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 
 - ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
-- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. `bots/panel.rs` groups all items by status, with replies, closing and reopening. Snoozing, editing fields, setting other statuses and bulk changes remain open.
+- ✓ [L] Read and reply to bot items in Needs you — `bots/needs.rs`, `bots/manage.rs`. `bots/panel.rs` groups all items by status. An item can be moved, snoozed and edited, and checked items change together with each failure named.
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
-- [M] Add memory tidy-up review and undo — `bots.rs`
+- ◐ [M] Add memory tidy-up review and undo — `bots/memory.rs`. Settings lists each bot’s facts and changes, with editing and undo. The tidy-up needs an agent run and remains open.
 - ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. Attachments, find, unread marks, the group panel and deleting a group with messages remain.
 - [L] Render bot cards and rows in chat — `chat.rs`
 - [M] Render agent-to-agent message cards — `chat.rs`
@@ -682,7 +682,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs` — Native chat supports line height and text size. The shared sizing for bots and automations remains open.
 - ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
-- [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
+- ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
 - [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
 - [M] Mermaid diagrams in Markdown — `markdown.rs`

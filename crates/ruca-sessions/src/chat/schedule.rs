@@ -59,11 +59,13 @@ struct Claim {
     precheck: bool,
 }
 
-/// What automations gained without a new schema version, which would lock out an earlier Ruca.
+/// What automations and bot items gained without a new schema version, which would lock out an
+/// earlier Ruca.
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='schedule_run_turns')",
+            "SELECT count(*)=3 FROM sqlite_master WHERE name IN
+             ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns')",
             [],
             |r| r.get(0),
         )
@@ -77,6 +79,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     new_run::schema(&tx)?;
     options::schema(&tx)?;
     reuse::schema(&tx)?;
+    super::items::guard::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
 
