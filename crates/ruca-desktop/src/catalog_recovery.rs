@@ -151,7 +151,7 @@ impl Desktop {
                             ui.weak("No readable backup is available.");
                         }
                         ui.radio_value(choice, Some(None), "Start with an empty list");
-                        ui.weak("Groups, project settings, remote hosts, account names and agent preferences are in this file too and start over. The next change you make replaces the backup.");
+                        ui.weak("Groups, project settings, remote hosts, account names and agent preferences are in this file too and start over. Plugins start turned off. The next change you make replaces the backup.");
                         ui.add_space(4.);
                         ui.label("The unreadable file stays beside the new one under another name.");
                     });

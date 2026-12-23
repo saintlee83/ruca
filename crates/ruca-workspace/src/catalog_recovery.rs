@@ -158,8 +158,10 @@ impl Store {
         let original = same(FILE, damaged)?;
         let replacement = match backup {
             Some(shown) => same(BACKUP, shown)?,
+            // Nobody can tell whether plugins were off, and they run code.
             None => serde_json::to_vec_pretty(&Catalog {
                 version: 1,
+                plugins_disabled: true,
                 ..Catalog::default()
             })?,
         };
@@ -243,7 +245,7 @@ mod tests {
         assert!(trouble.backup.is_none());
         let place = store.repair_catalog(trouble.damaged.unwrap(), None)?;
         assert_eq!(fs::read(place)?, b"");
-        assert!(store.list()?.is_empty());
+        assert!(store.list()?.is_empty() && !store.plugins_enabled()?);
         Ok(())
     }
 
