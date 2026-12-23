@@ -1,7 +1,10 @@
 //! A preview may follow a newer profile seed until the user makes a
 //! choice in this draft, including an explicit reset to the CLI default.
-use super::{Chat, Provider, Store, egui, io};
-use ruca_sessions::chat::codex::{Selection, efforts};
+use super::{Chat, Provider, Store, egui, io, models};
+use ruca_sessions::chat::{
+    codex::{Selection, efforts},
+    options::validate_model,
+};
 
 pub(super) const EFFORT: &str = "codex-reasoning-effort";
 
@@ -73,6 +76,28 @@ pub(crate) fn effort_picker(
         });
     }
     chosen
+}
+
+/// The rows after the listed models: the chosen model when it is not one of them, and the name
+/// typed in the search, for a model newer than the list. The one clicked.
+pub(crate) fn unlisted(
+    ui: &mut egui::Ui,
+    provider: Provider,
+    selected: Option<&str>,
+    query: &str,
+) -> Option<String> {
+    let listed = |name: &str| models(provider).iter().any(|(id, _)| *id == name);
+    if let Some(name) = selected.filter(|name| !listed(name)) {
+        let _ = ui.selectable_label(true, name);
+    }
+    let typed = query.trim();
+    let offered =
+        !listed(typed) && selected != Some(typed) && validate_model(provider, typed).is_ok();
+    (offered
+        && ui
+            .selectable_label(false, format!("Use “{typed}”"))
+            .clicked())
+    .then(|| typed.to_owned())
 }
 
 impl Chat {
@@ -205,6 +230,34 @@ mod tests {
             Selection::default()
         );
         assert!(sessions.chats()?.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_model_that_is_not_listed_can_be_typed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sessions = Store::at(&dir.path().join("state"))?;
+        let mut h = fresh(&sessions, dir.path());
+        h.state_mut().model_query = "gpt-next --yolo".into();
+        h.get_by_role_and_label(Role::ComboBox, "Chat model")
+            .click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Use “").is_none());
+        h.state_mut().model_query = "gpt-5.5".into();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Use “").is_none());
+        h.state_mut().model_query = " gpt-next ".into();
+        h.run_steps(3);
+        h.get_by_label("Use “gpt-next”").click();
+        h.run_steps(4);
+        assert_eq!(h.state().model.as_deref(), Some("gpt-next"));
+        assert!(h.state().reasoning.explicit && h.state().error.is_none());
+        assert_eq!(
+            h.get_by_role_and_label(Role::ComboBox, "Chat model")
+                .value()
+                .as_deref(),
+            Some("gpt-next")
+        );
         Ok(())
     }
 

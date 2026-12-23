@@ -102,8 +102,10 @@ fn remember(db: &Connection, pick: &Selection) -> io::Result<()> {
         }
         return Ok(());
     };
+    options::validate_model(Provider::Codex, model)?;
+    // Later chats start only with a listed model: a typed one can stop existing unnoticed.
     if !MODELS.iter().any(|(id, _)| *id == model) {
-        return Err(invalid("Choose an available Codex model."));
+        return Ok(());
     }
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS interactive_codex_choices(
@@ -352,6 +354,31 @@ mod tests {
                 .as_deref(),
             Some("max")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_typed_model_is_used_in_its_chat_and_not_remembered_for_the_next() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let chats = Store::at(&tmp.path().join("profile"))?.chats()?;
+        let seed = pick("gpt-5.6-sol", "ultra");
+        chats.pick_codex(None, &seed)?;
+        let typed = chats.codex_model_pick(None, Some("gpt-next".into()))?;
+        chats.pick_codex(None, &typed)?;
+        let id = chats.create_interactive_codex(tmp.path(), Some(&typed), None)?;
+        assert_eq!(
+            chats.options(id, None, None)?.model.as_deref(),
+            Some("gpt-next")
+        );
+        let other = chats.codex_model_pick(Some(id), Some("gpt-later".into()))?;
+        chats.pick_codex(Some(id), &other)?;
+        assert_eq!(
+            chats.options(id, None, None)?.model.as_deref(),
+            Some("gpt-later")
+        );
+        assert_eq!(chats.interactive_codex(None)?, seed);
+        let flag = chats.codex_model_pick(None, Some("--yolo".into()))?;
+        assert!(chats.pick_codex(None, &flag).is_err());
         Ok(())
     }
 

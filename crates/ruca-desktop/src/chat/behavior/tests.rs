@@ -17,6 +17,7 @@ fn a_profile_saved_before_keeps_what_its_chat_did() {
     assert_eq!(old, Behavior::default());
     assert_eq!(old.permission.mode(), "full-access");
     assert!(old.scroll_on_send && old.mark_new && old.markdown && old.continue_button);
+    assert!(!old.continue_limits && !old.compact_idle);
     // A mode of a later version is not taken for Full access, and nothing else is lost.
     let newer = read(r#"{"chat_behavior":{"permission":"later","mark_new":false}}"#);
     assert_eq!(newer.permission, Permission::Ask);
@@ -111,6 +112,8 @@ fn the_settings_search_finds_each_and_the_page_changes_it() -> io::Result<()> {
         ("unread", MARK_NEW),
         ("rich text", MARKDOWN),
         ("continue in terminal", CONTINUE),
+        ("usage limit", CONTINUE_LIMITS),
+        ("prompt cache", COMPACT_IDLE),
     ] {
         h.state_mut().settings_search = wanted.into();
         h.run_steps(3);

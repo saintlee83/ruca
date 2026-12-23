@@ -197,6 +197,8 @@ impl Pane {
                 crate::chat::drafts::LABEL,
                 crate::chat::naming::LABEL,
                 crate::chat::behavior::PERMISSION,
+                crate::chat::behavior::CONTINUE_LIMITS,
+                crate::chat::behavior::COMPACT_IDLE,
                 crate::chat::behavior::SCROLL,
                 crate::chat::behavior::MARK_NEW,
                 crate::chat::behavior::MARKDOWN,
