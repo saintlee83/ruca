@@ -1,0 +1,324 @@
+//! Orca's Force delete for one worktree, inside the Delete Worktree dialog: what it would
+//! lose, read off the UI thread, then a confirmation bound to exactly that.
+use super::*;
+use crate::job::Job;
+use ruca_sessions::{State, Uuid};
+use ruca_workspace::lineage::force::ForcePlan;
+use std::sync::Arc;
+
+/// How many names a line shows before it counts the rest.
+const NAMED: usize = 3;
+const TOAST: &str = "worktree-force-deleted";
+
+enum Step {
+    Reading(Job<ForcePlan>),
+    Ready(Arc<ForcePlan>),
+    /// Not offered, and why.
+    Refused(String),
+    Deleting(Job<()>, Arc<ForcePlan>),
+}
+
+pub(crate) struct ForceDelete {
+    store: crate::Store,
+    sessions: ruca_sessions::Store,
+    project: Project,
+    path: PathBuf,
+    step: Step,
+    /// Why the last try deleted nothing, or not everything.
+    failed: Option<String>,
+}
+
+/// What the window holds in a worktree that the store cannot see.
+#[derive(Default)]
+pub(super) struct Held {
+    /// Files with unsaved edits in open tabs.
+    pub unsaved: Vec<String>,
+    /// The sessions of its terminal tabs, which stop with the worktree as they do today.
+    pub terminals: Vec<Uuid>,
+}
+
+/// Refuses while a run the worktree's own terminal tabs do not show, as a chat's, uses it.
+fn check_runs(sessions: &ruca_sessions::Store, path: &Path, shown: &[Uuid]) -> io::Result<()> {
+    let busy = sessions.list()?.iter().any(|s| {
+        matches!(s.state, State::Starting | State::Running | State::Lost)
+            // Windows spells a session's folder in its long form.
+            && ruca_workspace::simplified_path(&s.cwd).starts_with(path)
+            && !shown.contains(&s.id)
+    });
+    if busy {
+        return Err(io::Error::other(
+            "an agent or terminal outside its terminal tabs is still running in it. Stop that first",
+        ));
+    }
+    Ok(())
+}
+
+fn names(files: &[String]) -> String {
+    let named = files[..files.len().min(NAMED)].join(", ");
+    match files.len().saturating_sub(NAMED) {
+        0 => named,
+        rest => format!("{named} and {rest} more"),
+    }
+}
+
+/// The lines that say what goes and what stays.
+fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
+    let mut lines = vec![];
+    for lost in &plan.lost {
+        let n = lost.files.len();
+        let what = match lost.kind {
+            "hidden" => format!(
+                "{} Git was told not to check, which may hold changes",
+                plural(n, "file", "files")
+            ),
+            kind => plural(n, &format!("{kind} file"), &format!("{kind} files")),
+        };
+        lines.push(format!("{what}: {}", names(&lost.files)));
+    }
+    if !held.unsaved.is_empty() {
+        lines.push(format!(
+            "{} with unsaved edits in open tabs: {}",
+            plural(held.unsaved.len(), "file", "files"),
+            names(&held.unsaved)
+        ));
+    }
+    if let Some(operation) = plan.unfinished {
+        lines.push(format!("An unfinished {operation}"));
+    }
+    if !held.terminals.is_empty() {
+        lines.push(format!(
+            "{}, which will be stopped",
+            plural(held.terminals.len(), "open terminal", "open terminals")
+        ));
+    }
+    lines
+}
+
+fn rescue(plan: &ForcePlan) -> Option<String> {
+    (plan.branch.is_none() && plan.only_here > 0)
+        .then(|| format!("git branch rescued {}", plan.head))
+}
+
+impl ForceDelete {
+    pub(super) fn open(
+        ctx: &egui::Context,
+        app: &Desktop,
+        path: &Path,
+        held: &Held,
+    ) -> Option<Box<Self>> {
+        let project = app.project.clone()?;
+        let (store, sessions) = (app.store.clone(), app.sessions.clone());
+        let mut this = Box::new(Self {
+            store,
+            sessions,
+            project,
+            path: path.to_owned(),
+            step: Step::Refused(String::new()),
+            failed: None,
+        });
+        this.read(ctx, held);
+        Some(this)
+    }
+
+    fn read(&mut self, ctx: &egui::Context, held: &Held) {
+        let (store, sessions) = (self.store.clone(), self.sessions.clone());
+        let (project, path) = (self.project.clone(), self.path.clone());
+        let shown = held.terminals.clone();
+        self.step = Step::Reading(Job::start(ctx, move || {
+            check_runs(&sessions, &path, &shown)?;
+            store.preview_force_removal(&project, &path)
+        }));
+    }
+
+    pub(super) fn deleting(&self) -> bool {
+        matches!(self.step, Step::Deleting(..))
+    }
+
+    /// Whether the button has its place. It has from the start, or it would appear under a
+    /// pointer that is about to press Close.
+    pub(super) fn offered(&self) -> bool {
+        !matches!(self.step, Step::Refused(_))
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        matches!(self.step, Step::Ready(_))
+    }
+
+    /// Takes in what a job reported. True once the worktree is gone.
+    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> bool {
+        match &self.step {
+            Step::Reading(job) => match job.poll() {
+                Some(Ok(plan)) => self.step = Step::Ready(Arc::new(plan)),
+                Some(Err(e)) => self.step = Step::Refused(e.to_string()),
+                None => (),
+            },
+            Step::Deleting(job, plan) => match job.poll() {
+                Some(Ok(())) => {
+                    if let Some(command) = rescue(plan) {
+                        crate::toast::card(
+                            ctx,
+                            TOAST,
+                            "Worktree deleted",
+                            format!(
+                                "{} on no branch. To keep them, run in the repository: {command}",
+                                plural(plan.only_here as usize, "commit is", "commits are")
+                            ),
+                            None,
+                            Default::default(),
+                            f64::INFINITY,
+                        );
+                    }
+                    return true;
+                }
+                Some(Err(e)) => {
+                    // What is there now is read again, for a new confirmation.
+                    self.failed = Some(e.to_string());
+                    self.read(ctx, held);
+                }
+                None => (),
+            },
+            _ => (),
+        }
+        false
+    }
+
+    /// Deletes what was shown, and nothing else.
+    pub(super) fn confirm(&mut self, ctx: &egui::Context, held: &Held) {
+        let step = std::mem::replace(&mut self.step, Step::Refused(String::new()));
+        let Step::Ready(plan) = step else {
+            self.step = step;
+            return;
+        };
+        self.failed = None;
+        let (store, sessions) = (self.store.clone(), self.sessions.clone());
+        let (project, path) = (self.project.clone(), self.path.clone());
+        let (shown, approved) = (held.terminals.clone(), plan.clone());
+        self.step = Step::Deleting(
+            Job::start(ctx, move || {
+                // No session can start in the worktree between this look and the deletion.
+                sessions.with_starts_paused(|| {
+                    check_runs(&sessions, &path, &shown)
+                        .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
+                    store.force_remove_worktree(&project, &approved)
+                })
+            }),
+            plan,
+        );
+    }
+
+    pub(super) fn show(&self, ui: &mut Ui, held: &Held) {
+        let p = theme::palette(ui.ctx());
+        let quiet = |ui: &mut Ui, text: &str| {
+            ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
+        };
+        let busy = |ui: &mut Ui, text: &str| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                quiet(ui, text);
+            });
+        };
+        if let Some(failed) = &self.failed {
+            ui.colored_label(p.destructive, failed);
+        }
+        let plan = match &self.step {
+            Step::Reading(_) => return busy(ui, "Checking what force delete would lose…"),
+            Step::Refused(why) => {
+                return quiet(ui, &format!("Force delete is not available: {why}."));
+            }
+            Step::Deleting(..) => return busy(ui, "Force deleting…"),
+            Step::Ready(plan) => plan,
+        };
+        let lines = summary(plan, held);
+        if !lines.is_empty() {
+            ui.label("Force delete removes this for good:");
+            for line in lines {
+                ui.label(
+                    RichText::new(format!("•  {line}"))
+                        .size(13.0)
+                        .color(p.destructive),
+                );
+            }
+        }
+        match (&plan.branch, plan.only_here) {
+            (Some(branch), 0) => {
+                quiet(ui, &format!("The branch {branch} stays in the repository."))
+            }
+            (Some(branch), n) => quiet(
+                ui,
+                &format!(
+                    "The branch {branch} stays in the repository, with {} found nowhere else.",
+                    plural(n as usize, "commit", "commits")
+                ),
+            ),
+            (None, 0) => quiet(ui, "Its commits stay: other branches or tags hold them."),
+            (None, n) => {
+                ui.colored_label(
+                    p.destructive,
+                    format!(
+                        "{} on no branch, and Git removes such commits after a while. To keep them, run this in the repository:",
+                        plural(n as usize, "commit is", "commits are")
+                    ),
+                );
+                let command = rescue(plan).unwrap_or_default();
+                ui.add(Label::new(RichText::new(&command).monospace().size(12.0)).wrap());
+                if ui.button("Copy command").clicked() {
+                    crate::toast::copy(ui.ctx(), command, "command");
+                }
+            }
+        }
+        if !plan.children.is_empty() {
+            quiet(
+                ui,
+                &format!(
+                    "{} no longer nested under it.",
+                    plural(
+                        plan.children.len(),
+                        "child workspace stays,",
+                        "child workspaces stay,"
+                    )
+                ),
+            );
+        }
+    }
+}
+
+impl Desktop {
+    /// What the window holds in the worktree at `path`.
+    pub(super) fn held_in(&self, path: &Path) -> Held {
+        let unsaved = match &self.explorer {
+            Some(e) if self.unsaved_in(path) => e
+                .documents
+                .iter()
+                .filter(|d| d.dirty())
+                .map(|d| d.path.display().to_string())
+                .collect(),
+            _ => vec![],
+        };
+        let terminals = self
+            .benches
+            .get(path)
+            .into_iter()
+            .flat_map(|tabs| tabs.terminals())
+            .flat_map(|split| split.leaves())
+            .filter(|t| !t.ended)
+            .map(|t| t.id())
+            .collect();
+        Held { unsaved, terminals }
+    }
+
+    /// After a forced deletion: the edits it was confirmed to lose go with the worktree.
+    pub(super) fn force_deleted(&mut self, path: &Path) {
+        if self.unsaved_in(path)
+            && let Some(explorer) = &mut self.explorer
+        {
+            for document in &mut explorer.documents {
+                document.discard();
+            }
+        }
+        self.card_notices.remove(path);
+        self.forget_worktree(path);
+    }
+}
+
+#[cfg(test)]
+mod tests;

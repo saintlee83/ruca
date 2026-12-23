@@ -1,0 +1,243 @@
+//! The dialog over a real temporary repository. No terminal or agent is started.
+use super::*;
+use crate::{Store, configure_style};
+use egui::{Event, Key, Modifiers, PointerButton};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn git(path: &Path, args: &[&str]) -> io::Result<()> {
+    let out = std::process::Command::new("git")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Demo",
+            "-c",
+            "user.email=demo@example.invalid",
+        ])
+        .args(args)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+/// A window whose project has one linked worktree, `topic`.
+fn window(root: &Path) -> io::Result<(Window, Workspace)> {
+    let repo = root.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    fs::write(repo.join("readme"), "hi")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "-qm", "initial"])?;
+    let store = Store::new(root.join("state"));
+    let project = store.add(&repo)?;
+    let topic = store.create_worktree(&project, "topic", Some(&root.join("topic")))?;
+    let mut h = Harness::builder()
+        .with_size(vec2(1280., 800.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+    configure_style(&h.ctx);
+    h.run_steps(2);
+    Ok((h, topic))
+}
+
+fn ask(h: &mut Window, workspace: &Workspace) -> io::Result<()> {
+    let app = h.state_mut();
+    let project = app.project.clone().unwrap();
+    let plan = app.store.preview_removal(&project, &workspace.path)?;
+    app.prompt = Some(Prompt::Delete(plan, None));
+    h.run_steps(2);
+    Ok(())
+}
+
+fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !done(h) {
+        assert!(Instant::now() < deadline, "the dialog never got there");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+fn press(h: &mut Window, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.step();
+    }
+}
+
+fn offered(h: &Window) -> bool {
+    h.query_by_label("Force delete")
+        .is_some_and(|button| !NodeT::accesskit_node(&button).is_disabled())
+}
+
+fn says(h: &Window, text: &str) -> bool {
+    h.query_by_label_contains(text).is_some()
+}
+
+#[test]
+fn force_delete_names_what_goes_and_asks_again_when_that_changed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    for name in ["a", "b", "c", "d", "e"] {
+        fs::write(topic.path.join(name), "x")?;
+    }
+    ask(&mut h, &topic)?;
+    // The button is not there yet for a click, but nothing else has its place either.
+    let place = h.get_by_label("Force delete").rect().left();
+    assert!(h.get_by_label("Close").rect().right() < place);
+    // The ordinary deletion still only explains.
+    assert!(h.query_by_label("Delete worktree").is_none());
+    until(&mut h, offered);
+    assert!(says(&h, "5 untracked files: a, b, c and 2 more"));
+    assert!(says(&h, "The branch topic stays"));
+
+    fs::write(topic.path.join("late"), "x")?;
+    press(&mut h, "Force delete");
+    until(&mut h, |h| says(h, "Nothing was deleted") && offered(h));
+    assert!(topic.path.join("late").is_file() && topic.path.join("a").is_file());
+    assert!(says(&h, "6 untracked files"));
+
+    press(&mut h, "Force delete");
+    until(&mut h, |h| h.state().prompt.is_none());
+    assert!(!topic.path.exists());
+    assert_eq!(h.state().error, None);
+    until(&mut h, |h| h.state().workspaces.len() == 1);
+    Ok(())
+}
+
+#[test]
+fn neither_enter_nor_escape_confirms_a_forced_deletion() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    fs::write(topic.path.join("work"), "x")?;
+    ask(&mut h, &topic)?;
+    until(&mut h, offered);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("Force delete").focus();
+    h.run_steps(2);
+    for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
+        h.key_press_modifiers(modifiers, Key::Enter);
+        h.run_steps(2);
+        assert!(offered(&h));
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().prompt.is_none());
+    assert!(topic.path.join("work").is_file());
+    Ok(())
+}
+
+#[test]
+fn unsaved_edits_and_detached_commits_are_named_before_they_go() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    h.state_mut().settings.autosave = false;
+    h.state_mut().next = Some(Navigation::Workspace(topic.path.clone()));
+    h.run_steps(4);
+    h.state_mut().next = Some(Navigation::File("readme".into()));
+    h.run_steps(4);
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    let open = explorer.active;
+    explorer.documents[open].text.push_str(" unsaved");
+    // Clean for Git: only the edits hold it.
+    ask(&mut h, &topic)?;
+    assert!(h.query_by_label("Delete worktree").is_none());
+    until(&mut h, offered);
+    assert!(says(&h, "1 file with unsaved edits in open tabs: readme"));
+    press(&mut h, "Close");
+    h.run_steps(2);
+
+    git(&topic.path, &["checkout", "-q", "--detach"])?;
+    git(
+        &topic.path,
+        &["commit", "-q", "--allow-empty", "-m", "loose"],
+    )?;
+    let project = h.state().project.clone().unwrap();
+    let head = h
+        .state()
+        .store
+        .preview_removal(&project, &topic.path)?
+        .workspace
+        .head
+        .unwrap();
+    ask(&mut h, &topic)?;
+    until(&mut h, offered);
+    assert!(says(&h, "1 commit is on no branch"));
+    let command = format!("git branch rescued {head}");
+    assert!(says(&h, &command));
+    press(&mut h, "Force delete");
+    until(&mut h, |h| h.state().prompt.is_none());
+    // Windows may keep the empty folder while something has it open.
+    assert!(
+        fs::read_dir(&topic.path).map_or(true, |mut rows| cfg!(windows) && rows.next().is_none())
+    );
+    assert!(!h.state().has_edits());
+    // The way back outlives the dialog.
+    assert!(crate::toast::showing(&h.ctx, TOAST) && says(&h, &command));
+    Ok(())
+}
+
+#[test]
+fn a_locked_worktree_and_the_main_checkout_are_never_offered() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let main = h.state().workspaces[0].clone();
+    fs::write(topic.path.join("work"), "x")?;
+    git(
+        &main.path,
+        &["worktree", "lock", topic.path.to_str().unwrap()],
+    )?;
+    for (workspace, why) in [(&topic, "it is locked"), (&main, "main checkout")] {
+        ask(&mut h, workspace)?;
+        until(&mut h, |h| says(h, "Force delete is not available"));
+        assert!(says(&h, why) && !offered(&h));
+        press(&mut h, "Close");
+        h.run_steps(2);
+        assert!(h.state().prompt.is_none() && workspace.path.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_run_outside_the_worktree_s_own_tabs_stops_a_forced_deletion() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let sessions = ruca_sessions::Store::at(&root.path().join("state"))?;
+    let path = root.path().join("topic");
+    fs::create_dir(&path)?;
+    let path = ruca_workspace::canonical_path(&path)?;
+    check_runs(&sessions, &path, &[])?;
+    // A directory cannot be run, so this records a session without starting a program.
+    assert!(sessions.start(&path, &[], &path).is_err());
+    let id = sessions.list()?[0].id;
+    let db = rusqlite::Connection::open(
+        root.path()
+            .join(format!("state/sessions/{id}/session.sqlite3")),
+    )
+    .unwrap();
+    db.execute("UPDATE session SET state='running'", [])
+        .unwrap();
+    assert!(check_runs(&sessions, &path, &[]).is_err());
+    // One its own terminal tabs show is stopped with the worktree, as today.
+    check_runs(&sessions, &path, &[id])?;
+    check_runs(&sessions, &path.join("elsewhere"), &[])
+}

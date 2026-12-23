@@ -1,0 +1,400 @@
+use super::*;
+use std::process::Command;
+
+fn git(path: &Path, args: &[&str]) -> io::Result<String> {
+    let output = Command::new("git")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Store,
+    project: Project,
+    path: PathBuf,
+}
+
+/// A repository with one committed file and an ignore rule, and a linked worktree on `topic`.
+fn fixture() -> io::Result<Fixture> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    fs::write(repo.join("kept"), "one")?;
+    fs::write(repo.join("other"), "one")?;
+    fs::write(repo.join(".gitignore"), "built\n")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "-qm", "initial"])?;
+    let store = Store::new(dir.path().join("profile"));
+    let project = store.add(&repo)?;
+    let path = store
+        .create_worktree(&project, "topic", Some(&dir.path().join("topic")))?
+        .path;
+    Ok(Fixture {
+        dir,
+        store,
+        project,
+        path,
+    })
+}
+
+impl Fixture {
+    fn show(&self) -> io::Result<ForcePlan> {
+        self.store.preview_force_removal(&self.project, &self.path)
+    }
+    fn delete(&self, shown: &ForcePlan) -> io::Result<()> {
+        self.store.force_remove_worktree(&self.project, shown)
+    }
+    fn refusal(&self) -> String {
+        let error = self.show().err().expect("a refusal").to_string();
+        assert!(self.path.join("kept").is_file());
+        error
+    }
+    fn listed(&self) -> io::Result<bool> {
+        Ok(workspaces(&self.project)?
+            .iter()
+            .any(|w| w.path == self.path))
+    }
+}
+
+fn kinds(plan: &ForcePlan) -> Vec<(&str, Vec<&str>)> {
+    plan.lost
+        .iter()
+        .map(|l| (l.kind, l.files.iter().map(String::as_str).collect()))
+        .collect()
+}
+
+#[test]
+fn everything_that_goes_is_named_and_the_branch_stays() -> io::Result<()> {
+    let f = fixture()?;
+    git(
+        &f.path,
+        &["commit", "-q", "--allow-empty", "-m", "only here"],
+    )?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    fs::write(f.path.join("kept"), "two")?;
+    git(&f.path, &["add", "kept"])?;
+    fs::write(f.path.join("kept"), "three")?;
+    git(&f.path, &["update-index", "--assume-unchanged", "other"])?;
+    fs::write(f.path.join("other"), "unseen by Git")?;
+    fs::create_dir_all(f.path.join("new/deep/empty"))?;
+    fs::write(f.path.join("new/deep/file"), "x")?;
+    fs::create_dir(f.path.join("built"))?;
+    fs::write(f.path.join("built/out"), "x")?;
+    fs::hard_link(f.path.join("built/out"), f.path.join("built/same"))?;
+    let shown = f.show()?;
+    assert_eq!(
+        kinds(&shown),
+        [
+            ("staged", vec!["kept"]),
+            ("changed", vec!["kept"]),
+            ("untracked", vec!["new/deep/file"]),
+            ("ignored", vec!["built/out", "built/same"]),
+            ("hidden", vec!["other"]),
+        ]
+    );
+    assert_eq!(
+        (shown.only_here, shown.branch.as_deref()),
+        (1, Some("topic"))
+    );
+    // The ordinary deletion is as strict as before.
+    assert!(
+        f.store
+            .remove_linked_worktree(&f.project, &f.path, &head)
+            .is_err()
+    );
+    f.delete(&shown)?;
+    assert!(!f.path.exists() && !f.listed()?);
+    assert_eq!(git(&f.project.path, &["rev-parse", "topic"])?, head);
+    Ok(())
+}
+
+#[test]
+fn anything_added_or_changed_after_it_was_shown_stops_the_deletion() -> io::Result<()> {
+    let f = fixture()?;
+    fs::write(f.path.join("draft"), "first")?;
+    let changes: [&dyn Fn() -> io::Result<()>; 6] = [
+        &|| fs::write(f.path.join("late"), "x"),
+        // The same name and the same length, so Git's status reads as before.
+        &|| fs::write(f.path.join("draft"), "other"),
+        &|| git(&f.path, &["add", "draft"]).map(drop),
+        &|| git(&f.path, &["commit", "-qm", "later"]).map(drop),
+        &|| fs::create_dir_all(f.path.join("built/new")),
+        &|| git(&f.path, &["switch", "-qc", "elsewhere"]).map(drop),
+    ];
+    for change in changes {
+        let shown = f.show()?;
+        change()?;
+        let error = f.delete(&shown).unwrap_err().to_string();
+        assert!(error.starts_with("Nothing was deleted"), "{error}");
+        assert!(f.path.join("draft").is_file() && f.path.join("kept").is_file());
+        assert!(f.listed()?);
+    }
+    f.delete(&f.show()?)?;
+    assert!(!f.path.exists());
+    Ok(())
+}
+
+#[test]
+fn a_worktree_with_only_ignored_files_says_so() -> io::Result<()> {
+    let f = fixture()?;
+    fs::write(f.path.join("built"), "x")?;
+    let shown = f.show()?;
+    assert_eq!(kinds(&shown), [("ignored", vec!["built"])]);
+    assert_eq!(shown.only_here, 0);
+    f.delete(&shown)?;
+    assert!(!f.path.exists());
+    Ok(())
+}
+
+#[test]
+fn commits_on_a_detached_head_are_counted_and_can_be_brought_back() -> io::Result<()> {
+    let f = fixture()?;
+    git(&f.path, &["checkout", "-q", "--detach"])?;
+    assert_eq!(f.show()?.only_here, 0);
+    for message in ["one", "two"] {
+        git(&f.path, &["commit", "-q", "--allow-empty", "-m", message])?;
+    }
+    // Kept by nothing once the worktree is gone.
+    git(&f.path, &["update-ref", "refs/worktree/mine", "HEAD"])?;
+    let shown = f.show()?;
+    assert_eq!((shown.only_here, &shown.branch), (2, &None));
+    f.delete(&shown)?;
+    assert!(!f.path.exists());
+    git(&f.project.path, &["branch", "rescued", &shown.head])?;
+    assert_eq!(
+        git(&f.project.path, &["log", "-1", "--format=%s", "rescued"])?,
+        "two"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unfinished_merge_is_reported() -> io::Result<()> {
+    let f = fixture()?;
+    git(
+        &f.project.path,
+        &["commit", "-q", "--allow-empty", "-m", "m"],
+    )?;
+    git(&f.path, &["merge", "-q", "--no-ff", "--no-commit", "main"])?;
+    assert_eq!(f.show()?.unfinished, Some("merge"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leaves_the_worktree_goes_without_what_it_points_to() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let f = fixture()?;
+    let outside = f.dir.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("mine"), "x")?;
+    symlink(&outside, f.path.join("folder"))?;
+    symlink(outside.join("mine"), f.path.join("file"))?;
+    let shown = f.show()?;
+    assert_eq!(kinds(&shown), [("untracked", vec!["file", "folder"])]);
+    f.delete(&shown)?;
+    assert!(!f.path.exists());
+    assert_eq!(fs::read_to_string(outside.join("mine"))?, "x");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_replaced_by_a_link_or_a_copy_is_not_deleted() -> io::Result<()> {
+    let f = fixture()?;
+    let shown = f.show()?;
+    let moved = crate::canonical_path(f.dir.path())?.join("moved");
+    fs::rename(&f.path, &moved)?;
+    std::os::unix::fs::symlink(&moved, &f.path)?;
+    for path in [&f.path, &moved] {
+        assert!(f.store.preview_force_removal(&f.project, path).is_err());
+    }
+    assert!(f.delete(&shown).is_err());
+    fs::remove_file(&f.path)?;
+    let copied = Command::new("cp")
+        .arg("-Rp")
+        .args([&moved, &f.path])
+        .status()?;
+    assert!(copied.success());
+    assert!(f.delete(&shown).is_err());
+    assert!(moved.join("kept").is_file() && f.path.join("kept").is_file());
+    Ok(())
+}
+
+#[test]
+fn what_force_may_not_override_is_refused_with_its_reason() -> io::Result<()> {
+    let f = fixture()?;
+    let main = f
+        .store
+        .preview_force_removal(&f.project, &f.project.path)
+        .err()
+        .unwrap();
+    assert!(main.to_string().contains("main checkout"), "{main}");
+    assert!(
+        f.store
+            .preview_force_removal(&f.project, f.dir.path())
+            .is_err()
+    );
+
+    let shown = f.show()?;
+    let path = f.path.to_str().unwrap();
+    git(&f.project.path, &["worktree", "lock", path])?;
+    assert!(f.refusal().contains("locked"));
+    assert!(f.delete(&shown).is_err());
+    git(&f.project.path, &["worktree", "unlock", path])?;
+
+    let nested = f.path.join("built/clone");
+    fs::create_dir_all(&nested)?;
+    git(&nested, &["init", "-q"])?;
+    assert!(f.refusal().contains("another repository"));
+    fs::remove_dir_all(&nested)?;
+    git(
+        f.dir.path(),
+        &["init", "-q", "--bare", nested.to_str().unwrap()],
+    )?;
+    assert!(f.refusal().contains("another repository"));
+    fs::remove_dir_all(&nested)?;
+
+    let inner = f
+        .store
+        .create_worktree(&f.project, "inner", Some(&f.path.join("inner")))?;
+    assert!(f.refusal().contains("another checkout"));
+    assert!(inner.path.join("kept").is_file());
+    Ok(())
+}
+
+#[test]
+fn children_stay_on_their_own() -> io::Result<()> {
+    let f = fixture()?;
+    let child = f
+        .store
+        .create_worktree(&f.project, "child", Some(&f.dir.path().join("child")))?;
+    f.store.set_parent(&f.project, &child.path, Some(&f.path))?;
+    fs::write(child.path.join("work"), "x")?;
+    fs::write(f.path.join("work"), "x")?;
+    let shown = f.show()?;
+    assert_eq!(shown.children, std::slice::from_ref(&child.path));
+    f.delete(&shown)?;
+    assert!(!f.path.exists() && child.path.join("work").is_file());
+    assert!(f.store.lineage(&f.project)?.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deletion_that_stops_partway_says_what_is_left_and_can_be_repeated() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    let held = f.path.join("new");
+    fs::create_dir(&held)?;
+    fs::write(held.join("a"), "x")?;
+    fs::write(held.join("b"), "x")?;
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o555))?;
+    if fs::write(held.join("c"), "x").is_ok() {
+        // The superuser is not held back by permissions.
+        return Ok(());
+    }
+    let error = f.delete(&f.show()?).unwrap_err().to_string();
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o755))?;
+    assert!(error.contains("stopped partway"), "{error}");
+    assert!(error.contains(" of 5 files are left"), "{error}");
+    assert!(held.join("a").is_file() && held.join("b").is_file());
+    assert!(f.listed()?);
+    f.delete(&f.show()?)?;
+    assert!(!f.path.exists() && !f.listed()?);
+    Ok(())
+}
+
+#[test]
+fn a_file_that_was_not_read_is_never_deleted() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join("late"), "x")?;
+    let dir = scoped::root(&crate::canonical_path(tmp.path())?)?;
+    assert!(clear(&dir, Path::new(""), &mut BTreeMap::new()).is_err());
+    assert!(tmp.path().join("late").is_file());
+    Ok(())
+}
+
+#[test]
+fn a_file_written_at_the_very_end_stays_and_so_does_the_worktree() -> io::Result<()> {
+    let f = fixture()?;
+    for name in ["kept", "other", ".gitignore"] {
+        fs::remove_file(f.path.join(name))?;
+    }
+    fs::write(f.path.join("late"), "x")?;
+    let error = take(&f.path, scoped::root(&f.path)?).unwrap_err();
+    assert!(error.to_string().contains("added meanwhile"), "{error}");
+    assert_eq!(fs::read(f.path.join("late"))?, b"x");
+    assert!(f.listed()? && f.show()?.lost.len() == 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_go_stays_empty_and_is_no_longer_a_worktree() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    let above = f.path.parent().unwrap();
+    let shown = f.show()?;
+    // Git reads the project beside it, and the profile is written there too.
+    fs::create_dir_all(f.dir.path().join("profile"))?;
+    fs::set_permissions(above, fs::Permissions::from_mode(0o555))?;
+    let held = fs::write(above.join("probe"), "x").is_err();
+    let deleted = f.delete(&shown);
+    fs::set_permissions(above, fs::Permissions::from_mode(0o755))?;
+    deleted?;
+    assert!(!f.listed()?);
+    assert_eq!(f.path.exists(), held);
+    assert!(!held || fs::read_dir(&f.path)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn the_git_folder_of_another_worktree_is_never_taken_for_this_one() -> io::Result<()> {
+    let f = fixture()?;
+    let shown = f.show()?;
+    let other = f
+        .store
+        .create_worktree(&f.project, "second", Some(&f.dir.path().join("second")))?
+        .path;
+    own_admin(&f.path, &shown.checkout)?;
+    fs::copy(other.join(".git"), f.path.join(".git"))?;
+    assert!(own_admin(&f.path, &shown.checkout).is_err());
+    assert!(f.delete(&shown).is_err());
+    assert!(f.path.join("kept").is_file());
+    git(&other, &["status"])?;
+    Ok(())
+}
+
+#[test]
+fn a_file_replaced_by_one_that_looks_the_same_stops_the_deletion() -> io::Result<()> {
+    let f = fixture()?;
+    let file = f.path.join("note");
+    fs::write(&file, "one")?;
+    let shown = f.show()?;
+    let times = fs::FileTimes::new().set_modified(fs::metadata(&file)?.modified()?);
+    let new = f.dir.path().join("new");
+    fs::write(&new, "two")?;
+    fs::File::options()
+        .write(true)
+        .open(&new)?
+        .set_times(times)?;
+    fs::rename(&new, &file)?;
+    assert!(f.delete(&shown).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "two");
+    Ok(())
+}
