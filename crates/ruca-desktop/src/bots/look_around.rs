@@ -11,7 +11,7 @@ use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
     chat::{
-        Chats,
+        Chats, Provider,
         bots::Bot,
         schedule::look_around::{Every, FOCUS_CHARS, LookAround, focus_text, supported},
     },
@@ -164,7 +164,7 @@ impl Looking {
             ui.separator();
             ui.label(RichText::new("Look around").strong());
             ui.weak(format!(
-                "Not available for {:?} bots. A look may only read, and Ruca has a read-only mode only for Codex.",
+                "Not available for {:?} bots. A look may only read, and Ruca has a read-only mode only for Codex and Claude.",
                 bot.provider
             ));
             return;
@@ -181,9 +181,10 @@ impl Looking {
                 Ok(None)
             });
         }
-        ui.weak(
-            "Each look starts Codex in this bot’s workspace and uses your Codex plan, like a short chat. It only reads, without your Codex settings, MCP servers, apps or plugins, and suggests next steps here.",
-        );
+        ui.weak(match bot.provider {
+            Provider::Claude => "Each look starts Claude in this bot’s workspace and uses your Claude plan, like a short chat. It can only read and search the files in this workspace, hidden ones included, and suggests next steps here. It runs without your and the workspace’s Claude settings, CLAUDE.md files, hooks, skills, MCP servers and plugins, so a key or gateway set only in those settings isn’t used.",
+            _ => "Each look starts Codex in this bot’s workspace and uses your Codex plan, like a short chat. It only reads, without your Codex settings, MCP servers, apps or plugins, and suggests next steps here.",
+        });
         if let Some(schedule) = &look.schedule {
             let mut every = look.every;
             ui.add_enabled_ui(free, |ui| {

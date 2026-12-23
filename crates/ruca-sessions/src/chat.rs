@@ -1092,7 +1092,7 @@ impl Chats {
         extra.retain(|arg| match arg.kind {
             schedule::extra_args::Kind::Model => options.model.is_none(),
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
-            schedule::extra_args::Kind::Directory => true,
+            schedule::extra_args::Kind::Directory => look.is_empty(),
         });
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
@@ -1187,6 +1187,10 @@ impl Chats {
                     provider,
                     options.permission.as_deref(),
                 ));
+                if !look.is_empty() {
+                    schedule::look_around::check_claude(&exe)?;
+                    cmd.args(look);
+                }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }

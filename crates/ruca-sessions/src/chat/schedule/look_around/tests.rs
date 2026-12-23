@@ -82,12 +82,7 @@ fn looks_are_off_at_first_and_only_for_an_agent_that_can_be_held_to_reading() ->
     assert!(chats.look_around(bot)?.every.is_none());
     assert!(chats.review_bot_removal(bot)?.empty);
 
-    for provider in [
-        Provider::Claude,
-        Provider::Gemini,
-        Provider::OpenCode,
-        Provider::Copilot,
-    ] {
+    for provider in [Provider::Gemini, Provider::OpenCode, Provider::Copilot] {
         let (_temp, chats, bot) = setup(provider)?;
         assert!(chats.set_look_around(bot, Some(Every::Morning)).is_err());
         assert!(chats.look_schedule(bot)?.is_none());
@@ -234,7 +229,7 @@ fn an_answer_is_bounded_and_loses_its_hidden_characters() {
 #[test]
 fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode() -> io::Result<()>
 {
-    let (_temp, chats, bot) = setup(Provider::Codex)?;
+    let (temp, chats, bot) = setup(Provider::Codex)?;
     chats.set_look_around(bot, Some(Every::Morning))?;
     looked(&chats, bot, &reply(&["Fix the test", "Tidy"]));
     let fix = chats.look_around(bot)?.suggestions[0].id;
@@ -263,10 +258,15 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
         asked.contains(r#"in any wording): ["Fix the test"]"#),
         "{asked}"
     );
+    let (asked, args) = input(turn(run), Provider::Claude, Some("ask"))?;
+    assert_eq!(args, CLAUDE_READS);
+    assert!(asked.contains("no shell") && !asked.contains("git log"));
     for (provider, mode) in [
         (Provider::Codex, None),
         (Provider::Codex, Some("full-access")),
-        (Provider::Claude, Some("ask")),
+        (Provider::Claude, None),
+        (Provider::Claude, Some("full-access")),
+        (Provider::Gemini, Some("ask")),
     ] {
         assert!(input(turn(run), provider, mode).is_err());
     }
@@ -282,6 +282,21 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
     let (asked, args) = input(next, Provider::Codex, Some("full-access"))?;
     assert_eq!(asked, "Hi");
     assert!(args.is_empty());
+    // Ruca itself can go on there after a usage limit. Codex's `ask` is a sandbox, Claude's is not.
+    assert!(input(next, Provider::Codex, Some("ask"))?.1.is_empty());
+    let (asked, args) = input(next, Provider::Claude, Some("ask"))?;
+    assert_eq!((asked.as_str(), args), ("Hi", CLAUDE_READS));
+    assert!(input(next, Provider::Claude, None)?.1.is_empty());
+    // Another chat of the bot is not a look's.
+    let other = chats.create(temp.path(), Provider::Claude)?;
+    chats
+        .db
+        .execute(
+            "UPDATE turns SET chat=? WHERE session=?",
+            [other.to_string(), next.to_string()],
+        )
+        .unwrap();
+    assert!(input(next, Provider::Claude, Some("ask"))?.1.is_empty());
     Ok(())
 }
 

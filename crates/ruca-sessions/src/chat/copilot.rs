@@ -18,7 +18,7 @@ use std::{
 // A replayed prompt can carry the images of an earlier turn.
 const FRAME_LIMIT: usize = 12 * 1024 * 1024;
 
-type Version = (u64, u64, u64);
+pub(super) type Version = (u64, u64, u64);
 /// Before this, sessions over the protocol ran without an organization's managed settings.
 const OLDEST: Version = (1, 0, 88);
 /// From this one Copilot enforces the permission mode itself, through its `allow_all` option.
@@ -30,7 +30,7 @@ const PERMISSION_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROV
 const WITHHELD: [&str; 3] = ["allow-all", "permissions", "autopilot"];
 const AGENT_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
 
-fn read_version(text: &str) -> Option<Version> {
+pub(super) fn read_version(text: &str) -> Option<Version> {
     text.split_whitespace().find_map(|word| {
         let word = word.trim_start_matches('v').trim_end_matches('.');
         let mut parts = word.split(['-', '+']).next()?.split('.').map(str::parse);
