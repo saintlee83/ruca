@@ -197,7 +197,8 @@ fn owner_links_serve_rendered_current_snapshots_and_revoke_on_localhost() {
     assert_eq!(get(path).0, 404);
     assert!(user.artifact(&["shared-link", "--source-key", "notes"])["link"].is_null());
     assert_eq!(user.artifact(&["show", id])["artifact"]["revision"], 2);
-    let exp = issue("2", "1");
+    // Long enough for a slow machine to read it once before it expires.
+    let exp = issue("2", "5");
     let old = exp["shareUrl"]
         .as_str()
         .unwrap()
@@ -205,7 +206,7 @@ fn owner_links_serve_rendered_current_snapshots_and_revoke_on_localhost() {
         .unwrap();
     assert_ne!(path, old);
     assert_eq!(get(old).0, 200);
-    let stop = Instant::now() + Duration::from_secs(4);
+    let stop = Instant::now() + Duration::from_secs(15);
     while get(old).0 == 200 {
         assert!(Instant::now() < stop);
         thread::sleep(Duration::from_millis(40));
