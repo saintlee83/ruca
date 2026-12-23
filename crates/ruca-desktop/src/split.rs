@@ -888,8 +888,10 @@ fn header(
                 }
                 if lead {
                     let glyph = |ui: &mut Ui| {
-                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover())
-                            .0
+                        let size = egui::vec2(12.0, 12.0);
+                        let (at, hit) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        hit.on_hover_text(crate::activity::status(terminal));
+                        at
                     };
                     if waiting {
                         let at = glyph(ui);

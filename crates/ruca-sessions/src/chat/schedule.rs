@@ -60,14 +60,14 @@ struct Claim {
     precheck: bool,
 }
 
-/// What automations, bot items and group rooms gained without a new schema version, which would lock out an
-/// earlier Ruca.
+/// What automations, bot items, group rooms and chats gained without a new schema version, which would
+/// lock out an earlier Ruca.
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=5 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=6 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
-              'bot_look_suggestions')",
+              'chat_prompt_cache','bot_look_suggestions')",
             [],
             |r| r.get(0),
         )
@@ -83,6 +83,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     reuse::schema(&tx)?;
     super::items::guard::schema(&tx)?;
     super::groups::seen::schema(&tx)?;
+    super::idle_compaction::schema(&tx)?;
     look_around::schema(&tx)?;
     tx.commit().map_err(db_err)
 }

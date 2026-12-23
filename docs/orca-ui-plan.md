@@ -202,10 +202,10 @@ Settings chrome and the default-visible sections that need no new backend — 15
 
 Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 6 tasks (S 0 · M 4 · L 2)
 
-- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action is pending.
+- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action waits for the user's decision, since it would run the agents' installers.
 - ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
 - ✓ [M] Choose Chat or terminal for each agent, including the first prompt in a new workspace — `settings.rs`, `creation/source.rs`.
-- ◐ [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. The model list is fixed.
+- ◐ [L] Build the searchable agent launch picker with model and permission setup — `launch/models.rs, chat/model_choice.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. Claude, Codex and Gemini list the models of Orca's built-in catalog, and any other name can be typed in the search. Asking the installed agent for its models, as Orca does, is pending, and so are OpenCode's and Copilot's models.
 - ✓ [M] Generate a commit message with the Source Control agent — `review.rs` — Supports Claude and Codex.
 - ✓ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs`, `recipes.rs`, `pulls/actions.rs`, `launch.rs`. Check failures and individual review comments open editable prompts.
 
@@ -323,7 +323,7 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 Makes agent state legible on tabs, cards and a cross-workspace list — 12 tasks (S 3 · M 8 · L 1)
 
 - ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
-- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. Some compact summaries still differ.
+- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. The Resource Manager and the pane headers use them too. A chat's tab does not show its status yet.
 - ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — Completion notifications cover chat turns. Windows notifications are deferred.
 - ✓ [M] Ask before stopping a busy terminal tab or individual split pane — `workbench/tab_closing.rs`. The confirmation stays with the requested session until answered.
 - ✓ [S] Show the one-time Claude diff panel notice — `terminal/claude_panel.rs` — A supported, identifiable Claude Code session shows a dismissible hint when its wide terminal can open the built-in diff panel.
@@ -491,15 +491,15 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [M] Show the context usage ring — `chat.rs`, `ruca-sessions chat/context_usage.rs`, `chat/codex_rollout.rs` — Shown for Claude, for Codex from its session file, for OpenCode from its model list, and for Gemini turns with pictures. Gemini's other turns give no window size.
 - ✓ [M] Add the / command and skills picker — `chat/commands.rs`, `ruca-sessions chat.rs` — Only commands that work in a chat are listed. Ruca answers `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume` itself. Claude also runs `/compact`, `/init`, `/review` and `/context`; the other providers' one-shot runs read commands as text.
 - ✓ [L] Offer resuming chats that stopped before finishing — `chat/stopped.rs`, `ruca-sessions chat/stopped.rs` — Quitting Ruca does not end a turn, since its worker keeps running. A restart, a logout, a crash or a kill does. The next start lists those chats to resume or dismiss.
-- ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type and Show Continue in CLI button. The settings of features Ruca's chat does not have yet are pending: queue or steer, link previews, spellcheck, suggested prompts, idle stop, compaction, shell variables, opened pull requests, CI results and inline visuals.
-- ◐ [M] Parse usage limits and offer auto-continue at reset — `chat/usage_limit.rs`, `ruca-sessions chat/limits.rs` — Claude and Codex chats show when the limit resets. Continuing at the reset is chosen per chat and needs Ruca open. Gemini and OpenCode limits, and Orca's setting for every chat, are pending.
+- ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type, Show Continue in CLI button, Resume chats when usage limits reset and Compact idle Claude chats. Link previews, opened pull requests and their CI results are in the chat without a setting to turn them off. Spelling is only checked in the text field menu, so there is no underlining to set. The settings of features Ruca's chat does not have yet are pending: steer, suggested prompts, idle stop, background compaction, shell variables and inline visuals.
+- ◐ [M] Parse usage limits and offer auto-continue at reset — `chat/usage_limit.rs`, `ruca-sessions chat/limits.rs` — Claude, Codex and OpenCode 2 chats show when the limit resets. Continuing at the reset is chosen per chat or for every chat (off by default) and needs Ruca open. Gemini is left out: its stream drops the type and the wait of a quota error, and uses the same words when a model is only busy.
 
 ### 30. Skills and artifacts pages
 
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending: Orca lists all of it without reading which plugins are on, and its source does not show how the cache folders map to the `[plugins."name@market"]` entries of `config.toml`.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
 - ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
 - ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
@@ -675,7 +675,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
 - ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
 - ✓ [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat/edit_cards.rs, diff/ink.rs`
-- ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex chats show a finished compaction and the size it left; Codex records neither its start nor a failure. Idle compaction is pending.
+- ✓ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex chats show a finished compaction and the size it left; Codex records neither its start nor a failure. Idle Claude chats over 200k tokens are compacted before their prompt cache expires when that is turned on (off by default).
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
 - ✓ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`, `chat/documents.rs` — Pasted text, Add to chat, terminal quotes and the included text of dropped documents are cleaned, with a warning. A paste of 32 KiB or more becomes a **Pasted text** attachment, sent whole in the message.

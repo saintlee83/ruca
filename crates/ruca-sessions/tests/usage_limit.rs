@@ -16,8 +16,20 @@ const THREAD: &str = "11111111-1111-4111-8111-111111111111";
 
 #[test]
 fn a_limited_chat_continues_its_own_thread_once_after_a_restart() -> io::Result<()> {
+    run(
+        "a_limited_chat_continues_its_own_thread_once_after_a_restart",
+        false,
+    )
+}
+
+#[test]
+fn every_limited_chat_continues_once_with_the_setting() -> io::Result<()> {
+    run("every_limited_chat_continues_once_with_the_setting", true)
+}
+
+fn run(test: &str, every: bool) -> io::Result<()> {
     if env::var_os("RUCA_LIMIT_FIXTURE").is_some() {
-        return exercise();
+        return exercise(every);
     }
     let root = tempfile::tempdir()?;
     let dir = root.path().canonicalize()?;
@@ -47,11 +59,7 @@ echo '{"type":"result","subtype":"success","is_error":false,'$s',"result":"You'"
         .env("RUCA_HOME", dir.join("profile"))
         .env("PATH", &dir)
         .current_dir(&dir)
-        .args([
-            "--exact",
-            "a_limited_chat_continues_its_own_thread_once_after_a_restart",
-            "--nocapture",
-        ])
+        .args(["--exact", test, "--nocapture"])
         .output()?;
     assert!(
         output.status.success(),
@@ -62,7 +70,7 @@ echo '{"type":"result","subtype":"success","is_error":false,'$s',"result":"You'"
     Ok(())
 }
 
-fn exercise() -> io::Result<()> {
+fn exercise(every: bool) -> io::Result<()> {
     let dir = env::current_dir()?;
     let store = Store::at(&dir.join("profile"))?;
     let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
@@ -92,13 +100,15 @@ fn exercise() -> io::Result<()> {
     assert_eq!(limit.resets_ms, Some(reset * 1000));
     // The first turn failed, and its thread is still there to continue.
     assert!(limit.resumable && !limit.scheduled && !limit.failed);
-    chats.schedule_after_limit(&limit, true)?;
+    if !every {
+        chats.schedule_after_limit(&limit, true)?;
+    }
     drop(chats);
 
     let none = BTreeSet::new();
     let chats = store.chats()?;
-    assert!(chats.usage_limit(id)?.unwrap().scheduled);
-    chats.continue_due_limits(worker, &none)?;
+    assert_eq!(chats.usage_limit(id)?.unwrap().scheduled, !every);
+    chats.continue_due_limits(worker, &none, every)?;
     assert_eq!(chats.history(id, None, 5)?.len(), 1);
     let db = rusqlite::Connection::open(dir.join("profile/sessions/chats.sqlite3")).unwrap();
     db.execute(
@@ -110,14 +120,14 @@ fn exercise() -> io::Result<()> {
     let sweep = || {
         let chats = store.chats()?;
         gate.wait();
-        chats.continue_due_limits(worker, &none)
+        chats.continue_due_limits(worker, &none, every)
     };
     thread::scope(|scope| {
         let other = scope.spawn(sweep);
         sweep().and(other.join().unwrap())
     })?;
     assert_eq!(settled(2)?, "completed");
-    chats.continue_due_limits(worker, &none)?;
+    chats.continue_due_limits(worker, &none, every)?;
     assert_eq!(chats.history(id, None, 5)?.len(), 2);
     let launches = fs::read_to_string(dir.join("launches"))?;
     let launches: Vec<_> = launches.lines().collect();
