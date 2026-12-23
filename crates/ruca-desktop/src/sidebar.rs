@@ -13,6 +13,7 @@ mod child_tests;
 #[cfg(test)]
 mod drop_tests;
 mod folder;
+mod force_delete;
 mod lineage;
 mod listings;
 pub(crate) mod marks;
@@ -121,8 +122,9 @@ pub(crate) enum Prompt {
         status: String,
         comment: String,
     },
-    /// The removal as planned by the store; a plan that is not removable only explains why.
-    Delete(Removal),
+    /// The removal as planned by the store. One that is not removable explains why, with a
+    /// forced deletion where that may override it.
+    Delete(Removal, Option<Box<force_delete::ForceDelete>>),
     RemoveProject(Project),
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
@@ -554,6 +556,10 @@ fn rank(query: &str, title: &str, others: &[&str]) -> Option<u8> {
     } else {
         None
     }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The confirmation Delete group asks, by the key Don't ask again keeps.
@@ -3395,7 +3401,7 @@ impl Desktop {
                     match self.store.preview_removal(project, &path) {
                         Ok(plan) => {
                             self.error = None;
-                            self.prompt = Some(Prompt::Delete(plan));
+                            self.prompt = Some(Prompt::Delete(plan, None));
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
@@ -4022,10 +4028,35 @@ impl Desktop {
             }
             _ => None,
         };
+        let mut held = force_delete::Held::default();
+        if let Some(Prompt::Delete(plan, force)) = &self.prompt {
+            let path = plan.workspace.path.clone();
+            held = self.held_in(&path);
+            // Only once the ordinary deletion is known to be refused, and by more than children.
+            if force.is_none() && (!plan.removable_without_children || !held.unsaved.is_empty()) {
+                let opened = force_delete::ForceDelete::open(ctx, self, &path, &held);
+                if let Some(Prompt::Delete(_, force)) = &mut self.prompt {
+                    *force = opened;
+                }
+            }
+            if let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt
+                && force.poll(ctx, &held)
+            {
+                self.prompt = None;
+                self.error = None;
+                self.force_deleted(&path);
+                return;
+            }
+        }
         let Some(prompt) = &mut self.prompt else {
             return;
         };
         let p = theme::palette(ctx);
+        let (force_ready, deleting) = match prompt {
+            Prompt::Delete(_, Some(force)) => (force.ready(), force.deleting()),
+            _ => (false, false),
+        };
+        let mut forced = false;
         let mut confirmed = false;
         // Orca's choice for a worktree with children: delete them too, or keep them detached.
         let mut lineage = None::<bool>;
@@ -4150,10 +4181,10 @@ impl Desktop {
                         quiet(ui, "Changes apply when you save".into());
                         (Some("Save"), false)
                     }
-                    Prompt::Delete(plan) => {
+                    Prompt::Delete(plan, force) => {
                         ui.heading("Delete worktree?");
                         ui.monospace(plan.workspace.path.display().to_string());
-                        if plan.removable {
+                        if plan.removable && force.is_none() {
                             quiet(
                                 ui,
                                 "The checkout is removed from disk. Its branch and commits stay \
@@ -4189,10 +4220,15 @@ impl Desktop {
                                     format!("It contains {} other checkouts.", plan.nested.len()),
                                 );
                             }
+                            if !held.unsaved.is_empty() {
+                                quiet(ui, "It has unsaved edits in open tabs.".into());
+                            }
                             // Only when the children are all that hold it, as the store judges:
                             // otherwise it would refuse after they were deleted or detached.
                             let only_children =
-                                !plan.children.is_empty() && plan.removable_without_children;
+                                !plan.children.is_empty()
+                                    && plan.removable_without_children
+                                    && force.is_none();
                             if only_children {
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
@@ -4205,6 +4241,10 @@ impl Desktop {
                                 });
                             } else {
                                 quiet(ui, "Resolve this, then delete it.".into());
+                            }
+                            if let Some(force) = force {
+                                ui.separator();
+                                force.show(ui, &held);
                             }
                             (None, false)
                         }
@@ -4264,9 +4304,6 @@ impl Desktop {
                         ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
                         let (workspaces, terminals) = removal.unwrap_or_default();
-                        let plural = |n: usize, one: &str, many: &str| {
-                            format!("{n} {}", if n == 1 { one } else { many })
-                        };
                         quiet(
                             ui,
                             format!(
@@ -4293,20 +4330,34 @@ impl Desktop {
                                 controls::primary_button(ui, true, action).clicked()
                             };
                         }
+                        if force_ready {
+                            // Enter on the focused button is not a confirmation of this one.
+                            forced = controls::destructive_button(ui, true, "Force delete")
+                                .clicked()
+                                && !ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        }
                         let back = if action.is_some() { "Cancel" } else { "Close" };
-                        if controls::ghost_button(ui, true, back).clicked() {
+                        if controls::ghost_button(ui, !deleting, back).clicked() {
                             ui.close();
                         }
                     },
                 );
             });
+        if deleting {
+            return;
+        }
         if modal.should_close() {
             self.prompt = None;
             self.error = None;
             return;
         }
+        if forced && let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt {
+            self.error = None;
+            force.confirm(ctx, &held);
+            return;
+        }
         if let Some(delete_all) = lineage
-            && let Some(Prompt::Delete(plan)) = self.prompt.take()
+            && let Some(Prompt::Delete(plan, _)) = self.prompt.take()
         {
             let path = plan.workspace.path.clone();
             if let Err(e) = self.delete_with_children(plan, delete_all) {
@@ -4353,7 +4404,7 @@ impl Desktop {
                     });
                 })
             }
-            Some(Prompt::Delete(plan)) => {
+            Some(Prompt::Delete(plan, _)) => {
                 let path = plan.workspace.path.clone();
                 match self.delete_worktree(plan) {
                     // A removal that failed once the dialog closed is told on its card, as Orca's.
@@ -4573,7 +4624,7 @@ impl Desktop {
         let path = &plan.workspace.path;
         if self.workspace.as_ref() == Some(path) && self.has_edits() {
             let refused = io::Error::other("Save or discard your edits in this worktree first.");
-            self.prompt = Some(Prompt::Delete(plan));
+            self.prompt = Some(Prompt::Delete(plan, None));
             return Err(refused);
         }
         let (Some(project), Some(head)) = (&self.project, &plan.workspace.head) else {
@@ -4582,6 +4633,12 @@ impl Desktop {
             ));
         };
         self.store.remove_linked_worktree(project, path, head)?;
+        self.forget_worktree(path);
+        Ok(())
+    }
+
+    /// Lets go of a worktree whose checkout is gone.
+    fn forget_worktree(&mut self, path: &Path) {
         self.search.forget(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
@@ -4592,7 +4649,6 @@ impl Desktop {
             }
         }
         self.next = Some(Navigation::Refresh);
-        Ok(())
     }
 }
 

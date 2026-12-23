@@ -1,0 +1,393 @@
+//! Deletes one linked worktree with the work in it, once the owner has seen what goes.
+//! What was seen is the approval: read again under the lock, it must still be the same.
+use super::*;
+use crate::index::{activity, scoped};
+use cap_fs_ext::DirExt;
+use cap_std::fs::{Dir, Metadata};
+use sha2::{Digest, Sha256};
+use std::{ffi::OsString, fs, time::SystemTime};
+
+/// Git's files for an operation that was started and not finished, per worktree.
+const UNFINISHED: [(&str, &str); 6] = [
+    ("rebase-merge", "rebase"),
+    ("rebase-apply", "rebase or patch series"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    ("BISECT_LOG", "bisect"),
+];
+
+/// Files that go for one reason, by their path in the worktree.
+#[derive(PartialEq, Eq)]
+pub struct Lost {
+    pub kind: &'static str,
+    pub files: Vec<String>,
+}
+
+/// Everything a forced deletion of one worktree takes with it, and what stays.
+#[derive(PartialEq, Eq)]
+pub struct ForcePlan {
+    pub path: PathBuf,
+    /// None when HEAD is detached.
+    pub branch: Option<String>,
+    pub head: String,
+    /// Commits that only this branch, or this detached HEAD, holds.
+    pub only_here: u64,
+    pub lost: Vec<Lost>,
+    pub unfinished: Option<&'static str>,
+    /// They stay, no longer nested under it.
+    pub children: Vec<PathBuf>,
+    index: Vec<u8>,
+    checkout: Checkout,
+    entries: BTreeMap<PathBuf, Stamp>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    directory: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    id: (u64, u64),
+    /// Not compared while deleting: removing one hard link changes it on the others.
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use cap_std::fs::MetadataExt;
+        let directory = m.is_dir();
+        // A directory's own times change with every entry; its entries are compared instead.
+        Ok(Self {
+            directory,
+            len: if directory { 0 } else { m.len() },
+            modified: if directory {
+                None
+            } else {
+                Some(m.modified()?.into_std())
+            },
+            #[cfg(unix)]
+            id: (m.dev(), m.ino()),
+            #[cfg(unix)]
+            changed: if directory {
+                (0, 0)
+            } else {
+                (m.ctime(), m.ctime_nsec())
+            },
+        })
+    }
+
+    fn still(&self, m: &Metadata) -> io::Result<bool> {
+        let now = Self::of(m)?;
+        #[cfg(unix)]
+        let now = Self {
+            changed: self.changed,
+            ..now
+        };
+        Ok(*self == now)
+    }
+}
+
+fn names(dir: &Dir) -> io::Result<Vec<OsString>> {
+    dir.entries()?.map(|e| Ok(e?.file_name())).collect()
+}
+
+fn at(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// Every entry below the worktree but its own `.git`. Links are entries, never followed.
+fn walk(dir: &Dir, below: &Path, out: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
+    let names = names(dir).map_err(|e| at(below, e))?;
+    let has = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+    let top = below.as_os_str().is_empty();
+    if !top && (has(".git") || has("HEAD") && has("objects") && has("refs")) {
+        return Err(invalid(format!(
+            "it contains another repository at {}. Move that out first",
+            below.display()
+        )));
+    }
+    #[cfg(unix)]
+    let device = cap_std::fs::MetadataExt::dev(&dir.dir_metadata()?);
+    for name in &names {
+        if top && name == ".git" {
+            continue;
+        }
+        let path = below.join(name);
+        let meta = dir.symlink_metadata(name).map_err(|e| at(&path, e))?;
+        let stamp = Stamp::of(&meta)?;
+        #[cfg(unix)]
+        if meta.is_dir() && cap_std::fs::MetadataExt::dev(&meta) != device {
+            return Err(invalid(format!(
+                "another disk is mounted at {}",
+                path.display()
+            )));
+        }
+        #[cfg(windows)]
+        if meta.is_dir() && cap_std::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return Err(invalid(format!(
+                "{} is redirected to another place",
+                path.display()
+            )));
+        }
+        let directory = stamp.directory;
+        out.insert(path.clone(), stamp);
+        if directory {
+            let sub = dir.open_dir_nofollow(name).map_err(|e| at(&path, e))?;
+            walk(&sub, &path, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes exactly the entries that were read, and takes each out of `left` once it is gone.
+fn clear(dir: &Dir, below: &Path, left: &mut BTreeMap<PathBuf, Stamp>) -> io::Result<()> {
+    for name in names(dir).map_err(|e| at(below, e))? {
+        if below.as_os_str().is_empty() && name == ".git" {
+            continue;
+        }
+        let path = below.join(&name);
+        let gone = (|| {
+            let meta = dir.symlink_metadata(&name)?;
+            if !left.get(&path).map_or(Ok(false), |s| s.still(&meta))? {
+                return Err(invalid("it was added or changed meanwhile"));
+            }
+            Ok(meta.is_dir())
+        })()
+        .map_err(|e| at(&path, e))?;
+        if gone {
+            clear(
+                &dir.open_dir_nofollow(&name).map_err(|e| at(&path, e))?,
+                &path,
+                left,
+            )?;
+            dir.remove_dir(&name)
+        } else {
+            dir.remove_file_or_symlink(&name)
+        }
+        .map_err(|e| at(&path, e))?;
+        left.remove(&path);
+    }
+    Ok(())
+}
+
+/// Git reading `path`: no lock taken, and no cache that could hide a change.
+fn read(path: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    git::checked(
+        git::git(path)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+            ])
+            .args(args)
+            .output()?,
+    )
+}
+
+fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
+    let status = read(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--ignored",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    let mut kinds = ["staged", "changed", "untracked", "ignored", "hidden"].map(|kind| Lost {
+        kind,
+        files: vec![],
+    });
+    for row in status.split(|b| *b == 0).filter(|row| !row.is_empty()) {
+        let [x, y, b' ', name @ ..] = row else {
+            return Err(io::Error::other(
+                "Git listed the changes in an unknown form",
+            ));
+        };
+        let name = String::from_utf8_lossy(name).into_owned();
+        match (x, y) {
+            (b'?', _) => kinds[2].files.push(name),
+            (b'!', _) => kinds[3].files.push(name),
+            (x, y) => {
+                if *y != b' ' {
+                    kinds[1].files.push(name.clone());
+                }
+                if *x != b' ' {
+                    kinds[0].files.push(name);
+                }
+            }
+        }
+    }
+    // Git reports no change in a file marked assume-unchanged or skip-worktree.
+    for row in index.split(|b| *b == 0) {
+        if row
+            .first()
+            .is_some_and(|t| *t == b'S' || t.is_ascii_lowercase())
+            && let Some(tab) = row.iter().position(|b| *b == b'\t')
+        {
+            let name = String::from_utf8_lossy(&row[tab + 1..]).into_owned();
+            if name.contains(char::REPLACEMENT_CHARACTER)
+                || fs::symlink_metadata(path.join(&name)).is_ok()
+            {
+                kinds[4].files.push(name);
+            }
+        }
+    }
+    Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+}
+
+/// Commits no other branch, tag, remote branch or stash holds.
+fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
+    let mut args = vec![
+        "rev-list".to_owned(),
+        "--count".into(),
+        head.into(),
+        "--not".into(),
+    ];
+    // Git deletes these with a worktree, so they keep nothing.
+    args.extend(["bisect", "worktree", "rewritten"].map(|r| format!("--exclude=refs/{r}/*")));
+    args.extend(branch.map(|b| format!("--exclude=refs/heads/{b}")));
+    args.push("--glob=refs/*".into());
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    git::git_line(&read(project, &args)?)?
+        .trim()
+        .parse()
+        .map_err(io::Error::other)
+}
+
+impl Store {
+    /// What a forced deletion of this worktree would lose, or why it is not possible.
+    pub fn preview_force_removal(&self, p: &Project, path: &Path) -> io::Result<ForcePlan> {
+        self.force_plan(&self.catalog()?, p, path)
+    }
+
+    fn force_plan(&self, c: &Catalog, p: &Project, path: &Path) -> io::Result<ForcePlan> {
+        let plan = self.removal(c, p, path, Some(false))?;
+        let refuse = |why: &str| Err(invalid(why));
+        if plan.workspace.is_main {
+            return refuse("it is the project's main checkout");
+        }
+        if plan.locked {
+            return refuse("it is locked. Unlock it with git worktree unlock first");
+        }
+        if plan.pinned {
+            return refuse("it is pinned. Unpin it first");
+        }
+        if let Some(other) = plan.nested.first() {
+            return Err(invalid(format!(
+                "it contains another checkout at {}. Move or delete that first",
+                other.display()
+            )));
+        }
+        let holds = |dir: &Path| crate::canonical_path(dir).map(|dir| dir.starts_with(path));
+        if holds(self.profile_dir())? || dirs::home_dir().is_some_and(|d| holds(&d).unwrap_or(true))
+        {
+            return refuse("it contains your home folder or Ruca's own data");
+        }
+        let Some(head) = plan.workspace.head else {
+            return refuse("it has no commit yet");
+        };
+        // Also refuses a path that is a link, or that this repository's Git no longer points to.
+        let checkout = Checkout::read(&p.path, path)?;
+        let admin = read(path, &["rev-parse", "--absolute-git-dir"])?;
+        let admin = Path::new(git::git_line(&admin)?);
+        match fs::read_dir(admin.join("modules")).map(|mut rows| rows.next().is_some()) {
+            Ok(true) => return refuse("it contains submodules with their own Git data"),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+        let mut unfinished = None;
+        for (file, name) in UNFINISHED {
+            if unfinished.is_none() && admin.join(file).try_exists()? {
+                unfinished = Some(name);
+            }
+        }
+        // Files first: one that changes while Git reads differs from its stamp at the next read.
+        let mut entries = BTreeMap::new();
+        walk(&scoped::root(path)?, Path::new(""), &mut entries)?;
+        let index = read(path, &["ls-files", "--stage", "-v", "-z"])?;
+        Ok(ForcePlan {
+            path: path.to_owned(),
+            only_here: only_here(&p.path, &head, plan.workspace.branch.as_deref())?,
+            branch: plan.workspace.branch,
+            head,
+            lost: lost(path, &index)?,
+            unfinished,
+            children: plan.children,
+            index: Sha256::digest(&index).to_vec(),
+            checkout,
+            entries,
+        })
+    }
+
+    /// Deletes the worktree and the work in it if all of it is still as `shown`. Its branch
+    /// stays, and its children stay on their own.
+    pub fn force_remove_worktree(&self, p: &Project, shown: &ForcePlan) -> io::Result<()> {
+        let path = &shown.path;
+        let untouched =
+            |e: io::Error| io::Error::new(e.kind(), format!("Nothing was deleted: {e}"));
+        let _git_mutation = activity::try_exclusive(self.profile_dir(), path).map_err(untouched)?;
+        self.change_catalog(|c| {
+            let now = self.force_plan(c, p, path).map_err(untouched)?;
+            if now != *shown {
+                return Err(invalid(
+                    "Nothing was deleted: something in this worktree was added or changed since. Review it again.",
+                ));
+            }
+            let root = scoped::root(path)?;
+            let mut left = now.entries;
+            let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
+            let all = files(&left);
+            // Git's own file goes last, so a deletion that stops leaves the worktree listed.
+            let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| {
+                if names(&root)?.iter().any(|name| name != ".git") {
+                    return Err(invalid("a file was added meanwhile"));
+                }
+                Ok(())
+            });
+            drop(root);
+            if let Err(e) = cleared {
+                return Err(io::Error::other(format!(
+                    "Deleting stopped partway: {e}. {} of {all} files are left in {}. The worktree stays listed, and its commits are untouched.",
+                    files(&left),
+                    path.display()
+                )));
+            }
+            let removed = git::git(&p.path)
+                .args(["worktree", "remove", "--force", "--"])
+                .arg(path)
+                .output()
+                .and_then(git::checked);
+            // Git can drop the worktree and still fail to delete the empty folder, as when a
+            // program on Windows runs in it.
+            if let Err(e) = removed
+                && workspaces(p)?.iter().any(|w| w.path == *path)
+            {
+                return Err(io::Error::other(format!(
+                    "The files are deleted, but Git kept the worktree: {e}"
+                )));
+            }
+            for child in &shown.children {
+                if let Some(tree) = c.worktree_lineage.get_mut(&p.path) {
+                    tree.set(&p.path, child, None)?;
+                }
+                if let Some(meta) = c.metadata.get_mut(&p.path).and_then(|m| m.get_mut(child)) {
+                    meta.parent = None;
+                }
+            }
+            Self::forget_removed(c, p, path);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
