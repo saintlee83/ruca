@@ -165,6 +165,9 @@ pub struct Tabs {
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
     recency: Vec<String>,
+    /// The pane in use when a terminal was last in front. `recency` cannot tell across groups:
+    /// entering one also counts the tab it shows.
+    last_terminal: Option<Uuid>,
     /// Orca's Tab Color, `#rrggbb` by who the tab is.
     pub colors: std::collections::BTreeMap<String, String>,
     /// User labels belong to tabs. They never overwrite an OSC title, pane name or conversation.
@@ -509,6 +512,24 @@ impl Tabs {
         if let Some(key) = self.front().map(Tab::key) {
             self.remember(key);
         }
+        if let Some(Tab::Terminal(split)) = self.front() {
+            self.last_terminal = Some(split.focused().id());
+        }
+    }
+
+    /// The terminal pane used last in this workspace, in either group.
+    pub(crate) fn terminal_in_use(&self) -> Option<Uuid> {
+        let last = self
+            .last_terminal
+            .and_then(|id| self.list.iter().position(|tab| tab.has_session(id)));
+        let mut order = std::iter::once(self.front)
+            .chain(last)
+            .chain(self.by_recency())
+            .chain(0..self.list.len());
+        order.find_map(|index| match self.list.get(index)? {
+            Tab::Terminal(split) => Some(split.focused().id()),
+            _ => None,
+        })
     }
 
     /// Ctrl+Tab cycles the active group's history. Tabs that were never
@@ -731,6 +752,22 @@ impl Tabs {
             .filter(|i| *i < self.list.len() && self.in_group(*i) == second)
             .map_or(self.list.len(), |i| (i + 1).max(self.pinned));
         self.insert_at(tab, at, second, false)
+    }
+
+    /// Add a tab at the end of the active group. The tabs on screen stay there.
+    pub(crate) fn insert_behind(&mut self, tab: Tab) -> usize {
+        if let Some(index) = self.list.iter().position(|open| open.same(&tab)) {
+            return index;
+        }
+        self.initial_shell = false;
+        self.closed.removed = None;
+        if self.in_group(self.front)
+            && let Some(group) = &mut self.group
+        {
+            group.members.push(tab.key());
+        }
+        self.list.push(tab);
+        self.list.len() - 1
     }
 
     fn insert_at(&mut self, tab: Tab, index: usize, second: bool, pinned: bool) -> usize {
