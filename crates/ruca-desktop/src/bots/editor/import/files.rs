@@ -22,6 +22,8 @@ const ENTRIES: usize = 2000;
 const FILES: usize = 64;
 const FILE_BYTES: u64 = 512 * 1024;
 const ALL_BYTES: u64 = 4 * 1024 * 1024;
+/// The secrets after which the rest of a note is not looked at.
+const SECRETS: usize = 1000;
 /// The longest fact Ruca stores, in UTF-16 units.
 const FACT: usize = 1000;
 
@@ -29,11 +31,16 @@ fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("a fixed pattern")
 }
 
-// The names Orca never opens: keys, logins, databases, settings and chat history. An export
-// folder can hold more, so text files named after a login are left out too.
+// The names Orca never opens: keys, logins, databases, settings and chat history.
 static PRIVATE_FILE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential|passw|passphrase|cookie|login).*|(.*[^a-z])?(auth|session|otp|api[^a-z]?key)s?([^a-z].*)?)$",
+        r"(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential).*)$",
+    )
+});
+/// An export folder can hold more, so notes named after a login or a chat are left out too.
+static PRIVATE_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)(passw|passphrase|cookie|login|transcript|conversation|histor(y|ies))|(^|[^a-z])(auth|session|otp|api[^a-z]?key|chat|message)s?([^a-z]|$)",
     )
 });
 static PRIVATE_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
@@ -327,10 +334,74 @@ struct Parsed {
     secrets: usize,
 }
 
+impl Parsed {
+    /// Adds the paragraphs and items of one section. Its headings are read once for all of them.
+    fn section(&mut self, heads: &Heads, blocks: Vec<Block>) {
+        let under = heads.text();
+        let hidden = heads.0.iter().any(|(.., hidden)| *hidden);
+        // "I never:" belongs to each item of the list after it.
+        let mut leads = [String::new(), String::new()];
+        let mut after_lead = false;
+        for block in blocks {
+            let kind = block.kind;
+            let before = match kind {
+                // The list has ended, unless the paragraph itself follows the colon.
+                0 if !after_lead => String::new(),
+                0 | 1 => leads[0].clone(),
+                _ => leads.join(" "),
+            };
+            match kind {
+                0 => leads = Default::default(),
+                1 => leads[1].clear(),
+                _ => {}
+            }
+            after_lead = kind < 2 && block.body.ends_with(':');
+            let body = format!("{before} {}", block.body).trim().to_owned();
+            if block.body.ends_with(':') {
+                // A bullet with nothing after its colon is a field nobody filled in.
+                if kind < 2 {
+                    leads[kind] = ending(if kind == 0 { &body } else { &block.body }, FACT);
+                }
+                continue;
+            }
+            if block.secret || hidden {
+                self.secrets += 1;
+                continue;
+            }
+            if self.facts.len() == memory::MAX_CONTEXT_FACTS || self.secrets >= SECRETS {
+                self.over += 1;
+                continue;
+            }
+            let whole = format!("{under}{body}");
+            if secret(&whole, &SECRET_PAIR) {
+                self.secrets += 1;
+                continue;
+            }
+            if kind == 0 && self.opening.is_none() {
+                self.opening = Some(whole.clone());
+            }
+            let mut pieces = parts(&whole, FACT);
+            if pieces.len() > 1 {
+                // Every part says what it is under. An unusually long heading gives way to its text.
+                let under = ending(format!("{under}{before}").trim(), FACT / 4);
+                let room = FACT - under.encode_utf16().count() - 1;
+                pieces = parts(&block.body, room)
+                    .into_iter()
+                    .map(|part| format!("{under} {part}").trim().to_owned())
+                    .collect();
+            }
+            for piece in pieces {
+                if self.facts.len() < memory::MAX_CONTEXT_FACTS {
+                    self.facts.push(piece);
+                } else {
+                    self.over += 1;
+                }
+            }
+        }
+    }
+}
+
 struct Block {
-    /// The headings it is under. Without them, a line below "Never" would mean its opposite.
-    under: String,
-    section: usize,
     /// 0 for a paragraph, 1 for a numbered item, 2 for a bullet.
     kind: usize,
     body: String,
@@ -349,16 +420,24 @@ impl Heads {
         let text = ending(text.trim_end_matches([':', '#', ' ']), FACT / 4);
         self.0.push((level, text, hidden));
     }
+
+    /// What its lines are under. Without it, a line below "Never" would mean its opposite.
+    fn text(&self) -> String {
+        // A file's own title ("SOUL.md - Who You Are") says nothing about its lines.
+        let heads = self.0.iter().filter(|(_, head, _)| !file_title(head));
+        heads.map(|(_, head, _)| format!("{head}: ")).collect()
+    }
 }
 
 /// A note as single-line facts: one for each paragraph and list item, with what it is under.
 fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
+    // The current section's, which share its headings.
     let mut blocks: Vec<Block> = vec![];
     let mut heads = Heads::default();
     // Settings between two rules at the start, whose end is no underline.
     let mut front = text.lines().next().is_some_and(|line| line.trim() == "---");
-    let (mut section, mut open, mut fenced, mut key) = (0, false, false, false);
+    let (mut open, mut fenced, mut key) = (false, false, false);
     for (at, raw) in text.lines().enumerate() {
         let line = clean(raw).replace("**", "");
         let line = URL_QUERY.replace_all(&line, "${1}${2}?…");
@@ -380,8 +459,8 @@ fn parse(text: &str) -> Parsed {
             continue;
         }
         if !fenced && let Some(heading) = HEADING.captures(trimmed) {
+            parsed.section(&heads, std::mem::take(&mut blocks));
             heads.enter(heading[1].len(), &heading[2], false);
-            section += 1;
             open = false;
             continue;
         }
@@ -391,14 +470,16 @@ fn parse(text: &str) -> Parsed {
             "" if trimmed.starts_with('-') => 2,
             _ => 0,
         };
-        if level > 0 && open && !fenced && !front {
-            let above = |block: &mut Block| block.section == section && block.kind == 0;
-            if let Some(block) = blocks.pop_if(above) {
-                heads.enter(level, &block.body, block.secret);
-                section += 1;
-                open = false;
-                continue;
-            }
+        if level > 0
+            && open
+            && !fenced
+            && !front
+            && let Some(block) = blocks.pop_if(|block| block.kind == 0)
+        {
+            parsed.section(&heads, std::mem::take(&mut blocks));
+            heads.enter(level, &block.body, block.secret);
+            open = false;
+            continue;
         }
         front &= at == 0 || trimmed != "---";
         // Rules, and the sign Hermes puts between memories.
@@ -408,8 +489,7 @@ fn parse(text: &str) -> Parsed {
         }
         let item = LIST_ITEM.captures(trimmed).filter(|_| !fenced);
         let hidden = secret(trimmed, &SECRET_LINE);
-        let last = blocks.last_mut().filter(|block| block.section == section);
-        match last {
+        match blocks.last_mut() {
             Some(block) if fenced || line.starts_with(' ') || (open && item.is_none()) => {
                 block.body.push(' ');
                 block.body.push_str(trimmed);
@@ -420,85 +500,16 @@ fn parse(text: &str) -> Parsed {
                     let kind = if item.get(1).is_some() { 2 } else { 1 };
                     (kind, item[2].to_owned())
                 });
-                // A file's own title ("SOUL.md - Who You Are") says nothing about its lines.
-                let under: Vec<&str> = heads
-                    .0
-                    .iter()
-                    .map(|(_, head, _)| head.as_str())
-                    .filter(|head| !file_title(head))
-                    .collect();
                 blocks.push(Block {
-                    under: under.join(": "),
-                    section,
                     kind,
                     body,
-                    secret: hidden || heads.0.iter().any(|(.., hidden)| *hidden),
+                    secret: hidden,
                 });
             }
         }
         open = true;
     }
-    // "I never:" belongs to each item of the list after it.
-    let mut leads = [String::new(), String::new()];
-    let (mut section, mut after_lead) = (0, false);
-    for block in blocks {
-        if block.section != section {
-            leads = Default::default();
-            section = block.section;
-            after_lead = false;
-        }
-        let kind = block.kind;
-        let before = match kind {
-            // The list has ended, unless the paragraph itself follows the colon.
-            0 if !after_lead => String::new(),
-            0 | 1 => leads[0].clone(),
-            _ => leads.join(" "),
-        };
-        match kind {
-            0 => leads = Default::default(),
-            1 => leads[1].clear(),
-            _ => {}
-        }
-        after_lead = kind < 2 && block.body.ends_with(':');
-        let body = format!("{before} {}", block.body).trim().to_owned();
-        if block.body.ends_with(':') {
-            // A bullet with nothing after its colon is a field nobody filled in.
-            if kind < 2 {
-                leads[kind] = ending(if kind == 0 { &body } else { &block.body }, FACT);
-            }
-            continue;
-        }
-        let under = if block.under.is_empty() {
-            String::new()
-        } else {
-            format!("{}: ", block.under)
-        };
-        let whole = format!("{under}{body}");
-        if block.secret || secret(&whole, &SECRET_PAIR) {
-            parsed.secrets += 1;
-            continue;
-        }
-        if kind == 0 && parsed.opening.is_none() {
-            parsed.opening = Some(whole.clone());
-        }
-        let mut pieces = parts(&whole, FACT);
-        if pieces.len() > 1 {
-            // Every part says what it is under. An unusually long heading gives way to its text.
-            let under = ending(format!("{under}{before}").trim(), FACT / 4);
-            let room = FACT - under.encode_utf16().count() - 1;
-            pieces = parts(&block.body, room)
-                .into_iter()
-                .map(|part| format!("{under} {part}").trim().to_owned())
-                .collect();
-        }
-        for piece in pieces {
-            if parsed.facts.len() < memory::MAX_CONTEXT_FACTS {
-                parsed.facts.push(piece);
-            } else {
-                parsed.over += 1;
-            }
-        }
-    }
+    parsed.section(&heads, blocks);
     parsed
 }
 
@@ -567,7 +578,12 @@ fn notes(dir: &Dir, known: bool, left: &mut Left) -> io::Result<Vec<(usize, Stri
         let shown = clean(&entry.file_name().to_string_lossy());
         let name = entry.file_name().into_string().unwrap_or_default();
         let lower = name.to_ascii_lowercase();
-        if PRIVATE_FILE.is_match(&name) || kind.is_dir() && PRIVATE_FOLDER.is_match(&name) {
+        let private = if kind.is_dir() {
+            PRIVATE_FOLDER.is_match(&name)
+        } else {
+            PRIVATE_NOTE.is_match(&name)
+        };
+        if private || PRIVATE_FILE.is_match(&name) {
             left.private.push(shown);
         } else if kind.is_symlink() {
             left.links.push(shown);

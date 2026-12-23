@@ -308,6 +308,32 @@ fn a_long_heading_or_lead_is_not_copied_whole_to_each_line() {
 }
 
 #[test]
+fn a_note_of_tiny_entries_under_long_headings_is_not_read_to_the_end() {
+    let heads = |count| -> String {
+        let head = |level| format!("{} {}\n", "#".repeat(level), "한 ".repeat(124));
+        (1..=count).map(head).collect()
+    };
+    // Paragraphs and leads under six headings, sections under five, secrets told by a heading.
+    for (text, facts, over, secrets) in [
+        (heads(6) + &"a\n\n".repeat(40_000), 200, 39_800, 0),
+        (heads(6) + &"a:\n\n".repeat(10_000), 0, 0, 0),
+        (heads(5) + &"###### b\na\n".repeat(10_000), 200, 9_800, 0),
+        (
+            heads(5) + "###### password\n" + &": a\n\n".repeat(10_000),
+            0,
+            9_000,
+            SECRETS,
+        ),
+    ] {
+        let parsed = parse(&text);
+        assert_eq!(
+            (parsed.facts.len(), parsed.over, parsed.secrets),
+            (facts, over, secrets)
+        );
+    }
+}
+
+#[test]
 fn an_underlined_heading_is_a_heading() {
     let facts = |text| parse(text).facts;
     assert_eq!(
@@ -338,9 +364,10 @@ fn a_secret_in_a_heading_takes_its_lines_with_it() {
 }
 
 #[test]
-fn a_login_s_file_is_left_out_by_its_name_or_its_first_line() -> io::Result<()> {
+fn a_login_s_or_a_chat_s_file_is_left_out() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    let export = root.path().join("sage-export");
+    // Only what is inside is judged by these names.
+    let export = root.path().join("chat-bot");
     put(&export, "about-the-author.txt", "Sage plans trips.")?;
     for private in [
         "cookies.txt",
@@ -348,6 +375,9 @@ fn a_login_s_file_is_left_out_by_its_name_or_its_first_line() -> io::Result<()> 
         "my auth 2.md",
         "Login notes.md",
         "api_key.txt",
+        "chat-history.txt",
+        "Chats 2026.md",
+        "transcript.md",
     ] {
         put(&export, private, "opaque")?;
     }
@@ -359,6 +389,6 @@ fn a_login_s_file_is_left_out_by_its_name_or_its_first_line() -> io::Result<()> 
         "{:?}",
         files.left
     );
-    assert_eq!(files.left[0].split(", ").count(), 7);
+    assert!(files.left[0].ends_with("and 3 more"), "{:?}", files.left);
     Ok(())
 }
