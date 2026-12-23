@@ -218,6 +218,12 @@ impl Tasks {
                 self.source = Source::Jira;
             }
             Destination::Search(view, text) => {
+                // This search replaces one of the last run that was not shown yet.
+                match view {
+                    View::Issues => self.queries.issues.clear(),
+                    View::PRs => self.queries.prs.clear(),
+                    View::Projects => {}
+                }
                 match view {
                     View::Issues => {
                         let list = self.issues.get_or_insert_with(Issues::default);

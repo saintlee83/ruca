@@ -183,7 +183,7 @@ pub(super) struct Pulls {
     badges: badges::Page,
     open_checks: Option<u64>,
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
-    search: Option<Search>,
+    pub(crate) search: Option<Search>,
     detail: Option<detail::Detail>,
     /// The repository the first read must still find at the origin.
     expected: Option<String>,
@@ -225,8 +225,8 @@ impl Pulls {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
         Self::new(path, ctx, None)
     }
-    pub fn tasks(path: &Path, ctx: &egui::Context) -> Self {
-        Self::new(path, ctx, Some(Search::new(Kind::PullRequest)))
+    pub fn tasks(path: &Path, ctx: &egui::Context, search: Search) -> Self {
+        Self::new(path, ctx, Some(search))
     }
     pub(crate) fn selected_task(
         path: &Path,

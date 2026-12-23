@@ -54,7 +54,7 @@ impl Key {
 
 /// Avoid saving known credential assignments, access keys, private keys,
 /// credentials in URLs, and names of local authentication files.
-fn eligible(text: &str) -> bool {
+pub(crate) fn eligible(text: &str) -> bool {
     const SECRETS: &str = r#"(?ix)
             -----begin[^\r\n]*private\skey----- |
             \b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[baprs]-)[\w-]{8,} |
