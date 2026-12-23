@@ -675,7 +675,7 @@ impl Chat {
         }
     }
 
-    fn go_latest(&mut self) {
+    pub(crate) fn go_latest(&mut self) {
         self.before = None;
         self.updated = None;
         self.transcript.reset();

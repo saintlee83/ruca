@@ -473,9 +473,34 @@ impl Desktop {
         }
         if self.workspace.as_ref() == Some(&workspace) {
             self.page = crate::Page::Workbench;
+            self.show_latest(&workspace, key);
             self.open_thread(workspace, key);
         } else if self.listed_owner(&workspace).is_some() {
+            self.show_latest(&workspace, key);
             self.next = Some(Navigation::Activity(workspace, Some(key)));
+        }
+    }
+
+    /// Orca's scroll to the new output: a pane the user scrolled back returns to its end. One
+    /// that is not open yet starts there.
+    fn show_latest(&mut self, workspace: &std::path::Path, key: ThreadKey) {
+        match key {
+            ThreadKey::Terminal(pane) => {
+                let tabs = self.benches.get_mut(workspace);
+                tabs.into_iter()
+                    .flat_map(|tabs| tabs.terminals_mut())
+                    .flat_map(|split| split.leaves_mut())
+                    .filter(|leaf| leaf.id() == pane)
+                    .for_each(|leaf| leaf.show_latest());
+            }
+            ThreadKey::Chat(chat) => {
+                let history = self.chat_panes.get_mut(workspace);
+                history
+                    .filter(|pane| pane.conversation() == Some(chat))
+                    .into_iter()
+                    .chain(self.conversations.get_mut(&chat))
+                    .for_each(|pane| pane.go_latest());
+            }
         }
     }
 

@@ -82,6 +82,7 @@ impl Editor {
             run: trusted,
             trust: trusted,
             wait: self.wait,
+            seen: false,
         })
     }
 

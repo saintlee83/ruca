@@ -135,6 +135,52 @@ fn text(h: &mut Window, input: &str) {
 }
 
 #[test]
+fn only_a_followed_notification_returns_a_scrolled_terminal_and_its_chat_to_the_end()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let fixture = Fixture::new(&app, &path)?;
+    let mut pane = fixture.terminal(&app, "Agent")?;
+    let lines = "live output\r\n".repeat(120);
+    pane.session.feed_find_fixture(&lines);
+    pane.session.scroll(8);
+    let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(pane)), Tab::Browser], 0);
+    app.benches.insert(path.clone(), tabs);
+    let mut h = paint(app);
+    let place = |h: &Window| {
+        let pane = fixture.pane(h);
+        pane.session.with_screen(|s| s.scrollback())
+    };
+    let leaf = |h: &mut Window, act: &dyn Fn(&mut Terminal)| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        tabs.terminals_mut()
+            .flat_map(|split| split.leaves_mut())
+            .for_each(act);
+    };
+    let key = crate::activity::ThreadKey::Terminal(fixture.id);
+
+    leaf(&mut h, &|pane| pane.session.feed_find_fixture("more\r\n"));
+    h.run_steps(3);
+    assert!(place(&h) >= 8);
+    h.state_mut().open_notified((path.clone(), key));
+    h.run_steps(3);
+    assert_eq!(place(&h), 0);
+
+    // The same pane shown as a chat keeps its own place.
+    click(&mut h, "Continue in chat");
+    leaf(&mut h, &|pane| {
+        pane.linked_chat.as_mut().unwrap().scroll = Some(5.0)
+    });
+    h.run_steps(3);
+    let chat = |h: &Window| fixture.pane(h).linked_chat.as_ref().unwrap().scroll;
+    assert_eq!(chat(&h), Some(5.0));
+    h.state_mut().open_notified((path.clone(), key));
+    h.run_steps(3);
+    assert_eq!(chat(&h), None);
+    Ok(())
+}
+
+#[test]
 fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut app, path) = window(root.path())?;

@@ -134,6 +134,7 @@ fn an_unbundled_run_leaves_the_notification_center_alone_and_unknown_clicks_have
 #[test]
 fn a_click_opens_the_exact_chat_else_its_workspace_else_nothing() -> io::Result<()> {
     use crate::{Page, activity::ThreadKey, tabs::Tab};
+    use egui_kittest::kittest::Queryable;
     let temp = tempfile::tempdir()?;
     let root = ruca_workspace::canonical_path(temp.path())?;
     let store = Store::new(root.join("state"));
@@ -199,5 +200,51 @@ fn a_click_opens_the_exact_chat_else_its_workspace_else_nothing() -> io::Result<
     h.run_steps(2);
     assert_eq!(h.state().workspace.as_ref(), Some(&there));
     assert!(shown(&h, chat));
+
+    // The user reads back in it. New output leaves the place alone, a click goes to it.
+    let db = root.join("state/sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(db).unwrap();
+    let add = |number: u32| {
+        let turn = rusqlite::params![
+            chat.to_string(),
+            Uuid::new_v4().to_string(),
+            format!("question {number}"),
+            format!("answer {number}"),
+        ];
+        db.execute("INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,?,'completed',1)", turn)
+            .unwrap();
+    };
+    (1..=20).for_each(add);
+    let wait = |h: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+        let until = Instant::now() + Duration::from_secs(60);
+        while h.query_by_label(label).is_none() {
+            assert!(Instant::now() < until, "{label} is not shown");
+            h.run_steps(2);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(&mut h, "answer 20");
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(egui::pos2(640., 300.)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 400.),
+            modifiers: Default::default(),
+        },
+    ]);
+    h.run_steps(20);
+    h.get_by_label("Jump to latest");
+    add(21);
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    h.get_by_label("Jump to latest");
+    h.state_mut()
+        .open_notified((there.clone(), ThreadKey::Chat(chat)));
+    h.run_steps(4);
+    wait(&mut h, "answer 21");
+    assert!(h.query_by_label("Jump to latest").is_none());
     Ok(())
 }

@@ -2,6 +2,8 @@
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
 //! at a time so a table of contents can scroll to each.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod pdf;
 pub(crate) mod review;
 
 use eframe::egui::{self, Align, RichText, Ui};
@@ -71,14 +73,15 @@ impl Section<'_> {
 // Use the same extensions as the preview renderer when deciding what is
 // a heading or an image, rather than syntax inside a code block.
 fn parser(text: &str) -> Parser<'_> {
-    Parser::new_ext(
-        text,
-        Options::ENABLE_TABLES
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_DEFINITION_LIST,
-    )
+    Parser::new_ext(text, options())
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_DEFINITION_LIST
 }
 
 /// Text shown by CommonMark. Emphasis, links and inline code can split one
