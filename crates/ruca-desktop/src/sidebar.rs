@@ -43,6 +43,7 @@ use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
+use ruca_workspace::workspace_meta::PullLink;
 use ruca_workspace::{Project, ProjectKind, Workspace};
 use std::collections::BTreeMap;
 use std::io;
@@ -318,10 +319,34 @@ pub(crate) fn pull_for<'a>(
     pulls: &'a [PullRequest],
     branch: Option<&str>,
 ) -> Option<&'a PullRequest> {
-    let branch = branch?;
-    pulls
-        .iter()
-        .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
+    pulls.iter().find(|pull| offers(pull, branch))
+}
+
+fn offers(pull: &PullRequest, branch: Option<&str>) -> bool {
+    branch.is_some_and(|branch| pull.head_ref_name == branch && pull.base_ref_name != branch)
+}
+
+/// The pull request of a workspace: the one the user linked, or else the open one that
+/// offers its branch and was not unlinked. A linked one may not have been read yet.
+pub(crate) fn workspace_pull<'a>(
+    reviews: Option<&'a ruca_workspace::github::sidebar::Reviews>,
+    branch: Option<&str>,
+    link: Option<&PullLink>,
+) -> Option<(u64, Option<&'a PullRequest>)> {
+    let repo = reviews.and_then(|reviews| reviews.repo.as_deref());
+    if let Some(number) = link.and_then(|link| link.linked(repo)) {
+        let known = reviews.and_then(|reviews| {
+            let linked = reviews.linked.iter().map(|row| &row.pull);
+            let finished = reviews.finished.iter().map(|row| &row.pull);
+            let mut all = reviews.open.iter().chain(linked).chain(finished);
+            all.find(|pull| pull.number == number)
+        });
+        return Some((number, known));
+    }
+    let hidden = |pull: &PullRequest| link.is_some_and(|link| link.hides(repo, pull.number));
+    let mut open = reviews?.open.iter();
+    let pull = open.find(|pull| offers(pull, branch) && !hidden(pull))?;
+    Some((pull.number, Some(pull)))
 }
 
 fn card_checks(
@@ -2696,7 +2721,6 @@ impl Desktop {
                 let current = self.project.as_ref() == Some(project);
                 let git = project.kind == ProjectKind::Git;
                 let (workspaces, metadata) = self.listed(project);
-                let pulls = self.listings.get(&project.path).map(|l| &l.pulls.open[..]);
                 row.apply(&mut card);
                 card.deletable = current && git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
@@ -2716,13 +2740,18 @@ impl Desktop {
                 let asleep = self.asleep(&w.path);
                 card.asleep = asleep;
                 card.live = self.has_sessions(&w.path);
-                let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
-                card.pull = pull
+                let reviews = self.listings.get(&project.path).map(|l| &*l.pulls);
+                let link = meta.and_then(|m| m.pull.as_ref());
+                let chosen_pull = workspace_pull(reviews, w.branch.as_deref(), link);
+                let pull = chosen_pull.and_then(|(_, pull)| pull);
+                card.pull = chosen_pull
                     .filter(|_| preferences.pulls)
-                    .map(|pull| match pull.is_draft {
-                        true => format!("Draft #{}", pull.number),
-                        false => format!("#{}", pull.number),
-                    });
+                    .map(
+                        |(number, pull)| match pull.is_some_and(|pull| pull.is_draft) {
+                            true => format!("Draft #{number}"),
+                            false => format!("#{number}"),
+                        },
+                    );
                 card.live |= card
                     .agents
                     .iter()
@@ -2745,10 +2774,6 @@ impl Desktop {
                 let shared = !matches!(lane, Lane::Project(_))
                     && multiple
                     && self.settings.card_project_name;
-                let reviews = self
-                    .listings
-                    .get(&project.path)
-                    .map(|listing| &listing.pulls);
                 let rollup = pull.and_then(|pr| reviews?.badges.get(&pr.number));
                 let checks = pull.and_then(|pr| card_checks(&self.checks, w, pr.number, rollup));
                 let conflicting_pull = rollup

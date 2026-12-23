@@ -9,7 +9,7 @@ use crate::{
 use eframe::egui::{self, Ui};
 use ruca_workspace::github::{
     people::{self as github, Change, Item, Kind, has, names},
-    pull_details::Header,
+    pull_details::{Header, Revision},
 };
 use serde_json::Value;
 use std::{path::Path, time::Instant};
@@ -79,6 +79,12 @@ impl Listed {
         let mut editor = shared.lock().unwrap();
         editor.row(ui, rect, path, &self.item, &self.labels, &self.assignees);
     }
+}
+
+pub(super) fn sending(ctx: &egui::Context, rev: &Revision) -> bool {
+    let shared = editor(ctx, &Item::Pull(rev.clone()));
+    let editor = shared.lock().unwrap();
+    editor.sending()
 }
 
 /// The last verdict of everyone who reviewed. A later comment does not withdraw an approval.
@@ -175,7 +181,6 @@ mod tests {
         files::Viewed,
     };
     use egui_kittest::{Harness, kittest::Queryable};
-    use ruca_workspace::github::pull_details::Revision;
     use serde_json::json;
     use std::{
         io,

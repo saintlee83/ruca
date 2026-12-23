@@ -388,10 +388,10 @@ Further visible browser features; platform-specific via wry and page scripts —
 
 Visible browser toolbar feature, no accounts; heavy page-script work kept together — 5 tasks (S 1 · M 1 · L 3)
 
-- [S] Add the Annotate, grab or draw toolbar button — `browser.rs`
-- [L] Grab a page element and copy its contents or screenshot — `browser.rs`
-- [L] Comment on elements with numbered markers — `browser.rs`
-- [M] Add the notes tray and send feedback to an agent — `browser.rs, review.rs`
+- ◐ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — One button picks an element to copy or comment on. Drawing is pending below.
+- ✓ [L] Grab a page element and copy its contents or screenshot — `browser/annotate/page.rs`. In the macOS view only. A picture shows the part of the element that is in view.
+- ✓ [L] Comment on elements with numbered markers — `browser/annotate.rs`
+- ✓ [M] Add the notes tray and send feedback to an agent — `browser/annotate.rs`. Notes go to the Chat composer or an agent terminal for review, and last until the app closes.
 - [L] Draw on a page screenshot — `browser.rs`
 
 ### 24. Automations page
@@ -499,11 +499,11 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace. Plugin and bundled sources are pending.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
-- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — Copy path and Reveal file are available in the details dialog.
-- [M] Add skills selection mode — `skills.rs`
-- [M] Add Manage installs with install targets — `skills.rs`
+- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
+- ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
+- ✓ [M] Add Manage installs with install targets — `skills/installs.rs`, `skill_copy.rs`
 - ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
 - ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
 - ✓ [M] Use the artifact row menu, select several rows and confirm deletion of the reviewed versions — `artifacts.rs`.
@@ -535,7 +535,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
 - ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
-- [S] Add reactions on PR comments — `pulls.rs`
+- ✓ [S] Add reactions on PR comments — `pulls/marks.rs` — Comments, reviews and thread replies show reactions and add or remove your own. Threads also show whether they are resolved, with Resolve and Unresolve.
 - ✓ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages and list rows have searchable pickers. An issue can be closed as completed, not planned or a duplicate of another issue, and reopened. As in Orca, a PR row does not change the state of the PR.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
@@ -554,9 +554,9 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
-- [L] Show and act on PR comments in Checks — `checks_panel.rs`
-- [L] Add PR actions to the Checks panel — `checks_panel.rs`
-- ◐ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs` — Source Control pushes the branch when needed and creates the PR. Linking and unlinking an existing PR remain.
+- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
+- ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
+- ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin repository by number or URL, or unlinks it, and the card and Source Control follow.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.

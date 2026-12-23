@@ -638,7 +638,10 @@ impl Editor {
             return;
         }
         ui.add_enabled_ui(enabled, |ui| {
-            ui.menu_button("@ Mention", |ui| {
+            let button = ui.button("@ Mention");
+            // Not the button's own ID, which changes when a refresh adds something above it.
+            let menu = ui.id().with(("mention", self.id));
+            egui::Popup::menu(&button).id(menu).show(|ui| {
                 for login in users {
                     if ui.button(format!("@{login}")).clicked() {
                         if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
@@ -649,7 +652,7 @@ impl Editor {
                         ui.close();
                     }
                 }
-            })
+            });
         });
     }
 }

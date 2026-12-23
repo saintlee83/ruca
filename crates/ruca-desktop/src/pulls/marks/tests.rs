@@ -1,0 +1,183 @@
+use super::*;
+use crate::pulls::conversation::Conversation;
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::github::pull_details::marks::{Reaction, Thread};
+use serde_json::json;
+use std::{
+    io,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const PATH: &str = "missing-checkout";
+
+struct Page {
+    header: Header,
+    conversation: Conversation,
+}
+
+type Window = Harness<'static, Page>;
+type Sent = Arc<Mutex<Vec<(String, Mark)>>>;
+
+fn page(number: u64) -> Page {
+    let item = json!({"title":"Adjust the parser","number":number,"id":number,"body":"",
+        "base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40)},
+        "head":{"sha":"a".repeat(40)}});
+    let threads = vec![
+        json!({"id":11,"node_id":"C","body":"First thread","user":{"login":"ada"}}),
+        json!({"id":12,"node_id":"R","in_reply_to_id":11,"body":"A reply","user":{"login":"sam"}}),
+    ];
+    Page {
+        header: Header {
+            revision: Revision::from_item("owner/repo", number, &item).unwrap(),
+            item,
+            access: None,
+        },
+        conversation: Conversation::fixture(threads),
+    }
+}
+
+fn row(content: &str, count: u64, mine: bool) -> Reaction {
+    Reaction {
+        content: content.into(),
+        count,
+        mine,
+    }
+}
+
+/// The path does not exist, so the read fails before it could reach GitHub.
+fn window() -> (Window, Sent, mpsc::Sender<io::Result<State>>) {
+    let mut ui = Harness::builder()
+        .with_size(egui::vec2(900.0, 900.0))
+        .build_ui_state(
+            |ui, page: &mut Page| {
+                page.conversation
+                    .show(ui, Path::new(PATH), &page.header, None);
+            },
+            page(7),
+        );
+    let sent = Sent::default();
+    let (reply, replies) = mpsc::channel();
+    let (log, replies) = (sent.clone(), Mutex::new(replies));
+    with(&ui, |marks| {
+        marks.fake = Some(Arc::new(move |node, mark| {
+            log.lock().unwrap().push((node.to_owned(), mark));
+            replies.lock().unwrap().recv().unwrap()
+        }))
+    });
+    wait(&mut ui, |marks| marks.error.is_some());
+    ui.get_by_label_contains("Could not read reactions and resolved threads.");
+    with(&ui, |marks| {
+        marks.error = None;
+        marks.known.threads.insert(
+            "C".into(),
+            Thread {
+                node: "T".into(),
+                resolved: false,
+            },
+        );
+        for node in ["C", "R"] {
+            let rows = vec![row("HEART", 2, false), row("EYES", 0, false)];
+            marks.known.reactions.insert(node.into(), rows);
+        }
+    });
+    ui.run_steps(3);
+    (ui, sent, reply)
+}
+
+fn with<T>(ui: &Window, look: impl FnOnce(&mut Marks) -> T) -> T {
+    let shared = marks(&ui.ctx, Path::new(PATH), &page(7).header.revision);
+    let mut marks = shared.lock().unwrap();
+    look(&mut marks)
+}
+
+fn wait(ui: &mut Window, done: impl Fn(&Marks) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !with(ui, |marks| done(marks)) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    ui.run_steps(3);
+}
+
+#[test]
+fn a_thread_is_resolved_once_and_its_answer_stays_with_its_pull_request() {
+    let (mut ui, sent, reply) = window();
+    assert!(ui.query_by_label("Resolved").is_none());
+    for _ in 0..2 {
+        ui.get_by_label("Resolve").click();
+        ui.run_steps(2);
+    }
+    // The answer arrives while another pull request with the same comments is on screen.
+    *ui.state_mut() = page(8);
+    reply
+        .send(Ok(State {
+            resolved: Some(true),
+            reactions: vec![],
+        }))
+        .unwrap();
+    ui.run_steps(5);
+    assert!(ui.query_by_label("Resolved").is_none());
+    *ui.state_mut() = page(7);
+    wait(&mut ui, |marks| marks.sending.is_none());
+    ui.get_by_label("Resolved");
+    ui.get_by_label("Unresolve");
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [("T".to_owned(), Mark::Resolved(true))]
+    );
+}
+
+#[test]
+fn a_reaction_goes_to_its_own_comment_and_a_failure_changes_nothing() {
+    let (mut ui, sent, reply) = window();
+    // The root comment comes first, then its reply. A count of zero is not shown.
+    assert_eq!(ui.get_all_by_label("2 heart reactions").count(), 2);
+    assert!(ui.query_by_label("0 eyes reactions").is_none());
+    ui.get_all_by_label("2 heart reactions")
+        .last()
+        .unwrap()
+        .click();
+    ui.run_steps(2);
+    reply
+        .send(Ok(State {
+            resolved: None,
+            reactions: vec![row("HEART", 3, true)],
+        }))
+        .unwrap();
+    wait(&mut ui, |marks| marks.sending.is_none());
+    ui.get_by_label("2 heart reactions");
+    ui.get_by_label("3 heart reactions").click();
+    ui.run_steps(2);
+    reply
+        .send(Err(io::Error::other("GitHub refused the change.")))
+        .unwrap();
+    wait(&mut ui, |marks| marks.sending.is_none());
+    ui.get_by_label("GitHub refused the change.");
+    ui.get_by_label("3 heart reactions");
+    let heart = |add| {
+        let content = "HEART";
+        ("R".to_owned(), Mark::Reaction { content, add })
+    };
+    assert_eq!(*sent.lock().unwrap(), [heart(true), heart(false)]);
+}
+
+#[test]
+fn a_reaction_nobody_gave_yet_is_added_from_the_menu() {
+    let (mut ui, sent, _reply) = window();
+    ui.get_all_by_label("Add reaction").next().unwrap().click();
+    ui.run_steps(3);
+    ui.get_by_label("Add eyes reaction").click();
+    ui.run_steps(3);
+    let (content, add) = ("EYES", true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sent.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [("C".to_owned(), Mark::Reaction { content, add })]
+    );
+}
