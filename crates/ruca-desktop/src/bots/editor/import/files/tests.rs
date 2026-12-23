@@ -105,7 +105,7 @@ fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::R
     assert_eq!(
         files.left,
         [
-            "May hold logins or chat history, never opened: .env, api-tokens.md, auth.json, credentials",
+            "May hold logins or chat history, not read: .env, api-tokens.md, auth.json, credentials",
             "Not taken over: HEARTBEAT.md, README.md, skills",
         ]
     );
@@ -305,4 +305,60 @@ fn a_long_heading_or_lead_is_not_copied_whole_to_each_line() {
             assert!(said.trim_end_matches(':').ends_with("never"), "{fact}");
         }
     }
+}
+
+#[test]
+fn an_underlined_heading_is_a_heading() {
+    let facts = |text| parse(text).facts;
+    assert_eq!(
+        facts("Rules\n=====\nIntro\n\nNever\ndo this\n---\n\n- Send mail\n\n---\n- Lie\n"),
+        [
+            "Rules: Intro",
+            "Rules: Never do this: Send mail",
+            "Rules: Never do this: Lie"
+        ]
+    );
+    assert_eq!(
+        facts("---\nvibe: calm\n---\nHello\n---\nThere"),
+        ["vibe: calm", "Hello: There"]
+    );
+    assert_eq!(facts("- One\n---\nTwo"), ["One", "Two"]);
+}
+
+#[test]
+fn a_secret_in_a_heading_takes_its_lines_with_it() {
+    for heading in [
+        "## The password of the mail is abc123\n",
+        "The password of the mail is abc123\n---\n",
+    ] {
+        let parsed = parse(&format!("{heading}- Read it\n\n# Work\n- Report\n"));
+        assert_eq!(parsed.facts, ["Work: Report"], "{heading}");
+        assert_eq!(parsed.secrets, 1);
+    }
+}
+
+#[test]
+fn a_login_s_file_is_left_out_by_its_name_or_its_first_line() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let export = root.path().join("sage-export");
+    put(&export, "about-the-author.txt", "Sage plans trips.")?;
+    for private in [
+        "cookies.txt",
+        "session.txt",
+        "my auth 2.md",
+        "Login notes.md",
+        "api_key.txt",
+    ] {
+        put(&export, private, "opaque")?;
+    }
+    put(&export, "jar.txt", "# Netscape HTTP Cookie File\n\nopaque")?;
+    let files = read(&export, None)?;
+    assert_eq!(facts(&files), ["Sage plans trips."]);
+    assert!(
+        files.left[0].starts_with("May hold logins"),
+        "{:?}",
+        files.left
+    );
+    assert_eq!(files.left[0].split(", ").count(), 7);
+    Ok(())
 }

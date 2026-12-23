@@ -51,6 +51,13 @@ fn a_found_bot_is_reviewed_then_made_once_even_after_a_failure() -> io::Result<(
             .saving()
     );
 
+    let purpose =
+        |h: &crate::bots::tests::Window| h.state().new_bot.as_ref().unwrap().purpose.clone();
+    pressed(&mut h, "SOUL.md · 2");
+    assert_eq!(purpose(&h), "", "the purpose was read from that file");
+    pressed(&mut h, "SOUL.md · 0");
+    assert_eq!(purpose(&h), "You keep the release notes.");
+
     pressed(&mut h, "USER.md · 1");
     assert!(h.query_by_label("Lives in Busan").is_none());
     let bin = root.path().join("bin");

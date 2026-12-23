@@ -29,10 +29,11 @@ fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("a fixed pattern")
 }
 
-// The names Orca never opens: keys, logins, databases, settings and chat history.
+// The names Orca never opens: keys, logins, databases, settings and chat history. An export
+// folder can hold more, so text files named after a login are left out too.
 static PRIVATE_FILE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential|password).*)$",
+        r"(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential|passw|passphrase|cookie|login).*|(.*[^a-z])?(auth|session|otp|api[^a-z]?key)s?([^a-z].*)?)$",
     )
 });
 static PRIVATE_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
@@ -215,6 +216,8 @@ pub(super) struct Note {
 pub(super) struct Files {
     pub name: String,
     pub purpose: String,
+    /// The note the purpose is from.
+    pub purpose_from: Option<usize>,
     pub notes: Vec<Note>,
     pub left: Vec<String>,
 }
@@ -334,13 +337,29 @@ struct Block {
     secret: bool,
 }
 
+/// The headings a line is under: level, text and whether it looks like it holds a secret.
+#[derive(Default)]
+struct Heads(Vec<(usize, String, bool)>);
+
+impl Heads {
+    fn enter(&mut self, level: usize, text: &str, hidden: bool) {
+        self.0.retain(|(above, ..)| *above < level);
+        let hidden = hidden || secret(text, &SECRET_LINE);
+        // Copied to every line below it, so its length is bounded.
+        let text = ending(text.trim_end_matches([':', '#', ' ']), FACT / 4);
+        self.0.push((level, text, hidden));
+    }
+}
+
 /// A note as single-line facts: one for each paragraph and list item, with what it is under.
 fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
     let mut blocks: Vec<Block> = vec![];
-    let mut heads: Vec<(usize, String)> = vec![];
+    let mut heads = Heads::default();
+    // Settings between two rules at the start, whose end is no underline.
+    let mut front = text.lines().next().is_some_and(|line| line.trim() == "---");
     let (mut section, mut open, mut fenced, mut key) = (0, false, false, false);
-    for raw in text.lines() {
+    for (at, raw) in text.lines().enumerate() {
         let line = clean(raw).replace("**", "");
         let line = URL_QUERY.replace_all(&line, "${1}${2}?…");
         let trimmed = line.trim();
@@ -361,15 +380,27 @@ fn parse(text: &str) -> Parsed {
             continue;
         }
         if !fenced && let Some(heading) = HEADING.captures(trimmed) {
-            let level = heading[1].len();
-            heads.retain(|(above, _)| *above < level);
-            // Copied to every line below it, so its length is bounded.
-            let heading = heading[2].trim_end_matches([':', '#', ' ']);
-            heads.push((level, ending(heading, FACT / 4)));
+            heads.enter(heading[1].len(), &heading[2], false);
             section += 1;
             open = false;
             continue;
         }
+        // A paragraph right above a line of = or - is a heading too.
+        let level = match trimmed.trim_matches(|c| trimmed.starts_with(c) && "=-".contains(c)) {
+            "" if trimmed.starts_with('=') => 1,
+            "" if trimmed.starts_with('-') => 2,
+            _ => 0,
+        };
+        if level > 0 && open && !fenced && !front {
+            let above = |block: &mut Block| block.section == section && block.kind == 0;
+            if let Some(block) = blocks.pop_if(above) {
+                heads.enter(level, &block.body, block.secret);
+                section += 1;
+                open = false;
+                continue;
+            }
+        }
+        front &= at == 0 || trimmed != "---";
         // Rules, and the sign Hermes puts between memories.
         if trimmed.is_empty() || trimmed == "§" || trimmed.chars().all(|c| "-*_=".contains(c)) {
             open &= fenced;
@@ -391,8 +422,9 @@ fn parse(text: &str) -> Parsed {
                 });
                 // A file's own title ("SOUL.md - Who You Are") says nothing about its lines.
                 let under: Vec<&str> = heads
+                    .0
                     .iter()
-                    .map(|(_, head)| head.as_str())
+                    .map(|(_, head, _)| head.as_str())
                     .filter(|head| !file_title(head))
                     .collect();
                 blocks.push(Block {
@@ -400,7 +432,7 @@ fn parse(text: &str) -> Parsed {
                     section,
                     kind,
                     body,
-                    secret: hidden,
+                    secret: hidden || heads.0.iter().any(|(.., hidden)| *hidden),
                 });
             }
         }
@@ -598,6 +630,7 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
     let mut read = Files {
         name: String::new(),
         purpose: String::new(),
+        purpose_from: None,
         notes: vec![],
         left: vec![],
     };
@@ -613,17 +646,28 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
             continue;
         };
         room -= text.len() as u64;
+        // What browsers and curl write at the top of a cookie file, whatever its name.
+        if text
+            .lines()
+            .take(5)
+            .any(|line| line.contains("HTTP Cookie File"))
+        {
+            left.private.push(clean(&file));
+            continue;
+        }
         let mut parsed = parse(&text);
         secrets += parsed.secrets;
         if file.eq_ignore_ascii_case("IDENTITY.md") {
             read.name = given_name(&text).unwrap_or_default();
             // The new bot is told the name chosen for it.
             parsed.facts.retain(|fact| !fact.starts_with("Name:"));
-        } else if read.purpose.is_empty() && matches!(order, 0 | 5..) {
-            read.purpose = parsed
-                .opening
-                .and_then(|opening| parts(&opening, 200).into_iter().next())
-                .unwrap_or_default();
+        } else if read.purpose_from.is_none()
+            && matches!(order, 0 | 5..)
+            && !parsed.facts.is_empty()
+            && let Some(opening) = &parsed.opening
+        {
+            read.purpose = parts(opening, 200).into_iter().next().unwrap_or_default();
+            read.purpose_from = Some(read.notes.len());
         }
         if !parsed.facts.is_empty() {
             read.notes.push(Note {
@@ -653,7 +697,7 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
     }
     for (why, names) in [
         (
-            "May hold logins or chat history, never opened",
+            "May hold logins or chat history, not read",
             &mut left.private,
         ),
         ("Links, not followed", &mut left.links),

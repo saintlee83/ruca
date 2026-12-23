@@ -177,7 +177,7 @@ impl Taken {
         ui.add_space(4.);
     }
 
-    pub(super) fn review(&mut self, ui: &mut Ui, name: &str) {
+    pub(super) fn review(&mut self, ui: &mut Ui, name: &str, purpose: &mut String) {
         let p = theme::palette(ui.ctx());
         if self.names.iter().any(|known| known == name.trim()) {
             ui.colored_label(
@@ -188,13 +188,14 @@ impl Taken {
         ui.add_space(6.);
         ui.label(RichText::new("Comes over as the bot's memory").strong());
         ui.weak("The bot is given these lines in each new chat. Edit them later in Settings.");
-        let mut changed = false;
+        let mut toggled = None;
         for (at, note) in self.files.notes.iter_mut().enumerate() {
             let facts = self.facts.iter().filter(|(note, _)| *note == at);
             let count = facts.clone().count();
-            changed |= ui
-                .checkbox(&mut note.take, format!("{} · {count}", note.file))
-                .changed();
+            let label = format!("{} · {count}", note.file);
+            if ui.checkbox(&mut note.take, label).changed() {
+                toggled = Some(at);
+            }
             ui.indent(("import-note", at), |ui| {
                 for (_, fact) in facts {
                     ui.label(RichText::new(fact).size(12.));
@@ -218,8 +219,16 @@ impl Taken {
         for left in &self.files.left {
             ui.weak(left);
         }
-        if changed {
+        if let Some(at) = toggled {
             (self.facts, self.over) = self.files.facts();
+            // The purpose goes with the file it was read from, unless the user wrote another.
+            if self.files.purpose_from == Some(at) {
+                if !self.files.notes[at].take && *purpose == self.files.purpose {
+                    purpose.clear();
+                } else if self.files.notes[at].take && purpose.is_empty() {
+                    purpose.clone_from(&self.files.purpose);
+                }
+            }
         }
     }
 }

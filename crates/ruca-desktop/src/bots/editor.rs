@@ -232,7 +232,7 @@ impl NewBot {
                             .spacing([12., 8.])
                             .show(ui, |ui| self.location(ui, providers, places));
                         if let Some(import) = &mut self.import {
-                            import.review(ui, &self.name);
+                            import.review(ui, &self.name, &mut self.purpose);
                         }
                     });
                 if missing {
