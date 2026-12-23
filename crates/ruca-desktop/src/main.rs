@@ -2787,10 +2787,8 @@ impl Desktop {
                         let ask = setup.as_mut().is_some_and(|choice| {
                             !std::mem::replace(&mut choice.seen, true) && !choice.trust
                         });
-                        egui::CollapsingHeader::new("Advanced")
-                            .id_salt("new-worktree-advanced")
-                            .open(ask.then_some(true))
-                            .show(ui, |ui| {
+                        let header = egui::CollapsingHeader::new("Advanced").open(ask.then_some(true));
+                        controls::section(ui, header, "new-worktree-advanced", |ui| {
                                 // Orca's Branch for this worktree: a new one, or one there is.
                                 ui.label(egui::RichText::new("Branch for this worktree").size(12.5));
                                 let choices = [(false, "New branch"), (true, "Existing branch")];
@@ -4584,41 +4582,41 @@ mod tests {
                 .push(egui::Event::PointerMoved(at));
             harness.run_steps(6);
         };
-        // The rail's first button, and the list's bell, which moves with the list.
+        // The rail's first button, and a button of the list's, which moves with the list.
         let rail = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness.get_by_label("Workspaces").rect()
         };
-        let bell = |harness: &egui_kittest::Harness<'_, Desktop>| {
-            harness.get_by_label("Activity").rect().left()
+        let options = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("Workspace options").rect().left()
         };
         let toggle = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness.get_by_label("Toggle sidebar").rect().left()
         };
-        let (beside, toggled) = (bell(&harness), toggle(&harness));
+        let (beside, toggled) = (options(&harness), toggle(&harness));
         // The grabber on the rail's edge hides it: the list takes its column, and the rail
         // stays out under the pointer until it leaves.
         harness.get_by_label("Hide rail").click();
         harness.run_steps(2);
         assert!(harness.state().settings.rail_auto_hide);
-        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        assert_eq!(options(&harness), beside - rail::WIDTH);
         assert!(rail(&harness).left() > 0.0);
         // The list's header still leaves the window buttons their room.
         let freed = (rail::WIDTH - theme::TRAFFIC_LIGHTS).max(0.0);
         assert_eq!(toggle(&harness), toggled - freed);
         point(&mut harness, 640.0);
         assert!(rail(&harness).right() <= 0.0);
-        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        assert_eq!(options(&harness), beside - rail::WIDTH);
         // Hovering the window's edge floats it back over the list.
         point(&mut harness, 2.0);
         assert!(rail(&harness).left() > 0.0);
-        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        assert_eq!(options(&harness), beside - rail::WIDTH);
         point(&mut harness, 640.0);
         assert!(rail(&harness).right() <= 0.0);
         // So do the keys, until they move on.
         harness.get_by_label("Tasks").focus();
         harness.run_steps(6);
         assert!(rail(&harness).left() > 0.0);
-        harness.get_by_label("Activity").focus();
+        harness.get_by_label("Workspace options").focus();
         harness.run_steps(6);
         assert!(rail(&harness).right() <= 0.0);
         // The pin docks it again.
@@ -4626,7 +4624,7 @@ mod tests {
         harness.get_by_label("Keep rail open").click();
         harness.run_steps(2);
         assert!(!harness.state().settings.rail_auto_hide);
-        assert_eq!(bell(&harness), beside);
+        assert_eq!(options(&harness), beside);
         // The rail's Customize has the same switch.
         harness.get_by_label("Customize").click();
         harness.run_steps(1);
@@ -5217,6 +5215,8 @@ mod tests {
     fn the_activity_bell_swaps_the_projects_for_the_agents() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
+        harness.state_mut().settings.app_rail = false;
+        harness.run_steps(2);
         harness.get_by_label("Activity").click();
         harness.run_steps(2);
         harness.get_by_label("No activity yet.");
