@@ -111,9 +111,16 @@ impl Desktop {
                         });
                     });
                     ui.label(&bot.role.purpose);
+                    if bot.paused {
+                        ui.weak("Paused. Nothing runs for you until you turn it back on.");
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if controls::ghost_button(ui, true, "Edit bot…").clicked() {
                             action = Some(Ask::Edit(bot.id));
+                        }
+                        let (_, label) = super::sidebar::pause_item(bot.paused);
+                        if controls::ghost_button(ui, true, label).clicked() {
+                            action = Some(Ask::Pause(bot.id, !bot.paused));
                         }
                         if controls::ghost_button(ui, true, "Bot picture…").clicked() {
                             action = Some(Ask::Picture(bot.id));

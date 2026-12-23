@@ -115,6 +115,20 @@ impl Chats {
         if let Some(planned) = &planned {
             bot.cwd = planned.path.clone();
         }
+        // The automation's own arguments win over its bot's settings.
+        for extra in extra_args::parse(
+            bot.provider,
+            job.options.extra_args.as_deref().unwrap_or_default(),
+        )? {
+            match extra.kind {
+                extra_args::Kind::Model => {
+                    bot.settings.model = None;
+                    bot.settings.effort = None;
+                }
+                extra_args::Kind::Effort => bot.settings.effort = None,
+                extra_args::Kind::Directory => {}
+            }
+        }
         let chat = self.insert_task(&bot, &job.name)?;
         self.db
             .execute(

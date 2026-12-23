@@ -1,5 +1,6 @@
 //! One editor for owner-created bots and revision-checked role changes.
 //! Editing the role never rewrites the bot's workspace or provider.
+mod defaults;
 mod import;
 pub(super) use import::Find;
 
@@ -9,7 +10,7 @@ use ruca_sessions::{
     Uuid,
     chat::{
         Provider,
-        bots::{Bot, Role},
+        bots::{Bot, Role, settings::Settings},
     },
 };
 use std::{io, path::PathBuf};
@@ -23,6 +24,7 @@ pub(crate) struct NewBot {
     reports: String,
     provider: Provider,
     folder: PathBuf,
+    settings: Settings,
     import: Option<import::Taken>,
     error: Option<String>,
 }
@@ -64,6 +66,7 @@ impl NewBot {
             reports: bot.role.reports.unwrap_or_default(),
             provider: bot.provider,
             folder: bot.cwd,
+            settings: bot.settings,
             import: None,
             error: None,
         })
@@ -107,6 +110,7 @@ impl NewBot {
         if self.edit.is_some() {
             ui.label(format!("{:?}", self.provider));
         } else {
+            let before = self.provider;
             egui::ComboBox::from_id_salt("new-bot-agent")
                 .selected_text(format!("{:?}", self.provider))
                 .show_ui(ui, |ui| {
@@ -122,6 +126,9 @@ impl NewBot {
                         format!("Bot agent · {:?}", self.provider),
                     )
                 });
+            if self.provider != before {
+                self.settings = Settings::default();
+            }
         }
         ui.end_row();
         ui.label("Folder");
@@ -230,7 +237,11 @@ impl NewBot {
                         egui::Grid::new("new-bot-fields")
                             .num_columns(2)
                             .spacing([12., 8.])
-                            .show(ui, |ui| self.location(ui, providers, places));
+                            .show(ui, |ui| {
+                                self.location(ui, providers, places);
+                                defaults::rows(ui, self.provider, &mut self.settings);
+                            });
+                        defaults::notes(ui, self.provider, &self.settings);
                         if let Some(import) = &mut self.import {
                             import.review(ui, &self.name, &mut self.purpose);
                         }
@@ -338,6 +349,7 @@ impl Desktop {
             reports: String::new(),
             provider,
             folder,
+            settings: Settings::default(),
             import: None,
             error: None,
         });
@@ -390,14 +402,17 @@ impl Desktop {
             }
             let chats = self.sessions.chats()?;
             let role = draft.role();
+            draft.settings.validate(draft.provider)?;
             if let Some((id, revision)) = &draft.edit {
                 let previous = chats.bot(*id)?;
                 let updated = chats.update_bot_role(*id, revision, role)?;
+                chats.set_bot_settings(*id, &draft.settings)?;
                 self.rename_home(&previous, &updated.role.name);
                 return Ok(None);
             }
             let (_, workspace) = self.bot_owner(&draft.folder)?;
             let id = chats.register_bot(&workspace, draft.provider, role)?;
+            chats.set_bot_settings(id, &draft.settings)?;
             Ok(Some(Visit::created(id, chats.bot(id)?.cwd)))
         })();
         match result {

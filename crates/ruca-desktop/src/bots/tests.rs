@@ -863,3 +863,79 @@ fn a_custom_tab_title_survives_bot_renames_and_reopening_the_same_home() -> io::
     );
     Ok(())
 }
+
+#[test]
+fn a_bot_is_paused_and_resumed_from_its_menu_and_its_row_says_so() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    use egui_kittest::kittest::NodeT;
+    let row = |h: &Window| h.get_by_label("Zebra").accesskit_node().description();
+    for (label, paused) in [("Pause bot", true), ("Resume bot", false)] {
+        h.get_by_label("Zebra").click_secondary();
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(chats.bot(one)?.paused, paused);
+        assert_eq!(row(&h).unwrap().contains("Paused"), paused);
+        // The next read from the profile agrees.
+        wait(&mut h, |h| h.state().bot_list.rows.len() == 2);
+        assert_eq!(row(&h).unwrap().contains("Paused"), paused);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_editor_sets_what_a_bots_new_chats_start_with() -> io::Result<()> {
+    use egui::accesskit::Role::ComboBox;
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let ctx = h.ctx.clone();
+    let chats = h.state().sessions.chats()?;
+    h.state_mut().settings.bots.permission = Permission::FullAccess;
+    h.state_mut().bot_action(&ctx, Ask::Edit(one));
+    h.run_steps(4);
+    h.get_by_label("Role details").click();
+    h.run_steps(20);
+    for (picker, choice) in [
+        ("Bot model", "GPT-5.6 Terra"),
+        ("Reasoning effort", "High"),
+        ("Bot permissions", "Accept edits"),
+    ] {
+        h.get_by_role_and_label(ComboBox, picker).click();
+        h.run_steps(3);
+        h.get_by_label(choice).click();
+        h.run_steps(3);
+    }
+    h.get_by_label_contains("The permission is for chats you open");
+    pressed(&mut h, "Save");
+    assert!(h.state().new_bot.is_none());
+    let settings = chats.bot(one)?.settings;
+    assert_eq!(settings.model.as_deref(), Some("gpt-5.6-terra"));
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+    assert_eq!(settings.permission.as_deref(), Some("accept-edits"));
+
+    // Its own mode wins over the one for every bot.
+    let folder = a.canonicalize()?;
+    h.state_mut().request_bot(Visit::new_chat(one, folder));
+    h.run_steps(3);
+    let chat = chats.list()?.remove(0).id;
+    let options = chats.options(chat, None, None)?;
+    assert_eq!(options.model.as_deref(), Some("gpt-5.6-terra"));
+    assert_eq!(options.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(options.permission.as_deref(), Some("accept-edits"));
+
+    // Another model takes its own effort levels.
+    h.state_mut().bot_action(&ctx, Ask::Edit(one));
+    h.run_steps(4);
+    h.get_by_label("Role details").click();
+    h.run_steps(20);
+    h.get_by_role_and_label(ComboBox, "Bot model").click();
+    h.run_steps(3);
+    h.get_by_label("Default model").click();
+    h.run_steps(3);
+    pressed(&mut h, "Save");
+    let settings = chats.bot(one)?.settings;
+    assert_eq!((settings.model, settings.effort), (None, None));
+    Ok(())
+}

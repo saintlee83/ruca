@@ -111,6 +111,7 @@ impl Chats {
                     params![bot.to_string(), name, id.to_string(), now()],
                 )
                 .map_err(db_err)?;
+                self.start_with_settings(id, &profile)?;
                 (id, true)
             }
         };

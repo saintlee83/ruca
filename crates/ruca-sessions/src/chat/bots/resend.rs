@@ -150,7 +150,13 @@ impl Chats {
                 SELECT 1 FROM turns WHERE chat=?1
                 UNION ALL SELECT 1 FROM chat_prompts WHERE chat=?1
                 UNION ALL SELECT 1 FROM chats WHERE id=?1 AND thread IS NOT NULL
-                UNION ALL SELECT 1 FROM chat_options WHERE chat=?1
+                UNION ALL SELECT 1 FROM chat_options o WHERE o.chat=?1 AND (
+                    EXISTS(SELECT 1 FROM scheduled_work w JOIN bot_look_arounds l ON l.schedule=w.schedule
+                        WHERE w.chat=?1)
+                    -- What its bot's settings gave it when it was claimed changes nothing.
+                    OR NOT EXISTS(SELECT 1 FROM bot_work w JOIN bot_settings s ON s.bot=w.bot
+                        WHERE w.chat=?1 AND o.goal IS NULL AND (o.model IS NULL OR o.model=s.model)
+                          AND o.permission IS iif(s.permission='ask','ask',NULL)))
                 UNION ALL SELECT 1 FROM chat_attachments WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_threads WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_handoffs WHERE child=?1
@@ -283,6 +289,7 @@ impl Chats {
             return Err(already_sent());
         }
         let (job, provider) = self.check_unstarted(review)?;
+        self.bot(review.bot)?.check_active()?;
         let blocked: bool = tx
             .query_row("SELECT EXISTS(SELECT 1 FROM scheduler_blocked)", [], |r| {
                 r.get(0)

@@ -90,6 +90,7 @@ enum Ask {
     Automation(Uuid),
     OpenAutomation(Uuid),
     Needs(Uuid, egui::Pos2),
+    Pause(Uuid, bool),
     Hide(Uuid),
     Show(Uuid),
     Settings,
@@ -195,6 +196,13 @@ impl Desktop {
                         ctx,
                         &self.sessions,
                     ));
+                }
+                Ask::Pause(id, paused) => {
+                    self.sessions.chats()?.pause_bot(id, paused)?;
+                    if let Some(row) = self.bot_list.rows.iter_mut().find(|row| row.bot.id == id) {
+                        row.bot.paused = paused;
+                    }
+                    self.bot_list.invalidate();
                 }
                 Ask::Hide(id) => {
                     let id = id.to_string();

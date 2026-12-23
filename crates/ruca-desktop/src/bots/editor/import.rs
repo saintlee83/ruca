@@ -237,6 +237,7 @@ impl NewBot {
     pub(super) fn start_import(&mut self, ctx: &egui::Context, sessions: &Store, folder: PathBuf) {
         let role = self.role();
         let provider = self.provider;
+        let settings = self.settings.clone();
         self.error = None;
         let Some(import) = &mut self.import else {
             return;
@@ -247,6 +248,7 @@ impl NewBot {
         import.saving = Some(Job::start(ctx, move || {
             let chats = store.chats()?;
             chats.import_bot(id, &folder, provider, role, &facts)?;
+            chats.set_bot_settings(id, &settings)?;
             Ok(Visit::created(id, chats.bot(id)?.cwd))
         }));
     }

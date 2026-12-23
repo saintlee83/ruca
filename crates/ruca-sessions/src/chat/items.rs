@@ -224,6 +224,7 @@ impl Chats {
                 params![bot.id.to_string(), name, chat.to_string(), now()],
             )
             .map_err(db_err)?;
+        self.start_with_settings(chat, &bot)?;
         Ok(chat)
     }
     pub fn open_bot_thread(&self, bot: Uuid, name: &str) -> io::Result<Uuid> {

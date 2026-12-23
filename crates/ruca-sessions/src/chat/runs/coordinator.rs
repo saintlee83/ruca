@@ -305,8 +305,8 @@ impl Runs<'_> {
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        let ready = tasks.iter().find(|task| task.state == "ready");
-        if active == 0 && ready.is_none() {
+        let mut ready = tasks.iter().filter(|task| task.state == "ready").peekable();
+        if active == 0 && ready.peek().is_none() {
             let complete = tasks.iter().all(|task| task.state == "completed");
             let status = if complete { "completed" } else { "failed" };
             self.set_job(run, status, (!complete).then_some("unfinished_tasks"))?;
@@ -323,14 +323,26 @@ impl Runs<'_> {
             tx.commit().map_err(db_err)?;
             return Ok(Progress::Finished);
         }
-        if active >= usize::from(ticket.max) || ready.is_none() {
+        // The tasks of a paused bot wait for it and hold up no other bot's.
+        let mut next = None;
+        for task in ready {
+            if !self
+                .chats
+                .bot(task.bot.parse().map_err(io::Error::other)?)?
+                .paused
+            {
+                next = Some(task);
+                break;
+            }
+        }
+        if active >= usize::from(ticket.max) || next.is_none() {
             if now().saturating_sub(job.updated_at_ms) >= 15_000 {
                 self.set_job(run, "running", None)?;
                 tx.commit().map_err(db_err)?;
             }
             return Ok(Progress::Waiting);
         }
-        let task = ready.ok_or_else(changed)?;
+        let task = next.ok_or_else(changed)?;
         let review = self.review_snapshot(run, ticket.max)?;
         if review.version != ticket.version {
             return Err(changed());
@@ -394,7 +406,8 @@ impl Chats {
             || options.model.is_some()
             || options.goal.is_some()
             || options.reasoning_effort.is_some()
-            || options.permission.is_some()
+            // Its bot's own setting. No other mode can give the worker less than was reviewed.
+            || options.permission.as_deref().is_some_and(|mode| mode != "ask")
             || expected != review::fingerprint(info.provider, &info.cwd, prompt)?
         {
             return Err(changed());
