@@ -141,7 +141,7 @@ impl Limit {
         self.asked = Some((limit.clone(), said));
         let sessions = sessions.clone();
         self.work = Some(Job::start(ctx, move || -> io::Result<()> {
-            let chats = sessions.chats()?;
+            let chats = sessions.chats()?.attended();
             match action {
                 Action::Schedule(on) => chats.schedule_after_limit(&limit, on),
                 Action::Continue => chats

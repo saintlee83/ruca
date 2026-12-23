@@ -2273,6 +2273,7 @@ impl Desktop {
                     let said = match state {
                         "completed" => "finished.",
                         "failed" => "failed.",
+                        "asking" => "is waiting for you.",
                         _ => return,
                     };
                     let key = info.cwd.to_str();
