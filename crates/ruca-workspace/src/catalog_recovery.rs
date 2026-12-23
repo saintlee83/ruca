@@ -245,7 +245,7 @@ mod tests {
         assert!(trouble.backup.is_none());
         let place = store.repair_catalog(trouble.damaged.unwrap(), None)?;
         assert_eq!(fs::read(place)?, b"");
-        assert!(store.list()?.is_empty() && !store.plugins_enabled()?);
+        assert!(store.list()?.is_empty() && !store.plugin_system_enabled()?);
         Ok(())
     }
 
