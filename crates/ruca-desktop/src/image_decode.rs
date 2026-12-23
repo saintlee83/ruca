@@ -52,5 +52,27 @@ pub(crate) fn decode(data: &[u8]) -> io::Result<DynamicImage> {
     Ok(image)
 }
 
+/// A picture for a tab from a page's icon: small, square, and with nothing it refers to.
+#[cfg(target_os = "macos")]
+pub(crate) fn icon(data: &[u8]) -> io::Result<crate::egui::ColorImage> {
+    const SIDE: u32 = 32;
+    let Ok(image) = decode(data) else {
+        return vector::icon(data, SIDE);
+    };
+    let image = if image.width().max(image.height()) > SIDE {
+        image.thumbnail(SIDE, SIDE)
+    } else {
+        image
+    };
+    let side = image.width().max(image.height());
+    let mut square = image::RgbaImage::new(side, side);
+    let (x, y) = ((side - image.width()) / 2, (side - image.height()) / 2);
+    image::imageops::replace(&mut square, &image.to_rgba8(), x.into(), y.into());
+    let size = [side as usize; 2];
+    Ok(crate::egui::ColorImage::from_rgba_unmultiplied(
+        size, &square,
+    ))
+}
+
 #[cfg(test)]
 pub(crate) mod fixtures;

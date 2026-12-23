@@ -9,11 +9,12 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-pub(super) const AGENTS: [(&str, &str); 4] = [
+pub(super) const AGENTS: [(&str, &str); 5] = [
     ("claude", "Claude"),
     ("codex", "Codex"),
     ("gemini", "Gemini"),
     ("opencode", "OpenCode"),
+    ("copilot", "Copilot"),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

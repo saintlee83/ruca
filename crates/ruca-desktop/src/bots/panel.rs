@@ -6,6 +6,8 @@ use super::{
     catalog::{Listed, POLL},
     controls,
     history::History,
+    manage::{Bulk, Row},
+    memory::Memory,
     needs::Selected,
     theme,
 };
@@ -45,12 +47,8 @@ pub(super) struct Panel {
     places: HashMap<Uuid, Activity>,
     homes: HashMap<Uuid, Home>,
     chats: HashMap<Uuid, History>,
-}
-
-struct Row {
-    number: u64,
-    title: String,
-    group: &'static str,
+    /// Shown under each bot in Settings.
+    pub(super) memories: HashMap<Uuid, Memory>,
 }
 
 struct Board {
@@ -70,6 +68,7 @@ struct Home {
     /// Items opened here that still hold a draft or an unfinished write, and the one on show.
     opened: HashMap<u64, Selected>,
     shown: Option<u64>,
+    bulk: Bulk,
 }
 
 fn rows(
@@ -93,7 +92,9 @@ fn rows(
             };
             items.push(Row {
                 number: item["item"].as_u64().unwrap_or_default(),
+                revision: item["revision"].as_u64().unwrap_or_default(),
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
+                status: item["status"].as_str().unwrap_or_default().to_owned(),
                 group,
             });
         }
@@ -131,6 +132,7 @@ impl Home {
             error: None,
             opened: HashMap::new(),
             shown: None,
+            bulk: Bulk::default(),
         }
     }
 
@@ -142,12 +144,22 @@ impl Home {
 
     /// True after a write, so the counts elsewhere can follow it.
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
-        let mut wrote = false;
-        for item in self.opened.values_mut() {
+        let mut wrote = self.bulk.poll();
+        let mut left = None;
+        for (number, item) in &mut self.opened {
             if item.poll(ctx) {
-                item.saved(ctx, sessions, bot);
                 wrote = true;
+                if let Some(taker) = item.taker.take() {
+                    crate::toast::info(ctx, format!("#{number} is now with {taker}."));
+                    left = Some(*number);
+                } else {
+                    item.saved(ctx, sessions, bot);
+                }
             }
+        }
+        if let Some(number) = left {
+            self.opened.remove(&number);
+            self.shown = self.shown.filter(|shown| *shown != number);
         }
         let shown = self.shown;
         self.opened
@@ -160,6 +172,7 @@ impl Home {
             self.read = Some(Instant::now());
             match result {
                 Ok(board) => {
+                    self.bulk.keep_listed(&board.items);
                     self.board = Some(board);
                     self.error = None;
                 }
@@ -191,7 +204,13 @@ impl Home {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, sessions: &Store, listed: &Listed) -> Option<Ask> {
+    fn ui(
+        &mut self,
+        ui: &mut Ui,
+        sessions: &Store,
+        listed: &Listed,
+        bots: &[(Uuid, String)],
+    ) -> Option<Ask> {
         let bot = listed.bot.id;
         if let Some(item) = self.shown.and_then(|number| self.opened.get_mut(&number)) {
             let room = (ui.available_height() - 290.).max(90.);
@@ -201,11 +220,14 @@ impl Home {
             egui::ScrollArea::vertical()
                 .id_salt(("bot-item", bot, self.shown))
                 .auto_shrink([false, false])
-                .show(ui, |ui| item.body(ui, bot, sessions, room, true));
+                .show(ui, |ui| item.body(ui, bot, sessions, room, Some(bots)));
             if back {
                 self.shown = None;
             }
             return None;
+        }
+        if let Some(board) = &self.board {
+            self.bulk.bar(ui, bot, sessions, &board.items);
         }
         egui::ScrollArea::vertical()
             .id_salt(("bot-home", bot))
@@ -254,10 +276,13 @@ impl Home {
                         let draft = self.opened.contains_key(&item.number);
                         let draft = if draft { " · Draft" } else { "" };
                         let title = format!("#{} · {}{draft}", item.number, item.title);
-                        let row = egui::Button::new(&title).frame(false).truncate();
-                        if ui.add(row).on_hover_text(&title).clicked() {
-                            open = Some(item.number);
-                        }
+                        ui.horizontal(|ui| {
+                            self.bulk.checkbox(ui, item);
+                            let row = egui::Button::new(&title).frame(false).truncate();
+                            if ui.add(row).on_hover_text(&title).clicked() {
+                                open = Some(item.number);
+                            }
+                        });
                     }
                     if part == 1 && board.more[1] && ui.button("Show more closed").clicked() {
                         more = Some(1);
@@ -396,7 +421,13 @@ impl Desktop {
             let homes = &mut app.bot_list.panel.homes;
             let home = homes.entry(bot).or_insert_with(Home::new);
             let wrote = home.poll(ui.ctx(), &app.sessions, bot);
-            let asked = home.ui(ui, &app.sessions, listed);
+            let bots: Vec<_> = app
+                .bot_list
+                .rows
+                .iter()
+                .map(|row| (row.bot.id, row.bot.role.name.clone()))
+                .collect();
+            let asked = home.ui(ui, &app.sessions, listed, &bots);
             if wrote {
                 app.bot_list.invalidate();
             }

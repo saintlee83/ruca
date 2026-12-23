@@ -398,11 +398,12 @@ fn text_reaches_the_program_and_a_prompt_reaches_an_agent_in_one_paste() -> io::
 fn a_request_wakes_an_idle_window() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, workspace) = owned(root.path())?;
-    h.run_steps(3);
     let (wake, woken) = std::sync::mpsc::channel();
     h.ctx.set_request_repaint_callback(move |_| {
         let _ = wake.send(());
     });
+    // The callback is not called again for a repaint that was already due when it was set.
+    h.run_steps(3);
     let profile = h.state().store.profile_dir().to_owned();
     let command = open(&workspace, "notes", None, false);
     let asked = thread::spawn(move || ask(&profile, &command, LIMIT));

@@ -7,8 +7,15 @@ const HISTORY:&str = "
     SELECT item,revision,row_number() OVER(ORDER BY rowid) AS event,
            CASE WHEN json_valid(operation)
                 THEN coalesce(json_extract(operation,'$.change.kind'),'') NOT IN ('owner_comment','owner_reassign','snooze')
-                ELSE 1 END AS other
+                ELSE 1 END
+           OR lag(revision) OVER(PARTITION BY item ORDER BY revision) IS NOT revision-1 AS other
     FROM bot_item_events WHERE bot=?1";
+
+/// Whether event `e` is news to the owner. The event that brought an item from
+/// another bot is: the item's revision before it belongs to that bot. Decided
+/// on reading, because an earlier Ruca indexes that event as the owner's own.
+pub(super) const NEWS: &str = "(e.other=1 OR NOT EXISTS(SELECT 1 FROM bot_item_activity_events p
+    WHERE p.bot=e.bot AND p.item=e.item AND p.revision=e.revision-1))";
 
 pub(super) fn install(db: &Connection, bot: Uuid) -> io::Result<()> {
     db.execute_batch(
@@ -68,20 +75,22 @@ pub(super) fn state(db: &Connection, bot: Uuid) -> io::Result<Option<u64>> {
     .map_err(db_err)
 }
 
-pub(super) fn events(indexed: bool) -> &'static str {
+pub(super) fn events(indexed: bool) -> String {
     if indexed {
-        "SELECT item,revision,event,other FROM bot_item_activity_events WHERE bot=?1"
+        format!(
+            "SELECT item,revision,event,{NEWS} AS other FROM bot_item_activity_events e WHERE bot=?1"
+        )
     } else {
-        HISTORY
+        HISTORY.into()
     }
 }
 
 pub(super) fn facts(db: &Connection, bot: Uuid, item: u64) -> io::Result<Option<Facts>> {
     db.query_row(
-        "SELECT i.status, s.until, coalesce(max(e.event),0),coalesce(max(e.event) FILTER(WHERE e.other),0)
+        &format!("SELECT i.status, s.until, coalesce(max(e.event),0),coalesce(max(e.event) FILTER(WHERE {NEWS}),0)
          FROM bot_items i LEFT JOIN bot_item_snoozes s ON s.item=i.number
          LEFT JOIN bot_item_activity_events e ON e.bot=i.bot AND e.item=i.number
-         WHERE i.bot=? AND i.number=? GROUP BY i.number",params![bot.to_string(),item],
+         WHERE i.bot=? AND i.number=? GROUP BY i.number"),params![bot.to_string(),item],
         |row|Ok(Facts { status:row.get(0)?, until:row.get(1)?, latest:row.get(2)?, other:row.get(3)? })
     ).optional().map_err(db_err)
 }

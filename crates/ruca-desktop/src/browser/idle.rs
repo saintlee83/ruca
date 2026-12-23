@@ -108,6 +108,7 @@ impl Browser {
             || self.loading
             || self.find.open
             || self.downloads.running()
+            || self.page.dialogs.waiting()
             || self.failure.is_some()
             || self.page.wanted.is_some()
             || self.local_root.is_some()

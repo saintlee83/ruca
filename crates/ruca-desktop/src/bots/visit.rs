@@ -177,6 +177,7 @@ impl Desktop {
         if fresh
             && bot.provider != Provider::OpenCode
             && let Some(mode) = self.settings.bots.permission.mode()
+            && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
         {
             chats.set_permission(session, Some(mode))?;
         }

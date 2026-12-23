@@ -1,0 +1,592 @@
+//! Copilot over the Agent Client Protocol of `copilot --acp`, as Orca drives it: one process for
+//! each turn, which opens the saved session again. Terminals and chats share Copilot's session
+//! store, so either can continue what the other began.
+use super::{
+    Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid, db_err,
+    edits::{Edit, Kind, Outcome},
+    images::Message,
+    invalid, params, steps, subagents,
+};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, Read, Write},
+    process::Child,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+// A replayed prompt can carry the images of an earlier turn.
+const FRAME_LIMIT: usize = 12 * 1024 * 1024;
+
+type Version = (u64, u64, u64);
+/// Before this, sessions over the protocol ran without an organization's managed settings.
+const OLDEST: Version = (1, 0, 88);
+/// From this one Copilot enforces the permission mode itself, through its `allow_all` option.
+const ENFORCES: Version = (1, 0, 119);
+
+/// The first would widen Ask, the second ends `copilot --acp` at its start.
+const PERMISSION_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+/// These make Copilot approve everything by itself, behind the conversation's permission mode.
+const WITHHELD: [&str; 3] = ["allow-all", "permissions", "autopilot"];
+const AGENT_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+
+fn read_version(text: &str) -> Option<Version> {
+    text.split_whitespace().find_map(|word| {
+        let word = word.trim_start_matches('v').trim_end_matches('.');
+        let mut parts = word.split(['-', '+']).next()?.split('.').map(str::parse);
+        let version = (
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+            parts.next()?.ok()?,
+        );
+        parts.next().is_none().then_some(version)
+    })
+}
+
+/// Completes the command that starts Copilot, once it is a version that can hold the turn.
+pub(super) fn command(cmd: &mut Command) -> io::Result<Version> {
+    let mut probe = Command::new(cmd.get_program());
+    for name in PERMISSION_ENV {
+        cmd.env_remove(name);
+        probe.env_remove(name);
+    }
+    cmd.arg("--acp");
+    let said = probe.arg("--version").stdin(Stdio::null()).output()?;
+    let version = ruca_terminal::agents::version_lines(&said.stdout, &said.stderr)
+        .find_map(read_version)
+        .ok_or_else(|| invalid("Could not read the version of the installed Copilot CLI"))?;
+    if version < OLDEST {
+        return Err(invalid(
+            "Chat needs Copilot CLI 1.0.88 or later. Update Copilot, then send the message again",
+        ));
+    }
+    Ok(version)
+}
+
+struct Peer<W, R> {
+    input: W,
+    output: R,
+    last: u64,
+}
+
+impl<W: Write, R: BufRead> Peer<W, R> {
+    fn send(&mut self, value: &Value) -> io::Result<()> {
+        let mut line = serde_json::to_vec(value)?;
+        line.push(b'\n');
+        self.input.write_all(&line)?;
+        self.input.flush()
+    }
+
+    fn read(&mut self) -> io::Result<Value> {
+        let mut line = Vec::new();
+        self.output
+            .by_ref()
+            .take((FRAME_LIMIT + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            return Err(invalid("Copilot ended before it answered"));
+        }
+        if line.len() > FRAME_LIMIT {
+            return Err(invalid("A Copilot message exceeds 12 MiB"));
+        }
+        let frame: Value = serde_json::from_slice(&line)?;
+        if frame["jsonrpc"] != "2.0" {
+            return Err(invalid("Copilot sent an invalid message"));
+        }
+        Ok(frame)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut notify: impl FnMut(&Value) -> io::Result<()>,
+    ) -> io::Result<Value> {
+        self.last += 1;
+        self.send(&json!({"jsonrpc":"2.0","id":self.last,"method":method,"params":params}))?;
+        loop {
+            let frame = self.read()?;
+            match (frame["method"].as_str(), frame.get("id")) {
+                (Some("session/request_permission"), Some(id)) => {
+                    let outcome = refusal(&frame["params"]);
+                    self.send(&json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}}))?;
+                }
+                (Some(_), Some(id)) => self.send(&json!({"jsonrpc":"2.0","id":id,
+                    "error":{"code":-32601,"message":"Unsupported client method"}}))?,
+                (Some("session/update"), None) => notify(&frame["params"])?,
+                (Some(_), None) => {}
+                (None, id) if id.and_then(Value::as_u64) == Some(self.last) => {
+                    if let Some(error) = frame.get("error") {
+                        return Err(failure(error));
+                    }
+                    return frame
+                        .get("result")
+                        .cloned()
+                        .ok_or_else(|| invalid("Copilot sent an answer without a result"));
+                }
+                (None, _) => return Err(invalid("Copilot answered an unknown request")),
+            }
+        }
+    }
+
+    /// Sets an option of the session and returns the options as they are then. Only an answer
+    /// that shows the value counts.
+    fn set(&mut self, session: &str, option: &str, value: &str) -> io::Result<Value> {
+        let answer = self.request(
+            "session/set_config_option",
+            json!({"sessionId":session,"configId":option,"value":value}),
+            |_| Ok(()),
+        )?;
+        let options = &answer["configOptions"];
+        let set = options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|o| o["id"] == option && o["currentValue"] == value);
+        if !set {
+            return Err(invalid(&format!(
+                "Copilot did not confirm its {option} setting, so the message was not sent"
+            )));
+        }
+        Ok(options.clone())
+    }
+}
+
+fn failure(error: &Value) -> io::Error {
+    let said = error["message"].as_str().unwrap_or("The request failed");
+    // The protocol's code for a missing sign-in.
+    if error["code"] == -32000 {
+        return io::Error::other(format!(
+            "Copilot is not signed in: {said}. Run `copilot login` in a terminal, then send the message again"
+        ));
+    }
+    io::Error::other(format!("Copilot: {said}"))
+}
+
+/// Nobody can answer during a turn, so what Copilot asks for is refused, by its kind and never
+/// by its name.
+fn refusal(asked: &Value) -> Value {
+    let refuse = asked["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["kind"] == "reject_once")
+        .and_then(|option| option["optionId"].as_str());
+    match refuse {
+        Some(id) => json!({"outcome":"selected","optionId":id}),
+        None => json!({"outcome":"cancelled"}),
+    }
+}
+
+fn select<'a>(options: &'a Value, category: &str) -> Option<&'a Value> {
+    options
+        .as_array()?
+        .iter()
+        .find(|o| o["type"] == "select" && o["category"] == category)
+}
+
+fn offers(option: &Value, value: &str) -> bool {
+    option["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|choice| choice["value"] == value || offers(choice, value))
+}
+
+fn withheld(prompt: &str) -> Option<&str> {
+    let name = prompt
+        .trim_start()
+        .strip_prefix('/')?
+        .split_whitespace()
+        .next()?;
+    WITHHELD
+        .iter()
+        .any(|command| name.eq_ignore_ascii_case(command))
+        .then_some(name)
+}
+
+/// Gives the opened session the mode, model and permissions the turn runs with. Returns the
+/// permission value Copilot now enforces, if it is a version that does.
+fn prepare<W: Write, R: BufRead>(
+    peer: &mut Peer<W, R>,
+    session: &str,
+    opened: &Value,
+    full_access: bool,
+    version: Version,
+) -> io::Result<Option<&'static str>> {
+    let mut options = opened["configOptions"].clone();
+    // A terminal may have left the session in Autopilot, which goes on without the user.
+    if let Some(mode) = select(&options, "mode")
+        && mode["currentValue"] != AGENT_MODE
+        && offers(mode, AGENT_MODE)
+        && let Some(id) = mode["id"].as_str()
+    {
+        options = peer.set(session, id, AGENT_MODE)?;
+    }
+    let mode = match select(&options, "mode") {
+        Some(option) => &option["currentValue"],
+        None => &opened["modes"]["currentModeId"],
+    };
+    if mode.as_str().is_some_and(|m| m.ends_with("autopilot")) {
+        return Err(invalid(
+            "This Copilot session is in Autopilot. Switch it back to Agent in the terminal, then send the message again",
+        ));
+    }
+    // Copilot can report one model and run another until the reported one is written.
+    if let Some(option) = select(&options, "model")
+        && let (Some(id), Some(model)) = (option["id"].as_str(), option["currentValue"].as_str())
+    {
+        options = peer.set(session, id, model)?;
+    } else if let Some(model) = opened["models"]["currentModelId"].as_str() {
+        let model = json!({"sessionId":session,"modelId":model});
+        peer.request("session/set_model", model, |_| Ok(()))?;
+    }
+    let permissions = select(&options, "permissions");
+    if version >= ENFORCES || permissions.is_some() {
+        let wanted = if full_access { "on" } else { "off" };
+        let id = permissions.and_then(|option| option["id"].as_str());
+        peer.set(session, id.unwrap_or("allow_all"), wanted)?;
+        return Ok(Some(wanted));
+    }
+    if full_access {
+        return Err(invalid(
+            "Full access needs Copilot CLI 1.0.119 or later. Update Copilot, or choose Ask for approval",
+        ));
+    }
+    // Older versions ask for each permission, and every request is refused.
+    Ok(None)
+}
+
+/// Keeps what a tool call's start or update says in the turn's steps.
+fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
+    let Some(id) = update["toolCallId"].as_str() else {
+        return false;
+    };
+    let place = |kept: &[steps::Step]| kept.iter().position(|s| s.id.as_deref() == Some(id));
+    let described = describe(update);
+    let at = match place(kept) {
+        Some(at) => at,
+        None => {
+            let begun = steps::Step {
+                id: Some(id.to_owned()),
+                started_ms: Some(now),
+                ..described.clone()
+            };
+            steps::merge(kept, vec![begun]);
+            let Some(at) = place(kept) else {
+                return false;
+            };
+            at
+        }
+    };
+    if kept[at].target.is_empty() {
+        kept[at].target = described.target;
+    }
+    let failed = match update["status"].as_str() {
+        Some("completed") => false,
+        Some("failed") => true,
+        _ => return true,
+    };
+    let (text, exit) = result(update);
+    let failed = failed || exit.is_some_and(|code| code != 0);
+    let reply = subagents::reply(&Value::Null, &text);
+    let answer = (id.to_owned(), text, failed, Outcome::Unsaid, reply);
+    steps::answer(kept, vec![answer], now);
+    kept[at].exit = exit;
+    if failed {
+        return true;
+    }
+    let mut files: Vec<&str> = Vec::new();
+    for part in update["content"].as_array().into_iter().flatten() {
+        if part["type"] == "diff"
+            && let Some(path) = part["path"].as_str()
+        {
+            // On Windows Copilot puts a slash before the drive.
+            let path = path
+                .strip_prefix('/')
+                .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+                .unwrap_or(path);
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    for (index, path) in files.into_iter().enumerate() {
+        let edited = steps::Step {
+            id: Some(match index {
+                0 => id.to_owned(),
+                _ => format!("{id}:{index}"),
+            }),
+            edit: Some(Edit {
+                landed: true,
+                ..Edit::of(path, Kind::Edited, String::new())
+            }),
+            ended_ms: Some(now),
+            ..steps::step("Edited", file_name(path))
+        };
+        steps::merge(kept, vec![edited]);
+    }
+    true
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn describe(update: &Value) -> steps::Step {
+    let title = update["title"].as_str().unwrap_or("").trim();
+    let action = match update["kind"].as_str().unwrap_or("") {
+        "read" => "Read",
+        "edit" => "Edited",
+        "delete" => "Deleted",
+        "move" => "Moved",
+        "search" => "Searched",
+        "execute" => "Ran",
+        "fetch" => "Fetched",
+        _ => "",
+    };
+    let input = &update["rawInput"];
+    let target = input["path"]
+        .as_str()
+        .or(update["locations"][0]["path"].as_str())
+        .map(file_name)
+        .or_else(|| {
+            ["command", "pattern", "query", "url", "description"]
+                .iter()
+                .find_map(|key| input[key].as_str())
+        });
+    match (action, title) {
+        ("", "") => steps::step("Tool", target.unwrap_or("")),
+        // The tool's own name, or a sentence of the model: one short line of it.
+        ("", title) => steps::step(&steps::step("", title).target, target.unwrap_or("")),
+        (action, title) => steps::step(action, target.unwrap_or(title)),
+    }
+}
+
+/// What a tool gave back, and a command's exit code.
+fn result(update: &Value) -> (String, Option<i64>) {
+    let raw = &update["rawOutput"];
+    let exit = raw["contents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|part| part["type"] == "shell_exit")
+        .and_then(|part| part["exitCode"].as_i64());
+    let said = raw["content"].as_str().or(raw.as_str());
+    let text = match said.or(raw["message"].as_str()) {
+        // The exit code is kept apart from what the command printed.
+        Some(text) => match text.rsplit_once("<shellId: ") {
+            Some((before, trailer))
+                if exit.is_some() && trailer.contains(" completed with exit code ") =>
+            {
+                before.trim_end().to_owned()
+            }
+            _ => text.to_owned(),
+        },
+        None => update["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["content"]["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    (text, exit)
+}
+
+impl Chats {
+    /// Runs one turn. The caller ends the process, whose input closes when this returns.
+    pub(super) fn copilot_turn(
+        &self,
+        chat: &Conversation,
+        sid: Uuid,
+        previous: Option<&str>,
+        (full_access, version): (bool, Version),
+        message: Message,
+        (input, output): (impl Write, impl BufRead),
+    ) -> io::Result<()> {
+        let blocks = match message {
+            Message::Stdin(text) => vec![json!({"type":"text","text":text})],
+            Message::Gemini(blocks) => blocks,
+        };
+        let prompt = blocks.last().and_then(|block| block["text"].as_str());
+        if let Some(name) = prompt.and_then(withheld) {
+            return Err(invalid(&format!(
+                "/{name} would change what Copilot may do on its own. Use the conversation's permission setting instead"
+            )));
+        }
+        let mut peer = Peer {
+            input,
+            output,
+            last: 0,
+        };
+        let init = peer.request(
+            "initialize",
+            json!({"protocolVersion":1,
+                "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+                "clientInfo":{"name":"ruca","version":env!("CARGO_PKG_VERSION")}}),
+            |_| Ok(()),
+        )?;
+        let can = &init["agentCapabilities"];
+        if init["protocolVersion"] != 1 {
+            return Err(invalid(
+                "The installed Copilot CLI speaks another protocol version",
+            ));
+        }
+        if blocks.len() > 1 && can["promptCapabilities"]["image"] != true {
+            return Err(invalid("The installed Copilot CLI does not take images"));
+        }
+        let cwd = chat
+            .cwd
+            .to_str()
+            .ok_or_else(|| invalid("Copilot needs a UTF-8 workspace path"))?;
+        let mut open = json!({"cwd":cwd,"mcpServers":[]});
+        let method = match previous {
+            None => "session/new",
+            Some(id) => {
+                open["sessionId"] = id.into();
+                if can["loadSession"] == true {
+                    "session/load"
+                } else if !can["sessionCapabilities"]["resume"].is_null() {
+                    "session/resume"
+                } else {
+                    return Err(invalid(
+                        "The installed Copilot CLI cannot open a saved conversation",
+                    ));
+                }
+            }
+        };
+        // Loading replays the earlier turns, which the conversation already has.
+        let opened = peer.request(method, open, |_| Ok(()))?;
+        let session = previous
+            .or(opened["sessionId"].as_str())
+            .filter(|id| Provider::Copilot.valid_session(id))
+            .ok_or_else(|| invalid("Copilot gave an invalid session ID"))?;
+        let enforced = prepare(&mut peer, session, &opened, full_access, version)?;
+
+        // Copilot may not keep a session nothing was said in, so its ID waits for the first words.
+        let mut saved = previous.is_some();
+        let save = |saved: &mut bool| -> io::Result<()> {
+            if !*saved {
+                self.db
+                    .execute(
+                        "UPDATE chats SET thread=? WHERE id=?",
+                        params![session, chat.id.to_string()],
+                    )
+                    .map_err(db_err)?;
+                *saved = true;
+            }
+            Ok(())
+        };
+        let store = |column: &str, value: &str| {
+            self.db
+                .execute(
+                    &format!("UPDATE turns SET {column}=? WHERE session=?"),
+                    params![value, sid.to_string()],
+                )
+                .map_err(db_err)
+        };
+        let mut answer = String::new();
+        let mut taken: Vec<steps::Step> = Vec::new();
+        let mut apart = false;
+        let mut last_update: Option<Instant> = None;
+        let prompt = json!({"sessionId":session,"prompt":blocks});
+        let outcome = peer.request("session/prompt", prompt, |event| {
+            if event["sessionId"] != session {
+                return Ok(());
+            }
+            let update = &event["update"];
+            match update["sessionUpdate"].as_str().unwrap_or("") {
+                "agent_message_chunk" if update["content"]["type"] == "text" => {
+                    save(&mut saved)?;
+                    let text = update["content"]["text"].as_str().unwrap_or("");
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                    // What it says after a tool call is another message.
+                    let gap = if apart && !answer.is_empty() {
+                        "\n\n"
+                    } else {
+                        ""
+                    };
+                    apart = false;
+                    if answer.len() + gap.len() + text.len() > RESULT_LIMIT {
+                        return Err(invalid("assistant response exceeds 1 MiB"));
+                    }
+                    answer.push_str(gap);
+                    answer.push_str(text);
+                    if last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)) {
+                        store("answer", &answer)?;
+                        last_update = Some(Instant::now());
+                    }
+                }
+                "agent_thought_chunk" => save(&mut saved)?,
+                "tool_call" | "tool_call_update" => {
+                    save(&mut saved)?;
+                    apart = true;
+                    if tool(&mut taken, update, crate::now()) {
+                        store("steps", &serde_json::to_string(&taken)?)?;
+                    }
+                }
+                "config_option_update" if enforced == Some("off") => {
+                    let now = select(&update["configOptions"], "permissions");
+                    if now.is_some_and(|option| option["currentValue"] != "off") {
+                        return Err(invalid(
+                            "Copilot stopped asking for approval during the turn, so it was ended",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        store("answer", &answer)?;
+        let result = outcome?;
+        save(&mut saved)?;
+        match result["stopReason"].as_str() {
+            Some("end_turn") => Ok(()),
+            reason => Err(io::Error::other(format!(
+                "Copilot ended the turn early: {}",
+                reason.unwrap_or("no reason given")
+            ))),
+        }
+    }
+}
+
+/// Ends the process of a turn. A finished one gets a moment to write its session, since the
+/// answer is already in; on a failure, what Copilot printed goes with the error.
+pub(super) fn end(
+    mut child: Child,
+    turn: io::Result<()>,
+    diagnostics: JoinHandle<String>,
+) -> io::Result<()> {
+    let wait = |limit: u64, mut done: Box<dyn FnMut() -> io::Result<bool> + '_>| {
+        let until = Instant::now() + Duration::from_secs(limit);
+        while !done()? && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        io::Result::Ok(())
+    };
+    if turn.is_ok() {
+        wait(5, Box::new(|| Ok(child.try_wait()?.is_some())))?;
+    }
+    let _ = child.kill();
+    child.wait()?;
+    let Err(error) = turn else {
+        return Ok(());
+    };
+    // A server Copilot started can outlive it and hold its error output open.
+    wait(2, Box::new(|| Ok(diagnostics.is_finished())))?;
+    let printed = if diagnostics.is_finished() {
+        diagnostics.join().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Err(match printed.trim() {
+        "" => error,
+        printed => io::Error::other(format!("{error} ({printed})")),
+    })
+}
+
+#[cfg(test)]
+mod tests;

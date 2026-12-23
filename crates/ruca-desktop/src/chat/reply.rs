@@ -29,6 +29,8 @@ pub(super) fn command(provider: Provider, text: &str, skills: &[String]) -> bool
             "clear models agents sessions resume skills mcps connect status themes diff editor debug help fork rename timeline export"
         }
         Provider::Gemini => "clear help",
+        Provider::Copilot => "compact",
+        Provider::Unsupported => "",
     };
     builtins.split_whitespace().any(|cmd| cmd == name) || skills.iter().any(|skill| skill == name)
 }

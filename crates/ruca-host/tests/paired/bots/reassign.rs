@@ -183,3 +183,62 @@ async fn board_edit_does_not_imply_assignment_rights() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_item_moves_between_bots_only_when_both_are_granted_and_open_work_blocks_a_close()
+-> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, temp.path(), "One")?;
+    let other = register(&chats, temp.path(), "Two")?;
+    let number = item(&chats, bot)?;
+    chats.save_prompt(bot, "Nightly", "PRIVATE_TEXT")?;
+    let schedule = chats.schedule(bot, "Nightly", 7 * 86_400, false, true)?;
+    chats.change_item(
+        bot,
+        Uuid::new_v4(),
+        Some(1),
+        Change::Link {
+            number,
+            kind: ruca_sessions::chat::items::LinkKind::Schedule,
+            reference: schedule.to_string(),
+        },
+    )?;
+    let link = profile.join("runtime");
+    let both = [bot.to_string(), other.to_string()];
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[
+            ("--edit-bot-board", Path::new(&both[0])),
+            ("--edit-bot-board", Path::new(&both[1])),
+            ("--reassign-bot-items", Path::new(&both[0])),
+            ("--reassign-bot-items", Path::new(&both[1])),
+        ],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let moved = result(
+        &mut peer,
+        REASSIGN,
+        json!({"botId":bot,"item":number,"requestId":Uuid::new_v4(),"revision":2,
+            "assignee":{"kind":"bot","botId":other}}),
+    )
+    .await?;
+    assert_eq!(moved["item"]["bot"], json!(other));
+    let close = peer
+        .call(
+            "bots.items.owner.status",
+            json!({"botId":other,"requestId":Uuid::new_v4(),"items":[format!("{number}:3")],"status":"done"}),
+        )
+        .await?;
+    assert_eq!(close["error"]["code"], "bot_item_has_open_work", "{close}");
+    assert_eq!(
+        chats.item_detail(other, number, 0, 10)?.item.status,
+        "planned"
+    );
+    Ok(())
+}

@@ -129,7 +129,7 @@ pub(super) fn input(
                 paths: vec![],
             })
         }
-        Provider::Claude | Provider::Gemini => None,
+        _ => None,
     };
     let mut blocks = Vec::new();
     let mut remaining = IMAGE_BYTES;
@@ -152,7 +152,7 @@ pub(super) fn input(
             }
             options.open(&path)?.write_all(&image.bytes)?;
             files.paths.push(path);
-        } else if provider == Provider::Gemini {
+        } else if matches!(provider, Provider::Gemini | Provider::Copilot) {
             blocks.push(
                 json!({"type":"image","mimeType":image.format.to_mime_type(),
                 "data":STANDARD.encode(image.bytes)}),
@@ -166,7 +166,7 @@ pub(super) fn input(
         Ok((Message::Stdin(prompt), files))
     } else {
         blocks.push(json!({"type":"text","text":prompt}));
-        if provider == Provider::Gemini {
+        if matches!(provider, Provider::Gemini | Provider::Copilot) {
             return Ok((Message::Gemini(blocks), None));
         }
         let message = json!({"type":"user","message":{"role":"user","content":blocks},"parent_tool_use_id":null});
