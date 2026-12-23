@@ -2126,6 +2126,7 @@ impl Desktop {
         let mut history = None;
         let mut file_action = None;
         let mut automation = None;
+        let mut bot_card = None;
         let here = path.clone();
         let links = self
             .explorer
@@ -2228,6 +2229,7 @@ impl Desktop {
                 });
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
+                bot_card = chat.take_bot_card();
                 resume = chat.continue_cli.take();
                 history = chat.history.take();
             }
@@ -2247,6 +2249,7 @@ impl Desktop {
                 history = chat.history.take();
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
+                bot_card = chat.take_bot_card();
                 if let Some(opened) = opened {
                     self.benches.entry(path.clone()).or_default().reveal(opened);
                 }
@@ -2279,6 +2282,7 @@ impl Desktop {
                 }
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
+                bot_card = chat.take_bot_card();
             }
             Some(Tab::Room(group, id, title)) => {
                 let room = self
@@ -2420,6 +2424,9 @@ impl Desktop {
         }
         if let Some(id) = automation {
             self.open_automation(id);
+        }
+        if let Some(target) = bot_card {
+            self.open_bot_card(ui.ctx(), target);
         }
         if let Some(action) = file_action {
             self.chat_file_action(ui.ctx(), &here, index, action);

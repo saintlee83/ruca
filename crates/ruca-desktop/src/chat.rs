@@ -19,6 +19,7 @@ use std::{
 pub(crate) mod appearance;
 mod automation_runs;
 pub(crate) mod behavior;
+pub(crate) mod bot_cards;
 mod commands;
 mod composer;
 mod context_usage;
@@ -135,6 +136,7 @@ pub(super) struct Chat {
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
+    bot_cards: bot_cards::BotCards,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
@@ -276,6 +278,11 @@ impl Chat {
     /// The automation a run's row asked to show.
     pub(crate) fn take_automation(&mut self) -> Option<Uuid> {
         self.automation_runs.open.take()
+    }
+
+    /// What a bot's row asked to show.
+    pub(crate) fn take_bot_card(&mut self) -> Option<bot_cards::Target> {
+        self.bot_cards.open.take()
     }
 
     /// The conversation shown, none for a new one.
@@ -442,6 +449,7 @@ impl Default for Chat {
             markdown: Default::default(),
             file_action: None,
             automation_runs: Default::default(),
+            bot_cards: Default::default(),
             unfolded: Default::default(),
             edit_cards: Default::default(),
             subagents: Default::default(),
@@ -524,6 +532,7 @@ impl Chat {
         self.editing = None;
         self.hidden = None;
         self.context = None;
+        self.bot_cards = Default::default();
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -582,10 +591,15 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
-            self.automation_runs.runs = match (self.turns.first(), self.turns.last()) {
-                (Some(first), Some(last)) => chats.chat_runs(id, first.number..=last.number)?,
-                _ => Vec::new(),
+            let shown = self.turns.first().zip(self.turns.last());
+            let shown = shown.map(|(first, last)| first.number..=last.number);
+            self.automation_runs.runs = match &shown {
+                Some(shown) => chats.chat_runs(id, shown.clone())?,
+                None => Vec::new(),
             };
+            if self.bot_cards.set(chats.bot_record(id, shown)?) {
+                self.transcript.reflow();
+            }
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
@@ -1879,7 +1893,7 @@ impl Chat {
                             {
                                 latest = true;
                             }
-                            if self.turns.is_empty() {
+                            if self.turns.is_empty() && self.bot_cards.is_empty() {
                                 // Orca's states: still reading, or nothing said yet.
                                 let said = if !self.loaded && self.current.is_some() {
                                     "Loading chat"
@@ -1902,6 +1916,8 @@ impl Chat {
                                 .transcript
                                 .marker(self.current)
                                 .filter(|_| self.behavior.mark_new);
+                            self.bot_cards.omitted(ui);
+                            self.bot_cards.after(ui, None, &local_now);
                             for t in &self.turns {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
@@ -1934,6 +1950,7 @@ impl Chat {
                                     body.to_owned()
                                 };
                                 self.automation_runs.row(ui, t, &local_now);
+                                self.bot_cards.over(ui, t, &local_now);
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     Frame::new()
@@ -2201,6 +2218,7 @@ impl Chat {
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
+                                self.bot_cards.after(ui, Some(t.number), &local_now);
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {
