@@ -236,6 +236,21 @@ fn a_gemini_log_shows_the_messages_its_changes_leave() {
 }
 
 #[test]
+fn the_file_written_last_stands_for_a_conversation_in_two() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("claude");
+    let logs = ["one", "two"].map(|name| claude(&root, A, &temp.path().join(name), name));
+    // Either way round, whatever order the paths' own IDs give.
+    for (newest, oldest) in [(0, 1), (1, 0)] {
+        age(&logs[newest], 10);
+        age(&logs[oldest], 100);
+        let rows = scan(&[("claude", root.clone())]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, ["one", "two"][newest]);
+    }
+}
+
+#[test]
 fn only_the_ends_of_a_big_file_are_read() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("work");

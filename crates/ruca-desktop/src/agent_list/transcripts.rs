@@ -171,7 +171,7 @@ impl Cache {
             .values()
             .filter_map(|(_, _, row)| row.clone())
             .collect();
-        rows.sort_by(|a, b| (b.updated_ms, a.chat).cmp(&(a.updated_ms, b.chat)));
+        rows.sort_by_key(|row| std::cmp::Reverse((row.updated_ms, row.modified_ms, row.chat)));
         // An agent can leave two files of one conversation: the one written last counts.
         let mut ids = HashSet::new();
         rows.retain(|row| ids.insert((row.agent.clone(), row.session.clone())));
