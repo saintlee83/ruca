@@ -196,7 +196,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
 - ✓ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, workbench.rs, issues/board.rs` — Choose a default comparison base, source control order and the case of the Jira issue key proposed for a new workspace. Manual names stay unchanged.
 - ✓ [S] Edit worktree shared paths in project settings — `settings.rs`
-- ◐ [M] Match notifications: descriptions, bell off, needs-input, sound, suppress-while-focused — `settings.rs, notify.rs, main.rs` — Agent needs input depends on the agent status hook.
+- ◐ [M] Match notifications: descriptions, bell off, needs-input, sound, suppress-while-focused — `settings.rs, notify.rs, main.rs, agent_hooks.rs, terminal/agent_state.rs` — Agent needs input covers Claude chats, and Claude Code in terminals on macOS and Linux through Agent status hooks. Codex and the other agents do not raise it yet.
 
 ### 11. Agent settings and AI source-control actions
 
@@ -830,7 +830,7 @@ The [usage guide](usage.md#workspaces) covers these controls. The table describe
 - **Ending sessions in bulk** (4 features). Add Kill all sessions, the PTY list with End selected, and terminal-service restart banners? Ruca has one worker per session and no daemon, so this is new destructive behavior.
 - **Deleting data outside the workspace** (3 features). Should Ruca delete agent history (~/.claude, ~/.codex) with a workspace, delete skill folders from agent directories, and offer an Uninstall that removes app data and hooks?
 - **Interactive chat provider protocol and MCP** (8 features, of which approval and question cards are built for Claude). Decided on 2026-11-30: the chat runner becomes interactive. Claude turns from the desktop keep their input open now. Steer, plan mode, the worker dock, MCP tray, repo MCP configs, fork/rewind and the other agents' approvals are still to come.
-- **Writing into agent config and skipping trust prompts** (4 features). Orca installs status hooks into agent config files and trusts folders so agents skip their trust prompt (both on by default). Allow Ruca to write agent config and bypass the trust prompt?
+- **Writing into agent config and skipping trust prompts** (4 features). Decided on 2026-11-30: Ruca may do both, as Orca does. Status hooks are built for Claude Code on macOS and Linux: Ruca adds its own entries to the hooks in Claude's `settings.json`, on by default, and Agent status hooks in Settings removes exactly those. Codex is open: it stores hook trust by position, so an entry of Ruca's would mean rewriting the trust of the user's other hooks. Check first whether the status newer Codex releases send to the terminal is enough. Skipping the folder trust prompt is a separate unit and not built.
 - **Full access as the default permission** (2 features). Orca starts new chats and agents in Full access. Match that default, or keep each agent's own setting as Ruca does now?
 - **Storing pasted credentials** (7 features). Ruca stores only environment-variable names. Linear/Jira/Bitbucket connect dialogs and per-project GitHub accounts need pasted tokens saved. Use the OS keyring (new dependency), and what if none is available?
 - **SSH hosts and paired runtime servers as workspaces** (46 features). Running projects, terminals, chat and the browser on SSH hosts or paired servers is large platform work with credentials. Build it, and in what order relative to the phases above?
