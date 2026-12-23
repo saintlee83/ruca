@@ -450,6 +450,11 @@ impl Desktop {
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // Orca's run output is as large as the chat's text.
+                    let size = self.settings.chat_appearance.size(ui.ctx());
+                    ui.style_mut()
+                        .text_styles
+                        .insert(runs::output(), egui::FontId::proportional(size));
                     asked = page
                         .dashboard
                         .show(ui, rows, &page.bots, &self.sessions, now, refresh);
