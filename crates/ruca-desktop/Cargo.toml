@@ -27,6 +27,8 @@ ruca-workspace = { workspace = true, features = ["ports"] }
 ruca-terminal = { workspace = true, features = ["pty"] }
 rusqlite.workspace = true
 ring = "0.17"
+# Codex packs its older session files. Pure Rust, without its checksum feature.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 cap-std = "4"
 cap-fs-ext = "4"
 cap-tempfile = "4"
