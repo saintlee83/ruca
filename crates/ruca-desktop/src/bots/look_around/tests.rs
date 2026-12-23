@@ -113,7 +113,9 @@ fn a_new_suggestion_is_marked_until_it_is_on_show_and_its_links_open_only_when_c
     h.state_mut().settings.links_in_ruca = Some(false);
     const PAGE: &str = "https://example.invalid/pull/1";
     let long = format!("https://github.com.{}.invalid/", "a".repeat(200));
-    let links = ["notes", PAGE, "../b", &long];
+    std::fs::write(a.join("a%20b#1.md"), "one\ntwo")?;
+    std::fs::write(a.join("a b"), "another file")?;
+    let links = ["a%20b#1.md:2", PAGE, "../b", &long];
     suggest(root.path(), bot, "Fix the test", &links);
     h.state_mut().bot_list.invalidate();
     // The sidebar tells of it, and reading the list for that does not count as seeing it.
@@ -149,10 +151,10 @@ fn a_new_suggestion_is_marked_until_it_is_on_show_and_its_links_open_only_when_c
     wait(&mut h, |h| h.state().error.is_some());
     let error = h.state_mut().error.take().unwrap();
     assert!(error.contains("does not identify a file"), "{error}");
-    link(&mut h, "notes");
+    link(&mut h, "a%20b#1.md:2");
     wait(&mut h, |h| {
         let tabs = &h.state().benches[&a];
-        tabs.title(tabs.front) == "notes"
+        tabs.title(tabs.front) == "a%20b#1.md"
     });
 
     // Seen before, it carries no mark when the list shows again.

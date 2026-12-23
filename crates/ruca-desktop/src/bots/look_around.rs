@@ -353,6 +353,11 @@ impl Desktop {
             ));
         }
         let front = self.benches.get(&workspace).map_or(0, |tabs| tabs.front);
+        // A bare path is no address: `#`, `?` and `%` belong to the file's name.
+        let link = match link.starts_with("file:") {
+            true => link,
+            false => format!("#orca-native-chat-file={}", link.replace('%', "%25")),
+        };
         self.chat_file_action(ctx, &workspace, front, FileAction::Open(link));
         Ok(())
     }
