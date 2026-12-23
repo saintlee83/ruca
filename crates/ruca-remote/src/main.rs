@@ -711,7 +711,7 @@ enum Action {
     /// Search a consenting host's saved conversations.
     SearchSessions {
         query: String,
-        #[arg(long, value_parser=["claude","codex","gemini","opencode"])]
+        #[arg(long, value_parser=["claude","codex","gemini","opencode","copilot"])]
         agent: Vec<String>,
         #[arg(long,conflicts_with_all=["workspace","project"])]
         path: Vec<String>,
@@ -738,7 +738,7 @@ enum Action {
     /// Return the host's CLI resume arguments without launching a provider.
     SessionResume {
         file_path: String,
-        #[arg(long,value_parser=["codex","claude","gemini"])]
+        #[arg(long,value_parser=["codex","claude","gemini","copilot"])]
         agent: String,
         #[arg(long)]
         session_id: Option<String>,
@@ -757,7 +757,7 @@ enum Action {
     SessionHandoff {
         /// Logical filePath returned by history-sessions.
         file_path: String,
-        #[arg(long,value_parser=["claude","codex","gemini","opencode","opencode2"])]
+        #[arg(long,value_parser=["claude","codex","gemini","opencode","opencode2","copilot"])]
         agent: String,
         #[arg(long)]
         session_id: Option<String>,

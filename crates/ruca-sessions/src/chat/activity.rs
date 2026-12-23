@@ -65,7 +65,7 @@ impl Chats {
         let Some((cwd, provider, turn, state, finished_ms, thread)) = row else {
             return Ok(None);
         };
-        let provider = Provider::parse(&provider)?;
+        let provider = Provider::stored(&provider);
         Ok(Some(Snapshot {
             cwd: serde_json::from_slice::<OsString>(&cwd)?.into(),
             provider: provider.name(),

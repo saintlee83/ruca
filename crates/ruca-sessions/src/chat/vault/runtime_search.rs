@@ -5,7 +5,7 @@ use rusqlite::named_params;
 use serde_json::{Value, json};
 
 const CANDIDATE_LIMIT: u64 = 600;
-const PROVIDERS: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
+const PROVIDERS: [&str; 5] = ["claude", "codex", "gemini", "opencode", "copilot"];
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

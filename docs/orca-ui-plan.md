@@ -688,7 +688,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
 - ◐ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. The Gemini model list and logos for the three agents are pending.
-- [M] Continue a Copilot CLI terminal session in chat — `chat.rs, ruca-sessions`
+- ◐ [M] Continue a Copilot CLI terminal session in chat — `chat.rs, chat/copilot.rs, ruca-sessions` — Copilot is a chat agent over `copilot --acp`, and a conversation opened with Continue in CLI goes on in chat. A terminal session that Copilot started by itself cannot be linked yet. Requests for approval are refused, and there is no Assisted mode or model picker. Not yet run against a signed-in Copilot CLI.
 
 ## Using the latest desktop features
 

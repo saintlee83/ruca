@@ -11,6 +11,7 @@ pub use completion::CompletionReader;
 pub mod config;
 pub mod context_usage;
 mod continuation;
+mod copilot;
 pub use continuation::InterruptedTurn;
 pub mod delegation;
 pub mod edits;
@@ -92,6 +93,11 @@ pub enum Provider {
     Gemini,
     #[value(name = "opencode", alias = "opencode2")]
     OpenCode,
+    Copilot,
+    /// A saved conversation of an agent that only a later Ruca can run.
+    #[value(skip)]
+    #[serde(skip_deserializing)]
+    Unsupported,
 }
 impl Provider {
     pub(super) fn name(self) -> &'static str {
@@ -100,6 +106,8 @@ impl Provider {
             Self::Claude => "claude",
             Self::Gemini => "gemini",
             Self::OpenCode => "opencode",
+            Self::Copilot => "copilot",
+            Self::Unsupported => "unsupported",
         }
     }
     pub(super) fn parse(value: &str) -> io::Result<Self> {
@@ -108,10 +116,20 @@ impl Provider {
             "claude" => Ok(Self::Claude),
             "gemini" => Ok(Self::Gemini),
             "opencode" | "opencode2" => Ok(Self::OpenCode),
+            "copilot" => Ok(Self::Copilot),
             _ => Err(invalid("unsupported chat provider")),
         }
     }
+    /// The provider a saved row names. One this version does not know must not hide the rest.
+    fn stored(value: &str) -> Self {
+        Self::parse(value).unwrap_or(Self::Unsupported)
+    }
     pub fn executable(self) -> io::Result<PathBuf> {
+        if self == Self::Unsupported {
+            return Err(invalid(
+                "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
+            ));
+        }
         let agents = installed();
         if self == Self::OpenCode
             && let Some(cli) = agents.iter().find(|a| a.id == "opencode2")
@@ -425,6 +443,9 @@ impl Chats {
         }
     }
     fn insert_chat(&self, cwd: &Path, provider: Provider) -> io::Result<Uuid> {
+        if provider == Provider::Unsupported {
+            provider.executable()?;
+        }
         let id = Uuid::new_v4();
         self.db
             .execute(
@@ -451,7 +472,7 @@ impl Chats {
             cwd: PathBuf::from(
                 serde_json::from_slice::<OsString>(&cwd).map_err(|e| decode(1, Box::new(e)))?,
             ),
-            provider: Provider::parse(&provider).map_err(|e| decode(2, Box::new(e)))?,
+            provider: Provider::stored(&provider),
             created_ms: r.get(3)?,
             title: r.get(4)?,
             account: match r.get(9)? {
@@ -1063,7 +1084,11 @@ impl Chats {
             prompt,
             &self.store.root.join(sid.to_string()),
         )?;
+        let mut copilot = None;
         match provider {
+            Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
+            // `executable` has refused it.
+            Provider::Unsupported => {}
             Provider::OpenCode => {
                 opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(files) = &files {
@@ -1173,6 +1198,18 @@ impl Chats {
             plain_transcript(&tail)
         });
         let mut events = BufReader::new(child.stdout.take().unwrap());
+        if let Some(version) = copilot {
+            let full_access = options.permission.as_deref() == Some("full-access");
+            let turn = self.copilot_turn(
+                &info,
+                sid,
+                previous.as_deref(),
+                (full_access, version),
+                prompt,
+                (input, events),
+            );
+            return copilot::end(child, turn, diagnostics);
+        }
         let prompt = match prompt {
             images::Message::Stdin(text) => text,
             images::Message::Gemini(blocks) => {

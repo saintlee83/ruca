@@ -1,0 +1,190 @@
+use super::*;
+use std::io::Cursor;
+
+const SESSION: &str = "7feaabc0-8b5d-46bd-9709-038b5b409d63";
+
+fn peer(lines: &[Value]) -> Peer<Vec<u8>, Cursor<Vec<u8>>> {
+    let said: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    Peer {
+        input: vec![],
+        output: Cursor::new(said.into_bytes()),
+        last: 0,
+    }
+}
+
+fn sent(peer: &Peer<Vec<u8>, Cursor<Vec<u8>>>) -> Vec<Value> {
+    let text = std::str::from_utf8(&peer.input).unwrap();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn options(allow: &str) -> Value {
+    json!([
+        {"id":"model","category":"model","type":"select","currentValue":"gpt","options":[]},
+        {"id":"allow_all","category":"permissions","type":"select","currentValue":allow,"options":[]},
+    ])
+}
+
+fn answer(id: u64, options: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":options}})
+}
+
+#[test]
+fn versions_are_read_from_what_copilot_prints() {
+    for (said, version) in [
+        ("GitHub Copilot CLI 1.0.119.", Some((1, 0, 119))),
+        ("v1.2.3-4 (abc)", Some((1, 2, 3))),
+        ("1.2.3.4", None),
+        ("Copilot 1.0", None),
+    ] {
+        assert_eq!(read_version(said), version, "{said}");
+    }
+}
+
+#[test]
+fn each_mode_is_written_and_confirmed_before_a_prompt() {
+    for (full, wanted, other) in [(false, "off", "on"), (true, "on", "off")] {
+        let opened = json!({"configOptions":options(other)});
+        let mut good = peer(&[answer(1, options(other)), answer(2, options(wanted))]);
+        let enforced = prepare(&mut good, SESSION, &opened, full, ENFORCES).unwrap();
+        assert_eq!(enforced, Some(wanted));
+        let writes: Vec<_> = sent(&good)
+            .iter()
+            .map(|r| {
+                (
+                    r["params"]["configId"].clone(),
+                    r["params"]["value"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                ("model".into(), "gpt".into()),
+                ("allow_all".into(), wanted.into())
+            ]
+        );
+        // An answer that still shows the other mode ends the turn.
+        let mut bad = peer(&[answer(1, options(other)), answer(2, options(other))]);
+        assert!(prepare(&mut bad, SESSION, &opened, full, ENFORCES).is_err());
+    }
+}
+
+#[test]
+fn an_older_copilot_asks_and_cannot_have_full_access() {
+    let opened = json!({"models":{"currentModelId":"gpt"}});
+    let done = json!({"jsonrpc":"2.0","id":1,"result":{}});
+    let mut old = peer(std::slice::from_ref(&done));
+    assert_eq!(
+        prepare(&mut old, SESSION, &opened, false, OLDEST).unwrap(),
+        None
+    );
+    assert_eq!(sent(&old)[0]["method"], "session/set_model");
+    let error = prepare(&mut peer(&[done]), SESSION, &opened, true, OLDEST).unwrap_err();
+    assert!(error.to_string().contains("1.0.119"));
+}
+
+#[test]
+fn a_session_left_in_autopilot_returns_to_agent_or_is_refused() {
+    let auto = AGENT_MODE.replace("agent", "autopilot");
+    let mode = |current: &str, offered: &[&str]| {
+        let offered: Vec<_> = offered.iter().map(|v| json!({"value":v})).collect();
+        json!([{"id":"mode","category":"mode","type":"select","currentValue":current,"options":offered}])
+    };
+    let opened = json!({"configOptions":mode(&auto, &[&auto, AGENT_MODE])});
+    let mut back = peer(&[answer(1, mode(AGENT_MODE, &[]))]);
+    prepare(&mut back, SESSION, &opened, false, OLDEST).unwrap();
+    assert_eq!(sent(&back)[0]["params"]["value"], AGENT_MODE);
+    let stuck = json!({"configOptions":mode(&auto, &[&auto])});
+    assert!(prepare(&mut peer(&[]), SESSION, &stuck, false, OLDEST).is_err());
+}
+
+#[test]
+fn what_copilot_asks_for_is_refused_by_kind_and_never_allowed() {
+    let ask = |id: u64, options: Value| {
+        json!({"jsonrpc":"2.0","id":id,
+        "method":"session/request_permission","params":{"sessionId":SESSION,"options":options}})
+    };
+    let mut peer = peer(&[
+        ask(
+            7,
+            json!([{"optionId":"reject","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]),
+        ),
+        ask(8, json!([{"optionId":"yes","kind":"allow_always"}])),
+        json!({"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}),
+        json!({"jsonrpc":"2.0","id":1,"result":{}}),
+    ]);
+    peer.request("session/prompt", json!({}), |_| Ok(()))
+        .unwrap();
+    let sent = sent(&peer);
+    assert_eq!(
+        sent[1]["result"]["outcome"],
+        json!({"outcome":"selected","optionId":"no"})
+    );
+    assert_eq!(sent[2]["result"]["outcome"], json!({"outcome":"cancelled"}));
+    assert_eq!(sent[3]["error"]["code"], -32601);
+}
+
+#[test]
+fn commands_that_widen_permissions_are_held_back() {
+    for held in [
+        "/allow-all",
+        " /Allow-All on",
+        "/permissions",
+        "/autopilot x",
+    ] {
+        assert!(withheld(held).is_some(), "{held}");
+    }
+    for sent in ["/compact", "allow-all", "/allow-all-files", "", "/"] {
+        assert!(withheld(sent).is_none(), "{sent}");
+    }
+}
+
+#[test]
+fn tool_calls_become_steps_with_their_result_and_files() {
+    let mut steps = vec![];
+    tool(
+        &mut steps,
+        &json!({"toolCallId":"a","title":"Run the tests","kind":"execute","status":"pending",
+            "rawInput":{"command":"cargo test"}}),
+        1,
+    );
+    tool(
+        &mut steps,
+        &json!({"toolCallId":"a","status":"completed","rawOutput":{
+            "content":"one failed\n<shellId: 0 completed with exit code 1>",
+            "contents":[{"type":"shell_exit","exitCode":1}]}}),
+        5,
+    );
+    assert_eq!(
+        (steps[0].action.as_str(), steps[0].target.as_str()),
+        ("Ran", "cargo test")
+    );
+    assert_eq!((steps[0].exit, steps[0].failed), (Some(1), true));
+    assert_eq!(steps[0].output.as_deref(), Some("one failed"));
+    assert_eq!((steps[0].started_ms, steps[0].ended_ms), (Some(1), Some(5)));
+
+    tool(
+        &mut steps,
+        &json!({"toolCallId":"b","title":"apply_patch","kind":"other","status":"in_progress",
+            "rawInput":"*** Begin Patch"}),
+        6,
+    );
+    assert_eq!(steps[1].action, "apply_patch");
+    tool(
+        &mut steps,
+        &json!({"toolCallId":"b","status":"completed","content":[
+            {"type":"diff","path":"/C:/r/one.rs","newText":"x"},
+            {"type":"diff","path":"/r/two.rs","newText":"y"}]}),
+        7,
+    );
+    let edits: Vec<_> = steps[1..]
+        .iter()
+        .map(|s| (s.action.as_str(), s.target.as_str(), s.edit.is_some()))
+        .collect();
+    assert_eq!(
+        edits,
+        [("Edited", "one.rs", true), ("Edited", "two.rs", true)]
+    );
+}

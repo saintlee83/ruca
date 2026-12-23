@@ -290,7 +290,16 @@ impl Desktop {
                     if custom[at] && !launch.chat {
                         ui.label(RichText::new("Set by your Arguments").weak());
                     } else {
+                        let modes = provider
+                            .filter(|_| launch.chat)
+                            .map(ruca_sessions::chat::options::permissions);
+                        if modes.is_some_and(|modes| !modes.contains(&launch.permission)) {
+                            launch.permission = "ask";
+                        }
                         for (mode, label, about) in chat::PERMISSIONS {
+                            if modes.is_some_and(|modes| !modes.contains(&mode)) {
+                                continue;
+                            }
                             ui.selectable_value(&mut launch.permission, mode, label)
                                 .on_hover_text(about);
                         }

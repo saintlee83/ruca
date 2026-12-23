@@ -2391,8 +2391,8 @@ again if another window has changed the label.
 
 To let a trusted client create one conversation, generate a distinct slot
 UUID and start the host with `--create-agent-chat SLOT_UUID PROVIDER WORKTREE`
-and the same `--chat-session-worker` flag. Choose `codex`, `claude`, `gemini`
-or `opencode`. Creating a conversation grants control over it and does not
+and the same `--chat-session-worker` flag. Choose `codex`, `claude`, `gemini`,
+`opencode` or `copilot`. Creating a conversation grants control over it and does not
 launch a provider. The configured provider must be available to send turns.
 Run `chat-create` without an argument to see the available slots, then pass
 one slot to get a new `sessionId`. Repeat that call after a host restart with
