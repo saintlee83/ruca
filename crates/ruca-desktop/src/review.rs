@@ -3,6 +3,7 @@ mod create_pull;
 pub(crate) mod file;
 mod pull_policy;
 mod recovery;
+pub(crate) mod sections;
 mod submodules;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
@@ -40,13 +41,15 @@ type RequestKey = (PathBuf, ChangeView, Target);
 pub(crate) enum PanelTarget<'a> {
     Direct(&'a Path),
     Attached(&'a FolderRegistration, &'a AttachedWorktree),
+    /// The same among the sections of the folder's other repositories.
+    Section(&'a FolderRegistration, &'a AttachedWorktree),
 }
 
 impl<'a> PanelTarget<'a> {
     fn path(self) -> &'a Path {
         match self {
             Self::Direct(path) => path,
-            Self::Attached(_, item) => &item.workspace.path,
+            Self::Attached(_, item) | Self::Section(_, item) => &item.workspace.path,
         }
     }
 
@@ -54,7 +57,9 @@ impl<'a> PanelTarget<'a> {
         let path = self.path().to_owned();
         let owner = match self {
             Self::Direct(_) => None,
-            Self::Attached(folder, item) => Some((folder.clone(), item.clone())),
+            Self::Attached(folder, item) | Self::Section(folder, item) => {
+                Some((folder.clone(), item.clone()))
+            }
         };
         move |store| {
             if let Some((folder, item)) = owner {
@@ -854,6 +859,12 @@ pub struct Review {
     /// The draft, submission and recovery context belong to a single worktree.
     actions: recovery::Actions,
     parked: HashMap<PathBuf, recovery::Actions>,
+    /// The folder's other repositories, each put away whole while another one is drawn.
+    sections: HashMap<PathBuf, Box<Review>>,
+    /// The attachment this is the section of, and whether the user or its first status
+    /// unfolded it.
+    attached: Option<AttachedWorktree>,
+    unfolded: Option<bool>,
     pub commit_agent: Option<CommitAgent>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
@@ -1005,6 +1016,9 @@ impl Default for Review {
             patch: None,
             actions: Default::default(),
             parked: Default::default(),
+            sections: HashMap::new(),
+            attached: None,
+            unfolded: None,
             discarding: None,
             branches: None,
             branch_list: Ok(vec![]),
@@ -1076,23 +1090,21 @@ impl Review {
                 self.parked.insert(owner, std::mem::take(&mut self.actions));
             }
         }
-        *self = Self {
-            worktree: Some(worktree.to_owned()),
-            actions: self.parked.remove(worktree).unwrap_or_default(),
-            parked: std::mem::take(&mut self.parked),
-            unfinished_pulls: std::mem::take(&mut self.unfinished_pulls),
-            known_pulls: std::mem::take(&mut self.known_pulls),
-            pull_link: self.pull_link.take(),
-            pulls_changed: self.pulls_changed.take(),
-            notes: std::mem::take(&mut self.notes),
-            comparisons: std::mem::take(&mut self.comparisons),
-            file_generation: self.file_generation.wrapping_add(1),
-            upstream: self.upstream,
-            staged_first: self.staged_first,
-            commit_agent: self.commit_agent.take(),
-            split: self.split,
-            ..Self::default()
-        };
+        // A section opened as a workspace brings along what it was asked to show.
+        let mut next = self.sections.remove(worktree).map_or_else(
+            || Self {
+                worktree: Some(worktree.to_owned()),
+                actions: self.parked.remove(worktree).unwrap_or_default(),
+                ..Self::default()
+            },
+            |section| *section,
+        );
+        self.keep_sections(&[]);
+        self.hand_over(&mut next);
+        next.known_pulls = std::mem::take(&mut self.known_pulls);
+        next.pull_link = self.pull_link.take();
+        next.file_generation = next.file_generation.wrapping_add(1);
+        *self = next;
     }
 
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
@@ -1109,10 +1121,33 @@ impl Review {
 
     /// Refresh status, the open patch and committed rows after a worktree change.
     pub fn invalidate(&mut self) {
+        self.outdate();
+        for section in self.sections.values_mut() {
+            section.outdate();
+        }
+    }
+
+    /// The same for this worktree alone.
+    fn outdate(&mut self) {
         self.status.stale = true;
         self.diff.stale = true;
         self.branch_scope.stale = true;
         self.file_generation = self.file_generation.wrapping_add(1);
+    }
+
+    /// Takes in what finished for this worktree, and the branch it was moved to.
+    fn settle(&mut self, ctx: &egui::Context, worktree: &Path) -> Option<Activation> {
+        let mut switched = None;
+        self.actions.poll_draft();
+        if let Some(done) = self.actions.poll() {
+            if let Some(branch) = done.branch {
+                self.new_branch.clear();
+                switched = Some(Activation::Branch(branch));
+            }
+            self.outdate();
+        }
+        self.poll_pull(ctx, worktree);
+        switched
     }
 
     /// The right sidebar panel: branch, pull requests and the changed files.
@@ -1190,6 +1225,9 @@ impl Review {
                 ui.set_width(420.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Discard changes?");
+                if let PanelTarget::Section(_, item) = target {
+                    ui.label(sections::title(item));
+                }
                 for path in paths.iter().take(8) {
                     ui.monospace(path.display().to_string());
                 }
@@ -1282,24 +1320,16 @@ impl Review {
         active_file: Option<&file::View>,
     ) -> Option<Activation> {
         let worktree = target.path();
+        let stacked = matches!(target, PanelTarget::Section(..));
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
-        let mut switched = None;
         let mut ask_agent: Option<(&'static str, String)> = None;
         let mut commit_open = false;
         let mut review_conflicts = false;
         let mut clear_picked = false;
         let mut committed_all = false;
         let mut open_view = None;
-        self.actions.poll_draft();
-        if let Some(done) = self.actions.poll() {
-            if let Some(branch) = done.branch {
-                self.new_branch.clear();
-                switched = Some(Activation::Branch(branch));
-            }
-            self.invalidate();
-        }
-        self.poll_pull(ui.ctx(), worktree);
+        let switched = self.settle(ui.ctx(), worktree);
         let working = self.actions.busy() || self.submitting_pull(worktree);
         let mut ask_pull = None;
         let mut request = None;
@@ -1312,7 +1342,10 @@ impl Review {
         let mut uncommitted_matches = false;
         let note_count = self.notes.get(worktree).map_or(0, Vec::len);
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, "Source Control");
+            // A section's own header names its repository.
+            if !stacked {
+                controls::category(ui, "Source Control");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // Orca's More source control actions.
                 let more =
@@ -1363,11 +1396,9 @@ impl Review {
         });
 
         if compare || refresh {
-            self.invalidate();
+            self.outdate();
         }
-        self.status
-            .poll(ui.ctx(), worktree, ChangeView::Summary, Target::default());
-        self.poll_status_details(ui.ctx(), worktree);
+        self.poll_status(ui.ctx(), worktree);
 
         // Committing and syncing sit above the list, where they stay in view.
         let staged = self
@@ -1674,9 +1705,10 @@ impl Review {
         let mut activation = graph.then_some(Activation::Graph);
         let mut open_pulls = false;
         let mut retry = false;
-        egui::ScrollArea::vertical()
+        // The sections of a folder scroll together.
+        egui::ScrollArea::new([false, !stacked])
             .id_salt("source-control")
-            .auto_shrink([false, false])
+            .auto_shrink([false, stacked])
             .show(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 6))
@@ -2443,7 +2475,7 @@ impl Review {
             self.view = ChangeView::Branch;
         }
         if retry {
-            self.invalidate();
+            self.outdate();
         }
         if let Some(op) = request {
             self.start(ui.ctx(), target, store, op);

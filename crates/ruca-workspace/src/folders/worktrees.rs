@@ -26,6 +26,17 @@ pub struct WorktreeList {
     pub available: Vec<AttachedWorktree>,
     pub projects: Vec<Project>,
     pub failures: Vec<(PathBuf, String)>,
+    /// The attached checkouts behind these failures, each with its reason.
+    pub missing: Vec<(Project, PathBuf, String)>,
+}
+
+impl AttachedWorktree {
+    /// Whether both are one attachment of the same checkout, whatever its branch is now.
+    pub fn same_attachment(&self, other: &Self) -> bool {
+        self.workspace.path == other.workspace.path
+            && self.attached_at == other.attached_at
+            && self.checkout == other.checkout
+    }
 }
 
 impl FolderRegistration {
@@ -168,6 +179,16 @@ impl Store {
             let rows = match Self::partition_catalog_workspaces(&c, project) {
                 Ok((rows, _)) => rows,
                 Err(error) => {
+                    let hidden = c.archived.get(&project.path);
+                    let links = registry.iter().flat_map(|r| &r.folders);
+                    list.missing.extend(
+                        links
+                            .filter(|(path, link)| {
+                                link.folder_id == folder.folder_workspace_id
+                                    && !hidden.is_some_and(|set| set.contains(*path))
+                            })
+                            .map(|(path, _)| (project.clone(), path.clone(), error.to_string())),
+                    );
                     list.failures
                         .push((project.path.clone(), error.to_string()));
                     continue;
@@ -178,6 +199,16 @@ impl Store {
                 let checkout = match Checkout::read(&project.path, &workspace.path) {
                     Ok(checkout) => checkout,
                     Err(error) => {
+                        if registry
+                            .and_then(|r| r.folders.get(&workspace.path))
+                            .is_some_and(|link| link.folder_id == folder.folder_workspace_id)
+                        {
+                            list.missing.push((
+                                project.clone(),
+                                workspace.path.clone(),
+                                error.to_string(),
+                            ));
+                        }
                         list.failures.push((workspace.path, error.to_string()));
                         continue;
                     }
@@ -413,6 +444,17 @@ mod tests {
         assert!(store.attached_worktree(&reg, &checkout.path).is_err());
         assert!(store.verify_attachment(&reg, attached).is_err());
         assert_eq!(store.folder_worktrees(&reg)?.attached.len(), 1);
+        // A repository that cannot be read keeps its attachment on the list.
+        let (at, away) = (outside.path.join(".git"), outside.path.join("away"));
+        fs::rename(&at, &away)?;
+        let broken = store.folder_worktrees(&reg)?;
+        assert!(broken.attached.is_empty());
+        assert_eq!(broken.missing.len(), 1);
+        assert_eq!(
+            (&broken.missing[0].0, &broken.missing[0].1),
+            (&outside, &second.path)
+        );
+        fs::rename(&away, &at)?;
         store.set_archived(&project, &checkout.path, false)?;
         git(
             &repo_path,
