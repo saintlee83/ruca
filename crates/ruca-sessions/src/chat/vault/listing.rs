@@ -32,6 +32,22 @@ WHERE (:grants IS NULL OR c.id IN (SELECT value FROM json_each(:grants)))
 ORDER BY updated DESC,c.id";
 
 impl Chats {
+    /// Every provider session the store has, by agent and the agent's own ID, listed or not.
+    pub fn provider_sessions(&self) -> io::Result<std::collections::HashSet<(String, String)>> {
+        self.db
+            .prepare(
+                "SELECT provider,thread FROM chats WHERE thread IS NOT NULL
+                 UNION SELECT c.provider,coalesce(i.provider_id,i.source_id)
+                 FROM chat_imports i JOIN chats c ON c.id=i.chat",
+            )
+            .and_then(|mut known| {
+                known
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .map_err(db_err)
+    }
+
     pub fn vault_list(&self, args: Value, grants: Option<&[Uuid]>) -> io::Result<Value> {
         let conditional = args.get("afterFingerprint").is_some();
         let req: Request =

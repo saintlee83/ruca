@@ -807,6 +807,9 @@ struct Launch {
     replaces: bool,
     /// Repeated Continue in CLI requests join a pending launch.
     source: Option<ruca_sessions::TerminalChat>,
+    /// The command that resumes a session from an agent's own file: a repeated request
+    /// joins the pending launch.
+    resumes: Option<Vec<std::ffi::OsString>>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
     /// Only a claimed, fresh tab may receive the saved command.

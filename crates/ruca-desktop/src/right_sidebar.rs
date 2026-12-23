@@ -1379,8 +1379,15 @@ impl Desktop {
         // Keep matching titles visible during the indexed lookup and
         // after an empty reply. A hit replaces its title-only fallback.
         let indexed = indexed && !self.agent_list.results.rows.is_empty();
+        // The index holds only the store's sessions. The others follow by their titles.
+        let mut logs = 0;
         let rows = if indexed {
-            self.agent_list.results.rows.iter().collect::<Vec<_>>()
+            let mut rows = self.agent_list.results.rows.iter().collect::<Vec<_>>();
+            let mut titled = self.agent_list.sorted(view, query);
+            titled.retain(|row| row.log.is_some());
+            logs = titled.len();
+            rows.extend(titled.into_iter().take(self.agent_list.shown));
+            rows
         } else {
             self.agent_list.sorted(view, query)
         };
@@ -1431,12 +1438,16 @@ impl Desktop {
                     .show(ui, |ui| {
                         let mut render = |ui: &mut Ui, row: &crate::agent_list::Row| {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let snippet = if indexed { row.preview.first() } else { None };
+                            let snippet = (indexed && row.log.is_none())
+                                .then(|| row.preview.first())
+                                .flatten();
                             let height = if snippet.is_some() { 46. } else { 28. };
                             let (rect, response) =
                                 controls::row(ui, height, false, true, fill, &title);
                             let response = response.interact(Sense::click_and_drag());
-                            if response.drag_started_by(egui::PointerButton::Primary) {
+                            if row.log.is_none()
+                                && response.drag_started_by(egui::PointerButton::Primary)
+                            {
                                 crate::workbench::agent_drop::begin(&response, workspace, row.chat);
                             }
                             let middle = rect.top() + 14.;
@@ -1492,12 +1503,21 @@ impl Desktop {
                                     .unwrap_or_default();
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{}{model} · {} msgs",
-                                        row.agent, row.messages
+                                        "{}{model} · {}{} msgs",
+                                        row.agent,
+                                        row.messages,
+                                        if row.partial { "+" } else { "" }
                                     ))
                                     .size(12.0)
                                     .weak(),
                                 );
+                                if !row.cwd.as_os_str().is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(row.cwd.display().to_string())
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
                                 for (role, text) in &row.preview {
                                     let who = if role == "user" { "You" } else { "Agent" };
                                     ui.label(
@@ -1505,6 +1525,16 @@ impl Desktop {
                                     );
                                 }
                             });
+                            if row.log.is_some() {
+                                let mut resume = response.clicked();
+                                response.context_menu(|ui| {
+                                    resume |= crate::agent_list::transcripts::resume::menu(ui, row);
+                                });
+                                if resume {
+                                    asked = Some(SessionAsk::Transcript(Box::new(row.clone())));
+                                }
+                                return;
+                            }
                             if response.clicked() {
                                 asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
                             }
@@ -1588,7 +1618,7 @@ impl Desktop {
                         }
                         ui.add_space(4.0);
                         if indexed {
-                            if self.agent_list.results.has_more()
+                            if (self.agent_list.results.has_more() || logs > self.agent_list.shown)
                                 && !self.agent_list.results.loading()
                                 && ui.small_button("Load more matches").clicked()
                             {
@@ -1610,15 +1640,17 @@ impl Desktop {
                     });
             });
         if more {
-            if indexed {
+            if indexed && self.agent_list.results.has_more() {
                 self.agent_list.results.load(ui.ctx(), &self.sessions);
-            } else {
-                self.agent_list.shown += crate::agent_list::PAGE;
             }
+            self.agent_list.shown += crate::agent_list::PAGE;
         }
         match asked {
             Some(SessionAsk::Resume(id, target)) => {
                 self.request_session(workspace, id, target);
+            }
+            Some(SessionAsk::Transcript(row)) => {
+                self.request_transcript(ui.ctx(), workspace, &row);
             }
             Some(SessionAsk::Handoff(id, agent, title)) => {
                 self.open_handoff(workspace.to_owned(), id, agent, title);
@@ -1647,6 +1679,8 @@ impl Desktop {
 /// What a row of the Agents list asked for.
 enum SessionAsk {
     Resume(ruca_sessions::Uuid, SessionTarget),
+    /// One from an agent's own file.
+    Transcript(Box<crate::agent_list::Row>),
     Handoff(ruca_sessions::Uuid, String, String),
 }
 

@@ -64,17 +64,24 @@ fn launched(argv: &[OsString]) -> Option<(Provider, Uuid)> {
     .map(|id| (Provider::Claude, id))
 }
 
-/// Where the agent keeps its history. Tests never read the developer's own.
+/// Where the agent keeps its history.
 fn history_root(provider: Provider) -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
     let (variable, folder) = match provider {
         Provider::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
         Provider::Codex => ("CODEX_HOME", ".codex"),
         _ => return None,
     };
-    std::env::var_os(variable)
+    home_folder(Some(variable), folder)
+}
+
+/// The folder a variable names, or `folder` in the home folder. Tests never read the
+/// developer's own.
+pub(crate) fn home_folder(variable: Option<&str>, folder: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    variable
+        .and_then(std::env::var_os)
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(std::env::home_dir()?.join(folder)))
@@ -82,7 +89,7 @@ fn history_root(provider: Provider) -> Option<PathBuf> {
 }
 
 /// Transcript text is untrusted: one bounded line without hidden or direction characters.
-fn clean(title: &str) -> Option<String> {
+pub(crate) fn clean(title: &str) -> Option<String> {
     display_title(&hidden::strip(title, None, None).0)
 }
 
@@ -253,6 +260,9 @@ const SWITCHES: &[&str] = &[
     "/continue",
     "/fork",
     "/branch",
+    // OpenCode and Gemini.
+    "/sessions",
+    "/chat",
 ];
 
 /// Whether the submitted line may change the conversation. The agent's menu completes a
@@ -303,9 +313,12 @@ pub(super) struct Follow {
     job: Option<Job<History>>,
     checked: Option<Instant>,
     title: Option<String>,
-    /// The line being typed, to notice a command that changes the conversation.
-    typed: String,
+    typed: Typed,
 }
+
+/// The line being typed, to notice a command that changes the conversation.
+#[derive(Default)]
+pub(super) struct Typed(String);
 
 impl Follow {
     pub(super) fn launched(argv: &[OsString]) -> Option<Box<Self>> {
@@ -323,7 +336,7 @@ impl Follow {
             job: None,
             checked: None,
             title: None,
-            typed: String::new(),
+            typed: Typed::default(),
         })
     }
 
@@ -348,7 +361,9 @@ impl Follow {
             }));
         }
     }
+}
 
+impl Typed {
     /// Follows what this window sends; true once the pane may show another conversation.
     // shortcut: a command recalled with the arrow keys or typed in another client is not seen;
     // read the session ID from an agent status hook once Ruca has one.
@@ -380,16 +395,16 @@ impl Follow {
         for c in text.chars() {
             match c {
                 '\r' | '\n' => {
-                    let line = std::mem::take(&mut self.typed);
+                    let line = std::mem::take(&mut self.0);
                     if switches(&line) {
                         return true;
                     }
                 }
-                '\u{3}' | '\u{15}' => self.typed.clear(),
+                '\u{3}' | '\u{15}' => self.0.clear(),
                 '\u{7f}' | '\u{8}' => {
-                    self.typed.pop();
+                    self.0.pop();
                 }
-                c if !c.is_control() => self.typed.push(c),
+                c if !c.is_control() => self.0.push(c),
                 _ => {}
             }
         }
@@ -412,13 +427,20 @@ impl Terminal {
         follow.title.as_deref()
     }
 
-    pub(super) fn note_input(&mut self, bytes: &[u8]) {
+    pub(crate) fn note_input(&mut self, bytes: &[u8]) {
         if self
             .session_title
             .as_mut()
-            .is_some_and(|follow| follow.left(bytes))
+            .is_some_and(|follow| follow.typed.left(bytes))
         {
             self.session_title = None;
+        }
+        if self
+            .conversation
+            .as_mut()
+            .is_some_and(|typed| typed.left(bytes))
+        {
+            self.conversation = None;
         }
     }
 }
