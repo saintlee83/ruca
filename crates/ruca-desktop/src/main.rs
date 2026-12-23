@@ -9527,11 +9527,20 @@ mod tests {
             .card_notices
             .insert(path, "the checkout is locked".into());
         harness.run_steps(2);
-        harness.get_by_label("Retry");
-        harness.get_by_label("Dismiss").click();
+        // On a busy machine the terminal beside the cards can fail to start and offer the same.
+        fn on_card<'a>(
+            harness: &'a egui_kittest::Harness<'_, Desktop>,
+            name: &'a str,
+        ) -> Option<egui_kittest::Node<'a>> {
+            harness
+                .query_all_by_label(name)
+                .find(|node| node.rect().right() < 400.)
+        }
+        assert!(on_card(&harness, "Retry").is_some());
+        on_card(&harness, "Dismiss").unwrap().click();
         harness.run_steps(2);
         assert!(harness.state().card_notices.is_empty());
-        assert!(harness.query_by_label("Dismiss").is_none());
+        assert!(on_card(&harness, "Dismiss").is_none());
         Ok(())
     }
 

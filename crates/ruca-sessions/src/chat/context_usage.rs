@@ -7,7 +7,8 @@
 //! tokens, and its API the model that answered and that model's window. Gemini's other turns end
 //! with totals only.
 use super::{
-    Chats, Connection, Provider, Uuid, codex::has_table, db_err, opencode, params, usage::count,
+    Chats, Connection, Provider, Uuid, codex::has_table, db_err, idle_compaction, opencode, params,
+    usage::count,
 };
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -90,6 +91,9 @@ impl<'a> Tracker<'a> {
             (Some("system"), Some("compact_boundary")) | (Some("conversation_reset"), _) => {
                 self.last = None;
                 forget(self.db, &self.chat)
+            }
+            (Some("stream_event"), _) if e["event"]["type"] == "message_start" => {
+                idle_compaction::observe(self.db, &self.chat, e)
             }
             (Some("assistant"), _) => self.response(&e["message"]),
             (Some("result"), _) => self.result(&e["modelUsage"]),
@@ -215,6 +219,7 @@ impl<'a> Tracker<'a> {
 
 /// What was measured is gone; the next response measures what is left.
 pub(super) fn forget(db: &Connection, chat: &str) -> io::Result<()> {
+    idle_compaction::forget(db, chat)?;
     if has_table(db, "chat_context_usage")? {
         db.execute(
             "UPDATE chat_context_usage SET used=NULL WHERE chat=?",

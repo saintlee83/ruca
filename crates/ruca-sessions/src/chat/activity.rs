@@ -35,6 +35,7 @@ impl Chats {
         Ok(self.read_activity(id)?.filter(|row| row.cwd == workspace))
     }
 
+    /// Without the compaction of an idle chat, which is nothing to come back for.
     fn read_activity(&self, id: Uuid) -> io::Result<Option<Snapshot>> {
         let mut q = self
             .db
@@ -45,6 +46,7 @@ impl Chats {
                       AND NOT EXISTS(SELECT 1 FROM chat_provider_accounts h WHERE h.chat=c.id)
                     THEN c.thread END
              FROM chats c LEFT JOIN turns t ON c.id=t.chat
+               AND NOT EXISTS(SELECT 1 FROM chat_prompt_cache p WHERE p.compacted=t.number)
              WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM chat_imports i WHERE i.chat=c.id)
              ORDER BY t.number DESC LIMIT 1",
             )

@@ -1,9 +1,11 @@
-use crate::chat::{Chat, Provider};
+use crate::chat::{Chat, Provider, Workspace, behavior::Behavior};
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::{Store, Uuid};
 use std::{
+    cell::Cell,
     io,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -35,10 +37,26 @@ fn a_limited_chat_offers_one_continuation_at_the_reset_and_takes_it_back() -> io
     let cwd = root.path().to_owned();
     let store = sessions.clone();
     let mut width = "comfortable".to_owned();
+    let every = Rc::new(Cell::new(false));
+    let setting = every.clone();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1000., 860.))
         .build_ui_state(
-            move |ui, chat: &mut Chat| chat.show(ui, &store, &cwd, &mut width, None),
+            move |ui, chat: &mut Chat| {
+                let workspace = Workspace {
+                    active: true,
+                    drafts: None,
+                    changed_files: true,
+                    behavior: Behavior {
+                        continue_limits: setting.get(),
+                        ..Default::default()
+                    },
+                    cwd: &cwd,
+                    files: None,
+                };
+                let mut look = Default::default();
+                chat.show_styled(ui, &store, workspace, &mut width, &mut look, None);
+            },
             chat,
         );
     h.run_steps(3);
@@ -73,6 +91,18 @@ fn a_limited_chat_offers_one_continuation_at_the_reset_and_takes_it_back() -> io
     h.get_by_label("Cancel").click();
     wait(&mut h, "Auto-continue on reset");
     assert!(!chats.usage_limit(id)?.unwrap().scheduled);
+
+    // The setting for every chat leaves this one's choice alone, and decides once there is none.
+    every.set(true);
+    h.state_mut().updated = None;
+    h.run_steps(3);
+    h.get_by_label("Auto-continue on reset");
+    db.execute("UPDATE chat_usage_limits SET auto=0", [])
+        .unwrap();
+    wait(&mut h, "Cancel");
+    h.get_by_label(&format!("Auto {short}"));
+    h.get_by_label("Cancel").click();
+    wait(&mut h, "Auto-continue on reset");
 
     reset(-1000);
     wait(&mut h, "Claude is back");
