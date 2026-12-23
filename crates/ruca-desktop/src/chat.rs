@@ -1719,6 +1719,8 @@ impl Chat {
                                                 .width(ui.available_width().clamp(54.0, 140.0))
                                                 .truncate()
                                                 .show_ui(ui, |ui| {
+                                                    // A menu a search made shorter does not grow back, and cuts off its last rows.
+                                                    ui.set_min_height(120.0);
                                                     if compact {
                                                         ui.set_min_width(220.0);
                                                         chosen_effort = model_choice::effort_picker(
@@ -1762,6 +1764,11 @@ impl Chat {
                                                         if row.clicked() {
                                                             chosen_model = Some(Some((*id).to_owned()));
                                                         }
+                                                    }
+                                                    if let Some(name) = model_choice::unlisted(
+                                                        ui, agent, self.model.as_deref(), &self.model_query,
+                                                    ) {
+                                                        chosen_model = Some(Some(name));
                                                     }
                                                 });
                                             ui.ctx().accesskit_node_builder(picker.response.id, |node| {

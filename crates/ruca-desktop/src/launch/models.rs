@@ -1,6 +1,9 @@
 //! The launcher's terminal choice is independent from an interactive
 //! Codex chat seed. A cancelled configuration never writes to the profile.
-use crate::chat::{model_choice::effort_picker, models};
+use crate::chat::{
+    model_choice::{effort_picker, unlisted},
+    models,
+};
 use eframe::egui::{self, RichText};
 use ruca_sessions::{
     Store,
@@ -65,6 +68,9 @@ impl Picker {
                         pick = Some(Some(name.to_owned()));
                     }
                 }
+            }
+            if let Some(name) = unlisted(ui, provider, selected, &self.query) {
+                pick = Some(Some(name));
             }
         });
         if !found {
@@ -239,6 +245,37 @@ mod tests {
         assert!(h.state().agent_launch.is_none());
         assert!(h.state().session_starts.is_empty());
         assert!(chats.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_typed_model_goes_to_the_terminal_or_the_chat() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut h = window(tmp.path())?;
+        click(&mut h, "Open as terminal");
+        let launch = |h: &mut Window, query: &str| {
+            let launch = h.state_mut().agent_launch.as_mut().unwrap();
+            launch.model_picker.query = query.into();
+            h.run_steps(3);
+        };
+        launch(&mut h, "gpt-next");
+        click(&mut h, "Use “gpt-next”");
+        let model = |h: &Window| {
+            let launch = h.state().agent_launch.as_ref().unwrap();
+            launch.model_picker.model.clone()
+        };
+        assert_eq!(model(&h).as_deref(), Some("gpt-next"));
+        // It stays in view once the search is cleared.
+        launch(&mut h, "");
+        h.get_by_label("gpt-next");
+        click(&mut h, "Open as chat");
+        click(&mut h, "Launch chat");
+        assert_eq!(
+            h.get_by_role_and_label(Role::ComboBox, "Chat model")
+                .value()
+                .as_deref(),
+            Some("gpt-next")
+        );
         Ok(())
     }
 
