@@ -181,6 +181,14 @@ fn a_clear_reviewed_before_another_window_s_turn_is_refused() -> io::Result<()> 
     }
     assert!(chat.error.as_ref().unwrap().contains("another window"));
     assert!(sessions.chats()?.thread(id)?.is_some());
+    // On an earlier page the latest turn was not seen at all.
+    chat.before = Some(2);
+    chat.load(&sessions, root.path())?;
+    chat.prompt = "/clear".into();
+    assert!(chat.run_command(&ctx, &sessions, Provider::Claude, false, true));
+    assert!(!chat.commands.clearing());
+    assert!(chat.error.as_ref().unwrap().contains("latest message"));
+    assert_eq!(chat.composer(), "/clear");
     Ok(())
 }
 

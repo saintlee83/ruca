@@ -160,12 +160,17 @@ impl Chat {
             ));
             return true;
         }
+        let seen = self.latest_shown();
+        if action == Action::Clear && seen.is_none() {
+            self.error = Some("Go to the latest message, then send /clear again.".to_owned());
+            return true;
+        }
         self.recovery.clear();
         self.prompt.clear();
         match action {
             Action::New => self.open_tab = Some(tabs::Open::New),
             Action::Resume => self.history = Some(rest),
-            Action::Clear => self.clear_context(ctx, sessions),
+            Action::Clear => self.clear_context(ctx, sessions, seen),
             Action::Goal if rest.eq_ignore_ascii_case("clear") => {
                 self.goal_mode = false;
                 self.exit_goal(sessions);
@@ -194,18 +199,20 @@ impl Chat {
         }
     }
 
-    fn clear_context(&mut self, ctx: &egui::Context, sessions: &Store) {
+    /// The chat's last turn as this window read it, unless it shows earlier ones only.
+    fn latest_shown(&self) -> Option<u64> {
+        let latest = self.before.is_none() && !self.transcript.off_tail();
+        self.turns.last().filter(|_| latest).map(|turn| turn.number)
+    }
+
+    /// Clears the context the owner has `seen` up to that turn.
+    fn clear_context(&mut self, ctx: &egui::Context, sessions: &Store, seen: Option<u64>) {
         let Some(id) = self.current else { return };
-        let seen = self
-            .turns
-            .last()
-            .filter(|_| self.before.is_none() && !self.transcript.off_tail())
-            .map(|turn| turn.number);
         let sessions = sessions.clone();
         let work = move || {
             let chats = sessions.chats()?;
             let context = chats.chat_context(id)?;
-            if seen.is_some() && context.last_turn != seen {
+            if context.last_turn != seen {
                 return Err(io::Error::other(
                     "This chat went on in another window. Check it, then send /clear again.",
                 ));
