@@ -652,7 +652,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. The files of a diff fold, from their headers or with Collapse All, but at once: a diff is laid out as one text, so a file has no height of its own to animate.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
-- ◐ [S] Organize Advanced as a compact property list — `main.rs`. More options includes the sparse preset editor. Setup stays outside the list.
+- ✓ [S] Organize Advanced as a compact property list — `main.rs`, `creation/setup.rs`. More options includes the sparse preset editor. Setup is in the list under Branch, and Advanced opens by itself while its script still waits for a choice. The script is always shown, where Orca folds it under Show details.
 - ✓ [S] Show a folded PTYs list with one row per workspace in Resource Manager — `status_bar/resources.rs`
 - ✓ [S] Group worktrees with unknown origin by directory in one bounded list, show worktree scan failures and allow dismissal of the Bots introduction from its context menu — `sidebar/visibility.rs`, `sidebar.rs`, `bots/sidebar.rs`.
 
