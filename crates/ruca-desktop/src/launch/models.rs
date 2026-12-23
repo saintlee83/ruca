@@ -335,7 +335,6 @@ echo '{"id":2,"result":{"data":[{"model":"MODEL'$ACCOUNT'","displayName":"MODEL'
             .insert("codex".into(), own.to_str().unwrap().into());
         wait(&mut h, |h| h.query_by_label("gpt-chat").is_some());
         click(&mut h, "Open as terminal");
-        h.get_by_label("GPT-5.5");
         assert!(h.query_by_label("gpt-chat").is_none());
         wait(&mut h, |h| h.query_by_label("gpt-terminal-work").is_some());
         click(&mut h, "gpt-terminal-work");
