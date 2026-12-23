@@ -682,7 +682,8 @@ impl Chat {
                         self.updated = None;
                     }
                     let text = "Paused. Nothing runs for you until you turn it back on.";
-                    let room = egui::vec2(ui.available_width(), 0.);
+                    // As tall as the button, so that both stand on one line.
+                    let room = egui::vec2(ui.available_width(), ui.min_rect().height());
                     let line = egui::Layout::left_to_right(egui::Align::Center);
                     ui.allocate_ui_with_layout(room, line, |ui| {
                         let (icon, _) =
