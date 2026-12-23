@@ -3,6 +3,7 @@ mod cards;
 mod catalog;
 mod editor;
 mod groups;
+mod hand_over;
 mod history;
 mod manage;
 mod memory;
