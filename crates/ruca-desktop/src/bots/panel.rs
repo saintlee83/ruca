@@ -77,6 +77,14 @@ impl Panel {
         let home = self.homes.entry(bot).or_insert_with(Home::new);
         home.open(ctx, sessions, bot, number);
     }
+
+    /// Goes back to the list on a bot's Home, which its next visit shows.
+    pub(super) fn show_list(&mut self, bot: Uuid) {
+        self.places.insert(bot, Activity::BotHome);
+        if let Some(home) = self.homes.get_mut(&bot) {
+            home.shown = None;
+        }
+    }
 }
 
 struct Board {
@@ -310,7 +318,8 @@ impl Home {
             }
             return None;
         };
-        self.looking.suggestions(ui, sessions, bot, &board.look);
+        let link = self.looking.suggestions(ui, sessions, bot, &board.look);
+        asked = link.map(|link| Ask::Link(bot, link)).or(asked);
         if board.items.is_empty() {
             ui.weak(format!(
                 "No items yet. When {} takes something on, it shows up here.",

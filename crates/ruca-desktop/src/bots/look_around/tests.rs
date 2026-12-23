@@ -10,6 +10,23 @@ use ruca_sessions::{
 };
 use std::io;
 
+/// A suggestion as a look leaves it.
+fn suggest(root: &std::path::Path, bot: Uuid, title: &str, links: &[&str]) -> Uuid {
+    let id = Uuid::new_v4();
+    let db = rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO bot_look_suggestions(id,bot,key,title,why,ask,created) VALUES(?,?,?,?,'It fails.','Fix it.',1)",
+        rusqlite::params![id.to_string(), bot.to_string(), title, title],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO bot_look_links(suggestion,links) VALUES(?,?)",
+        rusqlite::params![id.to_string(), serde_json::to_string(links).unwrap()],
+    )
+    .unwrap();
+    id
+}
+
 fn visit(h: &mut Window, bot: Uuid, folder: &std::path::Path) -> io::Result<()> {
     h.state_mut().right_sidebar_open = true;
     h.state_mut()
@@ -84,5 +101,94 @@ fn a_bot_whose_agent_has_no_read_only_mode_says_why_it_cannot_look() -> io::Resu
     visit(&mut h, bot, &a)?;
     h.get_by_label_contains("Not available for Claude bots.");
     assert!(h.query_by_label("Look now").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_new_suggestion_is_marked_until_it_is_on_show_and_its_links_open_only_when_clicked()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, bot, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    h.state_mut().settings.links_in_ruca = Some(false);
+    const PAGE: &str = "https://example.invalid/pull/1";
+    let long = format!("https://github.com.{}.invalid/", "a".repeat(200));
+    let links = ["notes", PAGE, "../b", &long];
+    suggest(root.path(), bot, "Fix the test", &links);
+    h.state_mut().bot_list.invalidate();
+    // The sidebar tells of it, and reading the list for that does not count as seeing it.
+    wait(&mut h, |h| h.query_by_label("1 new suggestion").is_some());
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 1);
+    let opens = |h: &Window| {
+        let output = &h.output().platform_output.commands;
+        output.iter().any(
+            |command| matches!(command, eframe::egui::OutputCommand::OpenUrl(open) if open.url == PAGE),
+        )
+    };
+
+    // It leads to the list, also from another of the bot's tabs.
+    h.state_mut().right_sidebar_open = false;
+    h.get_by_label("1 new suggestion").click_accesskit();
+    wait(&mut h, |h| h.query_by_label("Suggestions · 1").is_some());
+    wait(&mut h, |h| h.query_by_label("1 new suggestion").is_none());
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 0);
+    // Its mark stays while the list does.
+    h.get_by_label("New");
+    // The end of a long host is what counts, so it is never cut.
+    let height = |label: &str| h.get_by_label(label).rect().height();
+    assert!(height(&long) > 3. * height(PAGE));
+    assert!(h.state().next.is_none() && !opens(&h));
+
+    let link = |h: &mut Window, label: &str| {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(1);
+    };
+    link(&mut h, PAGE);
+    assert!(opens(&h));
+    link(&mut h, "../b");
+    wait(&mut h, |h| h.state().error.is_some());
+    let error = h.state_mut().error.take().unwrap();
+    assert!(error.contains("does not identify a file"), "{error}");
+    link(&mut h, "notes");
+    wait(&mut h, |h| {
+        let tabs = &h.state().benches[&a];
+        tabs.title(tabs.front) == "notes"
+    });
+
+    // Seen before, it carries no mark when the list shows again.
+    visit(&mut h, bot, &a)?;
+    wait(&mut h, |h| h.query_by_label("Suggestions · 1").is_some());
+    assert!(h.query_by_label("New").is_none());
+    Ok(())
+}
+
+#[test]
+fn what_to_look_for_is_saved_on_leaving_the_field() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, bot, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    chats.set_look_around(bot, Some(Every::WhenAsked))?;
+    visit(&mut h, bot, &a)?;
+    let field = |h: &Window| {
+        h.get_by_role_and_label(eframe::egui::accesskit::Role::TextInput, "Look for")
+            .value()
+            .unwrap_or_default()
+    };
+    wait(&mut h, |h| h.query_by_label("Look now").is_some());
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::TextInput, "Look for")
+        .focus();
+    h.run_steps(2);
+    let typed = eframe::egui::Event::Text("Failing checks ".into());
+    h.input_mut().events.push(typed);
+    h.run_steps(3);
+    assert_eq!(chats.look_around(bot)?.focus, "", "not while typing");
+    h.key_press(eframe::egui::Key::Enter);
+    wait(&mut h, |_| {
+        chats.look_around(bot).unwrap().focus == "Failing checks"
+    });
+    // What is stored shows, and follows a change made elsewhere.
+    wait(&mut h, |h| field(h) == "Failing checks");
+    chats.set_look_focus(bot, "Open questions")?;
+    wait(&mut h, |h| field(h) == "Open questions");
     Ok(())
 }

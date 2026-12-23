@@ -34,7 +34,7 @@ mod find;
 mod github_links;
 pub(crate) mod hidden;
 mod message;
-pub(crate) use message::{FileAction, links::resolve as file_link};
+pub(crate) use message::{FileAction, links::external as web_link, links::resolve as file_link};
 pub(crate) mod model_choice;
 pub(crate) mod naming;
 mod pictures;

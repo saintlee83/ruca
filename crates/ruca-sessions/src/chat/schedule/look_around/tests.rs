@@ -284,3 +284,193 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
     assert!(args.is_empty());
     Ok(())
 }
+
+fn linked(links: serde_json::Value) -> String {
+    serde_json::json!({"suggestions":[
+        {"title":"Fix the test","why":"It is due.","ask":"Please do it.","links":links}]})
+    .to_string()
+}
+
+#[test]
+fn links_are_bounded_and_a_bad_one_never_costs_the_suggestion() {
+    let of = |links| parse(&linked(links)).unwrap().remove(0).links;
+    assert_eq!(
+        of(serde_json::json!([
+            "src/\u{202e}main.rs:12",
+            7,
+            "javascript:alert(1)",
+            "mailto:a@example.invalid",
+            "https://github.com@example.invalid/a",
+            "x".repeat(LINK_CHARS + 1),
+            "",
+            "HTTPS:\\\\Example.invalid\\pull/1",
+            "src/main.rs:12",
+            "notes.md:3",
+            "one/too/many"
+        ])),
+        [
+            "src/main.rs:12",
+            "https://example.invalid/pull/1",
+            "notes.md:3"
+        ]
+    );
+    // A look-alike host is stored as the one that opens.
+    assert_eq!(
+        of(serde_json::json!(["https://gith\u{443}b.com/a"])),
+        ["https://xn--githb-hze.com/a"]
+    );
+    for none in [
+        serde_json::json!(null),
+        serde_json::json!("a.rs"),
+        serde_json::json!({"a": 1}),
+    ] {
+        assert_eq!(of(none), Vec::<String>::new());
+    }
+    assert!(
+        parse(&reply(&["Fix the test"])).unwrap()[0]
+            .links
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_suggestion_stays_seen_over_a_restart_until_its_contents_change() -> io::Result<()> {
+    let (temp, chats, bot) = setup(Provider::Codex)?;
+    chats.set_look_around(bot, Some(Every::Morning))?;
+    looked(&chats, bot, &linked(serde_json::json!(["src/a.rs"])));
+    // The count takes a finished look in by itself: no page of the bot has to be open.
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 1);
+    let first = chats.look_around(bot)?.suggestions.remove(0);
+    assert!(first.unseen);
+    assert_eq!(first.links, ["src/a.rs"]);
+    chats.mark_look_suggestions_seen(bot, &[first.id])?;
+    drop(chats);
+
+    let chats = crate::Store::at(&temp.path().join("profile"))?.chats()?;
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 0);
+    // The same again is the same one.
+    looked(&chats, bot, &linked(serde_json::json!(["src/a.rs"])));
+    let same = chats.look_around(bot)?.suggestions.remove(0);
+    assert_eq!((same.id, same.unseen), (first.id, false));
+    // Another link is another content, and so is none.
+    let mut last = first.id;
+    for links in [serde_json::json!(["src/b.rs"]), serde_json::json!([])] {
+        looked(&chats, bot, &linked(links.clone()));
+        let next = chats.look_around(bot)?.suggestions.remove(0);
+        assert!(next.unseen && next.id != last);
+        assert_eq!(serde_json::json!(next.links), links);
+        assert!(chats.resolve_look_suggestion(bot, last, true).is_err());
+        // Marking the one that was on show says nothing about its successor.
+        chats.mark_look_suggestions_seen(bot, &[last])?;
+        assert_eq!(chats.unseen_look_suggestions(bot)?, 1);
+        chats.mark_look_suggestions_seen(bot, &[next.id])?;
+        last = next.id;
+    }
+    looked(
+        &chats,
+        bot,
+        &linked(serde_json::json!(["src/b.rs", "https://example.invalid/1"])),
+    );
+    let next = chats.look_around(bot)?.suggestions.remove(0);
+    let number = chats.resolve_look_suggestion(bot, next.id, true)?.unwrap();
+    assert_eq!(
+        chats.item_detail(bot, number, 0, 1)?.item.description,
+        "It is due.\n\nPlease do it.\n\nsrc/b.rs\nhttps://example.invalid/1"
+    );
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 0);
+    // Nothing is kept for suggestions that are gone.
+    looked(&chats, bot, &reply(&["Tidy"]));
+    looked(&chats, bot, &reply(&[]));
+    assert_eq!(chats.unseen_look_suggestions(bot)?, 0);
+    let kept: (u64, u64) = chats
+        .db
+        .query_row(
+            "SELECT (SELECT count(*) FROM bot_look_links),(SELECT count(*) FROM bot_look_seen)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, (1, 0));
+    Ok(())
+}
+
+#[test]
+fn a_profile_from_before_links_and_marks_gains_them_with_its_suggestions_kept() -> io::Result<()> {
+    let (temp, chats, bot) = setup(Provider::Codex)?;
+    chats.set_look_around(bot, Some(Every::Morning))?;
+    looked(&chats, bot, &reply(&["Tidy"]));
+    let id = chats.look_around(bot)?.suggestions[0].id;
+    chats
+        .db
+        .execute_batch(
+            "DROP TRIGGER bot_look_focus_removed; DROP TRIGGER look_suggestion_removed;
+             DROP TRIGGER look_suggestion_changed; DROP TABLE bot_look_focus;
+             DROP TABLE bot_look_links; DROP TABLE bot_look_seen;",
+        )
+        .unwrap();
+    drop(chats);
+    let store = crate::Store::at(&temp.path().join("profile"))?;
+    let opened: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| store.chats()?.look_around(bot)))
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    for look in opened {
+        let look = look?;
+        assert_eq!(look.suggestions[0].id, id);
+        assert!(look.suggestions[0].unseen && look.suggestions[0].links.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_owner_s_focus_is_bounded_kept_while_off_and_asked_in_the_look() -> io::Result<()> {
+    let (_temp, chats, bot) = setup(Provider::Codex)?;
+    chats.set_look_focus(bot, " Failing\n checks\u{202e} on main ")?;
+    assert!(
+        chats
+            .set_look_focus(bot, &"x".repeat(FOCUS_CHARS + 1))
+            .is_err()
+    );
+    assert!(chats.set_look_focus(Uuid::new_v4(), "Anything").is_err());
+    chats.set_look_around(bot, Some(Every::Morning))?;
+    chats.set_look_around(bot, None)?;
+    assert_eq!(chats.look_around(bot)?.focus, "Failing checks on main");
+    chats.set_look_around(bot, Some(Every::Morning))?;
+    let asked = |chats: &Chats| {
+        let run = looked(chats, bot, "");
+        let turn: String = chats
+            .db
+            .query_row(
+                "SELECT session FROM turns WHERE chat=?",
+                [run.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        chats.look_around_input(
+            turn.parse().unwrap(),
+            Provider::Codex,
+            Some("ask"),
+            "Hi".into(),
+        )
+    };
+    let (prompt, args) = asked(&chats)?;
+    assert!(prompt.contains("in their words: Failing checks on main\n"));
+    assert!(prompt.contains("This run only reads."));
+    assert_eq!(args, NO_OUTSIDE_TOOLS);
+    chats.set_look_focus(bot, "")?;
+    assert!(
+        asked(&chats)?
+            .0
+            .contains("Look for anything waiting on your owner")
+    );
+
+    // It never keeps an unused bot from being removed, and goes with it.
+    let (_temp, chats, bot) = setup(Provider::Codex)?;
+    chats.set_look_focus(bot, "Failing checks")?;
+    let review = chats.review_bot_removal(bot)?;
+    assert!(review.empty && chats.remove_empty_bot(bot, &review.revision)?);
+    assert_eq!(chats.look_focus(bot)?, "");
+    Ok(())
+}

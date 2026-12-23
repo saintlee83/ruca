@@ -6,7 +6,7 @@ use crate::{
 };
 use std::path::Path;
 
-pub(super) fn external(href: &str) -> bool {
+pub(crate) fn external(href: &str) -> bool {
     let Some((scheme, rest)) = href.split_once(':') else {
         return false;
     };

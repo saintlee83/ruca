@@ -1,17 +1,22 @@
 //! Look around on a bot's Home, as on Orca's bot page: what the bot suggests, and when it looks.
 //! What an agent wrote is shown as plain text. Accepting it adds an item and starts nothing.
-use super::{controls, theme};
-use crate::job::Job;
+use super::{Desktop, Visit, controls, theme};
+use crate::{
+    chat::FileAction,
+    job::Job,
+    right_sidebar::Activity,
+    terminal::{Link, LinkClick},
+};
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
     chat::{
         Chats,
         bots::Bot,
-        schedule::look_around::{Every, LookAround, supported},
+        schedule::look_around::{Every, FOCUS_CHARS, LookAround, focus_text, supported},
     },
 };
-use std::io;
+use std::{collections::HashSet, io};
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +26,13 @@ pub(super) struct Looking {
     /// One change at a time; it ends with what to tell the user, if anything.
     writing: Option<Job<Option<String>>>,
     error: Option<String>,
+    /// What the owner typed to look for, until it is saved, and whether that was tried.
+    focus: Option<String>,
+    sent: bool,
+    /// The suggestions that were new when the list came on show, and the pass that last drew it.
+    fresh: HashSet<Uuid>,
+    pass: u64,
+    marking: Option<Job<()>>,
 }
 
 fn times(every: Every) -> &'static str {
@@ -35,8 +47,12 @@ fn times(every: Every) -> &'static str {
 impl Looking {
     /// True after a write, so that what is listed can follow it.
     pub(super) fn poll(&mut self, ctx: &Context) -> bool {
+        let marked = self.marking.as_ref().and_then(Job::poll).is_some();
+        if marked {
+            self.marking = None;
+        }
         let Some(result) = self.writing.as_ref().and_then(Job::poll) else {
-            return false;
+            return marked;
         };
         self.writing = None;
         match result {
@@ -74,17 +90,42 @@ impl Looking {
         sessions: &Store,
         bot: Uuid,
         look: &LookAround,
-    ) {
-        if look.suggestions.is_empty() {
-            return;
+    ) -> Option<String> {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if pass > self.pass + 1 {
+            self.fresh.clear();
         }
+        self.pass = pass;
+        if look.suggestions.is_empty() {
+            return None;
+        }
+        let mut opened = None;
+        let mut seen = Vec::new();
         ui.label(RichText::new(format!("Suggestions · {}", look.suggestions.len())).strong());
         let free = self.writing.is_none();
         for suggestion in &look.suggestions {
-            ui.push_id(suggestion.id, |ui| {
-                ui.add(egui::Label::new(&suggestion.title).wrap());
+            let fresh = self.fresh.contains(&suggestion.id);
+            let title = ui.push_id(suggestion.id, |ui| {
+                let title = ui.horizontal_top(|ui| {
+                    if suggestion.unseen || fresh {
+                        let size = egui::vec2(6., ui.text_style_height(&egui::TextStyle::Body));
+                        let (rect, dot) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        dot.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "New")
+                        });
+                        let ink = theme::palette(ui.ctx()).unread;
+                        ui.painter().circle_filled(rect.center(), 3., ink);
+                    }
+                    ui.add(egui::Label::new(&suggestion.title).wrap());
+                });
                 for text in [&suggestion.why, &suggestion.ask] {
                     ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
+                }
+                for link in &suggestion.links {
+                    // The whole target, never a name for it: a bot wrote it.
+                    if ui.link(link).clicked() {
+                        opened = Some(link.clone());
+                    }
                 }
                 ui.horizontal(|ui| {
                     let add = ui.add_enabled(free, egui::Button::new("Add as item"));
@@ -94,10 +135,23 @@ impl Looking {
                         self.resolve(ui.ctx(), sessions, bot, suggestion.id, add.clicked());
                     }
                 });
+                title.response.rect
             });
+            if suggestion.unseen && !fresh && ui.is_rect_visible(title.inner) {
+                seen.push(suggestion.id);
+            }
         }
         ui.add_space(8.);
         ui.separator();
+        // As in a group's room, being on show in the window in use is what makes it seen.
+        if !seen.is_empty() && self.marking.is_none() && ui.input(|i| i.focused) {
+            self.fresh.extend(&seen);
+            let store = sessions.clone();
+            self.marking = Some(Job::start(ui.ctx(), move || {
+                store.chats()?.mark_look_suggestions_seen(bot, &seen)
+            }));
+        }
+        opened
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui, sessions: &Store, bot: &Bot, look: &LookAround) {
@@ -149,6 +203,7 @@ impl Looking {
                     Ok(None)
                 });
             }
+            self.focus_field(ui, id, look);
             if look.every != Some(Every::WhenAsked) {
                 let next = crate::automations::next_run_of(schedule, crate::sidebar::now_ms());
                 ui.weak(format!("Next look: {next}, while Ruca runs."));
@@ -172,7 +227,13 @@ impl Looking {
                 .add_enabled(free, egui::Button::new("Look now"))
                 .clicked()
             {
+                // Typed and not saved yet: this look is meant to follow it.
+                let focus = self.focus.clone();
+                self.sent = true;
                 self.write(ui.ctx(), sessions, move |chats| {
+                    if let Some(focus) = focus {
+                        chats.set_look_focus(id, &focus)?;
+                    }
                     chats.look_now(id, &std::env::current_exe()?)?;
                     Ok(None)
                 });
@@ -193,8 +254,88 @@ impl Looking {
                 ui.weak(format!("Last look: {ago}. {result}").trim_end());
             }
         }
+        // Saved on leaving the field, but not between a press and its release: a button that is
+        // off for the moment of the write would lose the click.
+        let editing = ui.memory(|memory| memory.has_focus(focus_id(id)));
+        if let Some(focus) = self.focus.clone()
+            && !editing
+            && !self.sent
+            && self.writing.is_none()
+            && !ui.input(|i| i.pointer.any_down())
+        {
+            self.sent = true;
+            self.write(ui.ctx(), sessions, move |chats| {
+                chats.set_look_focus(id, &focus)?;
+                Ok(None)
+            });
+        }
         if let Some(error) = &self.error {
             ui.colored_label(theme::palette(ui.ctx()).destructive, error);
         }
+    }
+
+    fn focus_field(&mut self, ui: &mut Ui, bot: Uuid, look: &LookAround) {
+        let field = focus_id(bot);
+        let editing = ui.memory(|memory| memory.has_focus(field));
+        // Saved: what is stored shows again, so that it follows a change made in another window.
+        if !editing && self.focus.as_deref().map(focus_text).as_ref() == Some(&look.focus) {
+            self.focus = None;
+        }
+        let mut text = self.focus.clone().unwrap_or_else(|| look.focus.clone());
+        let caption = ui.label("Look for");
+        let input = egui::TextEdit::singleline(&mut text)
+            .id(field)
+            .char_limit(FOCUS_CHARS)
+            .desired_width(ui.available_width().min(420.))
+            .hint_text("PRs waiting on me, failing checks, issues due this week");
+        let input = ui.add(input).labelled_by(caption.id);
+        if input.gained_focus() {
+            self.sent = false;
+        }
+        if input.changed() {
+            self.focus = Some(text);
+            self.sent = false;
+        }
+        ui.weak("Optional. Leave empty to look for anything waiting on you.");
+    }
+}
+
+fn focus_id(bot: Uuid) -> egui::Id {
+    egui::Id::new(("look-around-focus", bot))
+}
+
+impl Desktop {
+    pub(super) fn show_suggestions(&mut self, bot: Uuid) -> io::Result<()> {
+        let folder = self.sessions.chats()?.bot(bot)?.cwd;
+        self.bot_list.panel.show_list(bot);
+        if self.bot_list.panel.shown() == Some(bot) {
+            self.activity = Activity::BotHome;
+        }
+        self.right_sidebar_open = true;
+        self.request_bot(Visit::home(bot, folder));
+        Ok(())
+    }
+
+    /// A bot wrote the link. It opens only as a web address or as a file inside the bot's folder.
+    pub(super) fn open_suggestion_link(
+        &mut self,
+        ctx: &Context,
+        bot: Uuid,
+        link: String,
+    ) -> io::Result<()> {
+        if crate::chat::web_link(&link) {
+            self.open_link(ctx, Link::Url(link), LinkClick::Open);
+            return Ok(());
+        }
+        let folder = self.sessions.chats()?.bot(bot)?.cwd;
+        let workspace = self.workspace.clone().unwrap_or_default();
+        if workspace.canonicalize().ok().as_ref() != Some(&folder) {
+            return Err(io::Error::other(
+                "This file is in the bot’s own workspace. Open the bot’s Home Chat first, then the file.",
+            ));
+        }
+        let front = self.benches.get(&workspace).map_or(0, |tabs| tabs.front);
+        self.chat_file_action(ctx, &workspace, front, FileAction::Open(link));
+        Ok(())
     }
 }
