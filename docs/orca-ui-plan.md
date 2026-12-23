@@ -202,10 +202,10 @@ Settings chrome and the default-visible sections that need no new backend — 15
 
 Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 6 tasks (S 0 · M 4 · L 2)
 
-- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action is pending.
+- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings, settings/agent_docs.rs` — The agents that are not installed are listed, each with **Docs**. The **Install** action waits for the user's decision, since it would run the agents' installers.
 - ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
 - ✓ [M] Choose Chat or terminal for each agent, including the first prompt in a new workspace — `settings.rs`, `creation/source.rs`.
-- ◐ [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. The model list is fixed.
+- ◐ [L] Build the searchable agent launch picker with model and permission setup — `launch/models.rs, chat/model_choice.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. Claude, Codex and Gemini list the models of Orca's built-in catalog, and any other name can be typed in the search. Asking the installed agent for its models, as Orca does, is pending, and so are OpenCode's and Copilot's models.
 - ✓ [M] Generate a commit message with the Source Control agent — `review.rs` — Supports Claude and Codex.
 - ✓ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs`, `recipes.rs`, `pulls/actions.rs`, `launch.rs`. Check failures and individual review comments open editable prompts.
 
@@ -323,7 +323,7 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 Makes agent state legible on tabs, cards and a cross-workspace list — 12 tasks (S 3 · M 8 · L 1)
 
 - ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
-- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. Some compact summaries still differ.
+- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. The Resource Manager and the pane headers use them too. A chat's tab does not show its status yet.
 - ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — Completion notifications cover chat turns. Windows notifications are deferred.
 - ✓ [M] Ask before stopping a busy terminal tab or individual split pane — `workbench/tab_closing.rs`. The confirmation stays with the requested session until answered.
 - ✓ [S] Show the one-time Claude diff panel notice — `terminal/claude_panel.rs` — A supported, identifiable Claude Code session shows a dismissible hint when its wide terminal can open the built-in diff panel.
@@ -499,7 +499,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending: Orca lists all of it without reading which plugins are on, and its source does not show how the cache folders map to the `[plugins."name@market"]` entries of `config.toml`.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
 - ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
 - ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
