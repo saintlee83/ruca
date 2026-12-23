@@ -367,6 +367,7 @@ impl Runs<'_> {
         if bot.cwd != self.cwd {
             return Err(invalid("The selected bot is no longer in this workspace"));
         }
+        bot.check_active()?;
         let prompt: String = tx
             .query_row(
                 "SELECT prompt FROM run_tasks WHERE id=?",
@@ -379,6 +380,12 @@ impl Runs<'_> {
         }
         bot.provider.executable()?;
         let (chat, sid, turn) = self.chats.reserve_task(tx, &bot, &task.saved, &prompt)?;
+        // What was reviewed for a coordinator names no model, so a worker has none of its bot's.
+        tx.execute(
+            "UPDATE chat_options SET model=NULL WHERE chat=?",
+            [chat.to_string()],
+        )
+        .map_err(db_err)?;
         tx.execute(
             "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,?)",
             params![id.to_string(), chat.to_string(), turn, now()],

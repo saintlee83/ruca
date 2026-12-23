@@ -307,3 +307,33 @@ fn legacy_errors_and_any_original_provider_turn_are_not_recoverable() -> io::Res
     assert_eq!(chats.history(review.chat, None, 10)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn a_run_of_a_bot_with_settings_is_sent_again_unless_the_bot_is_paused() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let chats = Store::at(&temp.path().join("profile"))?.chats()?;
+    let bot = register(&chats, temp.path())?;
+    let mut settings = settings::Settings {
+        model: Some("opus".into()),
+        permission: Some("ask".into()),
+        ..Default::default()
+    };
+    chats.set_bot_settings(bot, &settings)?;
+    chats.save_prompt(bot, "Report", "Look")?;
+    chats.schedule(bot, "Report", 3600, true, true)?;
+    chats.dispatch_due(&temp.path().join("no-worker"))?;
+    let task = chats.work(bot, 1)?.remove(0);
+    let review = chats.review_bot_run(bot, task.chat, task.run_id.unwrap())?;
+    // Another choice for the chat than the one its bot gave it still ends the offer.
+    settings.model = Some("sonnet".into());
+    chats.set_bot_settings(bot, &settings)?;
+    assert!(chats.admit_run_again(&review).is_err());
+    settings.model = Some("opus".into());
+    chats.set_bot_settings(bot, &settings)?;
+    chats.pause_bot(bot, true)?;
+    let refused = chats.admit_run_again(&review).unwrap_err().to_string();
+    assert_eq!(refused, "Report is paused. Resume it to run this.");
+    chats.pause_bot(bot, false)?;
+    chats.admit_run_again(&review)?;
+    Ok(())
+}

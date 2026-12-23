@@ -421,7 +421,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 - ✓ [M] Add the New bot dialog — `new bots.rs`
 - ◐ [M] Add bot templates — `bots.rs` — Ruca provides four local templates. Orca's remote catalog is pending.
 - ✓ [L] Choose, preview or remove local PNG pictures for bots — `bots/picture.rs`.
-- ◐ [M] Show bot status, rename, edit and hide actions — `bots/sidebar.rs`, `bots/editor.rs`. Pausing and deleting bots remain open.
+- ◐ [M] Show bot status, rename, edit, pause and hide actions — `bots/sidebar.rs`, `bots/editor.rs`, `ruca-sessions chat/bots/settings.rs`. A paused bot starts nothing by itself. Deleting bots and hiding paused ones remain open.
 - ✓ [S] Search, filter and sort bots, including manual row order — `bots/catalog.rs`, `bots/order.rs`.
 - ✓ [M] List recent chats, threads and runs under a bot and open its searchable history — `bots/sidebar.rs`, `bots/history.rs`.
 - ✓ [M] Reuse a pinned Home Chat in the bot's workspace — `bots/visit.rs`, `bots/panel.rs`. Orca's bot page is a folder workspace of the bot's own; a Ruca bot works in an existing workspace, so its page is the pinned Home Chat with the Home and Chats tabs beside it. The right sidebar opens there unless you closed it for that bot, and an empty bot chat shows the bot's picture, name and purpose.
@@ -436,7 +436,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
 - ✓ [L] Read and reply to bot items in Needs you — `bots/needs.rs`, `bots/manage.rs`. `bots/panel.rs` groups all items by status. An item can be moved, snoozed and edited, and checked items change together with each failure named.
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
-- ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
+- ◐ [L] Edit local bot profiles, pictures and what new chats start with (model, reasoning effort, permissions) — `bots/editor.rs`, `bots/editor/defaults.rs`, `bots/picture.rs`. Changing the agent, notifications, nightly tidy, skills and tools per bot remain open.
 - ✓ [M] Add memory tidy-up review and undo — `bots/memory.rs`, `bots/memory/tidy.rs`, `chat/memory/tidy.rs`. Settings lists each bot’s facts and changes, with editing and undo. **Tidy up** starts the Source Control agent without tools; the owner ticks the proposed lines to save. It never runs by itself.
 - ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `bots/groups/panel.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. A picture goes to every bot that answers; a file reference needs those bots to share the workspace's folder. Deleting a group with messages remains.
 - ✓ [L] Render bot cards and rows in chat — `chat/bot_cards.rs`, `bots/record.rs`, `bots/made_in.rs`. A bot's chat shows its item changes, new automations, memory changes, the questions it asked its owner and its handoffs. Automations and memory changes from before this version have no row.

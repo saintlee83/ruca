@@ -843,3 +843,61 @@ fn owner_group_positions_are_stable_and_deleting_an_empty_group_never_removes_it
     assert_eq!(f.json(&["bot", "group", "show", &first])["members"][0], bot);
     f.fail(&["bot", "group", "show", &second]);
 }
+
+#[test]
+fn a_paused_member_says_so_and_the_others_answer_with_their_own_settings() {
+    let f = Fixture::new();
+    let (a, b) = (f.bot("a"), f.bot("b"));
+    let group = f.json(&[
+        "bot", "group", "create", "--name", "Review", "--bot", &a, "--bot", &b,
+    ]);
+    let (a, b): (Uuid, Uuid) = (a.parse().unwrap(), b.parse().unwrap());
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let chats = store.chats().unwrap();
+    chats.pause_bot(a, true).unwrap();
+    let settings = ruca_sessions::chat::bots::settings::Settings {
+        model: Some("opus".into()),
+        permission: Some("ask".into()),
+        ..Default::default()
+    };
+    chats.set_bot_settings(b, &settings).unwrap();
+    let g = group["id"].as_str().unwrap();
+    let post = f.json(&[
+        "bot",
+        "group",
+        "send",
+        g,
+        "--revision",
+        "1",
+        "--text",
+        "Who is here?",
+        "--all",
+        "--request-id",
+        &key(),
+    ]);
+    let reply = |bot: Uuid| {
+        let replies = post["replies"].as_array().unwrap();
+        let reply = replies.iter().find(|r| r["bot"] == bot.to_string());
+        reply.unwrap()["chat"].as_str().unwrap().parse().unwrap()
+    };
+    let turn = |bot| chats.history(reply(bot), None, 1).unwrap().remove(0);
+    let paused = turn(a);
+    assert_eq!(paused.state, "failed");
+    assert!(paused.finished_ms.is_some());
+    assert_eq!(
+        paused.error.unwrap(),
+        "This bot is paused or unavailable. No other bot was substituted."
+    );
+    let end = Instant::now() + Duration::from_secs(90);
+    while turn(b).state != "completed" {
+        assert!(Instant::now() < end, "{:?}", turn(b));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!f.path("a/count").exists());
+    let arguments = fs::read_to_string(f.path("b/arguments")).unwrap();
+    assert!(arguments.contains("--model opus"), "{arguments}");
+    assert!(
+        arguments.contains("--permission-mode default"),
+        "{arguments}"
+    );
+}

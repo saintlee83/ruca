@@ -8,6 +8,7 @@ pub(crate) mod made_in;
 mod profile;
 pub mod record;
 pub mod resend;
+pub mod settings;
 pub mod suggestions;
 mod tools;
 
@@ -77,6 +78,11 @@ pub struct Bot {
     pub provider: Provider,
     #[serde(serialize_with = "crate::serialize_path")]
     pub cwd: PathBuf,
+    /// It starts nothing by itself until its owner resumes it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    #[serde(skip)]
+    pub settings: settings::Settings,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,12 +171,25 @@ impl Chats {
     }
 
     pub fn bot(&self, id: Uuid) -> io::Result<Bot> {
-        let (cwd, provider, role): (Vec<u8>, String, String) = self
+        let (cwd, provider, role, paused, settings) = self
             .db
             .query_row(
-                "SELECT cwd,provider,role FROM bots WHERE id=?",
+                "SELECT cwd,provider,role,coalesce(s.paused,0),s.model,s.effort,s.permission
+                 FROM bots b LEFT JOIN bot_settings s ON s.bot=b.id WHERE b.id=?",
                 [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get(3)?,
+                        settings::Settings {
+                            model: r.get(4)?,
+                            effort: r.get(5)?,
+                            permission: r.get(6)?,
+                        },
+                    ))
+                },
             )
             .optional()
             .map_err(db_err)?
@@ -180,6 +199,8 @@ impl Chats {
             cwd: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),
             provider: Provider::stored(&provider),
             role: serde_json::from_str(&role)?,
+            paused,
+            settings,
         })
     }
 
@@ -321,6 +342,7 @@ impl Chats {
                 params![chat.to_string(), bot.id.to_string(), title, now()],
             )
             .map_err(db_err)?;
+        self.start_with_settings(chat, bot)?;
         Ok(chat)
     }
 

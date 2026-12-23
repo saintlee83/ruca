@@ -162,10 +162,14 @@ impl Listed {
         if self.error.is_some() {
             Some("Unavailable")
         } else {
-            [Show::Attention, Show::Working, Show::Unread]
-                .into_iter()
-                .find(|show| self.matches(*show))
-                .map(Show::label)
+            let first = |shows: &[Show]| {
+                let show = shows.iter().find(|show| self.matches(**show))?;
+                Some(show.label())
+            };
+            // As in Orca, a pause hides neither a running turn nor what waits for the owner.
+            first(&[Show::Attention, Show::Working])
+                .or(self.bot.paused.then_some("Paused"))
+                .or_else(|| first(&[Show::Unread]))
         }
     }
 

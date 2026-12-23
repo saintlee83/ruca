@@ -1,6 +1,9 @@
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Provider, bots::Role},
+    chat::{
+        Provider,
+        bots::{Role, settings::Settings},
+    },
 };
 use std::{fs, io};
 
@@ -51,12 +54,52 @@ fn only_unused_dedicated_chats_are_reused_and_old_requests_keep_the_original_cha
 }
 
 #[test]
+fn an_untouched_chat_is_reused_as_long_as_it_has_what_the_bot_s_settings_give() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let chats = store.chats()?;
+    let bot = chats.register_bot(root.path(), Provider::Claude, role("owner"))?;
+    let start = || io::Result::Ok(chats.start_bot_session(bot, Uuid::new_v4())?.session_id);
+    let set = |model: Option<&str>, permission: Option<&str>| {
+        let settings = Settings {
+            model: model.map(Into::into),
+            permission: permission.map(Into::into),
+            ..Default::default()
+        };
+        chats.set_bot_settings(bot, &settings)
+    };
+    let plain = start()?;
+    set(Some("opus"), Some("ask"))?;
+    // The plain one would start without the settings.
+    let opus = start()?;
+    assert_ne!(opus, plain);
+    assert_eq!(start()?, opus);
+    // The user's own choice in a chat makes it theirs.
+    chats.options(opus, Some(Some("sonnet".into())), None)?;
+    let next = start()?;
+    assert_ne!(next, opus);
+    assert_eq!(start()?, next);
+    // Not given to a new chat, so it does not tell them apart.
+    set(Some("opus"), Some("accept-edits"))?;
+    let edits = start()?;
+    assert_ne!(edits, next);
+    set(Some("opus"), None)?;
+    assert_eq!(start()?, edits);
+    Ok(())
+}
+
+#[test]
 fn simultaneous_blank_requests_publish_one_thread() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::at(&root.path().join("profile"))?;
     let bot = store
         .chats()?
         .register_bot(root.path(), Provider::Codex, role("review"))?;
+    let settings = Settings {
+        permission: Some("ask".into()),
+        ..Default::default()
+    };
+    store.chats()?.set_bot_settings(bot, &settings)?;
     let barrier = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         let handles = (0..4)
