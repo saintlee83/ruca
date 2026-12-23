@@ -334,6 +334,25 @@ fn source_context_menu_edits_the_selection_it_was_opened_on() -> io::Result<()> 
     h.input_mut().events.push(Event::Paste("second\n".into()));
     h.run_steps(3);
     assert_eq!(text(&h), "first\nsecond\nthird");
+    // Formatting is offered for Markdown, with a selection in the editor's own menu.
+    let first = source_cursor(&h, "second");
+    let end = source_cursor(&h, "third");
+    drag(&mut h, first, end);
+    right_click(&mut h, first + vec2(5., 0.));
+    choose(&mut h, "Format");
+    h.run_steps(3);
+    choose(&mut h, "Heading 2");
+    h.run_steps(3);
+    assert_eq!(text(&h), "first\n## second\nthird");
+    assert!(h.state().explorer.as_ref().unwrap().documents[1].dirty());
+    command(&mut h, Key::Z);
+    h.run_steps(3);
+    assert_eq!(text(&h), "first\nsecond\nthird");
+    click_source(&mut h, "other.txt");
+    let at = source(&h, "other.txt").interact_rect.left_top() + vec2(75., 15.);
+    right_click(&mut h, at);
+    h.get_by_label_contains("Select All");
+    assert!(h.query_by_label_contains("Format").is_none());
     Ok(())
 }
 

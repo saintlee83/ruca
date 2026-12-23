@@ -89,6 +89,7 @@ fn dialog(state: Dialog) -> Harness<'static, Dialog> {
                     let field = ui.add(
                         TextEdit::singleline(text)
                             .id(Id::new(FIELD))
+                            .hint_text("wrld")
                             .password(state.password),
                     );
                     state.left += usize::from(field.lost_focus());
@@ -292,4 +293,175 @@ fn shift_f10_opens_the_menu_and_the_arrow_keys_run_it() {
     assert_eq!(h.state().text, "hello world");
     assert!(h.ctx.memory(|m| m.has_focus(id)));
     assert_eq!(h.state().left, 0);
+}
+
+use super::spelling::system::{ASKED, LEARNED};
+
+#[test]
+fn a_misspelled_word_offers_guesses_and_the_dictionary_only_from_the_menu() {
+    let id = Id::new(FIELD);
+    let mut h = dialog(Dialog {
+        text: "hello wrld".into(),
+        ..Default::default()
+    });
+    select(&mut h, id, 10, 10);
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(3);
+    assert!(ASKED.with_borrow(Vec::is_empty), "typing asked");
+    let (inside, _) = ends(&h);
+    // A word spelled right has nothing to offer.
+    right_click(&mut h, inside);
+    assert_eq!(ASKED.take(), ["hello"]);
+    assert!(entry(&h, "Add to Dictionary").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // Between the letters of the second word, with the caret elsewhere before the click.
+    select(&mut h, id, 0, 0);
+    let wrong = inside + egui::vec2(45., 0.);
+    right_click(&mut h, wrong);
+    assert_eq!(ASKED.take(), ["wrld"]);
+    assert!(entry(&h, "wild").is_some());
+    choose(&mut h, "world");
+    h.run_steps(2);
+    assert_eq!(h.state().text, "hello world!");
+    assert_eq!(range(&h, id), 11..11);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert_eq!(h.state().text, "hello wrld!");
+
+    assert!(LEARNED.with_borrow(Vec::is_empty));
+    right_click(&mut h, wrong);
+    choose(&mut h, "Add to Dictionary");
+    h.run_steps(2);
+    assert_eq!(LEARNED.take(), ["wrld"]);
+    assert_eq!(h.state().text, "hello wrld!");
+    assert_eq!(h.state().left, 0);
+}
+
+#[test]
+fn a_password_a_hint_and_read_only_text_are_never_spelled() {
+    for state in [
+        Dialog {
+            password: true,
+            text: "wrld".into(),
+            ..Default::default()
+        },
+        Dialog {
+            read_only: true,
+            text: "wrld".into(),
+            ..Default::default()
+        },
+        // The empty field shows its hint.
+        Dialog::default(),
+    ] {
+        let mut h = dialog(state);
+        let (inside, _) = ends(&h);
+        right_click(&mut h, inside);
+        assert!(entry(&h, "Select All").is_some());
+        assert!(ASKED.take().is_empty());
+        assert!(entry(&h, "Format").is_none(), "not a Markdown field");
+    }
+}
+
+/// A Markdown field, whose own menu holds the shared entries when `own` is set.
+fn source(text: &str, own: bool) -> Harness<'static, String> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(700., 700.))
+        // Fast enough that egui has not made an undo step of what was just typed.
+        .with_step_dt(0.005)
+        .build_ui_state(
+            move |ui, text: &mut String| {
+                let output = TextEdit::multiline(text)
+                    .id(Id::new(FIELD))
+                    .desired_width(300.)
+                    .show(ui);
+                drawn(&output, true);
+                if own {
+                    output
+                        .response
+                        .context_menu(|ui| entries(ui, &output.response));
+                }
+            },
+            text.to_owned(),
+        );
+    install(&h.ctx);
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn a_format_entry_keeps_the_selection_and_is_undone_in_one_step() {
+    let id = Id::new(FIELD);
+    for own in [false, true] {
+        let mut h = source("hello 세계\nnext", own);
+        select(&mut h, id, 6, 8);
+        // Typing right before must not be undone with it.
+        h.input_mut().events.push(Event::Text("땅".into()));
+        h.run_steps(2);
+        select(&mut h, id, 6, 7);
+        let inside = h.ctx.read_response(id).unwrap().rect.left_top() + egui::vec2(47., 9.);
+        right_click(&mut h, inside);
+        assert_eq!(range(&h, id), 6..7);
+        choose(&mut h, "Format");
+        h.run_steps(3);
+        choose(&mut h, "Bold");
+        h.run_steps(3);
+        assert_eq!(h.state(), "hello **땅**\nnext");
+        assert_eq!(range(&h, id), 8..9);
+        assert!(entry(&h, "Paste").is_none());
+        assert!(h.ctx.memory(|m| m.has_focus(id)));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        assert_eq!(h.state(), "hello 땅\nnext");
+        assert_eq!(range(&h, id), 6..7);
+    }
+}
+
+#[test]
+fn the_arrow_keys_run_a_submenu_and_an_edit_can_leave_nothing() {
+    fn keys(h: &mut Harness<'_, String>, keys: &[Key]) {
+        for key in keys {
+            h.input_mut().events.push(Event::Key {
+                key: *key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: if *key == Key::F10 {
+                    Modifiers::SHIFT
+                } else {
+                    Modifiers::NONE
+                },
+            });
+            h.step();
+            h.step();
+        }
+    }
+    let id = Id::new(FIELD);
+    let mut h = source("", false);
+    select(&mut h, id, 0, 0);
+    // Insert, then its last entry.
+    keys(
+        &mut h,
+        &[Key::F10, Key::ArrowDown, Key::ArrowRight, Key::ArrowUp],
+    );
+    assert!(entry(&h, "Divider").is_some());
+    // Back out of the submenu and in again.
+    keys(&mut h, &[Key::Escape]);
+    assert!(entry(&h, "Divider").is_none() && entry(&h, "Insert").is_some());
+    keys(&mut h, &[Key::Enter, Key::ArrowUp, Key::Enter]);
+    h.run_steps(2);
+    assert_eq!(h.state(), "---\n");
+
+    // Body text of an empty heading removes all there is.
+    *h.state_mut() = "# ".into();
+    h.run_steps(2);
+    select(&mut h, id, 2, 2);
+    keys(&mut h, &[Key::F10, Key::ArrowRight]);
+    for _ in 0..6 {
+        keys(&mut h, &[Key::ArrowDown]);
+    }
+    keys(&mut h, &[Key::Enter]);
+    h.run_steps(2);
+    assert_eq!(h.state(), "");
 }

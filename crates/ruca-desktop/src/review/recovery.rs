@@ -26,7 +26,7 @@ impl Context {
                 .collect()
         };
         let branch = match op {
-            Op::Switch(name) | Op::CreateBranch(name) | Op::Track(name, _) => Some(name.clone()),
+            Op::Switch(target) => Some(target.name().to_owned()),
             _ => None,
         };
         let commit = matches!(op, Op::Commit | Op::CommitThen(_)).then(|| {

@@ -1,0 +1,86 @@
+//! The rows in the real window, on scratch profiles. No agent starts.
+use crate::{
+    bots::{
+        Visit,
+        tests::{Window, needs_item, pressed, setup, wait},
+    },
+    right_sidebar::Activity,
+    tabs::Tab,
+};
+use egui_kittest::kittest::Queryable;
+use ruca_sessions::Uuid;
+use rusqlite::{Connection, params};
+use std::io;
+
+fn chat_shown(h: &Window, chat: Uuid) -> bool {
+    matches!(h.state().front_tab(), Some(Tab::Conversation(id, _)) if *id == chat)
+}
+
+#[test]
+fn a_bot_s_changes_show_in_its_chat_and_open_the_item() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    needs_item(&chats, one)?;
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    let added = "Added #1 Confirm platform";
+    let moved = "Moved #1 Confirm platform to Needs you: Choose one.";
+    wait(&mut h, |h| {
+        h.query_by_label(added).is_some() && h.state().bot_list.panel.shows(one)
+    });
+    assert!(h.get_by_label(added).rect().top() < h.get_by_label(moved).rect().top());
+    assert!(h.query_by_label("Choose one.").is_none());
+    pressed(&mut h, moved);
+    h.get_by_label("Choose one.");
+
+    h.state_mut().right_sidebar_open = false;
+    h.state_mut().activity = Activity::BotChats;
+    h.run_steps(3);
+    h.query_all_by_label("Open item").next().unwrap().click();
+    wait(&mut h, |h| h.query_by_label("Your reply").is_some());
+    assert!(h.state().right_sidebar_open);
+    assert!(h.state().activity == Activity::BotHome);
+    Ok(())
+}
+
+#[test]
+fn a_handoff_leads_to_the_other_bot_s_chat_and_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, b, one, two) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let parent = chats.open_bot_thread(one, "home")?;
+    let child = chats.open_bot_thread(two, "Build")?;
+    let profile = h.state().store.profile_dir();
+    let db = Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+    for (chat, prompt, at) in [(parent, "Plan it", 100), (child, "Build it", 200)] {
+        db.execute(
+            "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,'All built','completed',?)",
+            params![chat.to_string(), Uuid::new_v4().to_string(), prompt, at],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO bot_handoffs(id,sender,target,grant_generation,parent,child,turn,saved)
+         VALUES('request',?,?,'grant',?,?,last_insert_rowid(),'build')",
+        [one, two, parent, child].map(|id| id.to_string()),
+    )
+    .unwrap();
+
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    let sent = "Handed off to Alpine · build · Done";
+    wait(&mut h, |h| h.query_by_label(sent).is_some());
+    let prompt = h.get_by_label("Plan it").rect();
+    assert!(prompt.top() < h.get_by_label(sent).rect().top());
+    pressed(&mut h, "Open chat");
+    wait(&mut h, |h| chat_shown(h, child));
+    assert_eq!(h.state().workspace.as_deref(), Some(b.as_path()));
+    let taken = "Task from Zebra · build";
+    wait(&mut h, |h| h.query_by_label(taken).is_some());
+    let prompt = h.get_by_label("Build it").rect();
+    assert!(h.get_by_label(taken).rect().top() < prompt.top());
+    pressed(&mut h, "Open chat");
+    wait(&mut h, |h| chat_shown(h, parent));
+    Ok(())
+}

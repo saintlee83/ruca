@@ -19,11 +19,13 @@ use std::{
 pub(crate) mod appearance;
 mod automation_runs;
 pub(crate) mod behavior;
+pub(crate) mod bot_cards;
 mod commands;
 mod composer;
 mod context_usage;
 mod continuation;
 mod creation;
+pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
@@ -135,6 +137,7 @@ pub(super) struct Chat {
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
+    bot_cards: bot_cards::BotCards,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
@@ -276,6 +279,11 @@ impl Chat {
     /// The automation a run's row asked to show.
     pub(crate) fn take_automation(&mut self) -> Option<Uuid> {
         self.automation_runs.open.take()
+    }
+
+    /// What a bot's row asked to show.
+    pub(crate) fn take_bot_card(&mut self) -> Option<bot_cards::Target> {
+        self.bot_cards.open.take()
     }
 
     /// The conversation shown, none for a new one.
@@ -442,6 +450,7 @@ impl Default for Chat {
             markdown: Default::default(),
             file_action: None,
             automation_runs: Default::default(),
+            bot_cards: Default::default(),
             unfolded: Default::default(),
             edit_cards: Default::default(),
             subagents: Default::default(),
@@ -524,6 +533,7 @@ impl Chat {
         self.editing = None;
         self.hidden = None;
         self.context = None;
+        self.bot_cards = Default::default();
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -582,10 +592,15 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
-            self.automation_runs.runs = match (self.turns.first(), self.turns.last()) {
-                (Some(first), Some(last)) => chats.chat_runs(id, first.number..=last.number)?,
-                _ => Vec::new(),
+            let shown = self.turns.first().zip(self.turns.last());
+            let shown = shown.map(|(first, last)| first.number..=last.number);
+            self.automation_runs.runs = match &shown {
+                Some(shown) => chats.chat_runs(id, shown.clone())?,
+                None => Vec::new(),
             };
+            if self.bot_cards.set(chats.bot_record(id, shown)?) {
+                self.transcript.reflow();
+            }
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
@@ -761,7 +776,7 @@ impl Chat {
         sessions: &Store,
         cwd: &Path,
         width: &mut String,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         self.show_styled(
             ui,
@@ -787,7 +802,7 @@ impl Chat {
         workspace: Workspace<'_>,
         width: &mut String,
         preferences: &mut appearance::Preferences,
-        details: Option<&Details>,
+        details: Option<&details::Details>,
     ) {
         let cwd = workspace.cwd;
         let pane_height = ui.available_height();
@@ -1767,7 +1782,9 @@ impl Chat {
                     // Orca's details row under the composer: where the agent works.
                     if let Some(details) = details {
                         ui.add_space(4.0);
-                        details_row(ui, details, cwd);
+                        let turn = self.pending.is_some()
+                            || self.turns.iter().any(|t| matches!(t.state.as_str(), "running" | "queued"));
+                        details.show(ui, cwd, turn);
                     }
                 });
             });
@@ -1879,7 +1896,7 @@ impl Chat {
                             {
                                 latest = true;
                             }
-                            if self.turns.is_empty() {
+                            if self.turns.is_empty() && self.bot_cards.is_empty() {
                                 // Orca's states: still reading, or nothing said yet.
                                 let said = if !self.loaded && self.current.is_some() {
                                     "Loading chat"
@@ -1902,6 +1919,8 @@ impl Chat {
                                 .transcript
                                 .marker(self.current)
                                 .filter(|_| self.behavior.mark_new);
+                            self.bot_cards.omitted(ui);
+                            self.bot_cards.after(ui, None, &local_now);
                             for t in &self.turns {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
@@ -1934,6 +1953,7 @@ impl Chat {
                                     body.to_owned()
                                 };
                                 self.automation_runs.row(ui, t, &local_now);
+                                self.bot_cards.over(ui, t, &local_now);
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     Frame::new()
@@ -2201,6 +2221,7 @@ impl Chat {
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
+                                self.bot_cards.after(ui, Some(t.number), &local_now);
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {
@@ -2750,72 +2771,6 @@ fn take_mention(prompt: &mut String, file: &str) {
 
 /// The workspace a file list was read for, the read still under way, and the files.
 type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
-
-/// Orca's details row under the composer: the workspace as its card names it, Main checkout
-/// or Worktree (none for a plain folder, whose icon says so), and the branch or the commit
-/// checked out.
-pub(crate) struct Details {
-    pub name: String,
-    pub kind: Option<&'static str>,
-    pub branch: Option<String>,
-    pub head: Option<String>,
-}
-
-/// Draws Orca's details row: each part, its icon and text, is named for what it copies when
-/// clicked, with more on hover.
-fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
-    let ink = ui.visuals().weak_text_color();
-    let name = &details.name;
-    let kind = details.kind.map(|k| format!(" · {k}")).unwrap_or_default();
-    let folder = (
-        Icon::Folder,
-        RichText::new(format!("{name}{kind}")).size(11.0),
-        name.clone(),
-        name.clone(),
-        cwd.display().to_string(),
-    );
-    // The branch, or the commit of a checkout on none.
-    let identity = match (&details.branch, &details.head) {
-        (Some(branch), _) => Some((
-            Icon::GitBranch,
-            RichText::new(branch).monospace().size(11.),
-            branch.clone(),
-            branch.clone(),
-            branch.clone(),
-        )),
-        (None, Some(head)) => {
-            let short = head.get(..7).unwrap_or(head);
-            let label = format!("Commit {short} (not a branch)");
-            Some((
-                Icon::GitCommit,
-                RichText::new(&label).monospace().size(11.),
-                label,
-                head.clone(),
-                format!("Detached HEAD at {short}. You are viewing a commit, not a branch."),
-            ))
-        }
-        (None, None) => None,
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // A narrow row keeps the branch, as Orca's does.
-        let narrow = identity.is_some() && ui.available_width() < 384.0;
-        let parts = (!narrow).then_some(folder).into_iter().chain(identity);
-        for (icon, text, shown, value, tip) in parts {
-            let button =
-                egui::Button::image_and_text(icons::widget(icon, 12.0, ink), text.color(ink));
-            let button = ui.add(button.frame(false));
-            button.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Copy {shown}"))
-            });
-            if button.on_hover_text(tip).clicked() {
-                ui.ctx().copy_text(value);
-                crate::toast::info(ui.ctx(), "Copied");
-            }
-        }
-    });
-}
 
 /// A selection quoted as Orca adds one to the composer, for the agent to read as context.
 /// Every line break counts, so a Unicode paragraph separator cannot carry text out of it.

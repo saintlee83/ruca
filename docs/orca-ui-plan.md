@@ -388,11 +388,11 @@ Further visible browser features; platform-specific via wry and page scripts —
 
 Visible browser toolbar feature, no accounts; heavy page-script work kept together — 5 tasks (S 1 · M 1 · L 3)
 
-- ◐ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — One button picks an element to copy or comment on. Drawing is pending below.
+- ✓ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — A click picks elements to copy or comment on. Its context menu and the strip under the page also start a drawing.
 - ✓ [L] Grab a page element and copy its contents or screenshot — `browser/annotate/page.rs`. In the macOS view only. A picture shows the part of the element that is in view.
 - ✓ [L] Comment on elements with numbered markers — `browser/annotate.rs`
 - ✓ [M] Add the notes tray and send feedback to an agent — `browser/annotate.rs`. Notes go to the Chat composer or an agent terminal for review, and last until the app closes.
-- [L] Draw on a page screenshot — `browser.rs`
+- ✓ [L] Draw on a page screenshot — `browser/annotate/draw.rs`. In the macOS view only. As in Orca, the marked picture goes to the clipboard, to paste to an agent.
 
 ### 24. Automations page
 
@@ -439,8 +439,8 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - ◐ [M] Add memory tidy-up review and undo — `bots/memory.rs`. Settings lists each bot’s facts and changes, with editing and undo. The tidy-up needs an agent run and remains open.
 - ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. Attachments, find, unread marks, the group panel and deleting a group with messages remain.
-- [L] Render bot cards and rows in chat — `chat.rs`
-- [M] Render agent-to-agent message cards — `chat.rs`
+- ◐ [L] Render bot cards and rows in chat — `chat/bot_cards.rs`, `bots/record.rs`. A bot's chat shows its item changes, the questions it asked its owner and its handoffs. New automations and memory changes are not recorded with their chat, so they have no row.
+- ✓ [M] Render agent-to-agent message cards — `chat/bot_cards.rs`. Handoffs between bots, a run's questions and answers in its worker's chat, and where a group's message was posted.
 - [L] Add Look around suggestions — `bots.rs`
 - [M] Add Hand to bot on cards — `sidebar.rs`
 - [M] Import bots from another app or an export folder — `bots.rs`
@@ -623,7 +623,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
 - ✓ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs, creation/file_drop.rs` — Drop files on an editor group, a specific terminal pane, a chat input, an embedded macOS page or the message held for a new workspace. The **Create workspace** dialog takes files dropped from the system.
 - ◐ [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — `cli_requests.rs, single_instance.rs, ruca-sessions/src/desktop.rs, ruca-cli/src/desktop.rs` — The commands work on the window of the same profile. `terminal close` refuses a working or pinned terminal. Starting and waking the real app without focus has not been verified, and panes of a workspace that was not opened in the window yet cannot be reached.
-- ◐ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs` — Every text field offers Cut, Copy, Paste and Select All. Spelling suggestions, Add to Dictionary and the rich Markdown Format and Insert submenus remain.
+- ✓ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs, text_menu/spelling.rs, text_menu/markdown.rs` — Every text field offers Cut, Copy, Paste and Select All, and on macOS the system's spelling suggestions and Add to Dictionary. The Markdown source editor and the chat composer add Format and Insert.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
 - ◐ [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — `terminal/session_title.rs` — Works for a conversation continued in the CLI and for a launch command that names a session ID. An agent started without one keeps the title its program sets until Ruca can learn its session ID.
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
@@ -661,7 +661,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — New profiles already enable the rail, and auto-hide is complete. Activity Center depends on the Activity inbox.
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
 - ✓ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board has a shortcut command, unbound as in Orca. Orca's one-time notice says the board moved to the bottom bar and shows only without the rail, where Ruca's board has always been, so it is left out.
-- ◐ [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. The machine name and branch picker are pending.
+- ✓ [S] Composer details row (folder and branch) on for new profiles — `chat/details.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. It names the machine, and its branch picker switches the checkout once uncommitted changes are committed or discarded and no agent works in it.
 - ◐ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. Card onboarding remains open.
 
 #### New features
@@ -679,12 +679,12 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
 - ✓ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`, `chat/documents.rs` — Pasted text, Add to chat, terminal quotes and the included text of dropped documents are cleaned, with a warning. A paste of 32 KiB or more becomes a **Pasted text** attachment, sent whole in the message.
-- ◐ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs` — Native chat supports line height and text size. The shared sizing for bots and automations remains open.
+- ✓ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs, automations/runs/detail.rs` — Native chat supports line height and text size. Bot chats and group rooms use both, and an automation run's output and prompt share the text size.
 - ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
 - ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
-- [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
+- ✓ [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser/annotate.rs`, `browser/annotate/picker.js`. As in Orca, a cut copies and clears the selection, and the page stays as it is.
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
 - ✓ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. Gemini chats offer Orca's model list, and the three agents have their logos.

@@ -58,6 +58,20 @@ impl Visit {
         }
     }
 
+    /// A chat named by a record, whose read state is not known here.
+    pub(super) fn recorded(bot: Uuid, folder: PathBuf, session: Uuid, title: String) -> Self {
+        Self {
+            bot,
+            folder,
+            target: Target::Existing {
+                session,
+                title,
+                version: String::new(),
+                home: false,
+            },
+        }
+    }
+
     pub(super) fn existing(bot: Uuid, folder: &Path, entry: &Entry) -> Self {
         Self {
             bot,

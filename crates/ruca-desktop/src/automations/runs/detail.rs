@@ -202,7 +202,11 @@ impl Detail {
                     if let Some(output) = &data.precheck {
                         ui.add_space(10.);
                         ui.label(RichText::new("Precheck output").strong());
-                        ui.add(egui::Label::new(output).wrap().selectable(true));
+                        ui.add(
+                            egui::Label::new(RichText::new(output).text_style(super::output()))
+                                .wrap()
+                                .selectable(true),
+                        );
                     }
                     if Status::of(run).skipped() {
                         return;
@@ -234,9 +238,11 @@ impl Detail {
                         .answer
                         .floor_char_boundary(self.limit.min(turn.answer.len()));
                     ui.add(
-                        egui::Label::new(&turn.answer[..end])
-                            .wrap()
-                            .selectable(true),
+                        egui::Label::new(
+                            RichText::new(&turn.answer[..end]).text_style(super::output()),
+                        )
+                        .wrap()
+                        .selectable(true),
                     );
                     if end < turn.answer.len() && ui.button("Show more output").clicked() {
                         self.limit = self.limit.saturating_add(CHUNK);
@@ -246,7 +252,13 @@ impl Detail {
                 egui::CollapsingHeader::new("Original prompt")
                     .id_salt(("run-prompt", self.key))
                     .show(ui, |ui| {
-                        ui.add(egui::Label::new(&turn.prompt).wrap().selectable(true));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&turn.prompt).text_style(super::output()),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
                     });
             });
         (false, action)
