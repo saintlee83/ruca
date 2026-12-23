@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) const PERMISSION: &str = "Permissions for new chats";
 pub(crate) const SCROLL: &str = "Scroll to latest when sending";
 pub(crate) const MARK_NEW: &str = "Mark new messages";
+pub(crate) const LINK_PREVIEWS: &str = "Link previews";
+pub(crate) const OPENED_PULLS: &str = "Opened pull requests";
 pub(crate) const MARKDOWN: &str = "Format Markdown as you type";
 /// Orca's Show Continue in terminal button, by the name the button has here.
 pub(crate) const CONTINUE: &str = "Show Continue in CLI button";
@@ -51,6 +53,10 @@ pub(crate) struct Behavior {
     pub permission: Permission,
     pub scroll_on_send: bool,
     pub mark_new: bool,
+    /// Orca's switch is for its previews of web pages and leaves GitHub cards on. GitHub cards are
+    /// the only previews here, so it turns those off.
+    pub link_previews: bool,
+    pub opened_pulls: bool,
     pub markdown: bool,
     pub continue_button: bool,
     /// Both spend usage while nobody watches, so unlike in Orca they start off.
@@ -64,6 +70,8 @@ impl Default for Behavior {
             permission: Permission::default(),
             scroll_on_send: true,
             mark_new: true,
+            link_previews: true,
+            opened_pulls: true,
             markdown: true,
             continue_button: true,
             continue_limits: false,
@@ -78,6 +86,8 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
         PERMISSION => "new chats only permission mode ask for approval accept edits full access",
         SCROLL => "position follow the reply",
         MARK_NEW => "unread",
+        LINK_PREVIEWS => "unfurl hover card github",
+        OPENED_PULLS => "turn activity pr pull request card ci results checks",
         MARKDOWN => "markdown rich text",
         CONTINUE => "continue in terminal cli",
         CONTINUE_LIMITS => "auto-continue usage limit reset",
@@ -119,6 +129,11 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
             &mut behavior.mark_new,
             MARK_NEW,
             "Mark where new messages start when you return.",
+        ),
+        (
+            &mut behavior.link_previews,
+            LINK_PREVIEWS,
+            "Hover to preview a GitHub pull request or issue. The site can see Ruca’s request.",
         ),
         (
             &mut behavior.markdown,
