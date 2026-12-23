@@ -37,6 +37,7 @@ Darwin)
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>app.ruca.desktop.link</string><key>CFBundleTypeRole</key><string>Viewer</string><key>CFBundleURLSchemes</key><array><string>ruca</string></array></dict></array>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

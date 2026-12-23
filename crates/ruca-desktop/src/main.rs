@@ -31,6 +31,7 @@ mod job;
 mod launch;
 #[cfg(target_os = "macos")]
 mod lifecycle;
+mod links;
 mod local_base;
 mod lucide;
 #[cfg(target_os = "macos")]
@@ -104,7 +105,7 @@ fn main() -> eframe::Result {
     let mut background = false;
     if let Some(arg) = std::env::args_os().nth(1) {
         const USAGE: &str =
-            "Usage: ruca-desktop [--help | --version | --background | FOLDER | FILE]";
+            "Usage: ruca-desktop [--help | --version | --background | FOLDER | FILE | LINK]";
         match arg.to_str() {
             Some("--version" | "-V") => {
                 println!("ruca-desktop {}", env!("CARGO_PKG_VERSION"));
@@ -124,16 +125,15 @@ fn main() -> eframe::Result {
             _ => (),
         }
     }
-    let folder = std::env::args_os()
+    let open = std::env::args_os()
         .nth(1)
         .filter(|arg| !arg.is_empty() && !arg.as_encoded_bytes().starts_with(b"-"))
-        .map(|arg| std::path::absolute(&arg).unwrap_or_else(|_| arg.into()));
+        .map(|arg| open_files::Open::argument(&arg));
     let store = Store::open_default();
     let instance = match &store {
         Ok(store) => {
             let limit = ruca_sessions::desktop::ANSWER_LIMIT;
-            match single_instance::claim(store.profile_dir(), folder.as_deref(), limit, background)
-            {
+            match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
                 Ok(single_instance::Claim::Owner(instance)) => Some(instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
                 Ok(single_instance::Claim::Unguarded(e)) => {
@@ -160,16 +160,16 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     {
         open_files::mac::install();
-        lifecycle::run(|| run_desktop(store, instance, folder, background))
+        lifecycle::run(|| run_desktop(store, instance, open, background))
     }
     #[cfg(not(target_os = "macos"))]
-    run_desktop(store, instance, folder, background)
+    run_desktop(store, instance, open, background)
 }
 
 fn run_desktop(
     store: io::Result<Store>,
     instance: Option<single_instance::Instance>,
-    folder: Option<PathBuf>,
+    open: Option<open_files::Open>,
     background: bool,
 ) -> eframe::Result {
     #[cfg(target_os = "macos")]
@@ -226,8 +226,8 @@ fn run_desktop(
             }
             #[cfg(target_os = "macos")]
             notify::introduce(&cc.egui_ctx, &mut desktop.settings);
-            if let Some(folder) = folder {
-                desktop.open_launched(&cc.egui_ctx, folder);
+            if let Some(open) = open {
+                desktop.open_launched(&cc.egui_ctx, open);
             }
             Ok(Box::new(desktop))
         }),
@@ -922,7 +922,7 @@ struct Desktop {
     updates: updates::Updates,
     remote: remote::Remote,
     next: Option<Navigation>,
-    file_launched: Option<job::Job<open_files::Found>>,
+    file_launched: Option<job::Job<Navigation>>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
     chat_text: chat::drafts::Window,
