@@ -400,7 +400,12 @@ impl Desktop {
         items
     }
 
-    fn activate_review(&mut self, ctx: &egui::Context, path: &Path, action: Option<Activation>) {
+    pub(crate) fn activate_review(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        action: Option<Activation>,
+    ) {
         match action {
             Some(Activation::Diff(request)) => self.open_change(ctx, path, request),
             Some(Activation::Changes) => self

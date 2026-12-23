@@ -2039,11 +2039,11 @@ impl Desktop {
 
     /// What Orca's row under a chat's composer says of the workspace at `path`, unless its
     /// setting hides the row: the name its card gives it and where its checkout stands.
-    fn composer_details(&self, path: &Path) -> Option<crate::chat::Details> {
+    pub(crate) fn composer_details(&self, path: &Path) -> Option<crate::chat::details::Details> {
         let w = self.workspaces.iter().find(|w| w.path == path)?;
         self.settings
             .composer_details
-            .then(|| crate::chat::Details {
+            .then(|| crate::chat::details::Details {
                 name: crate::sidebar::card_title(w, self.metadata.get(path)).to_owned(),
                 kind: self.is_git().then_some(if w.is_main {
                     "Main checkout"
@@ -2052,7 +2052,36 @@ impl Desktop {
                 }),
                 branch: w.branch.clone(),
                 head: w.head.clone(),
+                working: self.native_session_marks(path).0
+                    || self
+                        .benches
+                        .get(path)
+                        .into_iter()
+                        .flat_map(|tabs| tabs.terminals())
+                        .flat_map(|split| split.leaves())
+                        .any(|terminal| terminal.working),
+                shared: self.composer_row.clone(),
             })
+    }
+
+    /// Takes in the branch switch a chat's details row asked for, once it ended.
+    pub(crate) fn finish_branch_switch(&mut self, ctx: &egui::Context) {
+        let done = self.composer_row.borrow_mut().finished();
+        match done {
+            Some((path, Ok((branch, said)))) => {
+                crate::toast::info(ctx, said);
+                self.review.invalidate();
+                let moved = crate::review::Activation::Branch(branch);
+                self.activate_review(ctx, &path, Some(moved));
+            }
+            Some((path, Err(error))) => {
+                // The user may have moved on: name the workspace it is about.
+                let name = path.file_name().unwrap_or_default().display();
+                self.error = Some(format!("Could not switch the branch of {name}: {error}"));
+                self.review.invalidate();
+            }
+            None => {}
+        }
     }
 
     fn tab_body(&mut self, ui: &mut Ui, path: PathBuf, index: usize, groups: bool) {
