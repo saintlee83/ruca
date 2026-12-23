@@ -101,6 +101,7 @@ impl Desktop {
     }
 
     /// The deepest known workspace a folder is in, by its real path, or the folder itself.
+    /// Workspaces are listed with their real paths: looking them up here could hang the window.
     fn workspace_holding(&self, folder: &Path, open: &Path) -> PathBuf {
         std::iter::once(open)
             .chain(
@@ -108,10 +109,10 @@ impl Desktop {
                     .values()
                     .flat_map(|list| list.workspaces.iter().map(|w| w.path.as_path())),
             )
-            .filter_map(|path| Some((ruca_workspace::canonical_path(path).ok()?, path)))
-            .filter(|(root, _)| folder.starts_with(root))
-            .max_by_key(|(root, _)| root.components().count())
-            .map_or_else(|| folder.to_owned(), |(_, path)| path.to_owned())
+            .filter(|root| folder.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .unwrap_or(folder)
+            .to_owned()
     }
 
     pub(crate) fn resume_transcript(
