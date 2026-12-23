@@ -61,6 +61,57 @@ fn split<'a>(app: &'a mut Desktop, path: &Path) -> &'a mut Split<crate::terminal
 }
 
 #[test]
+fn the_selected_tab_stays_at_the_edge_of_a_scrolled_strip_and_takes_its_clicks() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let files: Vec<_> = (0..16).map(|i| format!("picture-{i}.png")).collect();
+    let list = files.iter().map(|file| Tab::Image(file.into())).collect();
+    app.benches.insert(path.clone(), Tabs::new(list, 0));
+    let mut harness = harness(app);
+    // The page in front carries its file's name too.
+    let tab = |harness: &Harness, i: usize| {
+        let mut named = harness
+            .query_all_by_label(&files[i])
+            .map(|node| node.rect());
+        named
+            .find(|rect| rect.top() < theme::HEADER_HEIGHT)
+            .unwrap()
+    };
+    let first = tab(&harness, 0);
+    for _ in 0..6 {
+        if let Some(chevron) = harness.query_by_label("Scroll tabs right") {
+            chevron.click();
+        }
+        harness.run_steps(2);
+    }
+    assert!(harness.query_by_label("Scroll tabs right").is_none());
+    // Beside the chevron, whole, though its own place is far to the left.
+    let docked = tab(&harness, 0);
+    assert_eq!(docked.min.x, first.min.x + 24.0);
+    assert_eq!(docked.size(), first.size());
+    click(&mut harness, docked.center());
+    let front = |harness: &Harness| harness.state().benches[&path].front;
+    assert_eq!(front(&harness), 0);
+    // Any other tab is where it is drawn, and docks at the other end once it is selected.
+    let last = tab(&harness, 15);
+    click(&mut harness, last.center());
+    harness.run_steps(2);
+    assert_eq!(front(&harness), 15);
+    for _ in 0..6 {
+        if let Some(chevron) = harness.query_by_label("Scroll tabs left") {
+            chevron.click();
+        }
+        harness.run_steps(2);
+    }
+    assert_eq!(tab(&harness, 0), first);
+    let docked = tab(&harness, 15);
+    assert_eq!(docked.max.x, last.max.x + theme::PILL_GAP - 24.0);
+    click(&mut harness, docked.center());
+    assert_eq!(front(&harness), 15);
+    Ok(())
+}
+
+#[test]
 fn a_pane_reached_from_elsewhere_flashes_once_and_the_window_rests_again() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut harness, path) = panes(root.path())?;
