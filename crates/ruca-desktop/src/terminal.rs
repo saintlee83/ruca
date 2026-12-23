@@ -14,7 +14,10 @@ mod search;
 mod session_title;
 use crate::terminal_session::Attachment;
 use crate::theme;
+pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+pub(crate) use session_title::{clean as clean_title, home_folder};
+
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
 pub(crate) use links::{
     Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
@@ -226,6 +229,11 @@ impl Terminal {
     /// The startup directory comes from the session record, independent of OSC 7 reports.
     pub(crate) fn startup_cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// Whether it was started here with this command.
+    pub(crate) fn runs(&self, argv: &[OsString]) -> bool {
+        self.argv.as_deref() == Some(argv)
     }
 
     /// The command that starts the session again.
@@ -1458,7 +1466,7 @@ fn drop_words(root: &Path, paths: &[std::path::PathBuf]) -> io::Result<String> {
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
 /// Nothing for a path no quoting makes safe to type.
-fn shell_word(path: &Path) -> Option<String> {
+pub(crate) fn shell_word(path: &Path) -> Option<String> {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         return windows_word(&text);

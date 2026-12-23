@@ -2,10 +2,12 @@
 //! history lists them, newest activity first.
 
 mod search;
+pub(crate) mod transcripts;
 mod view;
 use crate::job::Job;
 use ruca_sessions::Uuid;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,6 +42,7 @@ fn folder_scope(folder: &Path) -> io::Result<String> {
 /// One session of the list.
 #[derive(Clone)]
 pub struct Row {
+    /// The chat it is in the session store; for one with a `log`, only the row's own ID.
     pub chat: Uuid,
     /// The folder the session works in, which with Folder All need not be the one open.
     pub cwd: PathBuf,
@@ -56,6 +59,10 @@ pub struct Row {
     pub last_prompt: Option<String>,
     /// The last few messages, oldest first: who said it, and what.
     pub preview: Vec<(String, String)>,
+    /// The agent's own file, for a session that is not in the store.
+    pub log: Option<PathBuf>,
+    /// Only the start and the end of the file were read: it holds more messages.
+    pub partial: bool,
 }
 
 /// The list as last read, the read under way, and Orca's view options.
@@ -65,6 +72,11 @@ pub struct AgentList {
     pub search: Option<(bool, u64)>,
     read: Option<(Instant, PathBuf, bool)>,
     job: Option<Job<Read>>,
+    /// Set with the first read: what a session in an agent's own file must be, to be listed.
+    known: Option<Known>,
+    scan: transcripts::Scan,
+    /// The command of the last session resumed from an agent's file.
+    pub(crate) resumed: Option<Vec<std::ffi::OsString>>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
     pub results: search::Results,
@@ -75,7 +87,10 @@ pub struct AgentList {
 pub const PAGE: usize = 25;
 
 /// A read of the list: its rows, and whether search is on with how many messages it holds.
-type Read = (Vec<Row>, (bool, u64), Option<u64>);
+type Read = (Vec<Row>, (bool, u64), Option<u64>, Known);
+
+/// The folder it must be in, unless every folder is listed, and the sessions the store has.
+type Known = (Option<PathBuf>, HashSet<(String, String)>);
 
 impl Default for AgentList {
     fn default() -> Self {
@@ -84,6 +99,9 @@ impl Default for AgentList {
             search: None,
             read: None,
             job: None,
+            known: None,
+            scan: Default::default(),
+            resumed: None,
             shown: PAGE,
             results: Default::default(),
             everywhere: false,
@@ -110,11 +128,14 @@ impl AgentList {
         {
             self.again();
         }
+        if now {
+            self.scan.again();
+        }
         let mut failed = None;
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
-                Ok((rows, search, generation)) => {
+                Ok((rows, search, generation, known)) => {
                     if !search.0
                         || self.results.generation.is_some()
                             && self.results.generation != generation
@@ -123,9 +144,14 @@ impl AgentList {
                     }
                     self.rows = rows;
                     self.search = Some(search);
+                    self.known = Some(known);
+                    self.merge();
                 }
                 Err(e) => failed = Some(e),
             }
+        }
+        if self.scan.poll(ctx) {
+            self.merge();
         }
         let stale = self
             .read
@@ -136,9 +162,12 @@ impl AgentList {
             let sessions = sessions.clone();
             let scope = (!self.everywhere).then(|| workspace.to_owned());
             self.job = Some(Job::start(ctx, move || {
+                let mut within = None;
                 let args = match scope {
                     Some(folder) => {
                         let folder = folder_scope(&folder)?;
+                        let path = ruca_workspace::simplified_path(Path::new(&folder));
+                        within = Some(view::normalize(path));
                         json!({"scopePaths": [folder], "scopeOnly": true, "limit": 2000})
                     }
                     None => json!({"limit": 2000}),
@@ -153,11 +182,27 @@ impl AgentList {
                     rows(&chats.vault_list(args, None)?),
                     search,
                     status["generation"].as_u64(),
+                    (within, chats.provider_sessions()?),
                 ))
             }));
         }
         ctx.request_repaint_after(Duration::from_secs(10));
         failed
+    }
+
+    /// Lists the sessions of the agents' own files beside the store's, each session once.
+    fn merge(&mut self) {
+        let Some((within, stored)) = &self.known else {
+            return;
+        };
+        self.rows.retain(|row| row.log.is_none());
+        let new = self.scan.rows.iter().filter(|row| {
+            !stored.contains(&(row.agent.clone(), row.session.clone()))
+                && within
+                    .as_ref()
+                    .is_none_or(|folder| view::normalize(&row.cwd).starts_with(folder))
+        });
+        self.rows.extend(new.cloned());
     }
 
     /// The rows in the order chosen.
@@ -188,12 +233,14 @@ impl AgentList {
     pub fn again(&mut self) {
         *self = Self {
             everywhere: self.everywhere,
+            scan: std::mem::take(&mut self.scan),
+            resumed: self.resumed.take(),
             ..Default::default()
         };
     }
 
     pub fn loading(&self) -> bool {
-        self.job.is_some() || self.results.loading()
+        self.job.is_some() || self.scan.loading() || self.results.loading()
     }
 }
 
@@ -258,6 +305,8 @@ fn row(chat: Uuid, item: &Value) -> Row {
         last_prompt: text("lastUserPrompt"),
         cwd: PathBuf::from(text("cwd").unwrap_or_default()),
         preview,
+        log: None,
+        partial: false,
     }
 }
 

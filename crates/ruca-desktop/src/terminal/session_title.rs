@@ -64,17 +64,24 @@ fn launched(argv: &[OsString]) -> Option<(Provider, Uuid)> {
     .map(|id| (Provider::Claude, id))
 }
 
-/// Where the agent keeps its history. Tests never read the developer's own.
+/// Where the agent keeps its history.
 fn history_root(provider: Provider) -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
     let (variable, folder) = match provider {
         Provider::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
         Provider::Codex => ("CODEX_HOME", ".codex"),
         _ => return None,
     };
-    std::env::var_os(variable)
+    home_folder(Some(variable), folder)
+}
+
+/// The folder a variable names, or `folder` in the home folder. Tests never read the
+/// developer's own.
+pub(crate) fn home_folder(variable: Option<&str>, folder: &str) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    variable
+        .and_then(std::env::var_os)
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(std::env::home_dir()?.join(folder)))
@@ -82,7 +89,7 @@ fn history_root(provider: Provider) -> Option<PathBuf> {
 }
 
 /// Transcript text is untrusted: one bounded line without hidden or direction characters.
-fn clean(title: &str) -> Option<String> {
+pub(crate) fn clean(title: &str) -> Option<String> {
     display_title(&hidden::strip(title, None, None).0)
 }
 
