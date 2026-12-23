@@ -301,3 +301,64 @@ fn only_a_provider_killed_from_outside_counts_as_cut_off() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Result<()> {
+    for (mode, state, offered) in [
+        ("provider-killed", "interrupted", 1),
+        ("worker-killed", "interrupted", 1),
+        ("ended", "failed", 0),
+        ("silent", "completed", 0),
+    ] {
+        let f = Fixture::new()?;
+        f.send(mode)?;
+        if mode == "worker-killed" {
+            let until = Instant::now() + Duration::from_secs(10);
+            while f.chats.thread(f.chat)?.is_none() {
+                assert!(Instant::now() < until, "The running turn saved no session");
+                thread::sleep(Duration::from_millis(10));
+            }
+            fs::write(f.work.join("saved"), "")?;
+        }
+        assert_eq!(f.settled()?.state, state, "{mode}");
+        assert!(f.chats.thread(f.chat)?.is_some(), "{mode}");
+        let found = Store::at(&f.profile)?.stopped_chats(&Default::default())?;
+        assert_eq!(found.len(), offered, "{mode}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_waiting_question_belongs_to_the_session_its_own_turn_saved() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.offer("single")?;
+    let own = f.chats.thread(f.chat)?;
+    assert!(own.is_some());
+    f.chats.cancel(f.chat)?;
+    assert_eq!(f.settled()?.state, "interrupted");
+    assert_eq!(f.chats.thread(f.chat)?, own);
+    // The user stopped it, so the chat can go on but is not offered.
+    assert!(f.chats.paired_interruption(f.chat)?.is_some());
+    let store = Store::at(&f.profile)?;
+    assert!(store.stopped_chats(&Default::default())?.is_empty());
+    assert!(f.chats.pending_questions(f.chat)?.is_empty());
+
+    let f = Fixture::new()?;
+    let taken = f.offer("single")?;
+    let other = Uuid::new_v4().to_string();
+    rusqlite::Connection::open(f.profile.join("sessions/chats.sqlite3"))
+        .unwrap()
+        .execute("UPDATE chats SET thread=?", [&other])
+        .unwrap();
+    assert!(f.chats.pending_questions(f.chat)?.is_empty());
+    let choice = Uuid::new_v4();
+    let (turn, item) = (taken.turn_id, taken.item_id);
+    let answer = f
+        .chats
+        .respond_to_question(f.chat, turn, item, 1, "q1:choice-2", choice);
+    assert_eq!(answer.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    f.chats.cancel(f.chat)?;
+    f.settled()?;
+    assert_eq!(f.chats.thread(f.chat)?, Some(other));
+    Ok(())
+}

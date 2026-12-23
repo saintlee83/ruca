@@ -5,6 +5,7 @@ use super::{
     params, protocol, thread,
 };
 use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, stopped, usage};
+use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -29,6 +30,8 @@ struct Turn<'a> {
     chat: Uuid,
     sid: Uuid,
     native: Option<String>,
+    /// The chat already has this session.
+    saved: bool,
     input: ChildStdin,
     frames: Receiver<io::Result<Value>>,
     requests: BTreeSet<String>,
@@ -232,16 +235,27 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// Call it in a transaction, so that the turn still owns the chat when this is written.
-    fn save_session(&self) -> io::Result<()> {
-        self.chats.check_question_owner(self.chat, self.sid)?;
-        self.chats
-            .db
-            .execute(
-                "UPDATE chats SET thread=? WHERE id=?",
-                params![self.native, self.chat.to_string()],
-            )
+    /// Kept from the first response, so that a turn cut short can be continued.
+    fn save_session(&mut self) -> io::Result<()> {
+        if self.saved {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.chats.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        self.chats.check_question_owner(self.chat, self.sid)?;
+        tx.execute(
+            "UPDATE chats SET thread=? WHERE id=?",
+            params![self.native, self.chat.to_string()],
+        )
+        .map_err(db_err)?;
+        // The turn goes on owning the chat with this session, and with no other.
+        tx.execute(
+            "UPDATE chat_question_turns SET previous=? WHERE session=?",
+            params![self.native, self.sid.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        self.saved = true;
         Ok(())
     }
 
@@ -252,7 +266,6 @@ impl Turn<'_> {
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
-        let mut responded = false;
         loop {
             let frame = self.next()?;
             let kind = frame["type"].as_str().ok_or_else(disconnected)?;
@@ -288,7 +301,7 @@ impl Turn<'_> {
                     self.chats.finish_question(&p.offer, false)?;
                 }
                 "assistant" => {
-                    responded = true;
+                    self.save_session()?;
                     self.observe(&frame)?;
                 }
                 "user" => self.result(&frame)?,
@@ -296,12 +309,6 @@ impl Turn<'_> {
                     if frame["is_error"] != false || frame["subtype"] != "success" {
                         let text = frame["result"].as_str().unwrap_or("");
                         limit.record(self.chats, Provider::Claude, self.sid, text);
-                        // Before its first response Claude may have no session to resume.
-                        if responded {
-                            let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
-                            self.save_session()?;
-                            tx.commit().map_err(db_err)?;
-                        }
                         return Err(io::Error::other(
                             "Claude did not complete the interactive turn",
                         ));
@@ -311,8 +318,10 @@ impl Turn<'_> {
                         .filter(|s| s.len() <= RESULT_LIMIT)
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
                     capture.observe(Provider::Claude, &frame);
-                    let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
+                    // A result can come without any response before it.
                     self.save_session()?;
+                    let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
+                    self.chats.check_question_owner(self.chat, self.sid)?;
                     tx.execute(
                         "UPDATE turns SET answer=? WHERE session=?",
                         params![answer, self.sid.to_string()],
@@ -394,6 +403,7 @@ impl Chats {
                 chat: chat.id,
                 sid,
                 native: None,
+                saved: previous.is_some(),
                 input,
                 frames,
                 requests: BTreeSet::new(),

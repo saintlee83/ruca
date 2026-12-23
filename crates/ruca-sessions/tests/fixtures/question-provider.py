@@ -66,6 +66,21 @@ if mode in ("killed", "killed-late", "open"):
 if mode == "broken":
     print("not a frame", flush=True)
     time.sleep(60)
+if mode in ("provider-killed", "worker-killed", "ended"):
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "assistant", "content": [{"type": "text", "text": "So far"}]}})
+    if mode == "worker-killed":
+        # The test first waits for the running turn to save its session.
+        end = time.monotonic() + 15
+        while not Path("saved").exists() and time.monotonic() < end:
+            time.sleep(0.01)
+        os.kill(os.getppid(), signal.SIGKILL)
+    elif mode == "provider-killed":
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(2)
+if mode == "silent":
+    finish("no response")
+    sys.exit(0)
 if mode in ("limit", "unanswered"):
     limit = "You've hit your session limit"
     if mode == "limit":
