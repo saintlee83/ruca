@@ -3,6 +3,8 @@
 use super::{Chat, Provider, Store, egui, io};
 use ruca_sessions::chat::codex::{Selection, efforts};
 
+pub(super) const EFFORT: &str = "codex-reasoning-effort";
+
 #[derive(Default)]
 pub(crate) struct Reasoning {
     pub effort: Option<String>,
@@ -60,7 +62,7 @@ pub(crate) fn effort_picker(
         ui.label("Reasoning effort");
         ui.horizontal_wrapped(rows);
     } else {
-        let response = egui::ComboBox::from_id_salt("codex-reasoning-effort")
+        let response = egui::ComboBox::from_id_salt(EFFORT)
             .selected_text(&label)
             .show_ui(ui, rows)
             .response

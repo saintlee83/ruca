@@ -88,6 +88,8 @@ struct Row {
     number: u64,
     title: String,
     detail: String,
+    /// None in a list that offers no edits.
+    people: Option<people::Listed>,
 }
 
 impl table::Item for Row {
@@ -113,6 +115,7 @@ impl From<PullRequest> for Row {
             number: pull.number,
             title: pull.title,
             detail: format!("{} → {}", pull.head_ref_name, pull.base_ref_name),
+            people: None,
         }
     }
 }
@@ -158,7 +161,15 @@ impl Row {
             number: item["number"].as_u64()?,
             title: item["title"].as_str()?.to_owned(),
             detail,
+            people: people::Listed::from_item(item),
         })
+    }
+
+    fn summary(&self) -> String {
+        match &self.people {
+            Some(people) => people.summary(&self.detail),
+            None => self.detail.clone(),
+        }
     }
 }
 
@@ -285,6 +296,10 @@ impl Pulls {
             self.load(Read::Pull(n), ctx);
         }
         true
+    }
+    #[cfg(test)]
+    pub(crate) fn set_rows(&mut self, rows: &[serde_json::Value]) {
+        self.rows = rows.iter().filter_map(Row::task).collect();
     }
     fn new(path: &Path, ctx: &egui::Context, search: Option<Search>) -> Self {
         let mut pane = Self {
@@ -644,6 +659,13 @@ impl Pulls {
             }
             return None;
         }
+        for row in &mut self.rows {
+            if let Some(people) = &mut row.people {
+                people.apply(ui.ctx(), &mut row.updated);
+            }
+        }
+        let items = self.rows.iter().filter_map(|row| row.people.as_ref());
+        crate::issues::people::notices(ui, items.map(people::Listed::item));
         let wanted = self
             .search
             .as_ref()
@@ -657,7 +679,10 @@ impl Pulls {
                 wanted.is_empty()
                     || format!(
                         "#{} {} {} {}",
-                        row.number, row.title, row.detail, row.author
+                        row.number,
+                        row.title,
+                        row.summary(),
+                        row.author
                     )
                     .to_lowercase()
                     .contains(&wanted)
@@ -727,15 +752,29 @@ impl Pulls {
                             {
                                 selection = Some((row.number, true));
                             }
+                            let summary = row.summary();
                             if wide {
                                 use table::Item;
-                                table::columns(full).paint(ui, row.data(), None);
+                                let mut cells = table::columns(full);
+                                if let Some(people) = &row.people {
+                                    people.tools(ui, cells.tools(), &self.path);
+                                }
+                                let data = table::Data {
+                                    detail: &summary,
+                                    ..row.data()
+                                };
+                                cells.paint(ui, data, None);
                                 ui.painter().hline(
                                     full.x_range(),
                                     full.bottom() - 0.5,
                                     p.hairline(),
                                 );
                             } else {
+                                if let Some(people) = &row.people {
+                                    let tools = rect.with_min_x(rect.right() - 48.);
+                                    people.tools(ui, tools, &self.path);
+                                    rect.set_right(tools.left() - 4.);
+                                }
                                 let mut x = rect.left() + 10.0;
                                 x += controls::text(
                                     ui,
@@ -758,12 +797,12 @@ impl Pulls {
                                     ui,
                                     pos2(x, middle),
                                     rect.right() - x - 10.0,
-                                    &row.detail,
+                                    &summary,
                                     theme::sans(12.0),
                                     p.muted_foreground,
                                 );
                             }
-                            if response.on_hover_text(&row.detail).clicked() {
+                            if response.on_hover_text(&summary).clicked() {
                                 selection = Some((row.number, false));
                             }
                         }

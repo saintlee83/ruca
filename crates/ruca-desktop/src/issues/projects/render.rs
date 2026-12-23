@@ -1,11 +1,9 @@
 //! Saved views. Both layouts use the same ordered item indexes.
 
 use super::cells::{Cells, Place};
-use super::data::{Field, ProjectViews, Row, Table, View};
+use super::data::{Field, ProjectViews, View};
 use crate::{controls, theme};
-use eframe::egui::{
-    self, Color32, Frame, Response, RichText, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
-};
+use eframe::egui::{self, Color32, Response, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 
 pub(super) fn tabs(ui: &mut Ui, list: &ProjectViews, active: Option<usize>) -> Option<usize> {
     let mut picked = None;
@@ -122,7 +120,7 @@ pub(super) fn show(
         ui.small("Showing the roadmap as a table. Open the view in GitHub for its timeline.");
     }
     if board {
-        *selected = cards(ui, table);
+        *selected = super::board::show(ui, place, cells);
     } else {
         *selected = grid(ui, place, cells);
     }
@@ -274,95 +272,4 @@ pub(super) fn dot(token: &str, p: &theme::Palette) -> Color32 {
         "PINK" => Color32::from_rgb(219, 97, 162),
         _ => p.muted_foreground,
     }
-}
-
-fn card(ui: &mut Ui, row: &Row) -> bool {
-    let p = theme::palette(ui.ctx());
-    let title = row.title();
-    let facts = row.facts();
-    let (rect, response) = controls::row(
-        ui,
-        78.0,
-        false,
-        !row.restricted(),
-        controls::RowFill {
-            hover: p.hover(p.background),
-            current: p.accent,
-        },
-        &title,
-    );
-    if ui.is_rect_visible(rect) {
-        let x = rect.left() + 9.0;
-        for (offset, label, ink, size) in [
-            (14.0, row.kind(), p.muted_foreground, 11.0),
-            (36.0, title.as_str(), p.foreground, 13.0),
-            (60.0, facts.as_str(), p.muted_foreground, 11.5),
-        ] {
-            controls::text(
-                ui,
-                pos2(x, rect.top() + offset),
-                rect.width() - 18.0,
-                label,
-                theme::sans(size),
-                ink,
-            );
-        }
-    }
-    response.on_hover_text(title).clicked() && !row.restricted()
-}
-
-fn cards(ui: &mut Ui, table: &Table) -> Option<usize> {
-    let mut chosen = None;
-    let p = theme::palette(ui.ctx());
-    egui::ScrollArea::horizontal()
-        .id_salt("project-board")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                for (at, group) in table.board.iter().enumerate() {
-                    controls::card(p.card, p.border)
-                        .inner_margin(8)
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(254.0);
-                                ui.horizontal(|ui| {
-                                    let (rect, _) =
-                                        ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        rect.center(),
-                                        4.0,
-                                        dot(&group.color, &p),
-                                    );
-                                    ui.weak(group.rows.len().to_string());
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&group.label).strong())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&group.label);
-                                });
-                                ui.add_space(4.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("column", at))
-                                    .auto_shrink([false, false])
-                                    .show_rows(ui, 78.0, group.rows.len(), |ui, range| {
-                                        for index in &group.rows[range] {
-                                            let row = &table.rows[*index];
-                                            ui.push_id(&row.id, |ui| {
-                                                if Frame::new()
-                                                    .fill(p.background)
-                                                    .corner_radius(6)
-                                                    .show(ui, |ui| card(ui, row))
-                                                    .inner
-                                                {
-                                                    chosen = Some(*index);
-                                                }
-                                            });
-                                        }
-                                    });
-                            });
-                        });
-                }
-            });
-        });
-    chosen
 }
