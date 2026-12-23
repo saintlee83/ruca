@@ -861,7 +861,11 @@ impl DiffView {
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
         if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {
-            vertical = vertical.vertical_scroll_offset(target.pos.y);
+            // Past the end it would show for one frame and then jump back.
+            let height = columns[0].0.size().y.max(columns[1].0.size().y);
+            let content = 8.0 + height + ui.spacing().item_spacing.y + 8.0;
+            let end = (content - ui.available_height()).max(0.0);
+            vertical = vertical.vertical_scroll_offset(target.pos.y.min(end));
         }
         vertical.show(ui, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(content));

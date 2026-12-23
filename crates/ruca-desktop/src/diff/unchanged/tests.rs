@@ -120,3 +120,20 @@ fn a_change_of_whitespace_alone_is_not_folded_away() {
     assert!(shown.text.contains("26 hidden lines · 1–26\n same 27\n"));
     assert!(shown.text.contains("   word\n same 31\n"));
 }
+
+#[test]
+fn a_file_opens_with_its_lines_where_they_stay() {
+    // One that fits, and one whose first change is too near its end to be at the top.
+    for (len, changed) in [(20, 10), (300, 295)] {
+        let mut h = window(DiffView::new(String::new()), true, true);
+        let mut view = DiffView::for_file(patch("one", len, &[changed]), "one");
+        view.split = true;
+        view.notes = true;
+        *h.state_mut() = view;
+        h.run_steps(1);
+        let line = format!("Add note on one:{changed}");
+        let first = h.get_by_label(&line).rect();
+        h.run_steps(4);
+        assert_eq!(first, h.get_by_label(&line).rect(), "{len} lines");
+    }
+}
