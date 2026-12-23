@@ -302,7 +302,7 @@ impl Store {
         }
         let lock = self.catalog_lock()?;
         lock.lock()?;
-        let mut c = self.catalog()?;
+        let (previous, mut c) = self.read_catalog()?;
         if let Some((project, registration)) = grant
             && (!c
                 .projects
@@ -326,7 +326,7 @@ impl Store {
             },
         );
         c.gitlab_recent_projects.truncate(10);
-        self.persist_catalog(&c)
+        self.persist_catalog(&c, previous.as_deref())
     }
 }
 

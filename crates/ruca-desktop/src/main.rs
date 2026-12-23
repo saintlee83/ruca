@@ -9,6 +9,7 @@ mod blame;
 mod board;
 mod bots;
 mod browser;
+mod catalog_recovery;
 mod chat;
 mod checks_panel;
 mod cli_requests;
@@ -1115,6 +1116,7 @@ struct Desktop {
     local_base: local_base::LocalBase,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
+    catalog_recovery: catalog_recovery::Recovery,
     error: Option<String>,
 }
 
@@ -1352,14 +1354,10 @@ impl Desktop {
             waiting_setups: Vec::new(),
             local_base: Default::default(),
             provision: None,
+            catalog_recovery: Default::default(),
             error: None,
         };
-        if let Ok((p, w)) = app.store.selected_workspace() {
-            app.workspace = Some(w.path);
-            app.refresh(Some(&p.path));
-        } else {
-            app.refresh(None);
-        }
+        app.open_selected();
         // Orca's active view comes back; the pages about a workspace need one to show.
         app.page = match app.saved.page {
             Page::Tasks | Page::Automations | Page::Artifacts if app.workspace.is_none() => {
@@ -1368,6 +1366,16 @@ impl Desktop {
             page => page,
         };
         Ok(app)
+    }
+
+    /// Open the workspace that was open last, or the first project's.
+    fn open_selected(&mut self) {
+        if let Ok((p, w)) = self.store.selected_workspace() {
+            self.workspace = Some(w.path);
+            self.refresh(Some(&p.path));
+        } else {
+            self.refresh(None);
+        }
     }
 
     fn refresh(&mut self, preferred: Option<&Path>) {
@@ -3612,6 +3620,7 @@ impl Desktop {
         self.review_recovery_dialog(ctx);
         self.open_failed_dialog(ctx);
         self.desktop_recovery(ctx);
+        self.catalog_recovery(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
