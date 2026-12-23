@@ -7756,8 +7756,10 @@ mod tests {
         // Work that is not committed is never deleted: the dialog only explains.
         ask_to_delete(&mut harness, "feature/changed");
         assert!(harness.query_by_label("Delete worktree").is_none());
-        harness.get_by_label("Close").click();
+        // The dialog still grows with what a forced deletion would lose, so not by a click.
+        harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
+        assert!(harness.state().prompt.is_none());
         assert!(changed.path.join("untracked").is_file());
 
         ask_to_delete(&mut harness, "feature/clean");

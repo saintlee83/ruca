@@ -134,6 +134,12 @@ impl ForceDelete {
         matches!(self.step, Step::Deleting(..))
     }
 
+    /// Whether the button has its place. It has from the start, or it would appear under a
+    /// pointer that is about to press Close.
+    pub(super) fn offered(&self) -> bool {
+        !matches!(self.step, Step::Refused(_))
+    }
+
     pub(super) fn ready(&self) -> bool {
         matches!(self.step, Step::Ready(_))
     }

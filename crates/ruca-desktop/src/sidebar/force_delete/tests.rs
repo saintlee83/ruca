@@ -2,7 +2,10 @@
 use super::*;
 use crate::{Store, configure_style};
 use egui::{Event, Key, Modifiers, PointerButton};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -82,7 +85,8 @@ fn press(h: &mut Window, label: &str) {
 }
 
 fn offered(h: &Window) -> bool {
-    h.query_by_label("Force delete").is_some()
+    h.query_by_label("Force delete")
+        .is_some_and(|button| !NodeT::accesskit_node(&button).is_disabled())
 }
 
 fn says(h: &Window, text: &str) -> bool {
@@ -97,6 +101,9 @@ fn force_delete_names_what_goes_and_asks_again_when_that_changed() -> io::Result
         fs::write(topic.path.join(name), "x")?;
     }
     ask(&mut h, &topic)?;
+    // The button is not there yet for a click, but nothing else has its place either.
+    let place = h.get_by_label("Force delete").rect().left();
+    assert!(h.get_by_label("Close").rect().right() < place);
     // The ordinary deletion still only explains.
     assert!(h.query_by_label("Delete worktree").is_none());
     until(&mut h, offered);

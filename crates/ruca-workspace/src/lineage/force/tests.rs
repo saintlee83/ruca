@@ -362,3 +362,39 @@ fn a_folder_that_cannot_go_stays_empty_and_is_no_longer_a_worktree() -> io::Resu
     assert!(!held || fs::read_dir(&f.path)?.next().is_none());
     Ok(())
 }
+
+#[test]
+fn the_git_folder_of_another_worktree_is_never_taken_for_this_one() -> io::Result<()> {
+    let f = fixture()?;
+    let shown = f.show()?;
+    let other = f
+        .store
+        .create_worktree(&f.project, "second", Some(&f.dir.path().join("second")))?
+        .path;
+    own_admin(&f.path, &shown.checkout)?;
+    fs::copy(other.join(".git"), f.path.join(".git"))?;
+    assert!(own_admin(&f.path, &shown.checkout).is_err());
+    assert!(f.delete(&shown).is_err());
+    assert!(f.path.join("kept").is_file());
+    git(&other, &["status"])?;
+    Ok(())
+}
+
+#[test]
+fn a_file_replaced_by_one_that_looks_the_same_stops_the_deletion() -> io::Result<()> {
+    let f = fixture()?;
+    let file = f.path.join("note");
+    fs::write(&file, "one")?;
+    let shown = f.show()?;
+    let times = fs::FileTimes::new().set_modified(fs::metadata(&file)?.modified()?);
+    let new = f.dir.path().join("new");
+    fs::write(&new, "two")?;
+    fs::File::options()
+        .write(true)
+        .open(&new)?
+        .set_times(times)?;
+    fs::rename(&new, &file)?;
+    assert!(f.delete(&shown).is_err());
+    assert_eq!(fs::read_to_string(&file)?, "two");
+    Ok(())
+}

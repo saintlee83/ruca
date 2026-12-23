@@ -4056,9 +4056,9 @@ impl Desktop {
             return;
         };
         let p = theme::palette(ctx);
-        let (force_ready, deleting) = match prompt {
-            Prompt::Delete(_, Some(force)) => (force.ready(), force.deleting()),
-            _ => (false, false),
+        let (force_offered, force_ready, deleting) = match prompt {
+            Prompt::Delete(_, Some(force)) => (force.offered(), force.ready(), force.deleting()),
+            _ => (false, false, false),
         };
         let mut forced = false;
         let mut confirmed = false;
@@ -4334,9 +4334,9 @@ impl Desktop {
                                 controls::primary_button(ui, true, action).clicked()
                             };
                         }
-                        if force_ready {
+                        if force_offered {
                             // Enter on the focused button is not a confirmation of this one.
-                            forced = controls::destructive_button(ui, true, "Force delete")
+                            forced = controls::destructive_button(ui, force_ready, "Force delete")
                                 .clicked()
                                 && !ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }

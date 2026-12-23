@@ -47,7 +47,6 @@ struct Stamp {
     directory: bool,
     len: u64,
     modified: Option<SystemTime>,
-    #[cfg(unix)]
     id: (u64, u64),
     /// Not compared while deleting: removing one hard link changes it on the others.
     #[cfg(unix)]
@@ -68,8 +67,10 @@ impl Stamp {
             } else {
                 Some(m.modified()?.into_std())
             },
-            #[cfg(unix)]
-            id: (m.dev(), m.ino()),
+            id: (
+                cap_fs_ext::MetadataExt::dev(m),
+                cap_fs_ext::MetadataExt::ino(m),
+            ),
             #[cfg(unix)]
             changed: if directory {
                 (0, 0)
@@ -208,6 +209,16 @@ fn admin(path: &Path) -> io::Result<PathBuf> {
     )?)?);
     if dir.parent().and_then(Path::file_name) != Some("worktrees".as_ref()) {
         return Err(invalid("Git keeps its files in an unknown place"));
+    }
+    Ok(dir)
+}
+
+/// The same as a handle, only if it is the folder `checkout` was read with. A program in the
+/// worktree can point `.git` to another worktree's at any time.
+fn own_admin(path: &Path, checkout: &Checkout) -> io::Result<Dir> {
+    let dir = scoped::root(&crate::canonical_path(&admin(path)?)?)?;
+    if !checkout.is_admin(&dir)? {
+        return Err(invalid("its .git file was changed meanwhile"));
     }
     Ok(dir)
 }
@@ -380,7 +391,7 @@ impl Store {
                     "Nothing was deleted: something in this worktree was added or changed since. Review it again.",
                 ));
             }
-            let admin = admin(path).map_err(untouched)?;
+            let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
             let root = scoped::root(path)?;
             let mut left = now.entries;
             let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
@@ -397,7 +408,7 @@ impl Store {
                 )));
             }
             // What `git worktree remove` does last.
-            fs::remove_dir_all(admin).map_err(|e| {
+            admin.remove_open_dir_all().map_err(|e| {
                 io::Error::other(format!("The files are deleted, but Git kept the worktree: {e}"))
             })?;
             for child in &shown.children {
