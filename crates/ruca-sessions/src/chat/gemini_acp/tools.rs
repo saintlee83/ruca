@@ -1,109 +1,156 @@
 //! The tool calls of a Gemini turn with pictures, which come over its protocol: a call when it
-//! starts, or waits for approval, and an update when it is done. Only its kind, a title, the files
+//! starts, or waits for approval, and updates until it is done. Only its kind, a title, the files
 //! and what it showed are told; neither the tool's name nor its input.
 use super::super::{
-    edits::{self, Edit, Kind},
+    edits::{self, Edit, Kind, Outcome},
     steps::{self, Step},
-    subagents,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
-/// Keeps what an update adds to the turn's steps. Reports whether anything changed.
-pub(super) fn observe(kept: &mut Vec<Step>, update: &Value, now: u64) -> bool {
-    let failed = match update["status"].as_str() {
-        Some("completed") => Some(false),
-        Some("failed") => Some(true),
-        _ => None,
-    };
-    let begins = match update["sessionUpdate"].as_str() {
-        Some("tool_call") => true,
-        Some("tool_call_update") if failed.is_some() => false,
-        _ => return false,
-    };
-    let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
-        return false;
-    };
-    let place = |kept: &[Step]| kept.iter().position(|s| s.id.as_deref() == Some(id));
-    let known = place(kept);
-    if begins || known.is_none() {
-        let step = Step {
-            id: Some(id.to_owned()),
-            started_ms: begins.then_some(now),
-            ..describe(update)
+/// What the calls that have not ended told so far, by their ids. An update leaves out what did not
+/// change. Only calls with a step are kept, and each part is cut as in a step.
+#[derive(Default)]
+pub(super) struct Calls(HashMap<String, Call>);
+
+#[derive(Default)]
+struct Call {
+    title: String,
+    kind: String,
+    /// The one file it is at. A call over several is told by its title.
+    file: Option<String>,
+    output: Option<String>,
+    edit: Option<Edit>,
+}
+
+impl Calls {
+    /// Keeps what an update adds to the turn's steps. Reports whether anything changed.
+    pub(super) fn observe(&mut self, kept: &mut Vec<Step>, update: &Value, now: u64) -> bool {
+        let begins = match update["sessionUpdate"].as_str() {
+            Some("tool_call") => true,
+            Some("tool_call_update") => false,
+            _ => return false,
         };
-        if !steps::merge(kept, vec![step]) {
+        let failed = match update["status"].as_str() {
+            Some("completed") => Some(false),
+            Some("failed") => Some(true),
+            _ => None,
+        };
+        let id = update["toolCallId"].as_str();
+        let Some(id) = id.filter(|id| (1..=4096).contains(&id.len())) else {
+            return false;
+        };
+        let before = kept.iter().find(|step| step.id.as_deref() == Some(id));
+        // A call ends once.
+        if before.is_some_and(|step| step.ended_ms.is_some()) {
             return false;
         }
-    }
-    let Some(failed) = failed else {
-        return true;
-    };
-    let text = update["content"].as_array().into_iter().flatten();
-    let text: Vec<_> = text.filter_map(|p| p["content"]["text"].as_str()).collect();
-    let text = text.join("\n");
-    let reply = subagents::reply(&Value::Null, &text);
-    let answer = (id.to_owned(), text, failed, edits::Outcome::Unsaid, reply);
-    steps::answer(kept, vec![answer], now);
-    if !failed
-        && let Some(edit) = edit(update)
-        && let Some(at) = place(kept)
-    {
-        let step = &mut kept[at];
-        step.action = action(edit.kind).to_owned();
-        step.target = steps::step("", steps::file_name(&edit.path)).target;
-        step.output = None;
-        step.edit = Some(Edit {
-            landed: true,
-            ..edit
-        });
-    }
-    true
-}
-
-fn action(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Added => "Created",
-        Kind::Deleted => "Deleted",
-        Kind::Edited => "Edited",
-    }
-}
-
-fn describe(update: &Value) -> Step {
-    if let Some(edit) = edit(update) {
-        return Step {
-            edit: Some(edit.clone()),
-            ..steps::step(action(edit.kind), steps::file_name(&edit.path))
+        let before = before.cloned();
+        let mut call = self.0.remove(id).unwrap_or_default();
+        call.update(update, failed == Some(true));
+        let step = Step {
+            id: Some(id.to_owned()),
+            started_ms: match &before {
+                Some(step) => step.started_ms,
+                // Told only at its end, nothing says when it began.
+                None => (begins || failed.is_none()).then_some(now),
+            },
+            ended_ms: failed.map(|_| now),
+            failed: failed == Some(true),
+            ..call.step(failed)
         };
+        let changed = before.as_ref() != Some(&step);
+        if changed && !steps::merge(kept, vec![step]) {
+            return false;
+        }
+        if failed.is_none() {
+            self.0.insert(id.to_owned(), call);
+        }
+        changed
     }
-    let title = update["title"].as_str().unwrap_or("");
-    let (action, file) = match update["kind"].as_str() {
-        Some("read") => ("Read", true),
-        Some("edit") => ("Edited", true),
-        Some("delete") => ("Deleted", true),
-        Some("search") => ("Searched", false),
-        Some("execute") => ("Ran", false),
-        Some("fetch") => ("Fetched", false),
-        _ => ("Called", false),
-    };
-    // A call over several files is told by its title.
-    let path = match update["locations"].as_array().map(Vec::as_slice) {
-        Some([one]) if file => one["path"].as_str().map(steps::file_name),
-        _ => None,
-    };
-    steps::step(action, path.unwrap_or(title))
 }
 
-/// The change a call shows: the file's whole text before and after.
-fn edit(update: &Value) -> Option<Edit> {
-    let mut parts = update["content"].as_array()?.iter();
-    let diff = parts.find(|part| part["type"] == "diff")?;
-    let path = diff["path"].as_str().filter(|path| edits::named(path))?;
-    let new = diff["newText"].as_str()?;
-    let old = diff["oldText"].as_str().unwrap_or("");
-    let kind = match (old, new) {
-        ("", _) => Kind::Added,
-        (_, "") => Kind::Deleted,
-        _ => Kind::Edited,
+impl Call {
+    /// Takes the parts an update has. Each replaces what was told before.
+    fn update(&mut self, update: &Value, failed: bool) {
+        if let Some(title) = update["title"].as_str() {
+            self.title = steps::step("", title).target;
+        }
+        if let Some(kind) = update["kind"].as_str() {
+            self.kind = steps::step("", kind).target;
+        }
+        if let Some(files) = update["locations"].as_array() {
+            self.file = match files.as_slice() {
+                [one] => one["path"].as_str().map(file),
+                _ => None,
+            };
+        }
+        if let Some(content) = update["content"].as_array() {
+            let text = content.iter().filter_map(|p| p["content"]["text"].as_str());
+            self.output = steps::output(&text.collect::<Vec<_>>().join("\n"));
+            // The words of a failure stand in place of the diff, but it is still that file's edit.
+            let told = content.iter().find_map(edit);
+            if told.is_some() || !failed {
+                self.edit = told;
+            }
+        }
+    }
+
+    fn step(&self, failed: Option<bool>) -> Step {
+        let (action, one_file) = match self.kind.as_str() {
+            "read" => ("Read", true),
+            "edit" => ("Edited", true),
+            "delete" => ("Deleted", true),
+            "search" => ("Searched", false),
+            "execute" => ("Ran", false),
+            "fetch" => ("Fetched", false),
+            _ => ("Called", false),
+        };
+        let Some(mut edit) = self.edit.clone() else {
+            let file = self.file.as_ref().filter(|_| one_file);
+            return Step {
+                output: self.output.clone(),
+                ..steps::step(action, file.unwrap_or(&self.title))
+            };
+        };
+        // Gemini's metadata calls any edit that leaves a file empty a deletion; the tool's kind
+        // does not.
+        if self.kind == "delete" {
+            edit.kind = Kind::Deleted;
+        }
+        match failed {
+            Some(true) => edit.settle(Outcome::Unsaid, true),
+            settled => edit.landed = settled.is_some(),
+        }
+        let action = match edit.kind {
+            Kind::Added => "Created",
+            Kind::Deleted => "Deleted",
+            Kind::Edited => "Edited",
+        };
+        Step {
+            // The card says what a landed edit did.
+            output: self.output.clone().filter(|_| !edit.landed),
+            edit: Some(edit.clone()),
+            ..steps::step(action, steps::file_name(&edit.path))
+        }
+    }
+}
+
+/// The name of a file, cut like any other word of a line.
+fn file(path: &str) -> String {
+    steps::step("", steps::file_name(path)).target
+}
+
+/// The change a part shows: the file's whole text before and after. A new file has no text before,
+/// which is not the same as an empty one.
+fn edit(part: &Value) -> Option<Edit> {
+    let path = part["path"].as_str().filter(|path| edits::named(path))?;
+    let new = part["newText"]
+        .as_str()
+        .filter(|_| part["type"] == "diff")?;
+    let (kind, old) = match part["oldText"].as_str() {
+        Some(old) => (Kind::Edited, old),
+        None => (Kind::Added, ""),
     };
     Some(Edit::of(path, kind, edits::rewritten(old, new)))
 }

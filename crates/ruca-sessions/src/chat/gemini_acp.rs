@@ -347,6 +347,7 @@ impl Chats {
         };
         let mut answer = String::new();
         let mut taken = Vec::new();
+        let mut calls = tools::Calls::default();
         let mut context = context_usage::Tracker::new(&self.db, chat.id);
         let mut last_update: Option<Instant> = None;
         let store = |text: &str| {
@@ -366,7 +367,7 @@ impl Chats {
             check_session(event, &thread)?;
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
-            if tools::observe(&mut taken, update, crate::now()) {
+            if calls.observe(&mut taken, update, crate::now()) {
                 self.store_steps(sid, &taken)?;
             }
             if update["sessionUpdate"] == "agent_message_chunk"
