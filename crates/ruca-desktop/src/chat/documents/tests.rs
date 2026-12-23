@@ -668,3 +668,105 @@ fn a_dropped_documents_hidden_characters_are_taken_out_with_a_warning() -> io::R
     );
     Ok(())
 }
+
+#[test]
+fn an_attached_paste_replaces_the_selection_as_an_edit_that_can_be_undone() -> io::Result<()> {
+    use crate::chat::drafts::tests::body;
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let input = f.chat(&h).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.state_mut().settings.remember_chat_text = true;
+    h.run_steps(3);
+    // All at once, as only a pause makes the field keep an undo point of its own.
+    let left = |modifiers| Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let events = &mut h.input_mut().events;
+    events.push(Event::Text("한글 direct text".into()));
+    events.extend((0..5).map(|_| left(egui::Modifiers::NONE)));
+    events.extend((0..7).map(|_| left(egui::Modifiers::SHIFT)));
+    h.run_steps(1);
+    // Too long to be saved with the draft, so it is attached.
+    let long = "x".repeat(CHUNK + 1);
+    paste(&mut h, &f, &long);
+    assert_eq!(f.choices(&h), 1);
+    assert_eq!(f.chat(&h).composer(), "한글 text");
+    assert_eq!(body(&h).as_deref(), Some("한글 text"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert_eq!(f.chat(&h).composer(), "한글 direct text");
+    assert_eq!(body(&h).as_deref(), Some("한글 direct text"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::Z);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text(",".into()));
+    h.run_steps(2);
+    assert_eq!(f.chat(&h).composer(), "한글, text");
+    // What the paste replaces does not count against the message's limit.
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.documents.active.items.clear();
+    chat.prompt = "y".repeat(100 * 1024);
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    paste(&mut h, &f, &"z".repeat(100 * 1024));
+    assert_eq!((f.choices(&h), f.chat(&h).composer()), (1, ""));
+    Ok(())
+}
+
+#[test]
+fn an_attached_paste_goes_back_into_the_draft_once_nothing_can_be_attached() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let long = "x".repeat(LONG_PASTE);
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    paste(&mut h, &f, &long);
+    assert_eq!((f.choices(&h), f.chat(&h).composer()), (1, ""));
+    h.get_by_label("Goal").click();
+    h.run_steps(3);
+    assert!(f.chat(&h).goal_mode);
+    assert_eq!((f.choices(&h), f.chat(&h).composer()), (0, long.as_str()));
+    assert!(!h.get_by_label("Queue").accesskit_node().is_disabled());
+    // A chat whose place for attachments went away shows the text again too.
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.goal_mode = false;
+    chat.prompt.clear();
+    h.run_steps(2);
+    paste(&mut h, &f, &long);
+    assert_eq!(f.choices(&h), 1);
+    let db =
+        rusqlite::Connection::open(h.state().store.profile_dir().join("sessions/chats.sqlite3"))
+            .unwrap();
+    db.execute("DELETE FROM chats WHERE id=?", [f.id.to_string()])
+        .unwrap();
+    wait(&mut h, |h| f.choices(h) == 0);
+    assert_eq!(f.chat(&h).composer(), long);
+    Ok(())
+}
+
+#[test]
+fn a_reply_can_be_only_an_attached_paste() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    let turn = chat.turns.last().unwrap().number;
+    chat.pick_reply(turn, None);
+    let long = "x".repeat(LONG_PASTE);
+    paste(&mut h, &f, &long);
+    f.submit(&mut h);
+    let sent = &f.queued()?[0].prompt;
+    assert!(sent.starts_with("> Replying to"), "{}", &sent[..60]);
+    assert!(sent.ends_with(&format!("\n> held\n\nAttachment: Pasted text\n{long}")));
+    assert!(!f.chat(&h).replies.selected(Some(f.id)));
+    Ok(())
+}

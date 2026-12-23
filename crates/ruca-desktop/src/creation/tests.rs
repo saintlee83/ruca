@@ -515,3 +515,48 @@ fn files_dropped_on_the_dialog_are_written_on_the_prompt_or_note_as_references()
     assert_eq!(unchanged, note);
     Ok(())
 }
+
+#[test]
+fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "waiting");
+    request.opening.chat.as_mut().unwrap().text = "Read".into();
+    let (_held, wait) = std::sync::mpsc::channel::<()>();
+    let file = request.project.path.join("notes");
+    app.creation = Some(Creation {
+        project: request.project,
+        branch: "waiting".into(),
+        progress: Progress::default(),
+        opening: request.opening,
+        argv: vec![],
+        title: None,
+        result: job::Job::start(&ctx, move || {
+            let _ = wait.recv();
+            Err(io::Error::other("ended"))
+        }),
+    });
+    let mut h = preview(app);
+    let drop = |h: &mut Harness<'_, Desktop>| {
+        h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(file.clone()),
+            ..Default::default()
+        });
+        h.run_steps(2);
+        let job = h.state().creation.as_ref().unwrap();
+        job.opening.chat.as_ref().unwrap().text.clone()
+    };
+    assert_eq!(h.ctx.pointer_latest_pos(), None);
+    assert_eq!(drop(&mut h), "Read @notes ");
+    // On the panel beside the field, and then below the panel, where it is not meant.
+    let at = h.get_by_label("Queue message").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    assert_eq!(drop(&mut h), "Read @notes @notes ");
+    let below = egui::pos2(400., 500.);
+    h.input_mut().events.push(egui::Event::PointerMoved(below));
+    h.run_steps(1);
+    assert_eq!(drop(&mut h), "Read @notes @notes ");
+    Ok(())
+}

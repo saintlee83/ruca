@@ -305,6 +305,27 @@ impl Documents {
         added.is_ok()
     }
 
+    pub fn has_pasted(&self) -> bool {
+        self.pastes().next().is_some()
+    }
+
+    /// Whether anything but pasted text is attached.
+    pub fn has_files(&self) -> bool {
+        self.pastes().count() < self.active.items.len()
+    }
+
+    /// Whether pasted text is held where nothing can be attached or shown.
+    pub fn homeless(&self) -> bool {
+        self.active.owner.is_none() && self.has_pasted()
+    }
+
+    fn pastes(&self) -> impl Iterator<Item = &Pick> {
+        self.active
+            .items
+            .iter()
+            .filter(|item| matches!(item.source, Source::Pasted { .. }))
+    }
+
     /// The pasted texts, for a draft that takes no attachments.
     pub fn take_pasted(&mut self) -> Vec<Arc<str>> {
         let mut texts = vec![];

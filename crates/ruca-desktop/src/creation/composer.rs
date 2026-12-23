@@ -102,7 +102,11 @@ impl Composer {
         if let Some(open) = open {
             crate::workbench::file_drop::new_workspace(ui, field.rect, open, waiting);
         }
-        if ui.rect_contains_pointer(field.interact_rect) {
+        // The system may report no pointer during a drag from another app. The message takes such
+        // a drop unless a dialog is open, and any drop on the panel around it.
+        let unplaced =
+            ui.ctx().pointer_latest_pos().is_none() && ui.memory(|m| m.top_modal_layer().is_none());
+        if unplaced || ui.rect_contains_pointer(ui.max_rect().union(field.interact_rect)) {
             let dropped = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
             if let Err(error) = super::file_drop::append(&mut self.text, root, paths) {

@@ -257,11 +257,25 @@ fn a_goal_command_sends_its_words_as_the_goal() -> io::Result<()> {
     assert!(h.state().goal_mode);
     assert_eq!(h.state().composer(), "ship the release");
     assert_eq!(sent(&h).len(), 1);
+    // A long paste is part of the goal's words, and alone it waits for the owner to send it.
+    let ctx = h.ctx.clone();
+    let long = "g".repeat(40 * 1024);
+    for (command, sends, goal) in [
+        ("/goal", false, long.clone()),
+        ("/goal ship", true, format!("ship\n\n{long}")),
+    ] {
+        let chat = h.state_mut();
+        chat.goal_mode = false;
+        chat.prompt = command.into();
+        assert!(chat.documents.paste(&long, ""));
+        let done = chat.run_command(&ctx, &sessions, Provider::Claude, false, true);
+        assert_eq!((done, chat.composer()), (!sends, goal.as_str()));
+        assert!(chat.documents.is_empty());
+    }
     // `/goal clear` leaves the goal instead of naming one "clear".
     let chats = sessions.chats()?;
     chats.options(id, None, Some(Some("ship".into())))?;
     h.state_mut().prompt = "/goal clear".into();
-    let ctx = h.ctx.clone();
     assert!(
         h.state_mut()
             .run_command(&ctx, &sessions, Provider::Claude, false, true)
