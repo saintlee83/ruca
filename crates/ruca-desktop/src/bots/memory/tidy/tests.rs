@@ -137,6 +137,34 @@ fn only_the_ticked_lines_are_saved_and_history_undoes_them() -> io::Result<()> {
 }
 
 #[test]
+fn codex_tidies_up_outside_the_bot_s_repository() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, bot) = window(root.path())?;
+    let (program, dir) = (root.path().join("bin/codex"), root.path().display());
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *'mcp list --json') echo '[]' ;;\n\
+             *) cat >/dev/null; ls -A >'{dir}/files'; pwd -P >'{dir}/ran' ;; esac\n"
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let agent = CommitAgent {
+        id: "codex",
+        program,
+        model: None,
+    };
+    let store = &h.state().sessions;
+    // It answered nothing, so there is nothing to propose.
+    assert!(propose(store, bot, &agent, &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read_to_string(root.path().join("files"))?, "");
+    let ran = fs::read_to_string(root.path().join("ran"))?;
+    let cwd = store.chats()?.bot(bot)?.cwd.canonicalize()?;
+    assert!(!Path::new(ran.trim()).starts_with(cwd));
+    Ok(())
+}
+
+#[test]
 fn a_proposal_for_facts_that_changed_is_not_saved() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, bot) = window(root.path())?;

@@ -77,7 +77,12 @@ fn propose(
 ) -> io::Result<(Snapshot, Vec<Change>)> {
     let chats = store.chats()?;
     let seen = chats.tidy_snapshot(bot)?;
-    let cwd = chats.bot(bot)?.cwd;
+    // Codex takes settings, such as a file to read, from the repository it runs in.
+    let empty = tempfile::tempdir()?;
+    let cwd = match agent.id {
+        "codex" => empty.path().to_owned(),
+        _ => chats.bot(bot)?.cwd,
+    };
     let args = naming::run_args(agent.id);
     let prompt = seen.prompt()?;
     let answer = review::run_headless_until(&cwd, agent, args, prompt, "a tidy-up", stop)?;
