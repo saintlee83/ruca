@@ -352,6 +352,7 @@ impl Batch {
         store: &crate::Store,
         markdown: &mut egui_commonmark::CommonMarkCache,
         links: &mut BTreeMap<PathBuf, Links>,
+        queries: &mut super::search::Queries,
     ) -> Option<Action> {
         if let Some((project, _)) = &self.detail {
             let owner = links.get_mut(&project.path)?;
@@ -374,7 +375,9 @@ impl Batch {
                 self.search.field(ui, &selected[0].path, !loading) || super::refresh(ui, !loading);
         });
         if kind != self.kind {
+            *queries.of(self.kind) = self.search.saved();
             *self = Self::new(selected, kind);
+            self.search = Search::restore(kind, queries);
             ui.ctx().request_repaint();
             return None;
         }
@@ -593,7 +596,14 @@ impl Desktop {
             .map(|p| (p.path.clone(), self.task_links_for(p)))
             .collect();
         let batch = self.project_tasks.batch.as_mut()?;
-        let action = batch.show(ui, projects, &self.store, &mut self.markdown, &mut links);
+        let action = batch.show(
+            ui,
+            projects,
+            &self.store,
+            &mut self.markdown,
+            &mut links,
+            &mut self.tasks.queries,
+        );
         self.tasks.source = Source::GitHub;
         self.tasks.view = if batch.kind == Kind::Issue {
             View::Issues
@@ -830,6 +840,23 @@ mod tests {
         // Opening and closing without a visit to Tasks keeps everything.
         assert!(again.snapshot(&ctx).task_projects == app.saved.task_projects);
         assert!(again.snapshot(&ctx).task_queries == app.saved.task_queries);
+
+        // The other list takes over its own search, and the first one keeps its own.
+        let mut h = Harness::builder()
+            .with_size(vec2(960., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                again,
+            );
+        h.run_steps(2);
+        h.get_by_label("PRs").click();
+        h.run_steps(4);
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        assert_eq!(batch.kind, Kind::PullRequest);
+        assert_eq!(batch.search.saved(), "base:main");
+        assert!(h.state().snapshot(&ctx).task_queries == app.saved.task_queries);
 
         app.store.remove(&app.projects[1].path)?;
         let again = reopen()?;

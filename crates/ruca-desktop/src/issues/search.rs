@@ -128,10 +128,14 @@ impl Search {
                 _ => !matches!(key, Some("state" | "is" | "draft")),
             }
         });
-        if !choice.is_empty() {
-            terms.push(choice.to_owned());
-        }
-        self.apply(terms.join(" "))
+        terms.push(choice.to_owned());
+        let text = terms.join(" ");
+        // Open is only spelled out next to a group that names another state.
+        let text = match Query::parse(self.applied.kind(), &text) {
+            Ok(query) if choice == "is:open" => query.terms().join(" "),
+            _ => text,
+        };
+        self.apply(text)
     }
 
     /// Return true only when explicitly submitting a query or choosing a preset.
@@ -166,7 +170,7 @@ impl Search {
                         ui.close();
                     }
                 };
-                choose(ui, "Open", "");
+                choose(ui, "Open", "is:open");
                 choose(ui, "Closed", "is:closed");
                 if pr {
                     choose(ui, "Merged", "is:merged");
@@ -427,6 +431,12 @@ mod tests {
         assert_eq!(ui.state().applied.terms(), ["(crash OR hang)"]);
         assert!(ui.state_mut().preset("is:closed"));
         assert_eq!(ui.state().applied.terms(), ["is:closed", "(crash OR hang)"]);
+        assert!(ui.state_mut().preset("is:open"));
+        assert_eq!(ui.state().draft, "(crash OR hang)");
+        let mixed = "(is:closed OR label:bug)";
+        assert!(ui.state_mut().apply(format!("is:open {mixed}")));
+        assert!(ui.state_mut().preset("is:open"));
+        assert_eq!(ui.state().applied.terms(), ["is:open", mixed]);
         for draft in ["crash OR", "(crash", "crash OR hang"] {
             ui.state_mut().draft = draft.into();
             assert!(ui.state().local_filter().is_empty(), "{draft}");
