@@ -74,8 +74,9 @@ fn foreground_command(cwd: &Path, argv: &[OsString]) -> io::Result<Command> {
     Ok(command)
 }
 
+/// The user's login shell.
 #[cfg(unix)]
-fn default_shell() -> PathBuf {
+pub fn default_shell() -> PathBuf {
     env::var_os("SHELL")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -89,7 +90,7 @@ fn default_shell() -> PathBuf {
 }
 
 #[cfg(windows)]
-fn default_shell() -> PathBuf {
+pub fn default_shell() -> PathBuf {
     if let Some(shell) = ruca_env::var_os("RUCA_TERMINAL_WINDOWS_SHELL").filter(|s| !s.is_empty()) {
         return shell.into();
     }

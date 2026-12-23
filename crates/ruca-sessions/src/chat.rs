@@ -46,6 +46,7 @@ pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
+pub mod shell_env;
 pub mod sleep;
 pub mod steps;
 pub mod stopped;
@@ -146,16 +147,18 @@ impl Provider {
                 "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
             ));
         }
-        let agents = installed();
-        if self == Self::OpenCode
-            && let Some(cli) = agents.iter().find(|a| a.id == "opencode2")
-        {
-            return Ok(cli.executable.clone());
-        }
-        agents
-            .into_iter()
-            .find(|a| a.id == self.name())
-            .map(|a| a.executable)
+        let find = || {
+            let agents = installed();
+            let named = |id: &str| agents.iter().find(|a| a.id == id);
+            (self == Self::OpenCode)
+                .then(|| named("opencode2"))
+                .flatten()
+                .or_else(|| named(self.name()))
+                .map(|a| a.executable.clone())
+        };
+        find()
+            // It may be on the PATH that is just being read.
+            .or_else(|| shell_env::settle().then(find).flatten())
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -980,14 +983,16 @@ impl Chats {
             TURN_WORKER.into(),
             sid.to_string().into(),
         ];
-        match self.store.start_as(
-            sid,
-            cwd,
-            &args,
-            worker,
-            Some(super::Purpose::Turn(provider.name())),
-            None,
-        ) {
+        match self.shell_environment(sid).and_then(|variables| {
+            self.store.start_as(
+                sid,
+                cwd,
+                &args,
+                worker,
+                Some(super::Purpose::Turn(provider.name(), &variables)),
+                None,
+            )
+        }) {
             Ok(session) => Ok(session.worker),
             Err(err) => {
                 self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;
@@ -1115,10 +1120,11 @@ impl Chats {
         extra.retain(|arg| match arg.kind {
             schedule::extra_args::Kind::Model => options.model.is_none(),
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
-            schedule::extra_args::Kind::Directory => true,
+            schedule::extra_args::Kind::Directory => look.is_empty(),
         });
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
+        shell_env::apply(&mut cmd);
         if handoff {
             delegation::provider_environment(&mut cmd);
         }
@@ -1216,6 +1222,10 @@ impl Chats {
                 } else {
                     options::permission_args(provider, options.permission.as_deref())
                 });
+                if !look.is_empty() {
+                    schedule::look_around::check_claude(&exe)?;
+                    cmd.args(look);
+                }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }

@@ -48,6 +48,7 @@ mod plan;
 mod queue;
 mod reply;
 pub(crate) mod room;
+pub(crate) mod shell_variables;
 pub(crate) mod stopped;
 mod subagents;
 mod tabs;
@@ -110,7 +111,7 @@ struct Pending {
 
 pub(super) struct Chat {
     /// The providers a new conversation can be held with, read when the pane first shows.
-    providers: Option<Vec<Provider>>,
+    pub(crate) providers: Option<Vec<Provider>>,
     provider: Provider,
     current: Option<Uuid>,
     bot: Option<Uuid>,

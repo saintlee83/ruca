@@ -218,6 +218,11 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            if !cfg!(windows) {
+                ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
+                let ctx = cc.egui_ctx.clone();
+                ruca_sessions::chat::shell_env::read(move || ctx.request_repaint());
+            }
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]
@@ -2203,6 +2208,16 @@ impl Desktop {
         )
     }
 
+    /// Looks for the agents' programs again.
+    fn find_agents(&mut self) {
+        self.installed_agents = installed();
+        self.agents = offered(&self.installed_agents, &self.agent_preferences);
+        let chats = self.chat_panes.values_mut();
+        for chat in chats.chain(self.conversations.values_mut()) {
+            chat.providers = None;
+        }
+    }
+
     /// Looks at every terminal about once a second, shown or not, so that tabs and cards can
     /// say which are at work and which finished out of sight.
     fn poll_sessions(&mut self, ctx: &egui::Context) {
@@ -3428,6 +3443,9 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
+        if ruca_sessions::chat::shell_env::take_fresh() {
+            self.find_agents();
+        }
         self.poll_sessions(ctx);
         // After the look at the terminals, which tells whether one is at work.
         self.cli_requests(ctx);
@@ -7757,8 +7775,10 @@ mod tests {
         // Work that is not committed is never deleted: the dialog only explains.
         ask_to_delete(&mut harness, "feature/changed");
         assert!(harness.query_by_label("Delete worktree").is_none());
-        harness.get_by_label("Close").click();
+        // The dialog still grows with what a forced deletion would lose, so not by a click.
+        harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
+        assert!(harness.state().prompt.is_none());
         assert!(changed.path.join("untracked").is_file());
 
         ask_to_delete(&mut harness, "feature/clean");
