@@ -479,6 +479,66 @@ fn the_tab_lists_them_beside_the_store_s_once_in_the_chosen_scope() {
 
 #[cfg(unix)]
 #[test]
+fn a_folder_reached_through_a_link_is_the_workspace_it_leads_to() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = window(temp.path()).unwrap();
+    let cwd = h.state().workspace.clone().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let other = base.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::create_dir(cwd.join("sub")).unwrap();
+    symlink(&cwd, base.join("alias")).unwrap();
+    symlink(&other, base.join("elsewhere")).unwrap();
+    let root = base.join("claude");
+    let linked = base.join("alias/sub");
+    claude(&root, A, &linked, "Linked");
+    claude(&root, B, &base.join("elsewhere"), "Outside");
+    claude(&root, C, &base.join("gone"), "Gone");
+    let app = h.state_mut();
+    app.agent_list.scan.roots = vec![("claude", root)];
+    app.activity = Activity::Agents;
+    settle(&mut h);
+    h.get_by_label("Linked");
+    h.get_by_label("1 of 1 sessions");
+    h.state_mut().agent_list.everywhere = true;
+    settle(&mut h);
+    let row = |title: &str| {
+        let rows = &h.state().agent_list.rows;
+        rows.iter().find(|row| row.title == title).unwrap().clone()
+    };
+    let (near, far, gone) = (row("Linked"), row("Outside"), row("Gone"));
+    assert_eq!(gone.place, base.join("gone"));
+    let groups = View::default().groups(h.state(), &[&near]);
+    assert_eq!(groups[0].label, "project");
+
+    // It resumes under the recorded path, in the workspace known by the real one.
+    assert_eq!(near.cwd, linked);
+    let bin = base.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("claude"), "").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+    assert!(app.sessions.start(&cwd, &[], &cwd).is_err());
+    let ended = app.sessions.list().unwrap().remove(0).id;
+    ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("next-test-shell"), ended));
+    app.request_transcript(&ctx, &cwd, &near);
+    assert!(app.next.is_none());
+    assert_eq!(app.session_starts.len(), 1);
+    assert_eq!(app.session_starts[0].workspace, cwd);
+    app.request_transcript(&ctx, &cwd, &far);
+    assert!(
+        matches!(&app.next, Some(crate::Navigation::ResumeTranscript(owner, folder, _))
+            if *owner == other && *folder == far.cwd)
+    );
+    app.next = None;
+}
+
+#[cfg(unix)]
+#[test]
 fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();

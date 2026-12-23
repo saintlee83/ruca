@@ -91,7 +91,7 @@ impl Desktop {
                 .into_iter()
                 .map(OsString::from),
         );
-        let owner = self.workspace_holding(&row.cwd, workspace);
+        let owner = self.workspace_holding(&row.place, workspace);
         if owner == workspace {
             self.resume_transcript(ctx, owner, row.cwd.clone(), argv);
         } else {
@@ -100,17 +100,16 @@ impl Desktop {
         }
     }
 
-    /// The deepest known workspace a folder is in, or the folder itself.
+    /// The deepest known workspace a folder is in, by its real path, or the folder itself.
     fn workspace_holding(&self, folder: &Path, open: &Path) -> PathBuf {
-        let real = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
         std::iter::once(open)
             .chain(
                 self.listings
                     .values()
                     .flat_map(|list| list.workspaces.iter().map(|w| w.path.as_path())),
             )
-            .filter_map(|path| Some((path.canonicalize().ok()?, path)))
-            .filter(|(root, _)| real.starts_with(root))
+            .filter_map(|path| Some((ruca_workspace::canonical_path(path).ok()?, path)))
+            .filter(|(root, _)| folder.starts_with(root))
             .max_by_key(|(root, _)| root.components().count())
             .map_or_else(|| folder.to_owned(), |(_, path)| path.to_owned())
     }

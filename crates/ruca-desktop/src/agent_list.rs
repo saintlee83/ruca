@@ -46,6 +46,9 @@ pub struct Row {
     pub chat: Uuid,
     /// The folder the session works in, which with Folder All need not be the one open.
     pub cwd: PathBuf,
+    /// Where that folder really is, to compare with a workspace: an agent's own file can
+    /// name it through a link.
+    pub place: PathBuf,
     pub agent: String,
     /// The agent's own id for the session, as Copy Session ID gives it.
     pub session: String,
@@ -197,7 +200,7 @@ impl AgentList {
             !stored.contains(&(row.agent.clone(), row.session.clone()))
                 && within
                     .as_ref()
-                    .is_none_or(|folder| view::normalize(&row.cwd).starts_with(folder))
+                    .is_none_or(|folder| view::normalize(&row.place).starts_with(folder))
         });
         self.rows.extend(new.cloned());
     }
@@ -259,6 +262,7 @@ fn rows(listing: &Value) -> Vec<Row> {
 }
 
 fn row(chat: Uuid, item: &Value) -> Row {
+    let cwd = PathBuf::from(item["cwd"].as_str().unwrap_or_default());
     let text = |key: &str| item[key].as_str().map(str::to_owned);
     let mut preview: Vec<_> = item["previewMessages"]
         .as_array()
@@ -299,7 +303,8 @@ fn row(chat: Uuid, item: &Value) -> Row {
         messages: item["messageCount"].as_u64().unwrap_or(0),
         queued: item["queuedMessageCount"].as_u64().unwrap_or(0),
         last_prompt: text("lastUserPrompt"),
-        cwd: PathBuf::from(text("cwd").unwrap_or_default()),
+        place: ruca_workspace::simplified_path(&cwd).to_owned(),
+        cwd,
         preview,
         log: None,
         partial: false,

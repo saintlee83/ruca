@@ -185,6 +185,8 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
     Ok(Some(Row {
         chat: Uuid::from_slice(&path.as_ref()[..16]).map_err(io::Error::other)?,
         cwd: session.cwd.and_then(folder).unwrap_or_default(),
+        // Looked up for all the files together.
+        place: PathBuf::new(),
         agent: file.agent.into(),
         session: session.id,
         title,

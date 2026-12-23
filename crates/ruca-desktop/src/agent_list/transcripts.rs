@@ -1,6 +1,7 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
 //! history files. Read only, bounded, and never copied into the profile, a log or an API.
 mod parse;
+mod places;
 pub(crate) mod resume;
 #[cfg(test)]
 mod tests;
@@ -38,7 +39,10 @@ struct File {
 
 /// What a file held at a size and time; no row for one that is not a conversation of the user's.
 #[derive(Default)]
-struct Cache(HashMap<PathBuf, (u64, SystemTime, Option<Row>)>);
+struct Cache(
+    HashMap<PathBuf, (u64, SystemTime, Option<Row>)>,
+    places::Places,
+);
 
 pub(super) struct Scan {
     pub(super) roots: Vec<Root>,
@@ -179,6 +183,15 @@ impl Cache {
             if let Some(name) = names.get(&row.session) {
                 row.title.clone_from(name);
             }
+        }
+        let folders = rows
+            .iter()
+            .filter(|row| !row.cwd.as_os_str().is_empty())
+            .map(|row| row.cwd.clone())
+            .collect();
+        more |= self.1.look(folders);
+        for row in &mut rows {
+            row.place = self.1.of(&row.cwd);
         }
         (rows, more)
     }

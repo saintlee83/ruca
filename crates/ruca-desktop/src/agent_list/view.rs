@@ -157,7 +157,7 @@ impl View {
         let mut sections: Vec<Section<'a>> = Vec::new();
         let mut indexes = HashMap::new();
         for &row in rows {
-            let folder = normalize(&row.cwd);
+            let folder = normalize(&row.place);
             let (key, label) = if self.group == Group::Agent {
                 let label = agent_name(&row.agent);
                 (Key::Agent(row.agent.clone()), label.to_owned())
