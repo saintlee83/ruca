@@ -195,7 +195,7 @@ cargo run --locked -- worktree list --json
 
 Ruca는 자체 Cargo 워크스페이스에서 빌드됩니다. 소스와 프로토콜의 기준 버전은 [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015)입니다.
 
-2026년 12월 24일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **464개 항목 중 416개(89.7%)를 완료**했습니다. 42개는 일부 구현했고 6개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
+2026년 12월 24일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **465개 항목 중 417개(89.7%)를 완료**했습니다. 42개는 일부 구현했고 6개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
 
 - [빌드 및 테스트 방법](../../BUILD.md#verification)과 [오프라인 가이드 생성 방법](../../BUILD.md#build-targets)을 확인하세요.
 - [터미널 탭과 분할 창](../usage.md#panes-and-tabs), [에이전트 기록과 대화 인계](../usage.md#agent-history-and-handoff) 사용법을 확인하세요.

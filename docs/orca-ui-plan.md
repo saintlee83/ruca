@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 24, 2026, **416 of 464 planned desktop UI tasks were complete (89.7%)**. Another 42 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 24, 2026, **417 of 465 planned desktop UI tasks were complete (89.7%)**. Another 42 were partially implemented and 6 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
