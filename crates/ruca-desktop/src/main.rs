@@ -7933,7 +7933,8 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("It is on no branch.");
         assert!(harness.query_by_label("Delete all").is_none());
-        harness.get_by_label("Close").click();
+        // Close moves when the force delete has been read.
+        harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
         assert!(detached_child.path.exists());
         // Delete all touches nothing when a worktree below would lose work: here a pinned
@@ -7972,7 +7973,7 @@ mod tests {
         harness.get_by_label("It is pinned.");
         assert!(harness.query_by_label("Delete all").is_none());
         assert!(pinned_child.path.exists());
-        harness.get_by_label("Close").click();
+        harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
         // Nor when a worktree below is open with unsaved edits, which the store cannot see:
         // the one below it stays too.

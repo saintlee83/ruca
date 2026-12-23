@@ -151,7 +151,7 @@ pub(super) struct Chat {
     automation_runs: automation_runs::AutomationRuns,
     bot_cards: bot_cards::BotCards,
     asks: asks::Asks,
-    /// The bot whose chat this is, read while the chat has no messages.
+    /// The bot whose chat this is.
     owner: Option<Uuid>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
@@ -639,11 +639,7 @@ impl Chat {
             if self.bot_cards.set(chats.bot_record(id, shown)?) || asked {
                 self.transcript.reflow();
             }
-            self.owner = if self.turns.is_empty() {
-                chats.bot_of_chat(id)?
-            } else {
-                None
-            };
+            self.owner = chats.bot_of_chat(id)?;
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
@@ -677,6 +673,33 @@ impl Chat {
         }
         self.loaded_workspace = Some(cwd.to_owned());
         Ok(())
+    }
+
+    /// Orca's line across the top of a paused bot's chat.
+    fn paused_banner(&mut self, ui: &mut egui::Ui, p: theme::Palette) {
+        let frame = Frame::new()
+            .fill(p.status_warning.gamma_multiply(0.12))
+            .inner_margin(egui::Margin::symmetric(12, 6));
+        egui::TopBottomPanel::top(ui.id().with("bot-paused"))
+            .frame(frame)
+            .show_inside(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Resume").clicked() {
+                        self.bot_cards.open = self.owner.map(bot_cards::Target::Resume);
+                        self.updated = None;
+                    }
+                    let text = "Paused. Nothing runs for you until you turn it back on.";
+                    // As tall as the button, so that both stand on one line.
+                    let room = egui::vec2(ui.available_width(), ui.min_rect().height());
+                    let line = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(room, line, |ui| {
+                        let (icon, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(16.), egui::Sense::hover());
+                        icons::paint(ui.painter(), icon, Icon::named("Pause"), p.status_warning);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                });
+            });
     }
 
     fn outgoing(&self) -> (String, Option<Uuid>) {
@@ -1163,6 +1186,13 @@ impl Chat {
         let mut chosen_effort = None;
         let mut chosen_permission: Option<Option<String>> = None;
         let p = style.palette;
+        let paused = self
+            .bots
+            .iter()
+            .any(|bot| Some(bot.id) == self.owner && bot.paused);
+        if paused && crate::bots::enabled(ui.ctx()) {
+            self.paused_banner(ui, p);
+        }
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {

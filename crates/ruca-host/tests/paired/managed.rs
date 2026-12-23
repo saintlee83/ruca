@@ -118,10 +118,16 @@ async fn signed_runtime_offers_cannot_be_retargeted_or_activated_with_a_status_g
     );
     drop(lock);
     fs::write(&file, b"wrong manifest")?;
-    assert_eq!(
-        peer.call("updater.check", json!({})).await?["error"]["code"],
-        "runtime_review_required"
-    );
+    // A program that another test is just starting still holds a copy of the lock.
+    let mut code = Value::Null;
+    for _ in 0..100 {
+        code = peer.call("updater.check", json!({})).await?["error"]["code"].take();
+        if code != "runtime_busy" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(code, "runtime_review_required");
     fs::write(&file, manifest)?;
     assert_eq!(
         result(&mut peer, "updater.download", ok.clone()).await?["staged"],

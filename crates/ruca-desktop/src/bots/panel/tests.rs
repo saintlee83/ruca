@@ -460,6 +460,38 @@ fn closing_the_sidebar_while_the_bot_is_looked_up_is_remembered() -> io::Result<
 }
 
 #[test]
+fn a_paused_bot_s_chat_says_so_and_resumes_it() -> io::Result<()> {
+    const BANNER: &str = "Paused. Nothing runs for you until you turn it back on.";
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let plain = chats.create(&a.canonicalize()?, Provider::Codex)?;
+    chats.save_prompt(one, "Nightly check", "Check it")?;
+    chats.schedule(one, "Nightly check", 3600, true, true)?;
+    visit(&mut h, one, &a)?;
+    wait(&mut h, |h| h.query_by_label("Nightly check").is_some());
+    assert!(h.query_by_label(BANNER).is_none() && h.query_by_label("Bot paused").is_none());
+
+    chats.pause_bot(one, true)?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| {
+        h.query_by_label(BANNER).is_some() && h.query_by_label("Bot paused").is_some()
+    });
+    let show = |h: &mut Window, tab| h.state_mut().benches.get_mut(&a).unwrap().reveal(tab);
+    show(&mut h, Tab::Conversation(plain, "Plain".into()));
+    wait(&mut h, |h| h.query_by_label(BANNER).is_none());
+    let home = chats.open_bot_thread(one, HOME)?;
+    show(&mut h, Tab::Conversation(home, "Home".into()));
+    wait(&mut h, |h| h.query_by_label(BANNER).is_some());
+    pressed(&mut h, "Resume");
+    wait(&mut h, |h| {
+        h.query_by_label(BANNER).is_none() && h.query_by_label("Bot paused").is_none()
+    });
+    assert!(!chats.bot(one)?.paused);
+    Ok(())
+}
+
+#[test]
 fn only_a_bot_s_empty_chat_greets_as_the_bot() -> io::Result<()> {
     const PLAIN: &str = "Send a message to start a conversation in this workspace.";
     let root = tempfile::tempdir()?;
