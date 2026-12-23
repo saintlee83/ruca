@@ -295,7 +295,7 @@ fn bounded(text: &str) -> String {
 fn words(text: &str) -> String {
     WORD_BREAK
         .replace_all(&TAG.replace_all(text, ""), "$1 $2")
-        .replace(['_', '-'], " ")
+        .replace(['_', '-', '.'], " ")
 }
 
 /// Whether a text only names a secret, whose value then stands below it. A paragraph asks this

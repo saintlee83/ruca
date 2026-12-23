@@ -419,6 +419,8 @@ impl Chats {
                 params![owner, serde_json::to_string(&keys)?],
             )
             .map_err(db_err)?;
+            // One time for all, so that they stay in the order the look gave them.
+            let at = now();
             for (f, key) in found.iter().zip(&keys) {
                 // New contents get a new id, so nobody accepts a text they were not shown.
                 tx.execute(
@@ -434,7 +436,7 @@ impl Chats {
                         f.title,
                         f.why,
                         f.ask,
-                        now()
+                        at
                     ],
                 )
                 .map_err(db_err)?;
