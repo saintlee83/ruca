@@ -1,6 +1,8 @@
 use super::catalog::{Show, Sort};
-use ruca_sessions::chat::Provider;
+use crate::chat::room::Replies;
+use ruca_sessions::{Uuid, chat::Provider};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -39,12 +41,15 @@ pub(crate) struct Preferences {
     pub(super) skip_intro: bool,
     pub(super) sort: Sort,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) order: Vec<ruca_sessions::Uuid>,
+    pub(super) order: Vec<Uuid>,
     pub(super) show: Show,
     pub(super) workspace_only: bool,
     #[serde(deserialize_with = "known_provider")]
     pub(super) provider: Option<Provider>,
     pub(super) permission: Permission,
+    /// Who answers an owner's message in each group that names nobody.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) group_replies: BTreeMap<Uuid, Replies>,
 }
 
 fn known_provider<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Provider>, D::Error> {
@@ -64,6 +69,7 @@ impl Default for Preferences {
             workspace_only: false,
             provider: None,
             permission: Permission::Inherit,
+            group_replies: BTreeMap::new(),
         }
     }
 }

@@ -758,6 +758,8 @@ fn skipping_the_first_bot_card_keeps_the_header_and_the_installed_agent_choice()
     h.run_steps(3);
     assert!(h.query_by_label("New Gemini bot").is_none());
     assert!(h.state().settings.bots.skip_intro);
+    h.get_by_label("New bot or group").click();
+    h.run_steps(3);
     h.get_by_label("New bot").click();
     h.run_steps(3);
     h.get_by_label("Code reviewer").click();

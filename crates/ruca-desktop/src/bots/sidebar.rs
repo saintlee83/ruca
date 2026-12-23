@@ -52,9 +52,23 @@ impl Desktop {
             }
             title.context_menu(|ui| self.bot_options(ui, &mut asked));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if controls::small_icon_button(ui, Icon::Plus, "New bot").clicked() {
-                    asked = Some(Ask::Create(None));
-                }
+                let add = controls::small_icon_button(ui, Icon::Plus, "New bot or group");
+                egui::Popup::menu(&add).show(|ui| {
+                    if controls::menu_item(ui, Icon::Plus, "New bot").clicked() {
+                        asked = Some(Ask::Create(None));
+                    }
+                    let pair = self.bot_list.rows.len() > 1;
+                    if ui
+                        .add_enabled(
+                            pair,
+                            controls::menu_row(ui, Icon::named("Users"), "New group"),
+                        )
+                        .on_disabled_hover_text("A group needs 2 or more bots.")
+                        .clicked()
+                    {
+                        asked = Some(Ask::Group(super::groups::Ask::Create));
+                    }
+                });
                 let options = controls::small_icon_button(ui, Icon::Sliders, "Bot options");
                 if self.settings.bots.show != Show::All || self.settings.bots.workspace_only {
                     ui.painter().circle_filled(
@@ -224,10 +238,13 @@ impl Desktop {
             return;
         }
         let active = self.workspace.as_deref();
+        let groups =
+            self.bot_list
+                .shown_groups(&self.settings.bots, &self.settings.hidden_bots, active);
         let shown = self
             .bot_list
             .filtered(&self.settings.bots, &self.settings.hidden_bots, active);
-        if shown.is_empty() {
+        if shown.is_empty() && groups.is_empty() {
             if self.bot_list.visible(&self.settings).next().is_none() {
                 ui.weak("All bots are hidden.");
                 if ui.small_button("Manage hidden bots").clicked() {
@@ -401,6 +418,7 @@ impl Desktop {
         if let Some(moved) = moved {
             moved.apply(&mut self.settings.bots, rows, &shown);
         }
+        self.group_rows(ui, p, &groups, asked);
     }
 }
 
