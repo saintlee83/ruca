@@ -1095,6 +1095,7 @@ impl Chats {
         if handoff {
             delegation::provider_environment(&mut cmd);
         }
+        cmd.env(bots::made_in::CHAT_ENV, &id);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
             .stdin(Stdio::piped())

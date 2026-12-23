@@ -54,6 +54,14 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// Ends the tidy-ups under way: Settings no longer shows them.
+    pub(super) fn stop_tidying(&mut self) -> Vec<super::memory::tidy::Run> {
+        self.memories
+            .values_mut()
+            .filter_map(Memory::leave)
+            .collect()
+    }
+
     #[cfg(test)]
     pub(super) fn shows(&self, bot: Uuid) -> bool {
         self.bot == Some(bot)

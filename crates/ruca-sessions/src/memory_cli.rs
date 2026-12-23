@@ -37,7 +37,9 @@ pub enum MemoryCommand {
     /// Restore the fact affected by this history entry.
     Undo { sequence: u64 },
 }
-pub fn run(chats: &Chats, bot: Uuid, cmd: MemoryCommand) -> io::Result<()> {
+/// `chat` is the bot's conversation that a change is made in, if any.
+pub fn run(chats: &Chats, bot: Uuid, chat: Option<Uuid>, cmd: MemoryCommand) -> io::Result<()> {
+    let chat = chats.calling_chat(bot, chat)?;
     match cmd {
         MemoryCommand::List { before, limit } => println!(
             "{}",
@@ -59,7 +61,8 @@ pub fn run(chats: &Chats, bot: Uuid, cmd: MemoryCommand) -> io::Result<()> {
                 .unwrap_or(&text);
             println!(
                 "{}",
-                serde_json::to_string_pretty(&chats.edit_memory(
+                serde_json::to_string_pretty(&chats.edit_memory_in(
+                    chat,
                     bot,
                     fact.as_deref(),
                     Some(text),
@@ -72,7 +75,8 @@ pub fn run(chats: &Chats, bot: Uuid, cmd: MemoryCommand) -> io::Result<()> {
             expected_revision,
         } => println!(
             "{}",
-            serde_json::to_string_pretty(&chats.edit_memory(
+            serde_json::to_string_pretty(&chats.edit_memory_in(
+                chat,
                 bot,
                 Some(&fact),
                 None,
@@ -81,7 +85,7 @@ pub fn run(chats: &Chats, bot: Uuid, cmd: MemoryCommand) -> io::Result<()> {
         ),
         MemoryCommand::Undo { sequence } => println!(
             "{}",
-            serde_json::to_string_pretty(&chats.undo_memory(bot, sequence)?)?
+            serde_json::to_string_pretty(&chats.undo_memory_in(chat, bot, sequence)?)?
         ),
     }
     Ok(())

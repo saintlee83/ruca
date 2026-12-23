@@ -27,6 +27,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// Rows painted per section; a larger change set is summarized instead of laid out every frame.
@@ -225,17 +226,49 @@ pub(crate) fn run_headless(
     prompt: String,
     what: &str,
 ) -> io::Result<String> {
+    run_headless_until(
+        worktree,
+        agent,
+        extra,
+        prompt,
+        what,
+        &AtomicBool::new(false),
+    )
+}
+
+/// The same, ended with the processes it started once `stop` is set.
+pub(crate) fn run_headless_until(
+    worktree: &Path,
+    agent: &CommitAgent,
+    extra: &[&str],
+    prompt: String,
+    what: &str,
+    stop: &AtomicBool,
+) -> io::Result<String> {
     use std::io::{Read, Write};
     let args = headless_args(agent.id, agent.model.as_deref())
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
-    let mut child = std::process::Command::new(&agent.program)
+    let mut command = std::process::Command::new(&agent.program);
+    command
         .args(&args)
         .args(extra)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+        .stderr(std::process::Stdio::piped());
+    // Codex's launcher runs the agent as a child of its own, which has to end with it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn()?;
+    let end = |child: &mut std::process::Child| {
+        // SAFETY: the child is not reaped yet, so its group ID is still its own.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL)
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     // Each pipe has its own thread: the agent may write while it still reads.
     let mut stdin = child.stdin.take();
     let writer = std::thread::spawn(move || {
@@ -269,9 +302,12 @@ pub(crate) fn run_headless(
         if let Some(status) = child.try_wait()? {
             break status;
         }
+        if stop.load(Ordering::Relaxed) {
+            end(&mut child);
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             return Err(io::Error::other(format!(
                 "{} took too long to write {what}.",
                 agent.id

@@ -2,6 +2,8 @@
 use super::*;
 use rusqlite::Transaction;
 
+pub mod tidy;
+
 const DAYS_90_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 const MAX_CONTEXT_BYTES: usize = 16 * 1024;
 
@@ -110,7 +112,7 @@ pub(super) fn credential_like(line: &str) -> bool {
     false
 }
 
-fn validate(text: &str) -> io::Result<()> {
+pub(super) fn validate(text: &str) -> io::Result<()> {
     if text.trim().is_empty()
         || text != text.trim()
         || text.chars().any(char::is_control)
@@ -133,6 +135,25 @@ fn prune(tx: &Transaction<'_>, bot: &str) -> io::Result<()> {
         params![bot,now().saturating_sub(DAYS_90_MS)]).map_err(db_err)?;
     tx.execute("DELETE FROM bot_memory_facts WHERE bot=? AND text IS NULL AND NOT EXISTS(SELECT 1 FROM bot_memory_history WHERE fact=bot_memory_facts.id)",[bot]).map_err(db_err)?;
     Ok(())
+}
+
+/// Writes one change to a fact with its history, inside the caller's transaction.
+pub(super) fn record(
+    tx: &Transaction<'_>,
+    bot: &str,
+    id: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    previous: u64,
+) -> io::Result<u64> {
+    tx.execute(
+        "INSERT INTO bot_memory_history(bot,fact,at,old,new,previous) VALUES(?,?,?,?,?,?)",
+        params![bot, id, now(), old, new, previous],
+    )
+    .map_err(db_err)?;
+    let seq = tx.last_insert_rowid() as u64;
+    tx.execute("INSERT INTO bot_memory_facts(id,bot,text,version,origin) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text,version=excluded.version,origin=excluded.origin",params![id,bot,new,seq]).map_err(db_err)?;
+    Ok(seq)
 }
 
 fn list_limit(limit: u16) -> io::Result<()> {
@@ -220,6 +241,18 @@ impl Chats {
         new: Option<&str>,
         expected: Option<u64>,
     ) -> io::Result<Receipt> {
+        self.edit_memory_in(None, bot, old, new, expected)
+    }
+
+    /// The same, made in one of the bot's conversations.
+    pub fn edit_memory_in(
+        &self,
+        chat: Option<Uuid>,
+        bot: Uuid,
+        old: Option<&str>,
+        new: Option<&str>,
+        expected: Option<u64>,
+    ) -> io::Result<Receipt> {
         if let Some(text) = new {
             validate(text)?
         }
@@ -257,13 +290,8 @@ impl Chats {
                 (id, origin)
             }
         };
-        tx.execute(
-            "INSERT INTO bot_memory_history(bot,fact,at,old,new,previous) VALUES(?,?,?,?,?,?)",
-            params![bot, id, now(), old, new, previous],
-        )
-        .map_err(db_err)?;
-        let seq = tx.last_insert_rowid() as u64;
-        tx.execute("INSERT INTO bot_memory_facts(id,bot,text,version,origin) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text,version=excluded.version,origin=excluded.origin",params![id,bot,new,seq]).map_err(db_err)?;
+        let seq = record(&tx, &bot, &id, old, new, previous)?;
+        self.record_memory_chat(seq, chat)?;
         prune(&tx, &bot)?;
         tx.commit().map_err(db_err)?;
         Ok(Receipt {
@@ -274,6 +302,11 @@ impl Chats {
     }
 
     pub fn undo_memory(&self, bot: Uuid, seq: u64) -> io::Result<Receipt> {
+        self.undo_memory_in(None, bot, seq)
+    }
+
+    /// The same, made in one of the bot's conversations.
+    pub fn undo_memory_in(&self, chat: Option<Uuid>, bot: Uuid, seq: u64) -> io::Result<Receipt> {
         self.bot(bot)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
@@ -301,6 +334,7 @@ impl Chats {
         }
         tx.execute("INSERT INTO bot_memory_history(bot,fact,at,old,new,previous,undo_of) VALUES(?,?,?,?,?,?,?)",params![bot,fact,now(),new,old,seq,seq]).map_err(db_err)?;
         let sequence = tx.last_insert_rowid() as u64;
+        self.record_memory_chat(sequence, chat)?;
         let applied = tx
             .execute(
                 "UPDATE bot_memory_facts SET text=?,version=?,origin=? WHERE bot=? AND id=? AND origin=?",

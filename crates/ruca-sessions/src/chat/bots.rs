@@ -3,6 +3,7 @@ use super::*;
 pub mod avatar;
 pub mod inbox;
 pub mod lifecycle;
+pub(crate) mod made_in;
 mod profile;
 pub mod record;
 pub mod resend;

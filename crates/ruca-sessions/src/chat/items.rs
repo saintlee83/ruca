@@ -253,7 +253,7 @@ impl Chats {
         .collect::<Result<_, _>>()
         .map_err(db_err)
     }
-    fn require_bot_chat(&self, bot: Uuid, chat: Uuid) -> io::Result<()> {
+    pub(super) fn require_bot_chat(&self, bot: Uuid, chat: Uuid) -> io::Result<()> {
         let found:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM bot_work WHERE bot=?1 AND chat=?2 UNION ALL SELECT 1 FROM bot_threads WHERE bot=?1 AND chat=?2 UNION ALL SELECT 1 FROM bot_group_chats c JOIN bot_group_members m ON m.g=c.g AND m.bot=c.bot AND m.generation=c.generation WHERE c.bot=?1 AND c.chat=?2)",
             params![bot.to_string(),chat.to_string()],|r|r.get(0)).map_err(db_err)?;
         if !found {

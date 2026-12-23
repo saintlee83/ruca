@@ -1,8 +1,8 @@
 //! What the store recorded in one bot conversation besides its turns, for a client to show among
 //! them. Every text here was written by an agent, a person or a saved file name: it is data.
 //!
-//! Only records that name their conversation are here. A new automation and a memory change
-//! belong to a bot, and the store does not know the chat they were made in.
+//! Only records that name their conversation are here. A new automation or memory change has
+//! one when it was made in a chat (`made_in`), and none from before Ruca kept it.
 use super::*;
 use inbox::has;
 use std::ops::RangeInclusive;
@@ -70,6 +70,18 @@ pub enum What {
     Asked { text: Excerpt, options: Vec<String> },
     /// The coordinator answered.
     Answered(Excerpt),
+    /// An automation made here, by its name then.
+    Automation {
+        schedule: Uuid,
+        name: String,
+        /// It was not deleted since.
+        exists: bool,
+    },
+    /// A fact added, reworded or forgotten here.
+    Memory {
+        old: Option<Excerpt>,
+        new: Option<Excerpt>,
+    },
     /// The turn is a post in a group's room.
     Posted {
         group: Uuid,
@@ -159,6 +171,8 @@ impl Chats {
         found.extend(self.gate_changes(page)?);
         found.extend(self.handoffs_sent(page)?);
         found.extend(self.run_messages(page)?);
+        found.extend(self.automations_made(page)?);
+        found.extend(self.memory_changes(page)?);
         // Each kind was read newest first. Entries of one moment keep the order they were made in.
         let mut entries: Vec<_> = found
             .into_iter()
@@ -320,6 +334,45 @@ impl Chats {
                         }
                     } else {
                         What::Answered(text)
+                    },
+                ))
+            },
+        )
+    }
+
+    fn automations_made(
+        &self,
+        (id, from, until): (&str, u64, u64),
+    ) -> io::Result<Vec<(u64, What)>> {
+        self.rows(
+            "SELECT at,schedule,name,EXISTS(SELECT 1 FROM bot_schedules WHERE id=c.schedule)
+             FROM bot_schedule_chats c WHERE chat=?1 AND at>=?2 AND at<?3
+             ORDER BY at DESC,rowid DESC LIMIT ?4",
+            params![id, from, until, ENTRIES + 1],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    What::Automation {
+                        schedule: uuid(r, 1)?,
+                        name: r.get(2)?,
+                        exists: r.get(3)?,
+                    },
+                ))
+            },
+        )
+    }
+
+    fn memory_changes(&self, (id, from, until): (&str, u64, u64)) -> io::Result<Vec<(u64, What)>> {
+        self.rows(
+            "SELECT h.at,h.old,h.new FROM bot_memory_chats c JOIN bot_memory_history h ON h.seq=c.change
+             WHERE c.chat=?1 AND h.at>=?2 AND h.at<?3 ORDER BY c.change DESC LIMIT ?4",
+            params![id, from, until, ENTRIES + 1],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    What::Memory {
+                        old: r.get::<_, Option<String>>(1)?.map(excerpt),
+                        new: r.get::<_, Option<String>>(2)?.map(excerpt),
                     },
                 ))
             },

@@ -104,6 +104,9 @@ pub enum BotAction {
     Memory {
         #[arg(long)]
         bot: Uuid,
+        /// The bot's conversation this is done in, which shows it. An agent's own chat is the default.
+        #[arg(long)]
+        chat: Option<Uuid>,
         #[command(subcommand)]
         command: super::memory_cli::MemoryCommand,
     },
@@ -247,6 +250,9 @@ pub enum BotAction {
         start_now: bool,
         #[arg(long)]
         disabled: bool,
+        /// The bot's conversation this is done in, which shows it. An agent's own chat is the default.
+        #[arg(long)]
+        chat: Option<Uuid>,
         #[command(flatten)]
         options: RunOptions,
     },
@@ -428,7 +434,9 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             };
             println!("{}", serde_json::to_string_pretty(&tools)?);
         }
-        BotAction::Memory { bot, command } => super::memory_cli::run(&chats, bot, command)?,
+        BotAction::Memory { bot, chat, command } => {
+            super::memory_cli::run(&chats, bot, chat, command)?
+        }
         BotAction::Inbox { bot, command } => command.run(&chats, bot)?,
         BotAction::Thread { bot, command } => super::item_cli::thread(&chats, bot, command)?,
         BotAction::Item { bot, command } => super::item_cli::item(&chats, bot, command)?,
@@ -476,9 +484,11 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             day,
             start_now,
             disabled,
+            chat,
             options,
         } => {
             let options = options.apply(Options::default())?;
+            let chat = chats.calling_chat(id, chat)?;
             let create = |chats: &Chats| match (every_seconds, schedule) {
                 (Some(step), None) => chats.schedule(id, &saved, step, start_now, !disabled),
                 (None, Some(raw)) => {
@@ -489,6 +499,13 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                     io::ErrorKind::InvalidInput,
                     "choose one schedule cadence",
                 )),
+            };
+            let create = |chats: &Chats| {
+                let schedule = create(chats)?;
+                if let Some(chat) = chat {
+                    chats.record_schedule_chat(schedule, chat)?;
+                }
+                Ok(schedule)
             };
             println!("{}", chats.create_schedule_with(&options, create)?);
         }

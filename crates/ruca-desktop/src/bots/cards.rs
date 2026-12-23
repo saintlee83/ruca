@@ -21,6 +21,7 @@ impl Desktop {
                     Err(error) => self.error = Some(error.to_string()),
                 }
             }
+            Target::Automation(id) => self.open_automation(id),
             Target::Room { group, room, title } => {
                 self.bot_action(ctx, Ask::Group(groups::Ask::Open { group, room, title }))
             }

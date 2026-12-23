@@ -42,7 +42,7 @@ This is a naming-only task. Do not edit files, run commands, use tools, or perfo
 
 /// The one-shot run without tools and out of the agent's own session history. Codex has both
 /// from its read-only, ephemeral run.
-fn run_args(agent: &str) -> &'static [&'static str] {
+pub(crate) fn run_args(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" => &[
             "--no-session-persistence",
