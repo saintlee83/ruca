@@ -322,3 +322,69 @@ fn markdown_excerpts_are_saved_copied_and_prefilled_as_one_review_item() -> io::
     finish_reads(&mut h);
     Ok(())
 }
+
+#[test]
+fn a_refresh_waits_until_a_drag_over_the_patch_has_ended() -> io::Result<()> {
+    for individual in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut h, path, _) = fixture(root.path())?;
+        fs::write(path.join("file"), "line one\nline two\nline three\n")?;
+        h.state_mut().review.invalidate();
+        finish_reads(&mut h);
+        if individual {
+            click(&mut h, "file");
+        } else {
+            h.state_mut()
+                .benches
+                .get_mut(&path)
+                .unwrap()
+                .reveal(Tab::Changes);
+        }
+        finish_reads(&mut h);
+        let at = |h: &Window, line: u32| {
+            let label = format!("Add note on file:{line}");
+            h.get_by_label(&label).rect().center()
+        };
+        let (first, last) = (at(&h, 1), at(&h, 3));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.input_mut()
+            .events
+            .extend([Event::PointerMoved(first), button(first, true)]);
+        h.run_steps(3);
+        // The same line numbers would now be other lines.
+        fs::write(
+            path.join("file"),
+            "zero\nhalf\nline one\nline two\nline three\n",
+        )?;
+        h.state_mut().review.invalidate();
+        // Long enough for a read; a file's own tab does not start one yet.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        h.run_steps(2);
+        while h.state().review.diff.busy() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.input_mut().events.push(Event::PointerMoved(last));
+        h.run_steps(3);
+        h.get_by_label_contains("+line one");
+        assert!(h.query_by_label_contains("+zero").is_none());
+        assert_eq!(at(&h, 1), first);
+        // The release still belongs to the lines dragged over.
+        h.input_mut().events.push(button(last, false));
+        h.step();
+        assert!(h.query_by_label_contains("+zero").is_none());
+        // The new patch follows, and a note for lines that moved does not stay on it.
+        finish_reads(&mut h);
+        h.run_steps(3);
+        h.get_by_label_contains("+zero");
+        assert!(h.query_by_label("Add note").is_none());
+        assert!(h.state().review.notes.get(&path).is_none_or(Vec::is_empty));
+    }
+    Ok(())
+}
