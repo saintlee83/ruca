@@ -47,6 +47,8 @@ The CLI supports `chat new`, `bot register`, and also `--provider gemini`. It us
 
 OpenCode 2.x is selected `--provider opencode`. The Rust chat and bot pass input to standard input in the standalone mode of either `opencode2` or `opencode`. Subsequent turns are resumed after verifying the stored session ID of OpenCode. You can interrupt the currently running turn using `chat cancel`. We verified local model first response, conversation resumption, and cancellation in OpenCode CLI 2.2.7.
 
+Copilot is selected with `--provider copilot`. Each turn runs `copilot --acp` with Copilot's own sign-in and continues the saved Copilot session, which `copilot --resume` in a terminal shares. It needs Copilot CLI 1.0.88 or later. The permission modes are `ask` and `full-access`; Copilot has none that accepts edits only. Nobody can answer a request during a turn, so in `ask` Ruca refuses what Copilot asks for. `full-access` needs 1.0.119 or later. The model is the one Copilot itself is set to. This has been tested against a stand-in for the protocol, not yet with a signed-in Copilot CLI.
+
 Stores session-specific SQLite files and chat databases in the `sessions/` directory of the profile. Operates with a dedicated user directory and OS file locking to verify ownership without a network listener. `RUCA_HOME` allows specification of a separate profile. On Windows, it uses a path within the user profile.
 
 Each session retains approximately 4 MiB of recent original output and the last screen frame. Chat history preserves up to 128 KiB of prompt and 1 MiB of response per turn. Records can be read after an operating system restart or forced termination, though the currently running local processes will be terminated. The provider CLI must preserve sessions to enable continuity with previous chats. Conversation logs include user messages, agent responses, and completion or failure statuses.
@@ -90,8 +92,8 @@ ruca-session chat history CHAT_UUID
 **Prepare a native CLI resume**
 
 `ruca-session chat prepare-resume CHAT_ID` returns the verified workspace,
-provider thread ID and an argument array for an idle native Codex, Claude
-or Gemini conversation. It starts no process. The command excludes imports,
+provider thread ID and an argument array for an idle native Codex, Claude,
+Gemini or Copilot conversation. It starts no process. The command excludes imports,
 named accounts, bot work and pending messages. A provider ID found in a
 transcript is never used to attach to a native session.
 
@@ -523,6 +525,7 @@ Opening the chat database upgrades it to schema 8. Older queued text prompts get
 | Claude Code | Structured user message on stdin with ordered base64 image blocks and prompt text. [Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) |
 | OpenCode | Private files supplied with repeated `opencode run --file` arguments. [OpenCode attachment support](https://opencode.ai/docs/attachments) |
 | Gemini CLI | Ordered inline image blocks and prompt text via the CLI’s Agent Client Protocol. The CLI must advertise image support and session loading for resumed turns. |
+| Copilot CLI | The same inline image blocks over the same protocol, if the CLI advertises image support. |
 
 Gemini image turns use `gemini --acp` with the conversation’s existing working directory. Ruca passes the selected bytes directly. By default it cancels permission requests. An owner can opt a single eligible turn into [one-time approvals](../../docs/backend-operations.md#answer-a-one-time-permission) with `--interactive-approvals`. The CLI receives ordinary text, including literal `@file` strings in the prompt. When resuming, Ruca loads the saved native session ID. A CLI missing the required capabilities records a failed turn before Ruca sends its images. Text-only Gemini turns continue using the headless CLI. [Gemini CLI ACP mode](https://geminicli.com/docs/cli/acp-mode/)
 

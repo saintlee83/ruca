@@ -84,6 +84,9 @@ pub(super) fn read(path: &Path, provider: Provider) -> io::Result<Archive> {
                 "OpenCode SQLite import requires --source-session ID",
             ));
         }
+        Provider::Copilot | Provider::Unsupported => {
+            return Err(invalid("Importing this agent's history is not supported"));
+        }
         Provider::Codex => codex(&mut a, &bytes)?,
         Provider::Claude => claude(&mut a, &bytes)?,
         Provider::Gemini => gemini(

@@ -68,7 +68,7 @@ pub(super) fn status(db: &Connection) -> io::Result<Value> {
     }
     Ok(
         json!({"enabled":enabled,"phase":if initialized && due==0 {"current"} else {"idle"},
-      "supportedAgents":["claude","codex","gemini","opencode"],"filesIndexed":sessions.values().sum::<u64>(),
+      "supportedAgents":["claude","codex","gemini","opencode","copilot"],"filesIndexed":sessions.values().sum::<u64>(),
       "filesDue":due,"filesFailed":0,"messagesIndexed":messages,"degradedRoots":[],"sessionsByAgent":sessions,
       "lastReconcileAt":reconciled,"lastSweepCompletedAt":reconciled,"generation":generation}),
     )
