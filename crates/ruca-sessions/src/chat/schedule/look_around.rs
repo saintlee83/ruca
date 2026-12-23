@@ -142,7 +142,8 @@ impl LookAround {
 /// The trigger gives each run the `ask` mode with its claim, also when an earlier Ruca that knows
 /// only the schedule makes it. For Codex that mode only reads; Claude needs `CLAUDE_READS` too.
 /// Links and the seen mark hang on a suggestion's id, which changes with its contents, so that an
-/// earlier Ruca keeps them right as well.
+/// earlier Ruca keeps them right as well. A look's chat is marked for good, because its schedule
+/// may be deleted while it can still go on.
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS bot_look_arounds(bot TEXT PRIMARY KEY,schedule TEXT UNIQUE NOT NULL);
@@ -151,6 +152,10 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             WHEN EXISTS(SELECT 1 FROM bot_look_arounds WHERE schedule=NEW.schedule)
             BEGIN INSERT INTO chat_options(chat,permission) VALUES(NEW.chat,'ask')
                 ON CONFLICT(chat) DO UPDATE SET permission='ask'; END;
+         CREATE TABLE IF NOT EXISTS bot_look_chats(chat TEXT PRIMARY KEY);
+         CREATE TRIGGER IF NOT EXISTS look_around_marked AFTER INSERT ON scheduled_work
+            WHEN EXISTS(SELECT 1 FROM bot_look_arounds WHERE schedule=NEW.schedule)
+            BEGIN INSERT OR IGNORE INTO bot_look_chats(chat) VALUES(NEW.chat); END;
          CREATE TRIGGER IF NOT EXISTS look_around_removed AFTER DELETE ON bot_schedules
             BEGIN DELETE FROM bot_look_arounds WHERE schedule=OLD.id; END;
          CREATE TABLE IF NOT EXISTS bot_look_suggestions(
@@ -672,8 +677,8 @@ impl Chats {
                 && self
                     .db
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM turns t JOIN scheduled_work sw ON sw.chat=t.chat
-                         JOIN bot_look_arounds l ON l.schedule=sw.schedule WHERE t.session=?)",
+                        "SELECT EXISTS(SELECT 1 FROM turns t JOIN bot_look_chats l ON l.chat=t.chat
+                         WHERE t.session=?)",
                         [turn.to_string()],
                         |r| r.get(0),
                     )

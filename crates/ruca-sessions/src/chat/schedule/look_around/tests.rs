@@ -287,6 +287,9 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
     let (asked, args) = input(next, Provider::Claude, Some("ask"))?;
     assert_eq!((asked.as_str(), args), ("Hi", CLAUDE_READS));
     assert!(input(next, Provider::Claude, None)?.1.is_empty());
+    // It stays a look's chat when the look is gone.
+    chats.db.execute("DELETE FROM bot_schedules", []).unwrap();
+    assert_eq!(input(next, Provider::Claude, Some("ask"))?.1, CLAUDE_READS);
     // Another chat of the bot is not a look's.
     let other = chats.create(temp.path(), Provider::Claude)?;
     chats
