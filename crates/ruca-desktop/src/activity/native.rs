@@ -51,7 +51,9 @@ impl Cached {
     }
 
     fn status(&self) -> &'static str {
-        if self.working() {
+        if self.snapshot.asking {
+            "Needs attention"
+        } else if self.working() {
             "Working"
         } else if !self.unseen {
             "Idle"
@@ -120,7 +122,9 @@ impl Feed {
 impl super::Inbox {
     fn chat_unread(&self, id: Uuid, chat: &Cached) -> bool {
         chat.snapshot.turn.is_some()
-            && (chat.unseen || self.marked_unread.contains(&ThreadKey::Chat(id)))
+            && (chat.unseen
+                || chat.snapshot.asking
+                || self.marked_unread.contains(&ThreadKey::Chat(id)))
     }
 
     /// The status word of a workspace's open conversation, and whether it is unread.

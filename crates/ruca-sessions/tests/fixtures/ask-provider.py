@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Offline Claude that asks its host for permission. It runs no tool; it records the replies."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+thread = "dd3bb280-5219-42b7-a181-894a957114fd"
+
+
+def emit(**value):
+    print(json.dumps({"session_id": thread, **value}, ensure_ascii=False), flush=True)
+
+
+def finish(text):
+    emit(type="result", subtype="success", is_error=False, result=text,
+         usage={"input_tokens": 1, "output_tokens": 2})
+
+
+def option(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+
+def ask(number, tool, given, **more):
+    emit(type="control_request", request_id=f"ask-{number}", request={
+        "subtype": "can_use_tool", "tool_name": tool, "tool_use_id": f"toolu_{number}",
+        "input": given, **more})
+
+
+def reply():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(3)
+    with open("replies.jsonl", "a", encoding="utf-8") as f:
+        f.write(line)
+    return json.loads(line)["response"]
+
+
+if option("--permission-prompt-tool") is None:
+    assert "--input-format" not in sys.argv
+    sys.stdin.read()
+    finish("nobody to ask")
+    sys.exit(0)
+
+assert option("--permission-prompt-tool") == "stdio"
+assert option("--input-format") == option("--output-format") == "stream-json"
+start = json.loads(sys.stdin.readline())
+assert start["type"] == "user" and start["message"]["role"] == "user"
+mode = start["message"]["content"][-1]["text"]
+emit(type="system", subtype="init")
+emit(type="assistant", parent_tool_use_id=None, message={"role": "assistant", "content": []})
+command = {"command": "echo one\necho \u202etwo", "timeout": 5}
+rules = [{"type": "addRules", "behavior": "allow", "destination": "localSettings",
+          "rules": [{"toolName": "Bash", "ruleContent": "echo:*"}]}]
+if mode in ("tool", "stop", "queued"):
+    ask(1, "Bash", command, permission_suggestions=rules, decision_reason="Not allowed yet")
+    reply()
+elif mode == "worker":
+    ask(1, "Bash", command)
+    while not Path("asked").exists():
+        pass
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(2)
+elif mode == "questions":
+    ask(1, "AskUserQuestion", {"questions": [
+        {"question": "Which language?", "header": "Language", "multiSelect": False,
+         "options": [{"label": "English"}, {"label": "한국어", "description": "한글로 작성"}]},
+        {"question": "Which parts?", "header": "Parts", "multiSelect": True,
+         "options": [{"label": "Code"}, {"label": "Tests"}, {"label": "Docs"}]},
+        {"question": "Anything else?", "header": "Else", "multiSelect": False,
+         "options": [{"label": "No"}, {"label": "Yes"}]}]})
+    reply()
+elif mode == "refused":
+    # None of these can be shown, and each needs a reply for the turn to go on.
+    ask(1, "", {})
+    ask(2, "Bash", "echo")
+    ask(3, "AskUserQuestion", {"questions": [{"options": []}]})
+    ask(4, "Write", {"file_path": "a", "content": "x" * 600000})
+    emit(type="control_request", request_id="ask-5", request={"subtype": "later_kind"})
+    for _ in range(5):
+        reply()
+elif mode == "withdrawn":
+    ask(1, "Bash", command)
+    while not Path("withdraw").exists():
+        pass
+    emit(type="control_cancel_request", request_id="ask-1")
+elif mode == "nameless":
+    emit(type="control_request", request={"subtype": "can_use_tool"})
+    reply()
+elif mode == "background":
+    ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
+finish("done")
+if mode == "background":
+    # The input stays open for what a subagent still waits for.
+    reply()
+assert sys.stdin.read() == ""

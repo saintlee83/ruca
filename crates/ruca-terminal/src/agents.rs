@@ -5,6 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
+    sync::{PoisonError, RwLock},
 };
 
 #[derive(Clone, Copy)]
@@ -351,9 +352,22 @@ pub fn installed_ids() -> Vec<&'static str> {
     installed().into_iter().map(|agent| agent.id).collect()
 }
 
+/// Set when the login shell has said its PATH, which an app started from the Finder lacks.
+static SEARCH_PATH: RwLock<Option<OsString>> = RwLock::new(None);
+
+pub fn set_search_path(path: OsString) {
+    *SEARCH_PATH.write().unwrap_or_else(PoisonError::into_inner) = Some(path);
+}
+
+/// Where this process looks for programs, and what it gives the agents it starts.
+pub fn search_path() -> Option<OsString> {
+    let set = SEARCH_PATH.read().unwrap_or_else(PoisonError::into_inner);
+    set.clone().or_else(|| env::var_os("PATH"))
+}
+
 /// List actual native launchers on absolute PATH directories without executing a discovery probe.
 pub fn installed() -> Vec<Agent> {
-    env::var_os("PATH")
+    search_path()
         .map(|path| installed_on(&path))
         .unwrap_or_default()
 }

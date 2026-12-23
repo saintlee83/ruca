@@ -134,6 +134,7 @@ impl Continuation {
             }
             store
                 .chats()?
+                .attended()
                 .continue_interrupted(&target, &std::env::current_exe()?)
         });
         self.pending = Some((cut, request));

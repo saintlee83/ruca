@@ -205,6 +205,8 @@ impl Pane {
                 crate::chat::behavior::LINK_PREVIEWS,
                 crate::chat::behavior::MARKDOWN,
                 crate::chat::behavior::CONTINUE,
+                #[cfg(not(windows))]
+                crate::chat::shell_variables::LABEL,
             ],
             Self::Bots => &[
                 "Show bots",
@@ -1192,6 +1194,13 @@ impl Desktop {
                 self.chat_settings(ui);
                 group(ui, "Behavior", |ui| {
                     crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
+                    // Windows gives an app the user's variables itself.
+                    if !cfg!(windows) {
+                        crate::chat::shell_variables::settings(
+                            ui,
+                            &mut self.settings.chat_shell_variables,
+                        );
+                    }
                 });
             }
             Pane::Git => self.git_settings(ui),
@@ -1587,16 +1596,15 @@ impl Desktop {
                 });
             }
         });
-        if refresh {
-            self.installed_agents = ruca_terminal::agents::installed();
-            self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
-        }
         agent_docs::available(ui, &self.installed_agents);
         // Empty entries are no choice: the settings file keeps only what was set.
         settings
             .agent_paths
             .retain(|_, path| !path.trim().is_empty());
         settings.agent_env.retain(|_, env| !env.is_empty());
+        if refresh {
+            self.find_agents();
+        }
         let (enable, disable) = match shown {
             Some((id, true)) => (vec![id.to_owned()], vec![]),
             Some((id, false)) => (vec![], vec![id.to_owned()]),

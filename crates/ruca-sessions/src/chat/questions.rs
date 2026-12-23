@@ -93,29 +93,31 @@ impl Chats {
         self.admit_turn(id, prompt, worker, Admission::InteractiveQuestions, &[])
     }
 
-    /// Stable host and callback binding. No prompt, account or directory passes over the wire.
-    pub fn question_target(&self, id: Uuid) -> io::Result<Vec<u8>> {
-        let chat = self.info(id)?;
-        let mode = self.stored_options(id)?.permission;
-        let managed: bool = self
-            .db
+    /// Whether a bot, a group, a run or an automation has the chat.
+    pub(super) fn managed(&self, id: Uuid) -> io::Result<bool> {
+        self.db
             .query_row(
                 "SELECT EXISTS(
                 SELECT 1 FROM bot_work WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_threads WHERE chat=?1
                 UNION ALL SELECT 1 FROM bot_group_chats WHERE chat=?1
                 UNION ALL SELECT 1 FROM run_workers WHERE chat=?1
-                UNION ALL SELECT 1 FROM scheduled_work WHERE chat=?1
-                UNION ALL SELECT 1 FROM chat_provider_accounts WHERE chat=?1)",
+                UNION ALL SELECT 1 FROM scheduled_work WHERE chat=?1)",
                 [id.to_string()],
                 |r| r.get(0),
             )
-            .map_err(db_err)?;
+            .map_err(db_err)
+    }
+
+    /// Stable host and callback binding. No prompt, account or directory passes over the wire.
+    pub fn question_target(&self, id: Uuid) -> io::Result<Vec<u8>> {
+        let chat = self.info(id)?;
+        let mode = self.stored_options(id)?.permission;
         if id.is_nil()
             || chat.provider != Provider::Claude
             || chat.imported.is_some()
             || chat.account.is_some()
-            || managed
+            || self.managed(id)?
             || !matches!(mode.as_deref(), None | Some("ask"))
             || chat.cwd.canonicalize()? != chat.cwd
         {

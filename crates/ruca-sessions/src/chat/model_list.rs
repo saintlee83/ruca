@@ -2,7 +2,7 @@
 //! conversation. Gemini and Copilot list theirs only inside a session, so they are not asked.
 use super::{
     Chats, Command, Provider, Stdio, Uuid, invalid, opencode, options::validate_model,
-    schedule::precheck::ended,
+    schedule::precheck::ended, shell_env,
 };
 use serde_json::{Value, json};
 use std::{
@@ -63,6 +63,7 @@ impl Chats {
             None => provider.executable()?,
         };
         let mut cmd = Command::new(&exe);
+        shell_env::lend(&mut cmd, bound.is_none());
         // Never in a workspace: OpenCode runs the plugins of the project it starts in, and a look
         // at a picker must not run a project's code. So the project's own models are not listed.
         cmd.current_dir(&self.store.root)
