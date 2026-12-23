@@ -293,18 +293,28 @@ pub fn text(
     size.x
 }
 
-/// Orca's settings switch row: the setting's name on the left, its switch on the right and a
-/// rule under it.
+/// The rule between two rows of a settings group. The first row has none above it.
+pub fn rule(ui: &mut Ui) {
+    if ui.min_rect().height() > 0.0 {
+        let ink = theme::palette(ui.ctx()).hairline();
+        ui.add_space(2.0);
+        ui.painter()
+            .hline(ui.max_rect().x_range(), ui.cursor().top(), ink);
+        ui.add_space(4.0);
+    }
+}
+
+/// Orca's settings switch row: a rule over it, the setting's name on the left and its switch
+/// on the right.
 pub fn switch_row(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let p = theme::palette(ui.ctx());
+    rule(ui);
     let (rect, mut response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), p.hairline());
     let ink = if ui.is_enabled() {
         p.foreground
     } else {
@@ -722,6 +732,20 @@ pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)]) -> Option<T> {
     let p = theme::palette(ui.ctx());
     let mut chosen = None;
+    if ui.layout().main_wrap() {
+        // A frame does not wrap by itself: it would run past the edge.
+        let width: f32 = options
+            .iter()
+            .map(|(_, label)| {
+                let ink = Color32::PLACEHOLDER;
+                let label = truncated(ui, label, theme::sans(12.0), ink, f32::INFINITY);
+                label.size().x + 22.0
+            })
+            .sum();
+        if width + 2.0 > ui.available_size_before_wrap().x {
+            ui.end_row();
+        }
+    }
     Frame::new()
         .fill(p.secondary)
         .corner_radius(RADIUS)

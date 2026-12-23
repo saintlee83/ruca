@@ -1,6 +1,7 @@
 //! Hold a custom value until commit so a temporary prefix cannot erase history.
+use super::{quiet, row};
 use crate::{controls, terminal_session::scrollback_rows};
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 const OPTIONS: [(Option<usize>, &str); 5] = [
     (Some(5_000), "5k"),
@@ -41,8 +42,7 @@ pub(super) fn setting(ui: &mut egui::Ui, rows: &mut usize) {
         .data(|data| data.get_temp::<Draft>(id))
         .filter(|draft| draft.saved == rows_now)
         .unwrap_or_else(|| Draft::new(rows_now));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Scrollback rows").size(14.0));
+    row(ui, "Scrollback rows", "", |ui| {
         let choice = (!draft.custom).then_some(draft.saved);
         if let Some(value) = controls::segmented(ui, choice, &OPTIONS) {
             if let Some(count) = value {
@@ -73,12 +73,9 @@ pub(super) fn setting(ui: &mut egui::Ui, rows: &mut usize) {
     }
     *rows = draft.saved;
     ui.data_mut(|data| data.insert_temp(id, draft));
-    ui.label(
-        RichText::new(
-            "Applies to open and new terminals. Lowering the limit discards the oldest rows.",
-        )
-        .size(12.5)
-        .weak(),
+    quiet(
+        ui,
+        "Applies to open and new terminals. Lowering the limit discards the oldest rows.",
     );
 }
 

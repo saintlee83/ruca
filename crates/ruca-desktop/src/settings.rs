@@ -1,9 +1,12 @@
 //! The settings tab.
 
+mod agent_docs;
 mod general;
 mod integrations;
 #[cfg(test)]
 mod jira_case;
+mod layout;
+mod panes;
 mod scrollback;
 pub(crate) mod setup;
 mod visit;
@@ -15,6 +18,7 @@ use crate::shortcuts::{self, Command};
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
+pub(crate) use layout::{card, end_row_before_combo, group, group_with, quiet, row, section};
 use std::path::Path;
 pub(crate) use visit::Visit;
 
@@ -181,6 +185,7 @@ impl Pane {
                 "Open agents as",
                 "Installed",
                 "Refresh",
+                agent_docs::TITLE,
                 "Keep computer awake",
                 "Cache timer",
                 "Search inside sessions",
@@ -444,8 +449,9 @@ pub(crate) const WORKSPACE_FOLDER: &str = "Workspace folder";
 /// Orca's settings navigation row: a name, what it is set to, and a chevron to its page.
 fn nav_row(ui: &mut Ui, title: &str, detail: &str) -> egui::Response {
     let p = theme::palette(ui.ctx());
+    controls::rule(ui);
     let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(
             rect.expand2(vec2(8.0, 0.0)),
@@ -453,8 +459,6 @@ fn nav_row(ui: &mut Ui, title: &str, detail: &str) -> egui::Response {
             theme::mix(p.foreground, 0.05, p.background),
         );
     }
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), p.hairline());
     controls::text(
         ui,
         pos2(rect.left(), rect.center().y - 9.0),
@@ -479,12 +483,6 @@ fn nav_row(ui: &mut Ui, title: &str, detail: &str) -> egui::Response {
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     response
-}
-
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(16.0);
-    ui.label(RichText::new(title).size(15.0));
-    ui.add_space(2.0);
 }
 
 impl Desktop {
@@ -654,9 +652,6 @@ impl Desktop {
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
         let mut visibility = None;
-        let quiet = |ui: &mut Ui, text: &str| {
-            ui.label(RichText::new(text).size(12.5).color(p.muted_foreground));
-        };
         let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
             let label = ui.label(RichText::new(label).size(14.0));
             ui.add(
@@ -676,165 +671,177 @@ impl Desktop {
                 save
             })
             .inner;
-        section(ui, "Identity");
-        quiet(
-            ui,
-            "Project-specific display details for the sidebar and tabs.",
-        );
-        quiet(
-            ui,
-            &format!("Type: {}", if git { "Git repository" } else { "Folder" }),
-        );
-        if !git {
+        group(ui, "Identity", |ui| {
             quiet(
                 ui,
-                "Opened as folder. Git features are unavailable for this workspace.",
+                "Project-specific display details for the sidebar and tabs.",
             );
-        }
-        field(ui, "Display name", &mut page.name, "");
-        if git {
-            page.base_picker
-                .show(ui, &self.store, &page.project, &mut page.base);
-        }
-        section(ui, "Formatter command");
-        let hint = "the full path of a program that formats what it reads";
-        field(ui, "Command", &mut page.formatter.program, hint);
-        let hint = "such as --stdin-filepath ${relativeFile}";
-        field(ui, "Arguments", &mut page.formatter.arguments, hint);
-        let label = ui.label(RichText::new("Include globs (one per line)").size(14.0));
-        ui.add(
-            egui::TextEdit::multiline(&mut page.formatter.include)
-                .hint_text("**/*.rs")
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(label.id);
-        quiet(
-            ui,
-            "A file of these patterns is formatted when it is saved by hand.",
-        );
-        if page.formatter.changed {
-            let changed =
-                "The program is not the one that was chosen. Saving chooses it as it is now.";
-            ui.colored_label(p.status_warning, changed);
-        }
+            quiet(
+                ui,
+                &format!("Type: {}", if git { "Git repository" } else { "Folder" }),
+            );
+            if !git {
+                quiet(
+                    ui,
+                    "Opened as folder. Git features are unavailable for this workspace.",
+                );
+            }
+            field(ui, "Display name", &mut page.name, "");
+            if git {
+                page.base_picker
+                    .show(ui, &self.store, &page.project, &mut page.base);
+            }
+        });
+        group(ui, "Formatter command", |ui| {
+            let hint = "the full path of a program that formats what it reads";
+            field(ui, "Command", &mut page.formatter.program, hint);
+            let hint = "such as --stdin-filepath ${relativeFile}";
+            field(ui, "Arguments", &mut page.formatter.arguments, hint);
+            let label = ui.label(RichText::new("Include globs (one per line)").size(14.0));
+            ui.add(
+                egui::TextEdit::multiline(&mut page.formatter.include)
+                    .hint_text("**/*.rs")
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+            quiet(
+                ui,
+                "A file of these patterns is formatted when it is saved by hand.",
+            );
+            if page.formatter.changed {
+                let changed =
+                    "The program is not the one that was chosen. Saving chooses it as it is now.";
+                ui.colored_label(p.status_warning, changed);
+            }
+        });
         if git
             && let Ok(hooks) = self.store.repo_hooks(&page.project, None)
             && let Some(script) = &hooks.archive
         {
             let title = "Archive script";
-            section(ui, title);
-            quiet(ui, script.source);
-            egui::ScrollArea::vertical()
-                .id_salt(title)
-                .max_height(120.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&script.content)
-                                .font(theme::mono(12.0))
-                                .weak(),
-                        )
-                        .wrap(),
-                    );
-                });
+            group(ui, title, |ui| {
+                quiet(ui, script.source);
+                egui::ScrollArea::vertical()
+                    .id_salt(title)
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&script.content)
+                                    .font(theme::mono(12.0))
+                                    .weak(),
+                            )
+                            .wrap(),
+                        );
+                    });
+            });
         }
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
         if git {
-            section(ui, "Worktree shared paths");
-            quiet(
-                ui,
-                "Paths to materialize from the primary checkout into newly created worktrees.",
-            );
-            if page.shared.is_empty() {
-                quiet(ui, "No shared paths configured for this repository.");
-            }
-            for (index, path) in page.shared.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.monospace(path);
-                    let remove = format!("Remove {path}");
-                    if controls::small_icon_button(ui, Icon::Close, &remove).clicked() {
-                        let mut kept = page.shared.clone();
-                        kept.remove(index);
-                        shared = Some(kept);
+            group(ui, "Worktree shared paths", |ui| {
+                quiet(
+                    ui,
+                    "Paths to materialize from the primary checkout into newly created worktrees.",
+                );
+                if page.shared.is_empty() {
+                    quiet(ui, "No shared paths configured for this repository.");
+                }
+                for (index, path) in page.shared.iter().enumerate() {
+                    controls::rule(ui);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(path);
+                        let remove = format!("Remove {path}");
+                        if controls::small_icon_button(ui, Icon::Close, &remove).clicked() {
+                            let mut kept = page.shared.clone();
+                            kept.remove(index);
+                            shared = Some(kept);
+                        }
+                    });
+                }
+                controls::rule(ui);
+                ui.horizontal_wrapped(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut page.adding)
+                            .hint_text("Type a path (e.g. .env or node_modules)…")
+                            .desired_width(320.0),
+                    );
+                    let typed = page.adding.trim();
+                    let entered =
+                        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui
+                        .add_enabled(!typed.is_empty(), egui::Button::new("Add"))
+                        .clicked()
+                        || entered)
+                        && !typed.is_empty()
+                    {
+                        let mut more = page.shared.clone();
+                        more.push(typed.to_owned());
+                        shared = Some(more);
                     }
                 });
-            }
-            ui.horizontal(|ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut page.adding)
-                        .hint_text("Type a path (e.g. .env or node_modules)…")
-                        .desired_width(320.0),
-                );
-                let typed = page.adding.trim();
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui
-                    .add_enabled(!typed.is_empty(), egui::Button::new("Add"))
-                    .clicked()
-                    || entered)
-                    && !typed.is_empty()
-                {
-                    let mut more = page.shared.clone();
-                    more.push(typed.to_owned());
-                    shared = Some(more);
-                }
             });
         }
         if git {
-            section(ui, "Sparse checkout presets");
-            quiet(
-                ui,
-                "Manage saved directory sets for sparse worktree creation.",
-            );
-            let mut gone = None;
-            for (index, (preset, dirs)) in page.presets.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(preset)
-                            .hint_text("Preset name")
-                            .desired_width(200.0),
-                    );
-                    if controls::ghost_button(ui, true, "Delete").clicked() {
-                        gone = Some(index);
-                    }
-                });
-                ui.add(
-                    egui::TextEdit::multiline(dirs)
-                        .hint_text("src/app\ndocs")
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
+            group(ui, "Sparse checkout presets", |ui| {
+                quiet(
+                    ui,
+                    "Manage saved directory sets for sparse worktree creation.",
                 );
-            }
-            if let Some(index) = gone {
-                page.presets.remove(index);
-            }
-            if ui.button("New preset").clicked() {
-                page.presets.push((String::new(), String::new()));
-            }
+                let mut gone = None;
+                for (index, (preset, dirs)) in page.presets.iter_mut().enumerate() {
+                    controls::rule(ui);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(preset)
+                                .hint_text("Preset name")
+                                .desired_width(200.0),
+                        );
+                        if controls::ghost_button(ui, true, "Delete").clicked() {
+                            gone = Some(index);
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(dirs)
+                            .hint_text("src/app\ndocs")
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                if let Some(index) = gone {
+                    page.presets.remove(index);
+                }
+                if ui.button("New preset").clicked() {
+                    page.presets.push((String::new(), String::new()));
+                }
+            });
         }
         if let Some(index) = self
             .projects
             .iter()
             .position(|p| p.path == page.project.path)
         {
-            section(ui, "Project icon");
             let marks = crate::sidebar::project_marks(&self.projects);
-            page.icon.show(ui, &page.project, &marks[index]);
+            group(ui, "Project icon", |ui| {
+                page.icon.show(ui, &page.project, &marks[index]);
+            });
         }
         if git {
-            section(ui, "Setup script");
-            page.setup.show(ui, &self.store, &page.project);
+            group(ui, "Setup script", |ui| {
+                page.setup.show(ui, &self.store, &page.project);
+            });
         }
-        section(ui, "Remove project");
-        quiet(
-            ui,
-            "Ruca forgets the project; its files and branches stay on disk.",
-        );
-        let remove = controls::destructive_button(ui, true, "Remove…").clicked();
-        if remove {
-            self.prompt = Some(crate::sidebar::Prompt::RemoveProject(page.project.clone()));
-        }
+        group(ui, "Danger Zone", |ui| {
+            quiet(
+                ui,
+                "Ruca forgets the project; its files and branches stay on disk.",
+            );
+            let remove = controls::destructive_button(ui, true, "Remove…").clicked();
+            if remove {
+                self.prompt = Some(crate::sidebar::Prompt::RemoveProject(page.project.clone()));
+            }
+        });
         if let Some(paths) = shared {
             let path = page.project.path.clone();
             match self.store.set_shared_links(&path, &paths) {
@@ -1172,841 +1179,22 @@ impl Desktop {
             Pane::Agents => self.agent_settings(ui),
             Pane::Bots => self.bot_settings(ui),
             Pane::Chat => {
-                section(ui, "Drafts");
                 self.chat_settings(ui);
-                section(ui, "Behavior");
-                crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
+                group(ui, "Behavior", |ui| {
+                    crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
+                });
             }
-            Pane::Git => {
-                // Orca's Branch prefix: the Git username, one typed, or none.
-                let username = self.git_username();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Branch prefix").size(14.0));
-                    let mode = &mut self.settings.branch_prefix_mode;
-                    ui.selectable_value(mode, "git-username".to_owned(), "Git username");
-                    ui.selectable_value(mode, "custom".to_owned(), "Custom");
-                    ui.selectable_value(mode, "none".to_owned(), "None");
-                });
-                let note = match self.settings.branch_prefix_mode.as_str() {
-                    "git-username" => match &username {
-                        Some(_) => format!("New branches start with {}", self.branch_prefix()),
-                        None => "No git username configured".to_owned(),
-                    },
-                    "none" => "No prefix will be applied".to_owned(),
-                    _ => {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.branch_prefix)
-                                .hint_text("e.g. feature/")
-                                .desired_width(200.0),
-                        );
-                        "New worktrees' branch names start with it.".to_owned()
-                    }
-                };
-                ui.label(RichText::new(note).size(12.5).weak());
-                // Orca's Keep local main up to date, without its fetch of the remote first.
-                ui.add_space(8.0);
-                controls::switch_row(
-                    ui,
-                    &mut self.settings.refresh_local_base,
-                    "Keep local main up to date",
-                );
-                ui.label(
-                    RichText::new(
-                        "When you create a workspace, Ruca safely fast-forwards your matching local branch, such as main or master, to the remote base as last fetched. This keeps commands like git diff main...HEAD from comparing against stale history. Ruca skips the update if that branch is checked out or has local-only commits.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                // Orca's Source Control AI: the agent that writes commit messages.
-                ui.add_space(8.0);
-                let able: Vec<&'static str> = self
-                    .agents
-                    .iter()
-                    .map(|a| a.id)
-                    .filter(|id| crate::review::headless_args(id, None).is_some())
-                    .collect();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Source Control agent").size(14.0));
-                    let chosen = &mut self.settings.source_control_agent;
-                    let shown = if chosen.is_empty() {
-                        "Use default agent".to_owned()
-                    } else {
-                        chosen.clone()
-                    };
-                    egui::ComboBox::from_id_salt("source-control-agent")
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(chosen, String::new(), "Use default agent");
-                            for id in &able {
-                                ui.selectable_value(chosen, (*id).to_owned(), *id);
-                            }
-                        });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.source_control_model)
-                            .hint_text("model")
-                            .desired_width(140.0),
-                    );
-                });
-                ui.label(
-                    RichText::new(
-                        "Writes commit messages from the staged diff. Claude and Codex can.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                // Orca's action recipes: what each Source Control AI action tells its agent.
-                ui.add_space(8.0);
-                egui::CollapsingHeader::new(RichText::new("Action recipes").size(14.0))
-                    .id_salt("action-recipes")
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(
-                                "Command template for each action. Use {basePrompt} where Ruca's own prompt goes; leave empty for the prompt alone.",
-                            )
-                            .size(12.5)
-                            .weak(),
-                        );
-                        for (key, title) in crate::recipes::ACTIONS {
-                            ui.label(RichText::new(title).size(13.5));
-                            let template = self.settings.action_recipes.entry(key.to_owned()).or_default();
-                            ui.add(
-                                egui::TextEdit::multiline(template)
-                                    .hint_text("{basePrompt}")
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY),
-                            );
-                        }
-                        self.settings.action_recipes.retain(|_, t| !t.trim().is_empty());
-                    });
-                // Orca's Default compare base and Source control group order.
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Default compare base").size(14.0));
-                    let bases = [(false, "Repository default"), (true, "Branch upstream")];
-                    if let Some(upstream) =
-                        controls::segmented(ui, self.settings.compare_upstream, &bases)
-                    {
-                        self.settings.compare_upstream = upstream;
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        "Choose which base Source Control uses for committed-change comparisons. Branch upstream follows the current branch and falls back to the repository default branch when no upstream exists.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Source control group order").size(14.0));
-                    let orders = [(false, "Changes first"), (true, "Staged first")];
-                    if let Some(staged) =
-                        controls::segmented(ui, self.settings.staged_first, &orders)
-                    {
-                        self.settings.staged_first = staged;
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        "Choose whether Staged Changes or Changes appear first in Source Control.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                ui.add_space(8.);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Jira issue key case").size(14.));
-                    let choices = [(false, "Lowercase"), (true, "Uppercase key")];
-                    if let Some(value) =
-                        controls::segmented(ui, self.settings.jira_uppercase_key, &choices)
-                    {
-                        self.settings.jira_uppercase_key = value;
-                    }
-                });
-                ui.label(RichText::new("Suggest proj-123 or PROJ-123 for new Jira workspaces and branches. Existing names and manual edits stay unchanged.").size(12.5).weak());
-            }
-            Pane::Terminal => {
-                #[cfg(target_os = "macos")]
-                crate::workbench::terminal_app::picker(ui, &mut self.settings.terminal_application);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Cursor shape").size(14.0));
-                    for (shape, label) in [
-                        ("bar", "Bar"),
-                        ("block", "Block"),
-                        ("underline", "Underline"),
-                    ] {
-                        ui.selectable_value(
-                            &mut self.settings.cursor_shape,
-                            shape.to_owned(),
-                            label,
-                        );
-                    }
-                });
-                controls::switch_row(ui, &mut self.settings.copy_on_select, "Copy on select");
-                controls::switch_row(ui, &mut self.settings.cursor_blink, "Blinking cursor");
-                // Orca's typography: a font of the system by name, its weight and line height.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Font family").size(14.0));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
-                            .hint_text("JetBrains Mono (built-in)")
-                            .desired_width(200.0),
-                    );
-                    egui::ComboBox::from_id_salt("terminal-font-weight")
-                        .selected_text(self.settings.terminal_font_weight.clone())
-                        .show_ui(ui, |ui| {
-                            for weight in ["Regular", "Medium", "SemiBold", "Bold"] {
-                                ui.selectable_value(
-                                    &mut self.settings.terminal_font_weight,
-                                    weight.to_owned(),
-                                    weight,
-                                );
-                            }
-                        });
-                });
-                let family = self.settings.terminal_font_family.trim();
-                if !family.is_empty() && !crate::theme::terminal_family_found(ui.ctx()) {
-                    ui.label(
-                        RichText::new(format!(
-                            "No {family} {} font file was found; the built-in font is used.",
-                            self.settings.terminal_font_weight
-                        ))
-                        .size(12.5)
-                        .weak(),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    use crate::terminal::Ligatures;
-                    ui.label(RichText::new("Font ligatures").size(14.0));
-                    let modes = [
-                        (Ligatures::Auto, "Auto"),
-                        (Ligatures::On, "On"),
-                        (Ligatures::Off, "Off"),
-                    ];
-                    if let Some(mode) =
-                        controls::segmented(ui, self.settings.terminal_ligatures, &modes)
-                    {
-                        self.settings.terminal_ligatures = mode;
-                    }
-                });
-                ui.label(
-                    RichText::new("Auto enables ligatures for known coding fonts.")
-                        .size(12.5)
-                        .weak(),
-                );
-                crate::terminal::font_preview(ui);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Line height").size(14.0));
-                    ui.add(
-                        egui::Slider::new(&mut self.settings.terminal_line_height, 0.8..=2.0)
-                            .step_by(0.05),
-                    );
-                });
-                scrollback::setting(ui, &mut self.settings.scrollback_rows);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Font size").size(14.0));
-                    ui.add(
-                        egui::Slider::new(&mut self.settings.terminal_font_size, 9.0..=24.0)
-                            .step_by(1.0),
-                    );
-                });
-                // Orca's Terminal shell: the default one, or a program of the user's.
-                section(ui, "Terminal shell");
-                let mut custom = !self.settings.terminal_shell.is_empty();
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(!custom, "Default shell").clicked() {
-                        self.settings.terminal_shell.clear();
-                        custom = false;
-                    }
-                    if ui.selectable_label(custom, "Custom shell").clicked() && !custom {
-                        self.settings.terminal_shell = "/bin/zsh".to_owned();
-                        custom = true;
-                    }
-                });
-                if custom {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.terminal_shell)
-                            .hint_text("/bin/zsh")
-                            .desired_width(320.0),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Shell arguments").size(14.0));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.shell_arguments)
-                                .hint_text("-l")
-                                .desired_width(200.0),
-                        );
-                    });
-                }
-                self.terminal_theme_settings(ui);
-                // Orca's Window and Terminal panes.
-                section(ui, "Window");
-                for (label, value) in [
-                    ("Horizontal padding", &mut self.settings.terminal_padding_x),
-                    ("Vertical padding", &mut self.settings.terminal_padding_y),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(14.0));
-                        ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0));
-                    });
-                }
-                // Orca's terminal interaction.
-                section(ui, "Interaction");
-                controls::switch_row(
-                    ui,
-                    &mut self.settings.osc52_clipboard,
-                    "Allow TUI clipboard writes (OSC 52)",
-                );
-                ui.label(
-                    RichText::new(
-                        "Let programs in the terminal copy to the system clipboard through OSC 52, including over SSH.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                controls::switch_row(
-                    ui,
-                    &mut self.settings.right_click_paste,
-                    "Right-click to paste",
-                );
-                ui.label(
-                    RichText::new(
-                        "Right-click pastes the clipboard into the terminal. Use Ctrl+right-click to open the context menu.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Word separators").size(14.0));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.word_separators)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(200.0),
-                    );
-                });
-                ui.label(
-                    RichText::new("Characters that end a word when you double-click to select.")
-                        .size(12.5)
-                        .weak(),
-                );
-                if cfg!(target_os = "macos") {
-                    controls::switch_row(ui, &mut self.settings.option_as_alt, "Option as Alt");
-                    ui.label(
-                        RichText::new(
-                            "Controls whether the macOS Option key sends Alt/Esc sequences or composes characters.",
-                        )
-                        .size(12.5)
-                        .weak(),
-                    );
-                }
-                // Orca's Link routing and Terminal URL clicks.
-                section(ui, "Link routing");
-                let mut in_ruca = self.settings.links_in_ruca.unwrap_or(true);
-                if ui
-                    .checkbox(
-                        &mut in_ruca,
-                        "Open http(s) links in Ruca's built-in browser",
-                    )
-                    .changed()
-                {
-                    self.settings.links_in_ruca = Some(in_ruca);
-                }
-                section(ui, "Terminal URL clicks");
-                let choices = [
-                    ("actions", "Actions"),
-                    ("open", "Open URL"),
-                    ("terminal", "Leave to terminal"),
-                ];
-                for (label, choice) in [
-                    ("Plain click", &mut self.settings.plain_click),
-                    ("Middle click", &mut self.settings.middle_click),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(14.0));
-                        for (value, name) in choices {
-                            ui.selectable_value(choice, value.to_owned(), name);
-                        }
-                    });
-                }
-                ui.label(
-                    RichText::new(
-                        "Choose whether a click shows actions, opens the URL, or leaves it to the terminal. Cmd/Ctrl-click always opens directly.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                section(ui, "Terminal panes");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Inactive pane opacity").size(14.0));
-                    ui.add(
-                        egui::Slider::new(&mut self.settings.inactive_pane_opacity, 0.0..=1.0)
-                            .step_by(0.05),
-                    );
-                });
-                ui.label(RichText::new("Dim unfocused panes.").size(12.5).weak());
-            }
-            Pane::QuickCommands => {
-                ui.label(
-                    RichText::new("Saved items appear in the tab bar menu for one-click run.")
-                        .size(12.5)
-                        .weak(),
-                );
-                if self.settings.quick_commands.is_empty() {
-                    ui.label(RichText::new("No quick commands saved.").size(12.5).weak());
-                }
-                let (mut edit, mut remove) = (None, None);
-                for (index, command) in self.settings.quick_commands.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(command.name()).size(13.5));
-                        let action = if command.agent { "Agent" } else { "Terminal" };
-                        let scope = command
-                            .project
-                            .as_deref()
-                            .map_or("Global", |path| path.rsplit('/').next().unwrap_or(path));
-                        ui.label(
-                            RichText::new(format!("{action} · {scope}"))
-                                .size(12.0)
-                                .weak(),
-                        );
-                        if ui.small_button("Edit").clicked() {
-                            edit = Some(index);
-                        }
-                        if ui.small_button("Delete").clicked() {
-                            remove = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = edit {
-                    let command = self.settings.quick_commands[index].clone();
-                    self.quick_edit = Some((Some(index), command));
-                }
-                if let Some(index) = remove {
-                    self.settings.quick_commands.remove(index);
-                }
-                if ui.button("Add Quick Command").clicked() {
-                    self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-                }
-            }
+            Pane::Git => self.git_settings(ui),
+            Pane::Terminal => self.terminal_settings(ui),
+            Pane::QuickCommands => self.quick_command_settings(ui),
             Pane::Appearance => self.appearance_settings(ui),
-            Pane::Input => {
-                let quiet = |ui: &mut Ui, text: &str| {
-                    ui.label(RichText::new(text).size(12.5).weak());
-                };
-                section(ui, "Tabs");
-                controls::switch_row(ui, &mut self.settings.preview_tabs, "Preview tabs");
-                quiet(
-                    ui,
-                    "Single-clicking a file reuses one preview tab until you edit or pin it.",
-                );
-                // Orca's Saving.
-                section(ui, "Saving");
-                controls::switch_row(ui, &mut self.settings.autosave, "Autosave");
-                if self.settings.autosave {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Autosave delay").size(14.0));
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.autosave_delay_ms, 200..=10_000)
-                                .suffix(" ms"),
-                        );
-                    });
-                    quiet(
-                        ui,
-                        "How long Ruca waits after your last edit before saving automatically.",
-                    );
-                }
-                controls::switch_row(ui, &mut self.settings.format_on_save, "Format on save");
-                quiet(
-                    ui,
-                    "Format text before manual saves. Configure a formatter command in Settings > Projects.",
-                );
-                controls::switch_row(ui, &mut self.settings.final_newline, "Insert final newline");
-                quiet(
-                    ui,
-                    "Add a line break when saving a non-empty code file that does not end with one. Off by default.",
-                );
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("End of line").size(14.0));
-                    for (value, name) in [("auto", "Auto"), ("lf", "LF"), ("crlf", "CRLF")] {
-                        ui.selectable_value(
-                            &mut self.settings.line_endings,
-                            value.to_owned(),
-                            name,
-                        );
-                    }
-                });
-                quiet(
-                    ui,
-                    "Line ending files are saved with. Auto keeps each file's own.",
-                );
-                // Orca's Editor.
-                section(ui, "Editor");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Editor font family").size(14.0));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.editor_font_family)
-                            .hint_text("Same as terminal font")
-                            .desired_width(220.0),
-                    );
-                });
-                quiet(
-                    ui,
-                    "Font used by file editors and diff views. Leave empty to follow the terminal font.",
-                );
-                let family = self.settings.editor_font_family.trim();
-                if !family.is_empty() && theme::find_font(family, "Regular").is_none() {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("No {family} font file was found; the terminal font is used."),
-                    );
-                }
-                controls::switch_row(ui, &mut self.settings.word_wrap, "Editor word wrap");
-                quiet(
-                    ui,
-                    "Wrap long lines in file editors instead of requiring horizontal scrolling.",
-                );
-                controls::switch_row(ui, &mut self.settings.inline_blame, "Inline git blame");
-                quiet(
-                    ui,
-                    "Show who last changed the cursor line, and when, at the end of the line.",
-                );
-                // Orca's Diffs.
-                section(ui, "Diffs");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Default diff view").size(14.0));
-                    let views = [(false, "Inline"), (true, "Side-by-side")];
-                    if let Some(split) = controls::segmented(ui, self.settings.split_diff, &views) {
-                        self.settings.split_diff = split;
-                    }
-                });
-                quiet(
-                    ui,
-                    "Preferred presentation format for showing git diffs by default.",
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Show whitespace in diffs").size(14.0));
-                    let options = [(false, "Off"), (true, "On")];
-                    if let Some(show) =
-                        controls::segmented(ui, self.settings.diff_show_whitespace, &options)
-                    {
-                        self.settings.diff_show_whitespace = show;
-                    }
-                });
-                quiet(
-                    ui,
-                    "Show leading and trailing whitespace differences in diffs.",
-                );
-                controls::switch_row(ui, &mut self.settings.diff_word_wrap, "Diff word wrap");
-                quiet(
-                    ui,
-                    "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Default diff file tree").size(14.0));
-                    let options = [(true, "Shown"), (false, "Hidden")];
-                    if let Some(shown) =
-                        controls::segmented(ui, self.settings.diff_tree_visible, &options)
-                    {
-                        self.settings.diff_tree_visible = shown;
-                    }
-                });
-                quiet(
-                    ui,
-                    "Show or hide the file tree when opening combined diff views.",
-                );
-            }
-            Pane::Notifications => {
-                let quiet = |ui: &mut Ui, text: &str| {
-                    ui.label(RichText::new(text).size(12.5).weak());
-                };
-                controls::switch_row(ui, &mut self.settings.notifications, "Enable notifications");
-                quiet(ui, "Native system notifications for background events.");
-                #[cfg(target_os = "macos")]
-                if self.settings.notifications && crate::notify::refused(ui.ctx()) {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "macOS is not showing Ruca's notifications. Turn on Allow notifications for ruca in System Settings.",
-                    );
-                }
-                ui.add_enabled_ui(self.settings.notifications, |ui| {
-                    let s = &mut self.settings;
-                    for (on, title, about) in [
-                        (
-                            &mut s.notify_complete,
-                            "Agent task complete",
-                            "A coding agent finishes and becomes idle.",
-                        ),
-                        (
-                            &mut s.notify_bell,
-                            "Terminal bell",
-                            "A background terminal emits a bell character.",
-                        ),
-                        (
-                            &mut s.notify_hidden,
-                            "Notify about hidden workspaces",
-                            "Workspaces of projects hidden from the sidebar.",
-                        ),
-                        (
-                            &mut s.notify_suppress_focused,
-                            "Suppress while focused",
-                            "Skip notifications when the triggering worktree is already visible.",
-                        ),
-                    ] {
-                        controls::switch_row(ui, on, title);
-                        quiet(ui, about);
-                    }
-                    // Orca's Notification sound.
-                    section(ui, "Notification sound");
-                    quiet(
-                        ui,
-                        "Choose the alert Ruca plays when a desktop notification is delivered.",
-                    );
-                    crate::notify::sound::chooser(ui, &mut self.settings);
-                });
-                ui.add_space(8.0);
-                if ui.button("Send test notification").clicked() {
-                    let s = &self.settings;
-                    crate::notify::send(
-                        ui.ctx(),
-                        "Ruca",
-                        "Notifications are on.",
-                        &s.notify_sound,
-                        s.notify_volume,
-                        None,
-                    );
-                }
-                ui.separator();
-                controls::switch_row(ui, &mut self.settings.disk_space_notices, "Low disk space");
-                quiet(
-                    ui,
-                    "Show an in-app warning when a local workspace disk has less than 10 GiB or 5% available, whichever is smaller.",
-                );
-            }
-            Pane::Shortcuts => {
-                let quiet = |ui: &mut Ui, text: &str| {
-                    ui.label(RichText::new(text).size(12.5).weak());
-                };
-                // Orca's Shortcuts in terminal.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Shortcuts in terminal").size(14.0));
-                    let policies = [(false, "Ruca first"), (true, "Terminal first")];
-                    if let Some(first) =
-                        controls::segmented(ui, self.settings.terminal_first, &policies)
-                    {
-                        self.settings.terminal_first = first;
-                    }
-                });
-                quiet(
-                    ui,
-                    "Choose whether Ruca or the focused terminal wins when shortcuts overlap.",
-                );
-                self.keybinding_controls(ui);
-                // Orca's Find shortcuts and its status filters.
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.shortcut_search)
-                            .hint_text("Search command or keys")
-                            .desired_width(240.0),
-                    );
-                    if !self.shortcut_search.is_empty()
-                        && controls::small_icon_button(ui, Icon::Close, "Clear shortcut search")
-                            .clicked()
-                    {
-                        self.shortcut_search.clear();
-                    }
-                    for (filter, name) in [
-                        ("all", "All"),
-                        ("modified", "Modified"),
-                        ("unassigned", "Unassigned"),
-                        ("conflicts", "Conflicts"),
-                    ] {
-                        ui.selectable_value(&mut self.shortcut_filter, filter, name);
-                    }
-                });
-                self.rebind(ui);
-                self.mission_control_read
-                    .update(ui.ctx(), &mut self.mission_control);
-                let system = self.mission_control.as_deref().unwrap_or_default();
-                let chords = &self.settings.shortcuts;
-                let wanted = self.shortcut_search.trim().to_lowercase();
-                let rows: Vec<_> = shortcuts::listed(chords)
-                    .into_iter()
-                    .filter(|(command, keys)| {
-                        let said = keys
-                            .iter()
-                            .map(|k| shortcuts::said(ui.ctx(), k).to_lowercase());
-                        let found = wanted.is_empty()
-                            || command.title().to_lowercase().contains(&wanted)
-                            || command.action().to_lowercase().contains(&wanted)
-                            || (*command == Command::ToggleChangesView
-                                && ["editor", "diff", "diff viewer", "uncommitted"]
-                                    .iter()
-                                    .any(|word| word.contains(&wanted)))
-                            || said.into_iter().any(|k| k.contains(&wanted));
-                        // Orca lists the board's toggle only where there is a board.
-                        let offered =
-                            *command != Command::ToggleBoard || self.settings.workspace_board;
-                        found
-                            && offered
-                            && match self.shortcut_filter {
-                                "modified" => shortcuts::modified(chords, *command),
-                                "unassigned" => keys.is_empty(),
-                                "conflicts" => {
-                                    shortcuts::conflicts(chords, *command)
-                                        || shortcuts::blocked(chords, *command, system)
-                                }
-                                _ => true,
-                            }
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    quiet(ui, "No shortcuts match those filters.");
-                }
-                let mut change = None;
-                for group in [
-                    "Global",
-                    "Tabs",
-                    "Tab Navigation",
-                    "Terminal Panes",
-                    "Editors",
-                ] {
-                    let mine: Vec<_> = rows.iter().filter(|(c, _)| c.group() == group).collect();
-                    if mine.is_empty() {
-                        continue;
-                    }
-                    section(ui, group);
-                    for (command, keys) in mine {
-                        let blocked =
-                            shortcuts::blocked(&self.settings.shortcuts, *command, system);
-                        if let Some(asked) = self.shortcut_row(ui, *command, keys, blocked) {
-                            change = Some(asked);
-                        }
-                    }
-                }
-                if let Some(change) = change {
-                    self.change_shortcut(change);
-                }
-                section(ui, "Bound where they apply");
-                egui::Grid::new("fixed-shortcuts")
-                    .num_columns(2)
-                    .spacing([32.0, 6.0])
-                    .show(ui, |ui| {
-                        // Bound where they apply, so a terminal keeps the same keys.
-                        for (title, keys) in [
-                            ("Save file", (egui::Modifiers::COMMAND, egui::Key::S)),
-                            (
-                                "Preview Markdown",
-                                (
-                                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                    egui::Key::V,
-                                ),
-                            ),
-                            (
-                                "Send chat message",
-                                (egui::Modifiers::COMMAND, egui::Key::Enter),
-                            ),
-                            (
-                                "Next change in a diff",
-                                (egui::Modifiers::NONE, egui::Key::F7),
-                            ),
-                            (
-                                "Previous change in a diff",
-                                (egui::Modifiers::SHIFT, egui::Key::F7),
-                            ),
-                        ] {
-                            ui.label(RichText::new(title).size(13.5));
-                            let keys = egui::KeyboardShortcut::new(keys.0, keys.1);
-                            ui.label(
-                                RichText::new(ui.ctx().format_shortcut(&keys))
-                                    .monospace()
-                                    .weak(),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                if self.keybindings.has_overrides()
-                    && ui.button("Reset shortcuts")
-                        .on_hover_text("Remove this platform’s overrides and restore shared bindings or defaults.")
-                        .clicked()
-                {
-                    self.update_shortcuts(None);
-                }
-            }
-            Pane::Stats => {
-                // Read now and then: the page is redrawn far more often than this
-                // changes.
-                let fresh = |(at, _): &(std::time::Instant, _)| at.elapsed().as_secs() < 5;
-                if !self.stats.as_ref().is_some_and(fresh) {
-                    let read = ruca_workspace::activity_stats::summary(self.store.profile_dir());
-                    self.stats = Some((std::time::Instant::now(), read.unwrap_or_default()));
-                }
-                if let Some((_, stats)) = &self.stats {
-                    let rows = [
-                        ("Agents spawned", stats.total_agents_spawned.to_string()),
-                        ("Time agents worked", worked_for(stats.total_agent_time_ms)),
-                        ("PRs created", stats.total_prs_created.to_string()),
-                    ];
-                    if let Some(first) = stats.first_event_at.filter(|at| *at > 0)
-                        && let Some(since) = calendar_date(first, jiff::tz::TimeZone::system())
-                    {
-                        ui.label(
-                            RichText::new(format!("Tracking since {since}"))
-                                .size(12.5)
-                                .weak(),
-                        );
-                    }
-                    egui::Grid::new("activity")
-                        .num_columns(2)
-                        .spacing([32.0, 6.0])
-                        .show(ui, |ui| {
-                            for (title, value) in rows {
-                                ui.label(RichText::new(title).size(13.5));
-                                ui.label(RichText::new(value).monospace().weak());
-                                ui.end_row();
-                            }
-                        });
-                }
-            }
+            Pane::Input => self.input_settings(ui),
+            Pane::Notifications => self.notification_settings(ui),
+            Pane::Shortcuts => self.shortcut_settings(ui),
+            Pane::Stats => self.stats_settings(ui),
             Pane::Integrations => self.integration_settings(ui),
             Pane::Plugins => self.plugins_settings(ui),
-            Pane::Advanced => {
-                // Orca's Experimental: Terminal attention.
-                section(ui, "Experimental");
-                controls::switch_row(
-                    ui,
-                    &mut self.settings.terminal_attention,
-                    "Terminal attention",
-                );
-                ui.label(
-                    RichText::new(
-                        "Keeps a pane-level highlight visible after terminal bell or agent-completion events until you interact with that pane. Experimental while we tune the signal.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                section(ui, "Diagnostics");
-                // The same now-and-then reading, and again for another workspace.
-                let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
-                    at.elapsed().as_secs() < 5 && *path == self.workspace
-                };
-                if !self.diagnostics.as_ref().is_some_and(read) {
-                    let checks = diagnose(self.workspace.as_deref());
-                    let now = std::time::Instant::now();
-                    self.diagnostics = Some((now, self.workspace.clone(), checks));
-                }
-                let p = theme::palette(ui.ctx());
-                for (status, message) in self.diagnostics.iter().flat_map(|d| &d.2) {
-                    let (mark, color) = match status.as_str() {
-                        "pass" => ("OK", p.git_added),
-                        "fail" => ("Failed", p.destructive),
-                        _ => ("Check", p.status_warning),
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(mark).size(12.5).color(color));
-                        ui.label(RichText::new(message).size(13.5));
-                    });
-                }
-            }
+            Pane::Advanced => self.advanced_settings(ui),
         }
     }
 
@@ -2025,8 +1213,8 @@ impl Desktop {
         let title = command.title();
         let modified = shortcuts::modified(chords, command);
         let mut change = None;
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        controls::rule(ui);
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(title).size(13.5))
                 .on_hover_text(command.action());
             if modified {
@@ -2117,6 +1305,8 @@ impl Desktop {
             {
                 change = Some(ShortcutChange::Reset(command));
             }
+            // Whole on the next line when there is no room left on this one.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if !keys.is_empty() && controls::ghost_button(ui, true, "Disable shortcut").clicked() {
                 change = Some(ShortcutChange::Disable(command));
             }
@@ -2221,12 +1411,8 @@ impl Desktop {
     /// Orca's agents catalog: each installed agent with its switch, Default and Set as default,
     /// and its details: binary path, launch arguments and environment. Refresh looks again.
     fn agent_settings(&mut self, ui: &mut Ui) {
-        let quiet = |ui: &mut Ui, text: &str| {
-            ui.label(RichText::new(text).size(12.5).weak());
-        };
         // Orca's Open agents as.
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Open agents as").size(14.0));
+        group(ui, "New agents", |ui| {
             let surfaces = [
                 ("chat", "Chat"),
                 ("terminal", "Terminal"),
@@ -2236,91 +1422,79 @@ impl Desktop {
                 .iter()
                 .find(|(s, _)| *s == self.settings.agents_open_as)
                 .map_or("terminal", |(s, _)| s);
-            if let Some(surface) = controls::segmented(ui, current, &surfaces) {
-                self.settings.agents_open_as = surface.to_owned();
-            }
-        });
-        quiet(
-            ui,
-            match self.settings.agents_open_as.as_str() {
+            let about = match current {
                 "chat" => {
                     "New agents will launch in chat mode by default. Chat: rich messages, visuals and images."
                 }
                 "per-agent" => "Each agent opens as its own choice below.",
                 _ => "New agents will launch as CLI by default. Terminal: each agent's own CLI.",
-            },
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Installed").size(15.0));
-            ui.label(
-                RichText::new(format!("{} detected", self.installed_agents.len()))
-                    .size(12.0)
-                    .weak(),
-            );
-            if ui
-                .button("Refresh")
-                .on_hover_text("Re-read your shell PATH and re-detect installed agents")
-                .clicked()
-            {
-                self.installed_agents = ruca_terminal::agents::installed();
-                self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
+            };
+            let surface = row(ui, "Open agents as", about, |ui| {
+                controls::segmented(ui, current, &surfaces)
+            });
+            if let Some(surface) = surface {
+                self.settings.agents_open_as = surface.to_owned();
             }
         });
-        if self.installed_agents.is_empty() {
-            quiet(
-                ui,
-                "No agents detected. If one is installed, the probe may have timed out.",
-            );
-        }
         // The default to set, or an agent to show or hide.
         let mut default = None;
         let mut shown = None;
         let preferences = &self.agent_preferences;
         let settings = &mut self.settings;
-        for agent in &self.installed_agents {
-            let id = agent.id;
-            let offered = !preferences.disabled_tui_agents.contains(id);
-            let leads = preferences.default_tui_agent.as_deref() == Some(id);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(id).size(14.0).strong())
-                    .on_hover_text(agent.executable.display().to_string());
-                if leads {
-                    ui.label(RichText::new("Default").size(11.0).weak());
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mut on = offered;
-                    let switch = ui.add(egui::Checkbox::without_text(&mut on));
-                    let name = format!("{id} availability");
-                    switch.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &name)
+        let detected = format!("{} detected", self.installed_agents.len());
+        let beside = |ui: &mut Ui| {
+            quiet(ui, &detected);
+            ui.button("Refresh")
+                .on_hover_text("Re-read your shell PATH and re-detect installed agents")
+                .clicked()
+        };
+        let refresh = group_with(ui, "Installed", beside, |ui| {
+            if self.installed_agents.is_empty() {
+                quiet(
+                    ui,
+                    "No agents detected. If one is installed, the probe may have timed out.",
+                );
+            }
+            for agent in &self.installed_agents {
+                let id = agent.id;
+                let offered = !preferences.disabled_tui_agents.contains(id);
+                let leads = preferences.default_tui_agent.as_deref() == Some(id);
+                controls::rule(ui);
+                ui.horizontal(|ui| {
+                    agent_docs::mark(ui, id);
+                    ui.label(RichText::new(id).size(14.0))
+                        .on_hover_text(agent.executable.display().to_string());
+                    if leads {
+                        ui.label(RichText::new("Default").size(11.0).weak());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut on = offered;
+                        let switch = controls::switch(ui, &mut on, &format!("{id} availability"));
+                        if switch.on_hover_text(format!("Offer {id}")).changed() {
+                            shown = Some((id, on));
+                        }
+                        // Orca's Choose per agent, for those the chat runs.
+                        if settings.agents_open_as == "per-agent"
+                            && crate::chat::provider_of(id).is_some()
+                        {
+                            let surface = settings
+                                .agent_surfaces
+                                .entry(id.to_owned())
+                                .or_insert_with(|| "terminal".to_owned());
+                            ui.selectable_value(surface, "terminal".to_owned(), "Terminal");
+                            ui.selectable_value(surface, "chat".to_owned(), "Chat");
+                        }
+                        let (label, set) = if leads {
+                            ("Clear default agent", "auto")
+                        } else {
+                            ("Set as default", id)
+                        };
+                        if ui.add_enabled(offered, egui::Button::new(label)).clicked() {
+                            default = Some(set);
+                        }
                     });
-                    if switch.on_hover_text(format!("Offer {id}")).changed() {
-                        shown = Some((id, on));
-                    }
-                    // Orca's Choose per agent, for those the chat runs.
-                    if settings.agents_open_as == "per-agent"
-                        && crate::chat::provider_of(id).is_some()
-                    {
-                        let surface = settings
-                            .agent_surfaces
-                            .entry(id.to_owned())
-                            .or_insert_with(|| "terminal".to_owned());
-                        ui.selectable_value(surface, "terminal".to_owned(), "Terminal");
-                        ui.selectable_value(surface, "chat".to_owned(), "Chat");
-                    }
-                    let (label, set) = if leads {
-                        ("Clear default agent", "auto")
-                    } else {
-                        ("Set as default", id)
-                    };
-                    if ui.add_enabled(offered, egui::Button::new(label)).clicked() {
-                        default = Some(set);
-                    }
                 });
-            });
-            egui::CollapsingHeader::new(RichText::new("Details").size(12.5))
+                egui::CollapsingHeader::new(RichText::new("Details").size(12.5))
                 .id_salt(("agent-details", id))
                 .show(ui, |ui| {
                     quiet(
@@ -2370,7 +1544,7 @@ impl Desktop {
                     let env = settings.agent_env.entry(id.to_owned()).or_default();
                     let mut gone = None;
                     for (index, (name, value)) in env.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(name)
                                     .font(egui::TextStyle::Monospace)
@@ -2398,7 +1572,13 @@ impl Desktop {
                         env.push((String::new(), String::new()));
                     }
                 });
+            }
+        });
+        if refresh {
+            self.installed_agents = ruca_terminal::agents::installed();
+            self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
         }
+        agent_docs::available(ui, &self.installed_agents);
         // Empty entries are no choice: the settings file keeps only what was set.
         settings
             .agent_paths
@@ -2425,46 +1605,46 @@ impl Desktop {
         }
         // Orca's Keep computer awake row, the status bar's coffee cup as a setting.
         if cfg!(target_os = "macos") {
-            section(ui, "Keep computer awake");
             let modes = [("on", "On"), ("auto", "Agent"), ("off", "Off")];
             let current: &'static str = modes
                 .iter()
                 .find(|(m, _)| *m == self.settings.keep_awake)
                 .map_or("off", |(m, _)| m);
-            if let Some(mode) = controls::segmented(ui, current, &modes) {
-                self.settings.keep_awake = mode.to_owned();
-            }
-            quiet(
-                ui,
-                "Choose On, Agent, or Off. Agent mode prevents idle sleep while agents work, so long runs finish with the lid open. Closing the lid still puts this Mac to sleep.",
-            );
+            group(ui, "Keep computer awake", |ui| {
+                if let Some(mode) = controls::segmented(ui, current, &modes) {
+                    self.settings.keep_awake = mode.to_owned();
+                }
+                quiet(
+                    ui,
+                    "Choose On, Agent, or Off. Agent mode prevents idle sleep while agents work, so long runs finish with the lid open. Closing the lid still puts this Mac to sleep.",
+                );
+            });
         }
         // Orca's Prompt cache timer.
-        section(ui, "Prompt cache timer");
-        quiet(
-            ui,
-            "Claude caches your conversation to reduce costs. When idle too long the cache expires and the next message resends full context at higher cost. This shows a countdown so you know when to resume.",
-        );
-        controls::switch_row(ui, &mut self.settings.cache_timer, "Cache timer");
-        quiet(
-            ui,
-            "Show a countdown in the sidebar after a Claude agent becomes idle.",
-        );
-        if self.settings.cache_timer {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Timer duration").size(14.0));
-                let durations = [(300_000, "5 minutes"), (3_600_000, "1 hour")];
-                if let Some(ttl) = controls::segmented(ui, self.settings.cache_ttl_ms, &durations) {
-                    self.settings.cache_ttl_ms = ttl;
-                }
-            });
+        group(ui, "Prompt cache timer", |ui| {
             quiet(
                 ui,
-                "Match this to your provider's cache TTL. The default is 5 minutes.",
+                "Claude caches your conversation to reduce costs. When idle too long the cache expires and the next message resends full context at higher cost. This shows a countdown so you know when to resume.",
             );
-        }
+            controls::switch_row(ui, &mut self.settings.cache_timer, "Cache timer");
+            quiet(
+                ui,
+                "Show a countdown in the sidebar after a Claude agent becomes idle.",
+            );
+            if self.settings.cache_timer {
+                let durations = [(300_000, "5 minutes"), (3_600_000, "1 hour")];
+                let ttl = row(
+                    ui,
+                    "Timer duration",
+                    "Match this to your provider's cache TTL. The default is 5 minutes.",
+                    |ui| controls::segmented(ui, self.settings.cache_ttl_ms, &durations),
+                );
+                if let Some(ttl) = ttl {
+                    self.settings.cache_ttl_ms = ttl;
+                }
+            }
+        });
         // Orca's Session Search: the index that searches inside sessions, on this computer.
-        section(ui, "Session Search");
         if self.agent_list.search.is_none() {
             let status = self.sessions.chats().and_then(|c| c.vault_search_status());
             self.agent_list.search = status.ok().map(|s| {
@@ -2475,20 +1655,23 @@ impl Desktop {
             });
         }
         let (mut on, messages) = self.agent_list.search.unwrap_or((false, 0));
-        if controls::switch_row(ui, &mut on, "Search inside sessions").changed() {
-            match self
-                .sessions
-                .chats()
-                .and_then(|c| c.configure_vault_search(on))
-            {
-                Ok(_) => self.agent_list.again(),
-                Err(e) => self.error = Some(e.to_string()),
+        group(ui, "Session Search", |ui| {
+            if controls::switch_row(ui, &mut on, "Search inside sessions").changed() {
+                match self
+                    .sessions
+                    .chats()
+                    .and_then(|c| c.configure_vault_search(on))
+                {
+                    Ok(_) => self.agent_list.again(),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
             }
-        }
-        quiet(ui, &format!("This computer · {messages} msgs indexed"));
-        if ui.button("Clear search data").clicked() {
-            self.clearing_search = true;
-        }
+            quiet(ui, &format!("This computer · {messages} msgs indexed"));
+            controls::rule(ui);
+            if ui.button("Clear search data").clicked() {
+                self.clearing_search = true;
+            }
+        });
         if self.clearing_search {
             let answer =
                 egui::Modal::new(egui::Id::new("clear-search-data")).show(ui.ctx(), |ui| {
@@ -2522,108 +1705,108 @@ impl Desktop {
     /// terminals, and colors laid over the palette in use.
     fn terminal_theme_settings(&mut self, ui: &mut Ui) {
         use crate::terminal_themes::{self, BUILT_IN};
-        section(ui, "Terminal themes");
         let custom: Vec<String> = self
             .settings
             .custom_terminal_themes
             .iter()
             .map(|t| t.name.clone())
             .collect();
-        for (label, chosen) in [
-            ("Dark theme", &mut self.settings.terminal_dark_theme),
-            ("Light theme", &mut self.settings.terminal_light_theme),
-        ] {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(14.0));
-                let shown = if chosen.is_empty() {
-                    "App colors".to_owned()
-                } else {
-                    chosen.clone()
-                };
-                egui::ComboBox::from_id_salt(label)
-                    .selected_text(shown)
-                    .height(320.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(chosen, String::new(), "App colors");
-                        for name in BUILT_IN
-                            .iter()
-                            .map(|t| t.name)
-                            .chain(custom.iter().map(String::as_str))
-                        {
-                            ui.selectable_value(chosen, name.to_owned(), name);
-                        }
-                    });
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Import themes").size(14.0));
-            for (label, source) in [
-                ("Import from Ghostty", "ghostty"),
-                ("Import from Kitty", "kitty"),
-                ("Import from Warp", "warp"),
+        group(ui, "Terminal themes", |ui| {
+            for (label, chosen) in [
+                ("Dark theme", &mut self.settings.terminal_dark_theme),
+                ("Light theme", &mut self.settings.terminal_light_theme),
             ] {
-                if ui.button(label).clicked() {
-                    match terminal_themes::import(source) {
-                        Ok(themes) => {
-                            let count = themes.len();
-                            let kept = &mut self.settings.custom_terminal_themes;
-                            for theme in themes {
-                                kept.retain(|t| t.name != theme.name);
-                                kept.push(theme);
+                row(ui, label, "", |ui| {
+                    let shown = if chosen.is_empty() {
+                        "App colors".to_owned()
+                    } else {
+                        chosen.clone()
+                    };
+                    egui::ComboBox::from_id_salt(label)
+                        .selected_text(shown)
+                        .height(320.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(chosen, String::new(), "App colors");
+                            for name in BUILT_IN
+                                .iter()
+                                .map(|t| t.name)
+                                .chain(custom.iter().map(String::as_str))
+                            {
+                                ui.selectable_value(chosen, name.to_owned(), name);
                             }
-                            crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
+                        });
+                });
+            }
+            row(ui, "Import themes", "", |ui| {
+                for (label, source) in [
+                    ("Import from Ghostty", "ghostty"),
+                    ("Import from Kitty", "kitty"),
+                    ("Import from Warp", "warp"),
+                ] {
+                    if ui.button(label).clicked() {
+                        match terminal_themes::import(source) {
+                            Ok(themes) => {
+                                let count = themes.len();
+                                let kept = &mut self.settings.custom_terminal_themes;
+                                for theme in themes {
+                                    kept.retain(|t| t.name != theme.name);
+                                    kept.push(theme);
+                                }
+                                crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
+                            }
+                            Err(e) => self.error = Some(e),
                         }
-                        Err(e) => self.error = Some(e),
                     }
                 }
-            }
-        });
-        egui::CollapsingHeader::new("Color overrides")
-            .id_salt("terminal-color-overrides")
-            .show(ui, |ui| {
-                let names = [
-                    "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
-                ];
-                let keys: Vec<(String, String)> = [
-                    ("background", "Background".to_owned()),
-                    ("foreground", "Foreground".to_owned()),
-                    ("cursor", "Cursor".to_owned()),
-                    ("selection", "Selection".to_owned()),
-                ]
-                .into_iter()
-                .map(|(k, n)| (k.to_owned(), n))
-                .chain((0..16).map(|n| {
-                    let bright = if n >= 8 { "Bright " } else { "" };
-                    (format!("color{n}"), format!("{bright}{}", names[n % 8]))
-                }))
-                .collect();
-                let in_use = self.terminal_palette(ui.ctx());
-                let overrides = &mut self.settings.terminal_overrides;
-                for (key, name) in keys {
-                    let current = match key.as_str() {
-                        "background" => in_use.background,
-                        "foreground" => in_use.foreground,
-                        "cursor" => in_use.cursor,
-                        "selection" => in_use.selection,
-                        other => in_use.ansi[other[5..].parse::<usize>().unwrap_or(0)],
-                    };
-                    ui.horizontal(|ui| {
-                        let [_, r, g, b] = current.to_be_bytes();
-                        let mut rgb = [r, g, b];
-                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                            let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-                            overrides.retain(|(k, _)| *k != key);
-                            overrides.push((key.clone(), hex));
-                        }
-                        ui.label(name);
-                        if overrides.iter().any(|(k, _)| *k == key)
-                            && ui.small_button("Reset").clicked()
-                        {
-                            overrides.retain(|(k, _)| *k != key);
-                        }
-                    });
-                }
             });
+            controls::rule(ui);
+            egui::CollapsingHeader::new(RichText::new("Color overrides").size(14.0))
+                .id_salt("terminal-color-overrides")
+                .show(ui, |ui| {
+                    let names = [
+                        "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
+                    ];
+                    let keys: Vec<(String, String)> = [
+                        ("background", "Background".to_owned()),
+                        ("foreground", "Foreground".to_owned()),
+                        ("cursor", "Cursor".to_owned()),
+                        ("selection", "Selection".to_owned()),
+                    ]
+                    .into_iter()
+                    .map(|(k, n)| (k.to_owned(), n))
+                    .chain((0..16).map(|n| {
+                        let bright = if n >= 8 { "Bright " } else { "" };
+                        (format!("color{n}"), format!("{bright}{}", names[n % 8]))
+                    }))
+                    .collect();
+                    let in_use = self.terminal_palette(ui.ctx());
+                    let overrides = &mut self.settings.terminal_overrides;
+                    for (key, name) in keys {
+                        let current = match key.as_str() {
+                            "background" => in_use.background,
+                            "foreground" => in_use.foreground,
+                            "cursor" => in_use.cursor,
+                            "selection" => in_use.selection,
+                            other => in_use.ansi[other[5..].parse::<usize>().unwrap_or(0)],
+                        };
+                        ui.horizontal(|ui| {
+                            let [_, r, g, b] = current.to_be_bytes();
+                            let mut rgb = [r, g, b];
+                            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                                overrides.retain(|(k, _)| *k != key);
+                                overrides.push((key.clone(), hex));
+                            }
+                            ui.label(name);
+                            if overrides.iter().any(|(k, _)| *k == key)
+                                && ui.small_button("Reset").clicked()
+                            {
+                                overrides.retain(|(k, _)| *k != key);
+                            }
+                        });
+                    }
+                });
+        });
     }
 
     /// Orca's Add Quick Command and Edit Quick Command dialog.
@@ -2735,18 +1918,6 @@ impl Desktop {
     }
 
     fn appearance_settings(&mut self, ui: &mut Ui) {
-        // Orca's Theme: which mode shows, and the theme of each.
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Theme").size(14.0));
-            let modes = [("system", "System"), ("dark", "Dark"), ("light", "Light")];
-            let current: &'static str = modes
-                .iter()
-                .find(|(mode, _)| *mode == self.settings.appearance)
-                .map_or("system", |(mode, _)| mode);
-            if let Some(mode) = controls::segmented(ui, current, &modes) {
-                self.settings.appearance = mode.to_owned();
-            }
-        });
         let packs: Vec<(String, String, bool)> = self
             .appearance
             .iter()
@@ -2758,172 +1929,178 @@ impl Desktop {
                 })
             })
             .collect();
-        for (dark, label) in [(true, "Dark theme"), (false, "Light theme")] {
-            let built_in = if dark { "Dark" } else { "Light" };
-            let slot = if dark {
-                &mut self.settings.dark_theme
-            } else {
-                &mut self.settings.light_theme
-            };
-            let shown = match slot.as_str() {
-                "" => built_in,
-                "terminal" => "Match terminal",
-                key => packs
-                    .iter()
-                    .find(|(k, ..)| k == key)
-                    .map_or(built_in, |(_, title, _)| title.as_str()),
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(14.0));
-                egui::ComboBox::from_id_salt(label)
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(slot, String::new(), built_in);
-                        ui.selectable_value(
-                            slot,
-                            "terminal".to_owned(),
-                            "Match terminal (dynamic)",
-                        );
-                        let mine: Vec<_> = packs.iter().filter(|(.., d)| *d == dark).collect();
-                        if !mine.is_empty() {
-                            ui.label(RichText::new("More themes").size(11.0).weak());
-                        }
-                        for (key, title, _) in mine {
-                            ui.selectable_value(slot, key.clone(), title);
-                        }
-                    });
+        group(ui, "Interface", |ui| {
+            // Orca's Theme: which mode shows, and the theme of each.
+            let modes = [("system", "System"), ("dark", "Dark"), ("light", "Light")];
+            let current: &'static str = modes
+                .iter()
+                .find(|(mode, _)| *mode == self.settings.appearance)
+                .map_or("system", |(mode, _)| mode);
+            let mode = row(ui, "Theme", "", |ui| {
+                controls::segmented(ui, current, &modes)
             });
-        }
-        controls::switch_row(
-            ui,
-            &mut self.settings.show_app_name,
-            "Show app name in the title bar",
-        );
-        controls::switch_row(ui, &mut self.settings.app_rail, "App rail").on_hover_text(
-            "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
-        );
-        // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
-        // sidebar and the rail's Customize turn these off.
-        controls::switch_row(ui, &mut self.settings.rail_tasks, "Show tasks button");
-        controls::switch_row(
-            ui,
-            &mut self.settings.rail_automations,
-            "Show automations button",
-        );
-        controls::switch_row(ui, &mut self.settings.rail_skills, "Show skills button");
-        controls::switch_row(
-            ui,
-            &mut self.settings.rail_artifacts,
-            "Show artifacts button",
-        );
-        // Orca's View > Status Bar.
-        controls::switch_row(ui, &mut self.settings.status_bar, "Status bar");
-        section(ui, "Chat appearance");
-        crate::chat::appearance::settings(
-            ui,
-            &mut self.settings.chat_appearance,
-            &mut self.settings.chat_width,
-        );
-        // Orca's Chat UI › Behavior: the row under the composer.
-        controls::switch_row(
-            ui,
-            &mut self.settings.composer_details,
-            "Display folder and branch details",
-        );
-        // Orca's Sidebar: the cards in detail or compact, and the left sidebar's tint.
-        section(ui, "Sidebar");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Worktree cards").size(14.0));
-            let layouts = [(false, "Detailed"), (true, "Compact")];
-            if let Some(compact) = controls::segmented(ui, self.settings.compact_cards, &layouts) {
-                self.settings.compact_cards = compact;
+            if let Some(mode) = mode {
+                self.settings.appearance = mode.to_owned();
             }
-        });
-        let multiple = crate::sidebar::project_badges::multiple(
-            &self.projects,
-            &self.settings.hidden_projects,
-        );
-        crate::sidebar::display::controls_for_cards(ui, &mut self.settings, multiple, false);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Left sidebar appearance").size(14.0));
-            let modes = [(false, "Default"), (true, "Tinted")];
-            if let Some(tinted) = controls::segmented(ui, self.settings.sidebar_tinted, &modes) {
-                self.settings.sidebar_tinted = tinted;
+            for (dark, label) in [(true, "Dark theme"), (false, "Light theme")] {
+                let built_in = if dark { "Dark" } else { "Light" };
+                let slot = if dark {
+                    &mut self.settings.dark_theme
+                } else {
+                    &mut self.settings.light_theme
+                };
+                let shown = match slot.as_str() {
+                    "" => built_in,
+                    "terminal" => "Match terminal",
+                    key => packs
+                        .iter()
+                        .find(|(k, ..)| k == key)
+                        .map_or(built_in, |(_, title, _)| title.as_str()),
+                };
+                row(ui, label, "App colors for this mode.", |ui| {
+                    egui::ComboBox::from_id_salt(label)
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(slot, String::new(), built_in);
+                            ui.selectable_value(
+                                slot,
+                                "terminal".to_owned(),
+                                "Match terminal (dynamic)",
+                            );
+                            let mine: Vec<_> = packs.iter().filter(|(.., d)| *d == dark).collect();
+                            if !mine.is_empty() {
+                                ui.label(RichText::new("More themes").size(11.0).weak());
+                            }
+                            for (key, title, _) in mine {
+                                ui.selectable_value(slot, key.clone(), title);
+                            }
+                        });
+                });
             }
-        });
-        ui.label(
-            RichText::new(
-                "Keep the left sidebar default or tint it. To follow the terminal, pick Match Terminal as the Light or Dark theme.",
-            )
-            .size(12.5)
-            .weak(),
-        );
-        if self.settings.sidebar_tinted {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Sidebar tint").size(14.0));
-                ui.color_edit_button_srgb(&mut self.settings.sidebar_tint);
+            // The window's scale, also on Command with plus, minus and zero.
+            row(ui, "UI zoom", "", |ui| {
+                let zoom = ui.ctx().zoom_factor();
+                if ui.button("Zoom out").clicked() {
+                    ui.ctx().set_zoom_factor((zoom - 0.1).clamp(0.5, 2.0));
+                }
+                ui.label(format!("{}%", (zoom * 100.0).round() as u32));
+                if ui.button("Zoom in").clicked() {
+                    ui.ctx().set_zoom_factor((zoom + 0.1).clamp(0.5, 2.0));
+                }
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Tint strength").size(14.0));
-                ui.add(
-                    egui::Slider::new(&mut self.settings.sidebar_tint_strength, 0.0..=0.5)
-                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                );
-            });
-        }
-        // Orca's File explorer.
-        section(ui, "File explorer");
-        controls::switch_row(
-            ui,
-            &mut self.settings.show_git_ignored,
-            "Show Git-ignored files",
-        );
-        ui.label(
-            RichText::new("Files matched by .gitignore.")
-                .size(12.5)
-                .weak(),
-        );
-        controls::switch_row(
-            ui,
-            &mut self.settings.follow_symlinks,
-            "Follow symlinked directories",
-        );
-        ui.label(
-            RichText::new("Open a linked folder in the tree when it leads inside the workspace.")
-                .size(12.5)
-                .weak(),
-        );
-        // Orca's UI zoom, the window's scale, also on Command with plus, minus and zero.
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("UI zoom").size(14.0));
-            let zoom = ui.ctx().zoom_factor();
-            if ui.button("Zoom out").clicked() {
-                ui.ctx().set_zoom_factor((zoom - 0.1).clamp(0.5, 2.0));
-            }
-            ui.label(format!("{}%", (zoom * 100.0).round() as u32));
-            if ui.button("Zoom in").clicked() {
-                ui.ctx().set_zoom_factor((zoom + 0.1).clamp(0.5, 2.0));
-            }
-        });
-        // Orca's Tab order, for Switch Tab on Ctrl+Tab.
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Tab order").size(14.0));
+            // Orca's Tab order, for Switch Tab on Ctrl+Tab.
             let orders = [(true, "Most recent"), (false, "Tab strip order")];
-            if let Some(recent) = controls::segmented(ui, self.settings.tab_order_recent, &orders) {
+            let recent = row(
+                ui,
+                "Tab order",
+                "Cycle through tabs by last use or by position.",
+                |ui| controls::segmented(ui, self.settings.tab_order_recent, &orders),
+            );
+            if let Some(recent) = recent {
                 self.settings.tab_order_recent = recent;
             }
-        });
-        ui.label(RichText::new("Recent or tab strip.").size(12.5).weak());
-        ui.add_space(6.0);
-        if let Some(dir) =
-            crate::picker::folder(&ui.button("Install theme pack…"), "theme-pack", None)
-        {
-            match self.store.install_theme_pack(&dir) {
-                // Cleared so the next frame reads the catalog with the new pack.
-                Ok(_) => self.appearance = None,
-                Err(e) => self.error = Some(e.to_string()),
+            controls::rule(ui);
+            let install = ui.button("Install theme pack…");
+            if let Some(dir) = crate::picker::folder(&install, "theme-pack", None) {
+                match self.store.install_theme_pack(&dir) {
+                    // Cleared so the next frame reads the catalog with the new pack.
+                    Ok(_) => self.appearance = None,
+                    Err(e) => self.error = Some(e.to_string()),
+                }
             }
-        }
+        });
+        group(ui, "Chat appearance", |ui| {
+            crate::chat::appearance::settings(
+                ui,
+                &mut self.settings.chat_appearance,
+                &mut self.settings.chat_width,
+            );
+            // Orca's Chat UI › Behavior: the row under the composer.
+            controls::switch_row(
+                ui,
+                &mut self.settings.composer_details,
+                "Display folder and branch details",
+            );
+        });
+        group(ui, "Window & sidebar", |ui| {
+            let s = &mut self.settings;
+            controls::switch_row(ui, &mut s.show_app_name, "Show app name in the title bar");
+            controls::switch_row(ui, &mut s.app_rail, "App rail");
+            quiet(
+                ui,
+                "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
+            );
+            // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
+            // sidebar and the rail's Customize turn these off.
+            controls::switch_row(ui, &mut s.rail_tasks, "Show tasks button");
+            controls::switch_row(ui, &mut s.rail_automations, "Show automations button");
+            controls::switch_row(ui, &mut s.rail_skills, "Show skills button");
+            controls::switch_row(ui, &mut s.rail_artifacts, "Show artifacts button");
+            // Orca's View > Status Bar.
+            controls::switch_row(ui, &mut s.status_bar, "Status bar");
+        });
+        // Orca's Sidebar: the cards in detail or compact, and the left sidebar's tint.
+        group(ui, "Sidebar", |ui| {
+            let layouts = [(false, "Detailed"), (true, "Compact")];
+            let compact = row(ui, "Worktree cards", "", |ui| {
+                controls::segmented(ui, self.settings.compact_cards, &layouts)
+            });
+            if let Some(compact) = compact {
+                self.settings.compact_cards = compact;
+            }
+            let multiple = crate::sidebar::project_badges::multiple(
+                &self.projects,
+                &self.settings.hidden_projects,
+            );
+            crate::sidebar::display::controls_for_cards(ui, &mut self.settings, multiple, false);
+            let modes = [(false, "Default"), (true, "Tinted")];
+            let tinted = row(
+                ui,
+                "Left sidebar appearance",
+                "Keep the left sidebar default or tint it. To follow the terminal, pick Match Terminal as the Light or Dark theme.",
+                |ui| controls::segmented(ui, self.settings.sidebar_tinted, &modes),
+            );
+            if let Some(tinted) = tinted {
+                self.settings.sidebar_tinted = tinted;
+            }
+            if self.settings.sidebar_tinted {
+                row(
+                    ui,
+                    "Sidebar tint",
+                    "Color added to the sidebar background.",
+                    |ui| ui.color_edit_button_srgb(&mut self.settings.sidebar_tint),
+                );
+                row(
+                    ui,
+                    "Tint strength",
+                    "Adjust the sidebar tint intensity.",
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.sidebar_tint_strength, 0.0..=0.5)
+                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        )
+                    },
+                );
+            }
+        });
+        // Orca's File explorer.
+        group(ui, "File explorer", |ui| {
+            controls::switch_row(
+                ui,
+                &mut self.settings.show_git_ignored,
+                "Show Git-ignored files",
+            );
+            quiet(ui, "Files matched by .gitignore.");
+            controls::switch_row(
+                ui,
+                &mut self.settings.follow_symlinks,
+                "Follow symlinked directories",
+            );
+            quiet(
+                ui,
+                "Open a linked folder in the tree when it leads inside the workspace.",
+            );
+        });
     }
 }
 
