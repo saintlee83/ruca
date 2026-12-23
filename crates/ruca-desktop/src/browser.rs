@@ -66,6 +66,9 @@ fn address(input: &str) -> io::Result<Url> {
 /// a page gets less than a browser gives one opened from a file: only the kinds of file a page
 /// is made of, from the workspace it was opened in, and no way to the network.
 const LOCAL: &str = "ruca-file";
+/// Orca's 32-point address slot, 4 above and below it, and the line.
+#[cfg(target_os = "macos")]
+const TOOLBAR_HEIGHT: f32 = 41.0;
 
 /// Where Windows shows the local scheme's pages. It has no schemes of its own, so wry serves
 /// `ruca-file://workspace/a` there as `https://ruca-file.workspace/a`, which the webview hands
@@ -962,7 +965,7 @@ impl Browser {
         let (canvas, line, field_fill) = p.strip_toolbar();
         let bar = egui::Rect::from_min_size(
             ui.cursor().min,
-            egui::vec2(ui.available_width(), crate::theme::TOOLBAR_HEIGHT),
+            egui::vec2(ui.available_width(), TOOLBAR_HEIGHT),
         );
         let corner = crate::theme::CARD_RADIUS - 1;
         let top = egui::CornerRadius {
@@ -976,7 +979,7 @@ impl Browser {
             bar.bottom() - 0.5,
             egui::Stroke::new(1.0_f32, line),
         );
-        controls::strip(ui, crate::theme::TOOLBAR_HEIGHT, 12.0, |ui| {
+        controls::strip(ui, TOOLBAR_HEIGHT, 12.0, |ui| {
             // Orca's arrows, and Reload that turns Stop while the page loads.
             for (icon, label, enabled, direction) in [
                 (Icon::ArrowLeft, "Back", back, Action::Back),
@@ -1127,6 +1130,9 @@ impl Browser {
                             egui::TextEdit::singleline(&mut self.url)
                                 .hint_text("Search or enter address")
                                 .background_color(field_fill)
+                                .margin(egui::Margin::symmetric(10, 2))
+                                .min_size(egui::vec2(0.0, 32.0))
+                                .vertical_align(egui::Align::Center)
                                 .desired_width(f32::INFINITY),
                         )
                     })

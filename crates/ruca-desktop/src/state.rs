@@ -154,6 +154,7 @@ pub struct Settings {
     pub chat_auto_name: bool,
     /// Orca's File changes per turn, under each reply.
     pub chat_changed_files: bool,
+    pub chat_behavior: crate::chat::behavior::Behavior,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
@@ -483,6 +484,7 @@ impl Default for Settings {
             remember_chat_text: false,
             chat_auto_name: false,
             chat_changed_files: true,
+            chat_behavior: Default::default(),
             terminal_attention: false,
             cache_timer: false,
             cache_ttl_ms: 300_000,

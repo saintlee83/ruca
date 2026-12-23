@@ -319,7 +319,9 @@ impl Split<Terminal> {
         for pane in &mut panes {
             pane.expanded = false;
         }
-        panes[(current + if forward { 1 } else { count - 1 }) % count].grab_focus();
+        let next = &mut panes[(current + if forward { 1 } else { count - 1 }) % count];
+        next.grab_focus();
+        next.flash = true;
     }
 
     pub fn focused_mut(&mut self) -> &mut Terminal {
@@ -409,8 +411,8 @@ impl Split<Terminal> {
                 // The first side's share of the row or the column, by the panes in it.
                 let (before, after) = (first.span(*down), second.span(*down));
                 let share = before as f32 / (before + after) as f32;
-                // Orca's E′: the frame shows through a gap between the cards, with no line,
-                // not even under the pointer.
+                // Orca's E′: the frame shows through a gap between the cards, with no line at
+                // rest.
                 let gap = theme::GUTTER as i8;
                 let frame = Frame::NONE.inner_margin(egui::Margin {
                     bottom: if *down { gap } else { 0 },
@@ -420,10 +422,21 @@ impl Split<Terminal> {
                 let a = Divider::pane(id, *down, share).show(ui, frame, ratio, |ui| {
                     first.panes(ui, commands, split, edged, workspace)
                 });
+                let rest = ui.available_rect_before_wrap();
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
                     .show_inside(ui, |ui| second.panes(ui, commands, split, edged, workspace))
                     .inner;
+                if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
+                    let gutter = if *down {
+                        rest.with_min_y(rest.top() - theme::GUTTER)
+                            .with_max_y(rest.top())
+                    } else {
+                        rest.with_min_x(rest.left() - theme::GUTTER)
+                            .with_max_x(rest.left())
+                    };
+                    controls::gutter_handle(ui, &handle, gutter, *down);
+                }
                 a.or(b)
             }
         }
@@ -446,14 +459,59 @@ fn pane(
     } else {
         egui::Color32::TRANSPARENT
     };
+    let area = ui.available_rect_before_wrap();
     // With the terminal's own 4 points, Orca's 10 by 6 around the text.
-    controls::card(surface, edge)
+    let action = controls::card(surface, edge)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             pane_body(ui, terminal, commands, split, workspace)
         })
-        .inner
+        .inner;
+    // On the pane's own area: contents too wide for it stretch the frame around them.
+    controls::round_card(ui, area, edge);
+    flash(ui, terminal, area);
+    action
+}
+
+/// How strong Orca's `pane-focus-rim-flash` is after `t` seconds: its keyframes at 24% and
+/// 46% of 1.5 s, each eased out.
+fn flash_at(t: f32) -> f32 {
+    let out = egui::emath::easing::quadratic_out;
+    if t < 0.36 {
+        1.0 - 0.58 * out(t / 0.36)
+    } else if t < 0.69 {
+        0.42 * (1.0 - out((t - 0.36) / 0.33))
+    } else {
+        0.0
+    }
+}
+
+/// Orca's flash of the edge of a pane reached from elsewhere: the next or previous pane's
+/// shortcut, an agent's row, a notice.
+fn flash(ui: &Ui, terminal: &mut Terminal, card: egui::Rect) {
+    let ctx = ui.ctx();
+    let id = terminal.input_id().with("rim-flash");
+    let now = ctx.input(|i| i.time);
+    if std::mem::take(&mut terminal.flash) {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    let Some(since) = ctx.data(|d| d.get_temp::<f64>(id)) else {
+        return;
+    };
+    let shown = flash_at((now - since) as f32);
+    if shown <= 0.0 {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return;
+    }
+    let ink = theme::palette(ctx).locate();
+    ui.painter().rect_stroke(
+        card,
+        theme::CARD_RADIUS,
+        (1.5, ink.gamma_multiply(0.68 * shown)),
+        egui::StrokeKind::Inside,
+    );
+    ctx.request_repaint();
 }
 
 /// One pane's bar and its terminal. `split` tells whether the tab holds other panes.
