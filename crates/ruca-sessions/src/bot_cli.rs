@@ -26,6 +26,12 @@ pub struct RunOptions {
     /// Extra options for the agent, such as "--model opus". Pass "" to remove them.
     #[arg(long, allow_hyphen_values = true)]
     extra_agent_args: Option<String>,
+    /// Continue the last run's conversation instead of starting a new one each time.
+    #[arg(long, conflicts_with = "fresh_session")]
+    reuse_session: bool,
+    /// Start a new conversation for every run. This is the default.
+    #[arg(long)]
+    fresh_session: bool,
 }
 
 impl RunOptions {
@@ -55,6 +61,8 @@ impl RunOptions {
         if let Some(args) = self.extra_agent_args {
             options.extra_args = filled(args);
         }
+        options.reuse_session =
+            self.reuse_session || (options.reuse_session && !self.fresh_session);
         Ok(options)
     }
 }
@@ -242,7 +250,7 @@ pub enum BotAction {
         #[command(flatten)]
         options: RunOptions,
     },
-    /// Change a schedule's missed-run grace, precheck or extra agent arguments. Other settings stay.
+    /// Change a schedule's missed-run grace, precheck, extra agent arguments or session reuse. Other settings stay.
     ScheduleOptions {
         schedule: Uuid,
         #[command(flatten)]

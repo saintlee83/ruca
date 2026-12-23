@@ -140,6 +140,7 @@ fn outcome_windows_use_scheduled_time_and_exclude_future_pending_and_interrupted
         slot_ms,
         created_ms: now,
         state: state.into(),
+        id: Uuid::new_v4(),
         chat: Uuid::new_v4(),
         bot: Uuid::new_v4(),
         turn: None,
@@ -520,6 +521,8 @@ fn the_editor_offers_new_run_and_reopens_it_with_its_project_and_base() -> io::R
     wait(&mut h, "release");
     press(&mut h, "release");
     h.get_by_label("Use project default");
+    h.get_by_label("Create paused").scroll_to_me();
+    h.run_steps(20);
     press(&mut h, "Create paused");
     press(&mut h, "Create");
     let problem = |h: &Window| {
