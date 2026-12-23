@@ -5,7 +5,7 @@ use crate::{
     bots::tests::{Window, setup, wait},
 };
 use egui_kittest::kittest::Queryable;
-use ruca_sessions::chat::Provider;
+use ruca_sessions::chat::{Provider, bots::inbox::Filter};
 
 fn follow(h: &mut Window, bot: Uuid, chat: Option<Uuid>) {
     let ctx = h.ctx.clone();
@@ -54,8 +54,25 @@ fn a_link_shows_an_existing_chat_and_creates_nothing() -> io::Result<()> {
     // A chat is named only together with its own bot.
     follow(&mut h, one, Some(other));
     assert_eq!(h.state_mut().error.take().as_deref(), Some(MISSING));
+    // Reading an answer through a link counts as reading it.
+    let store = h.state().store.profile_dir().join("sessions/chats.sqlite3");
+    rusqlite::Connection::open(store)
+        .and_then(|db| {
+            db.execute(
+                "INSERT INTO turns(chat,session,prompt,state,created,finished)
+                 VALUES(?,?,'Hello','completed',3,4)",
+                [home.to_string(), Uuid::new_v4().to_string()],
+            )
+        })
+        .map_err(io::Error::other)?;
+    let unread = || -> io::Result<bool> {
+        let page = chats.bot_activity(two, Filter::Unseen, None, 100)?;
+        Ok(page.entries.iter().any(|entry| entry.session_id == home))
+    };
+    assert!(unread()?);
     h.state_mut().page = Page::Settings;
     follow(&mut h, two, None);
+    assert!(!unread()?);
     assert_eq!(h.state().error, None);
     assert_eq!(h.state().workspace.as_ref(), Some(&b));
     assert_eq!(h.state().page, Page::Workbench);
@@ -99,13 +116,20 @@ fn a_link_does_not_send_what_is_queued() -> io::Result<()> {
     h.state_mut().benches.insert(b.clone(), tabs);
     for chat in [home, beside] {
         chats.queue_add(chat, "Ship it".into())?;
+        chats.queue_add(chat, "Then tell them".into())?;
     }
     follow(&mut h, two, Some(home));
     wait(&mut h, |h| {
         h.query_all_by_label("Send queued messages").count() == 2
     });
+    // Taking one out is no word to send the other.
+    // In a narrow pane too the rows leave their buttons in reach.
+    h.get_all_by_label("Delete").next().unwrap().click();
+    h.run_steps(20);
+    assert_eq!(h.query_all_by_label("Send queued messages").count(), 2);
+    let left = chats.queue_list(home)?.len() + chats.queue_list(beside)?.len();
+    assert_eq!(left, 3);
     for chat in [home, beside] {
-        assert_eq!(chats.queue_list(chat)?.len(), 1);
         assert!(chats.history(chat, None, 5)?.is_empty());
     }
     // A chat already on screen keeps the state it has.

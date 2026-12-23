@@ -16,17 +16,22 @@ fn find(sessions: &Store, bot: Uuid, chat: Option<Uuid>) -> io::Result<Visit> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(missing()),
         Err(e) => return Err(e),
     };
-    let home = chats.bot_thread(bot.id, HOME)?;
-    let shown = match chat {
-        Some(chat) if chats.bot_of_chat(chat)? == Some(bot.id) => chat,
-        Some(_) => return Err(missing()),
-        None => home.ok_or_else(|| {
-            io::Error::other(
-                "This bot has no Home Chat yet. Open the bot from the sidebar to start one.",
-            )
-        })?,
-    };
-    Ok(Visit::linked(&bot, shown, home == Some(shown)))
+    let mut found = None;
+    chats.visit_bot_activity(bot.id, |entry, _| {
+        if chat.map_or(entry.kind == "thread" && entry.title == HOME, |chat| {
+            entry.session_id == chat
+        }) {
+            found = Some(Visit::existing(bot.id, &bot.cwd, &entry));
+        }
+    })?;
+    let mut visit = found.ok_or_else(|| match chat {
+        Some(_) => missing(),
+        None => io::Error::other(
+            "This bot has no Home Chat yet. Open the bot from the sidebar to start one.",
+        ),
+    })?;
+    visit.linked = true;
+    Ok(visit)
 }
 
 impl Desktop {

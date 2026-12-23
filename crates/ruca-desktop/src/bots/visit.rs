@@ -4,10 +4,7 @@ use super::{AUTOMATIONS, HOME, HOME_TITLE};
 use crate::{Desktop, Page, chat::Chat, navigation::Navigation, tabs::Tab};
 use ruca_sessions::{
     Uuid,
-    chat::{
-        Provider,
-        bots::{Bot, inbox::Entry},
-    },
+    chat::{Provider, bots::inbox::Entry},
 };
 use ruca_workspace::{Project, simplified_path};
 use std::{
@@ -20,7 +17,7 @@ pub(crate) struct Visit {
     folder: PathBuf,
     target: Target,
     /// Asked for by a `ruca://` link, which any web page can hold.
-    linked: bool,
+    pub(super) linked: bool,
 }
 
 enum Target {
@@ -79,21 +76,6 @@ impl Visit {
             },
             linked: false,
         }
-    }
-
-    /// A chat a link names: `home` for the bot's Home Chat.
-    pub(super) fn linked(bot: &Bot, session: Uuid, home: bool) -> Self {
-        let title = if home {
-            HOME_TITLE.to_owned()
-        } else {
-            format!("{} Chat", bot.role.name)
-        };
-        let mut visit = Self::recorded(bot.id, bot.cwd.clone(), session, title);
-        if let Target::Existing { home: at, .. } = &mut visit.target {
-            *at = home;
-        }
-        visit.linked = true;
-        visit
     }
 
     pub(super) fn existing(bot: Uuid, folder: &Path, entry: &Entry) -> Self {
