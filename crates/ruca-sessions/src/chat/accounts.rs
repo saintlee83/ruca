@@ -76,6 +76,23 @@ fn check_name(name: &str) -> io::Result<()> {
 }
 
 impl Chats {
+    /// The home Codex keeps this conversation's session file in.
+    pub(super) fn codex_home(&self, chat: Uuid) -> Option<PathBuf> {
+        let sql = "SELECT home FROM chat_account_homes WHERE chat=? AND provider='codex'";
+        let bound = self
+            .db
+            .query_row(sql, [chat.to_string()], |r| r.get::<_, Vec<u8>>(0))
+            .optional()
+            .ok()?;
+        match bound {
+            Some(home) => decode_home(&home).ok(),
+            None => env::var_os("CODEX_HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| Some(dirs::home_dir()?.join(".codex"))),
+        }
+    }
+
     pub fn accounts(&self) -> io::Result<Vec<Account>> {
         let mut q = self.db.prepare("SELECT provider,name,home FROM provider_accounts WHERE active=1 ORDER BY provider,name").map_err(db_err)?;
         let mut rows = q.query([]).map_err(db_err)?;

@@ -111,6 +111,7 @@ impl Desktop {
                 self.next,
                 Some(
                     crate::Navigation::ResumeConversation(..)
+                        | crate::Navigation::ResumeTranscript(..)
                         | crate::Navigation::ChatActivity(..)
                         | crate::Navigation::Bot(..)
                         | crate::Navigation::OpenTab(..)

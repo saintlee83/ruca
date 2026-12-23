@@ -206,6 +206,28 @@ impl Desktop {
         );
     }
 
+    /// Runs a command in a folder of the workspace, which need not be its root.
+    pub(crate) fn start_terminal_in_folder(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        cwd: PathBuf,
+        argv: Vec<OsString>,
+        second: bool,
+    ) {
+        self.launch_terminal(
+            ctx,
+            Placement {
+                workspace,
+                directory: StartDirectory::Exact(cwd),
+                beside: None,
+                second,
+            },
+            argv,
+            None,
+        );
+    }
+
     fn launch_terminal(
         &mut self,
         ctx: &egui::Context,
@@ -298,6 +320,7 @@ impl Desktop {
             target,
             replaces: false,
             source,
+            resumes: None,
             title: None,
             quick: None,
             review_notes: None,

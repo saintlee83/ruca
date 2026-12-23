@@ -2,7 +2,7 @@
 //!
 //! Claude, Codex and Gemini report a tool call when it starts and again when it is done, with an id
 //! that joins the two. Only Claude streams its thinking, so only it says how long that took.
-//! OpenCode reports a tool once it ended, so its steps have no times.
+//! OpenCode reports a tool once it ended, with its own times, which `steps::opencode` keeps.
 use super::{
     Provider,
     steps::{LIMIT, Step},

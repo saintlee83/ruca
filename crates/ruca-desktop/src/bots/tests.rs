@@ -542,6 +542,11 @@ fn an_at_pick_only_selects_the_local_bot_and_leaves_an_unsent_draft() -> io::Res
     h.get_by_label("Bot · Zebra");
     assert!(h.query_by_label("Bot · Alpine").is_none());
     assert!(h.query_by_label("Bot · Automations").is_none());
+    // An attached paste does not stop the pick, and goes into the bot's message.
+    let long = "p".repeat(40 * 1024);
+    h.input_mut().events.push(egui::Event::Paste(long.clone()));
+    h.run_steps(3);
+    h.get_by_label_contains("Pasted text · ");
     h.get_by_label("Bot · Zebra").click();
     h.run_steps(3);
     let tabs = &h.state().benches[&a];
@@ -550,7 +555,10 @@ fn an_at_pick_only_selects_the_local_bot_and_leaves_an_unsent_draft() -> io::Res
     };
     let draft = &tabs.chat_drafts[id];
     assert_eq!(draft.draft_title(), "Zebra Chat");
-    assert_eq!(draft.composer(), "Check this ");
+    assert_eq!(
+        draft.composer().trim_end(),
+        format!("Check this \n\n{long}")
+    );
     assert!(!draft.submitting());
     assert!(h.state().sessions.chats()?.list()?.is_empty());
     h.state_mut().settings.bots.enabled = false;

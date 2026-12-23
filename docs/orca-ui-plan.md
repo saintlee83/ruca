@@ -189,7 +189,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
-- ◐ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs` — Select the layout, wrapping, whitespace handling and default file tree. Whole files and folders can collapse. Folding arbitrary unchanged lines needs complete file context.
+- ✓ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs, diff/unchanged.rs` — Select the layout, wrapping, whitespace handling, default file tree and whether a file's diff folds its unchanged lines. Folded lines open whole or twenty at a time while the files of a patch fit in 2 MiB.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
 - ✓ [M] Configure sidebar tint, card layout, property rows, pinned copies, ignored files and symlink handling — `settings.rs`, `sidebar/display.rs`, `explorer.rs`.
 - ✓ [M] Group, search, filter and edit shortcuts with multiple bindings and a terminal-first policy — `shortcuts.rs`, `shortcuts/file.rs`.
@@ -220,7 +220,7 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 - ✓ [M] Add the Names filter to the tree — `explorer.rs`
 - ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
 - ✓ [M] Complete the explorer row menu and edit names inline — `explorer/copy.rs, right_sidebar/file_copy.rs` — Local copy and paste, View File and inline renaming are available. Download applies to remote files only.
-- ◐ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs` — Undo is unavailable after moving items to the trash.
+- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs, right_sidebar/put_back.rs`
 - ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
 - ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — SSH forwarding is part of the deferred remote work.
 
@@ -295,7 +295,7 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
 - ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/queued/delivery.rs`. Any row can go next. Pause and edit holds apply across windows.
 - ◐ [M] Attach any file, paste and drop images with thumbnails — `chat/pictures.rs, chat/documents.rs` — Choose or drop files and paste images. Send workspace references or include reviewed UTF-8 text. Arbitrary binary uploads remain open.
-- ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — The @ picker supports files. Notification pills and mentions of agents or chats are pending.
+- ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — The @ picker supports files, and bots as the recipient of a new draft. Notification pills are pending. Orca’s mentions of agents and chats give the provider an address for `orca orchestration send`, so they wait for agent orchestration.
 - ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
 - ✓ [M] Search models with descriptions and effort — `chat/model_choice.rs` — Codex supports reasoning effort and remembers explicit model choices for eligible new conversations.
 - ✓ [M] Add Goal mode chip and goal banner — `chat.rs`
@@ -307,7 +307,7 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 
 Agents panel and session moves, built on chat vault and transcript APIs — 10 tasks (S 2 · M 5 · L 3)
 
-- ◐ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel` — Uses history in the store. Scanning CLI history files is pending.
+- ◐ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel, agent_list/transcripts.rs` — Lists the store's history and the history files of Claude, Codex, Gemini, Copilot and OpenCode, with resume in a terminal. OpenCode's SQLite database and Codex's compressed `.jsonl.zst` files are pending.
 - ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`.
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
 - ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs`. Deleting provider history remains an open decision.
@@ -482,13 +482,13 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 Turn details need ruca_sessions to keep more of each provider's stream — 12 tasks (S 1 · M 8 · L 3)
 
 - ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
-- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs` — Claude, Codex and Gemini tools show their tense, output, duration and failure. OpenCode's tools other than subagents have no lines yet, nor do turns with pictures in Gemini.
+- ✓ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs`, `chat/steps/opencode.rs`, `chat/gemini_acp/tools.rs` — OpenCode prints a tool only once it ended, so its line has no running state. Gemini gives no exit code.
 - ✓ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs, chat/edits/opencode.rs` — Edits by Claude, Gemini and OpenCode show their diff. Codex reports only paths, so its cards have none; neither has a file Gemini or OpenCode 2 overwrote whole. File changes per turn in the settings hides the rollup.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
-- ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
+- ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The row shows how long a subagent took, and for Claude the tokens it used; the other streams do not give them. The interim messages of a subagent, the summary row over several, stopping one and the live dock are pending.
 - ✓ [M] Name chats and tabs with an agent, with Regenerate name — `chat/naming.rs`, `ruca-sessions chat/titles.rs`. Automatic naming is a setting, off by default. The Source Control agent writes the name.
-- ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
+- ◐ [M] Show the context usage ring — `chat.rs`, `ruca-sessions chat/context_usage.rs`, `chat/codex_rollout.rs` — Shown for Claude, for Codex from its session file, for OpenCode from its model list, and for Gemini turns with pictures. Gemini's other turns give no window size.
 - ✓ [M] Add the / command and skills picker — `chat/commands.rs`, `ruca-sessions chat.rs` — Only commands that work in a chat are listed. Ruca answers `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume` itself. Claude also runs `/compact`, `/init`, `/review` and `/context`; the other providers' one-shot runs read commands as text.
 - ✓ [L] Offer resuming chats that stopped before finishing — `chat/stopped.rs`, `ruca-sessions chat/stopped.rs` — Quitting Ruca does not end a turn, since its worker keeps running. A restart, a logout, a crash or a kill does. The next start lists those chats to resume or dismiss.
 - ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type and Show Continue in CLI button. The settings of features Ruca's chat does not have yet are pending: queue or steer, link previews, spellcheck, suggested prompts, idle stop, compaction, shell variables, opened pull requests, CI results and inline visuals.
@@ -621,7 +621,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Offer additional commands with no default shortcut — `shortcuts.rs, workbench/changes_mode.rs`
 - ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
-- ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane, a chat input or an embedded macOS page. The workspace creation note remains.
+- ✓ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs, creation/file_drop.rs` — Drop files on an editor group, a specific terminal pane, a chat input, an embedded macOS page or the message held for a new workspace. The **Create workspace** dialog takes files dropped from the system.
 - ◐ [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — `cli_requests.rs, single_instance.rs, ruca-sessions/src/desktop.rs, ruca-cli/src/desktop.rs` — The commands work on the window of the same profile. `terminal close` refuses a working or pinned terminal. Starting and waking the real app without focus has not been verified, and panes of a workspace that was not opened in the window yet cannot be reached.
 - ✓ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs, text_menu/spelling.rs, text_menu/markdown.rs` — Every text field offers Cut, Copy, Paste and Select All, and on macOS the system's spelling suggestions and Add to Dictionary. The Markdown source editor and the chat composer add Format and Insert.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
@@ -675,10 +675,10 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
 - ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
 - ✓ [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat/edit_cards.rs, diff/ink.rs`
-- ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex and idle compaction are pending.
+- ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex chats show a finished compaction and the size it left; Codex records neither its start nor a failure. Idle compaction is pending.
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
-- ◐ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs` — Pasted text, Add to chat and terminal quotes are cleaned, with a warning. Dropped text and turning long pastes into files are pending.
+- ✓ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`, `chat/documents.rs` — Pasted text, Add to chat, terminal quotes and the included text of dropped documents are cleaned, with a warning. A paste of 32 KiB or more becomes a **Pasted text** attachment, sent whole in the message.
 - ✓ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs, automations/runs/detail.rs` — Native chat supports line height and text size. Bot chats and group rooms use both, and an automation run's output and prompt share the text size.
 - ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.

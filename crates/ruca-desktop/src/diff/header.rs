@@ -8,6 +8,8 @@ pub(super) enum Action {
     Fold(usize),
     Viewed(usize),
     Preview(String),
+    /// Unchanged lines to show, by their place in the patch.
+    Lines(std::ops::Range<usize>),
 }
 
 impl DiffView {
@@ -16,6 +18,7 @@ impl DiffView {
             Some(Action::Fold(header)) => self.fold(header, !self.folded.contains(&header)),
             Some(Action::Viewed(header)) => self.set_viewed(header, !self.viewed.contains(&header)),
             Some(Action::Preview(path)) => self.previewed = Some(path),
+            Some(Action::Lines(lines)) => self.open_lines(lines),
             None => {}
         }
     }

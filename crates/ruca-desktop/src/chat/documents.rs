@@ -3,19 +3,26 @@
 //! reviews and approves including its UTF-8 text in this message.
 
 mod source;
-use super::{Job, Store, Uuid, Workspace, controls, egui, pictures::media::text::Text};
+use super::{Job, Store, Uuid, Workspace, controls, egui, hidden, pictures::media::text::Text};
 use crate::icons::Icon;
 use cap_std::fs::Dir;
 use egui::{Id, RichText, Ui};
-use ruca_sessions::chat::{Chats, Conversation, attachments::CHUNK};
+use ruca_sessions::chat::{Chats, Conversation};
 use source::{Permission, Review, Source};
-use std::{collections::HashMap, io, path::PathBuf};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const MAX_FILES: usize = 16;
 const MAX_PROMPT: usize = 128 * 1024;
+/// Orca's threshold: a paste this long becomes an attachment.
+const LONG_PASTE: usize = 32 * 1024;
+const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limit for one message. Shorten it before sending.";
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
-pub(super) const LIMIT_NOTICE: &str =
-    "Only complete UTF-8 documents up to 64 KiB without hidden characters can be included.";
+pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
 pub(super) use source::eligible;
 
 pub(super) fn identity(chat: &Conversation) -> Id {
@@ -26,6 +33,15 @@ pub(super) fn identity(chat: &Conversation) -> Id {
         std::mem::discriminant(&chat.provider),
         account,
     ))
+}
+
+/// How a dropped file reads in plain text for an agent working in a checkout of `root`.
+pub(crate) fn reference(root: &Path, path: PathBuf) -> io::Result<String> {
+    Source::chosen(root, path)?.written()
+}
+
+fn header(name: &str) -> String {
+    format!("\n\nAttachment: {name}\n")
 }
 
 /// The text of a document may itself contain @references. Those were
@@ -83,6 +99,11 @@ impl Pick {
             let name = self.source.name();
             let label = match &self.approved {
                 Some(Permission::Reference { token, .. }) => format!("Reference · {token}"),
+                Some(Permission::Contents { text, .. })
+                    if matches!(self.source, Source::Pasted { .. }) =>
+                {
+                    format!("{name} · {} bytes", text.len())
+                }
                 Some(Permission::Contents { text, .. }) => {
                     format!("Contents · {name} · {} bytes", text.len())
                 }
@@ -148,6 +169,8 @@ pub(super) struct Documents {
     notice: Option<String>,
     last_frame: Option<u64>,
     restore: Option<Uuid>,
+    /// Hidden characters taken out of included text, for the composer's warning.
+    pub removed: Option<hidden::Removal>,
 }
 
 impl super::Chat {
@@ -155,7 +178,7 @@ impl super::Chat {
     /// chips, including for images. No upload or send action is involved.
     pub(crate) fn accept_file_drop(
         &mut self,
-        workspace: &std::path::Path,
+        workspace: &Path,
         input: Id,
         owner: Id,
         paths: &[PathBuf],
@@ -238,11 +261,7 @@ impl Documents {
         self.pick_paths(where_to.workspace.cwd, paths);
     }
 
-    fn pick_paths(
-        &mut self,
-        workspace: &std::path::Path,
-        paths: impl IntoIterator<Item = PathBuf>,
-    ) {
+    fn pick_paths(&mut self, workspace: &Path, paths: impl IntoIterator<Item = PathBuf>) {
         self.notice = None;
         for path in paths {
             let add = Source::chosen(workspace, path).and_then(|source| self.insert(source, None));
@@ -252,11 +271,82 @@ impl Documents {
         }
     }
 
+    /// Orca's long paste: kept beside the draft and sent whole with the message. False
+    /// leaves the text to the draft, so a paste that cannot be attached is never lost.
+    pub fn paste(&mut self, text: &str, prompt: &str) -> bool {
+        if text.len() < LONG_PASTE {
+            return false;
+        }
+        let source = Source::Pasted {
+            id: Uuid::new_v4(),
+            text: text.into(),
+        };
+        let waiting: usize = self
+            .active
+            .items
+            .iter()
+            .filter_map(|item| match &item.approved {
+                Some(Permission::Contents { text, .. }) => {
+                    Some(header(item.source.name()).len() + text.len())
+                }
+                _ => None,
+            })
+            .sum();
+        if prompt.len() + waiting + header(source.name()).len() + text.len() > MAX_PROMPT {
+            self.notice = Some(PASTE_TOO_LONG.into());
+            return false;
+        }
+        let contents = Permission::Contents {
+            text: text.into(),
+            stamp: None,
+        };
+        let added = self.insert(source, Some(contents));
+        self.notice = added.as_ref().err().map(|e| e.to_string());
+        added.is_ok()
+    }
+
+    pub fn has_pasted(&self) -> bool {
+        self.pastes().next().is_some()
+    }
+
+    /// Whether anything but pasted text is attached.
+    pub fn has_files(&self) -> bool {
+        self.pastes().count() < self.active.items.len()
+    }
+
+    /// Whether pasted text is held where nothing can be attached or shown.
+    pub fn homeless(&self) -> bool {
+        self.active.owner.is_none() && self.has_pasted()
+    }
+
+    fn pastes(&self) -> impl Iterator<Item = &Pick> {
+        self.active
+            .items
+            .iter()
+            .filter(|item| matches!(item.source, Source::Pasted { .. }))
+    }
+
+    /// The pasted texts, for a draft that takes no attachments.
+    pub fn take_pasted(&mut self) -> Vec<Arc<str>> {
+        let mut texts = vec![];
+        self.active.items.retain(|item| match &item.source {
+            Source::Pasted { text, .. } => {
+                texts.push(text.clone());
+                false
+            }
+            _ => true,
+        });
+        texts
+    }
+
     pub fn include_saved(&mut self, chat: Uuid, id: Uuid, name: String, text: &str) {
         let source = Source::Stored { chat, id, name };
         let result = source
             .approve(text, None)
             .and_then(|approved| self.insert(source, Some(approved)));
+        if result.is_ok() {
+            self.removed = source::cleaned(text).1;
+        }
         self.notice = result.err().map(|e| e.to_string());
     }
 
@@ -272,12 +362,16 @@ impl Documents {
         self.last_frame = Some(ctx.cumulative_frame_nr());
         let owner = to.map(|destination| destination.id);
         if self.active.owner != owner {
-            if !self.is_empty() {
+            // Pasted text is part of the draft, which stays; a file was chosen for one place.
+            let (pasted, files): (Vec<_>, Vec<_>) = std::mem::take(&mut self.active.items)
+                .into_iter()
+                .partition(|item| matches!(item.source, Source::Pasted { .. }));
+            if !files.is_empty() {
                 self.notice = Some("The destination changed. Choose your files again.".into());
             }
             self.active = Bucket {
                 owner,
-                ..Default::default()
+                items: pasted,
             };
             self.review = None;
             self.restore = None;
@@ -319,6 +413,9 @@ impl Documents {
                     Some(Err(e)) => {
                         ui.colored_label(ui.visuals().error_fg_color, e.to_string());
                     }
+                    Some(Ok(review)) if matches!(item.source, Source::Pasted { .. }) => {
+                        review.text.show(ui);
+                    }
                     Some(Ok(review)) => {
                         let allowed = review.text.includable;
                         ui.label(if allowed { EXPLANATION } else { LIMIT_NOTICE });
@@ -328,6 +425,7 @@ impl Documents {
                             match permission {
                                 Ok(approved) => {
                                     item.approved = Some(approved);
+                                    self.removed = source::cleaned(&review.text.body).1;
                                     self.notice = None;
                                 }
                                 Err(e) => self.notice = Some(e.to_string()),
@@ -490,12 +588,12 @@ impl Delivery {
                 prompt.push_str(token);
             }
         }
-        // Same wire text as ruca-session chat send --attach-text, including
-        // its per-document limit. No binary uploads or external paths.
+        // Same wire text as ruca-session chat send --attach-text; a chosen document's own
+        // limit was checked when it was approved. No binary uploads or external paths.
         for (source, approval) in self.selected {
             if let Permission::Contents { text, .. } = approval {
-                let header = format!("\n\nAttachment: {}\n", source.name());
-                if text.len() > CHUNK || prompt.len() + header.len() + text.len() > MAX_PROMPT {
+                let header = header(source.name());
+                if prompt.len() + header.len() + text.len() > MAX_PROMPT {
                     return Err(io::Error::other("Prompt with attachments exceeds 128 KiB."));
                 }
                 prompt.push_str(&header);

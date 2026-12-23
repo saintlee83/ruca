@@ -1,0 +1,79 @@
+//! OpenCode's tool calls. `run --format json` prints each once, when it ended, with when it began.
+//! OpenCode 2 keeps the tool's own metadata one level further in than OpenCode 1.
+use super::{Step, file_name, output, step, tool};
+use crate::chat::{edits, opened_pulls, subagents};
+use serde_json::Value;
+
+/// The steps one ended call reports.
+pub(super) fn opencode(part: &Value) -> Vec<Step> {
+    let mut found = match part["tool"].as_str() {
+        Some("task" | "subagent") => subagents::opencode(part),
+        Some("edit" | "write" | "patch" | "apply_patch") => edits::opencode(part),
+        Some(name) if !name.trim().is_empty() => call(name, part).into_iter().collect(),
+        _ => vec![],
+    };
+    let time = &part["state"]["time"];
+    if let (Some(start), Some(end)) = (time["start"].as_u64(), time["end"].as_u64())
+        && start <= end
+    {
+        for step in &mut found {
+            (step.started_ms, step.ended_ms) = (Some(start), Some(end));
+        }
+    }
+    found
+}
+
+fn call(name: &str, part: &Value) -> Option<Step> {
+    let (state, input) = (&part["state"], &part["state"]["input"]);
+    let (said, error) = match state["status"].as_str() {
+        Some("completed") => (state["output"].as_str().unwrap_or(""), false),
+        Some("error") => (state["error"].as_str().unwrap_or(""), true),
+        _ => return None,
+    };
+    let id = part["callID"].as_str().or(part["id"].as_str());
+    let id = id.map(str::to_owned);
+    if name == "todowrite" && !error {
+        return Some(Step {
+            id,
+            ..tool("TodoWrite", input)
+        });
+    }
+    let (action, keys): (_, &[&str]) = match name {
+        "read" => ("Read", &["filePath", "path"]),
+        "bash" | "shell" => ("Ran", &["command"]),
+        "grep" | "glob" => ("Searched", &["pattern"]),
+        "websearch" | "codesearch" => ("Searched", &["query"]),
+        "webfetch" => ("Fetched", &["url"]),
+        _ => (name, &["path", "query", "url", "name", "id", "description"]),
+    };
+    let target = keys.iter().find_map(|key| input[key].as_str());
+    let target = target.unwrap_or("");
+    let ran = action == "Ran";
+    let metadata = &state["metadata"];
+    let exit = metadata["metadata"]["exit"].as_i64();
+    let exit = exit.or(metadata["exit"].as_i64()).filter(|_| ran);
+    let failed = error || exit.is_some_and(|code| code != 0);
+    Some(Step {
+        id,
+        output: output(said),
+        failed,
+        exit,
+        pulls: if ran {
+            opened_pulls::opened(target, said, failed)
+        } else {
+            vec![]
+        },
+        // The name of a tool Ruca does not know is cut like any other word of a line.
+        ..step(
+            &step("", action).target,
+            if action == "Read" {
+                file_name(target)
+            } else {
+                target
+            },
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests;

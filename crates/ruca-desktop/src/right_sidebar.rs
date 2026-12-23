@@ -3,6 +3,7 @@
 mod activity_bar;
 pub(crate) mod file_copy;
 pub(crate) mod folder;
+pub(crate) mod put_back;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -17,6 +18,7 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use put_back::{Trashed, Undo};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -485,6 +487,7 @@ impl Desktop {
             return Ok(());
         };
         let mut undo = None;
+        let mut trashed = vec![];
         let result = match &prompt {
             Prompt::Create {
                 target: Some((owner, _)),
@@ -562,17 +565,19 @@ impl Desktop {
                     }
                 })
             }
-            Prompt::Trash(path) => explorer
-                .removable(path)
-                .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
-                .and_then(|()| explorer.removed(path)),
             // Each in turn; the first that cannot go stops the rest.
-            Prompt::TrashMany(paths) => paths.iter().try_for_each(|path| {
-                explorer
-                    .removable(path)
-                    .and_then(|()| trash::delete(workspace.join(path)).map_err(io::Error::other))
-                    .and_then(|()| explorer.removed(path))
-            }),
+            Prompt::Trash(_) | Prompt::TrashMany(_) => {
+                let paths = match &prompt {
+                    Prompt::TrashMany(paths) => paths.as_slice(),
+                    Prompt::Trash(path) => std::slice::from_ref(path),
+                    _ => unreachable!("matched above"),
+                };
+                paths.iter().try_for_each(|path| {
+                    explorer.removable(path)?;
+                    trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
+                    explorer.removed(path)
+                })
+            }
             _ => Ok(()),
         };
         if let Some((to, from)) = undo {
@@ -586,7 +591,18 @@ impl Desktop {
                     *picked = now;
                 }
             }
-            self.tree_undo = self.workspace.clone().map(|here| (here, to, from));
+            self.tree_undo = self
+                .workspace
+                .clone()
+                .map(|here| (here, Undo::Moved(to, from)));
+        }
+        if !trashed.is_empty() {
+            // Command-Z works right after, also for an item deleted from its menu.
+            self.tree_keys = true;
+            self.tree_undo = self
+                .workspace
+                .clone()
+                .map(|here| (here, Undo::Trashed(trashed)));
         }
         if matches!(prompt, Prompt::TrashMany(_)) && result.is_ok() {
             self.tree_selection.clear();
@@ -630,14 +646,14 @@ impl Desktop {
     /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
     /// arrows move and, with Shift, extend; Right and Left open and close a folder; Enter
     /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
-    /// last rename or move; Escape lets go of the selection.
+    /// last rename, move or deletion; Escape lets go of the selection.
     fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
         self.file_keys(ui.ctx(), order);
         let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
             || self.renaming_entry.is_some()
             || self.prompt.is_some()
             || self.terminal_has_keyboard();
-        if !self.tree_keys || busy || order.is_empty() {
+        if !self.tree_keys || busy {
             return;
         }
         use egui::{Key, Modifiers};
@@ -658,7 +674,7 @@ impl Desktop {
         } else {
             None
         };
-        if let Some(step) = step {
+        if let Some(step) = step.filter(|_| !order.is_empty()) {
             let next = at.map_or(0, |at| {
                 (at as isize + step).clamp(0, order.len() as isize - 1) as usize
             });
@@ -678,11 +694,13 @@ impl Desktop {
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
             // Only a change made in this workspace's explorer is undone here.
             let here = self.workspace.clone();
-            if let Some((_, now, was)) = self
+            let undo = self
                 .tree_undo
                 .take()
-                .filter(|(made, ..)| Some(made) == here.as_ref())
-            {
+                .filter(|(made, _)| Some(made) == here.as_ref());
+            if let Some((here, Undo::Trashed(items))) = undo {
+                self.put_back(ui.ctx(), here, items);
+            } else if let Some((_, Undo::Moved(now, was))) = undo {
                 let undone = if now.parent() == was.parent() {
                     let name = was
                         .file_name()
@@ -1384,8 +1402,15 @@ impl Desktop {
         // Keep matching titles visible during the indexed lookup and
         // after an empty reply. A hit replaces its title-only fallback.
         let indexed = indexed && !self.agent_list.results.rows.is_empty();
+        // The index holds only the store's sessions. The others follow by their titles.
+        let mut logs = 0;
         let rows = if indexed {
-            self.agent_list.results.rows.iter().collect::<Vec<_>>()
+            let mut rows = self.agent_list.results.rows.iter().collect::<Vec<_>>();
+            let mut titled = self.agent_list.sorted(view, query);
+            titled.retain(|row| row.log.is_some());
+            logs = titled.len();
+            rows.extend(titled.into_iter().take(self.agent_list.shown));
+            rows
         } else {
             self.agent_list.sorted(view, query)
         };
@@ -1436,12 +1461,16 @@ impl Desktop {
                     .show(ui, |ui| {
                         let mut render = |ui: &mut Ui, row: &crate::agent_list::Row| {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let snippet = if indexed { row.preview.first() } else { None };
+                            let snippet = (indexed && row.log.is_none())
+                                .then(|| row.preview.first())
+                                .flatten();
                             let height = if snippet.is_some() { 46. } else { 28. };
                             let (rect, response) =
                                 controls::row(ui, height, false, true, fill, &title);
                             let response = response.interact(Sense::click_and_drag());
-                            if response.drag_started_by(egui::PointerButton::Primary) {
+                            if row.log.is_none()
+                                && response.drag_started_by(egui::PointerButton::Primary)
+                            {
                                 crate::workbench::agent_drop::begin(&response, workspace, row.chat);
                             }
                             let middle = rect.top() + 14.;
@@ -1497,12 +1526,21 @@ impl Desktop {
                                     .unwrap_or_default();
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "{}{model} · {} msgs",
-                                        row.agent, row.messages
+                                        "{}{model} · {}{} msgs",
+                                        row.agent,
+                                        row.messages,
+                                        if row.partial { "+" } else { "" }
                                     ))
                                     .size(12.0)
                                     .weak(),
                                 );
+                                if !row.cwd.as_os_str().is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(row.cwd.display().to_string())
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
                                 for (role, text) in &row.preview {
                                     let who = if role == "user" { "You" } else { "Agent" };
                                     ui.label(
@@ -1510,6 +1548,16 @@ impl Desktop {
                                     );
                                 }
                             });
+                            if row.log.is_some() {
+                                let mut resume = response.clicked();
+                                response.context_menu(|ui| {
+                                    resume |= crate::agent_list::transcripts::resume::menu(ui, row);
+                                });
+                                if resume {
+                                    asked = Some(SessionAsk::Transcript(Box::new(row.clone())));
+                                }
+                                return;
+                            }
                             if response.clicked() {
                                 asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
                             }
@@ -1593,7 +1641,7 @@ impl Desktop {
                         }
                         ui.add_space(4.0);
                         if indexed {
-                            if self.agent_list.results.has_more()
+                            if (self.agent_list.results.has_more() || logs > self.agent_list.shown)
                                 && !self.agent_list.results.loading()
                                 && ui.small_button("Load more matches").clicked()
                             {
@@ -1615,15 +1663,17 @@ impl Desktop {
                     });
             });
         if more {
-            if indexed {
+            if indexed && self.agent_list.results.has_more() {
                 self.agent_list.results.load(ui.ctx(), &self.sessions);
-            } else {
-                self.agent_list.shown += crate::agent_list::PAGE;
             }
+            self.agent_list.shown += crate::agent_list::PAGE;
         }
         match asked {
             Some(SessionAsk::Resume(id, target)) => {
                 self.request_session(workspace, id, target);
+            }
+            Some(SessionAsk::Transcript(row)) => {
+                self.request_transcript(ui.ctx(), workspace, &row);
             }
             Some(SessionAsk::Handoff(id, agent, title)) => {
                 self.open_handoff(workspace.to_owned(), id, agent, title);
@@ -1652,6 +1702,8 @@ impl Desktop {
 /// What a row of the Agents list asked for.
 enum SessionAsk {
     Resume(ruca_sessions::Uuid, SessionTarget),
+    /// One from an agent's own file.
+    Transcript(Box<crate::agent_list::Row>),
     Handoff(ruca_sessions::Uuid, String, String),
 }
 

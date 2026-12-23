@@ -1,5 +1,6 @@
 //! Workspace creation runs outside the frame loop.
 mod composer;
+pub(crate) mod file_drop;
 mod lookup;
 pub(crate) use lookup::Lookup;
 pub(crate) use lookup::pull_number;
@@ -235,7 +236,7 @@ impl Desktop {
                     if !job.progress.cancelled()
                         && let Some(chat) = &mut job.opening.chat
                     {
-                        chat.show(ui);
+                        chat.show(ui, &job.project.path, self.workspace.as_deref(), false);
                     }
                 } else if let Some(error) = &self.creation_error {
                     ui.horizontal_wrapped(|ui| {

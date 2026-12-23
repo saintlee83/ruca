@@ -25,6 +25,10 @@ enum Target {
         owner: Id,
         input: Id,
     },
+    /// The message held for the workspace being created, or for the open one's setup.
+    NewWorkspace {
+        waiting: bool,
+    },
     /// A page's file input or drop zone, which the page itself finds under the pointer.
     #[cfg(target_os = "macos")]
     Page {
@@ -174,6 +178,10 @@ pub(crate) fn terminal(ui: &Ui, rect: Rect, workspace: &Path, pane: Uuid) {
 
 pub(crate) fn composer(ui: &Ui, area: Rect, workspace: &Path, input: Id, owner: Id) {
     offer(ui, area, workspace, Target::Composer { input, owner });
+}
+
+pub(crate) fn new_workspace(ui: &Ui, area: Rect, workspace: &Path, waiting: bool) {
+    offer(ui, area, workspace, Target::NewWorkspace { waiting });
 }
 
 pub(super) fn focus_editor(ui: &Ui, id: Id, preview: bool) {
@@ -369,6 +377,11 @@ impl Desktop {
         if files.is_empty() {
             return Err(io::Error::other("Choose a regular file."));
         }
+        if let Target::NewWorkspace { waiting } = target {
+            self.drop_on_new_workspace(workspace, waiting, files)?;
+            ctx.request_repaint();
+            return Ok(());
+        }
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return Ok(());
         };
@@ -478,7 +491,7 @@ impl Desktop {
                     tabs.focus(index);
                 }
             }
-            Target::Move(_) => unreachable!(),
+            Target::Move(_) | Target::NewWorkspace { .. } => unreachable!(),
         }
         self.tree_keys = false;
         ctx.request_repaint();

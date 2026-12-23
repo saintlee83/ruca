@@ -262,6 +262,19 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
         assert_eq!(turn["state"], "completed");
         assert_eq!(turn["image_attachments"], json!([first, second]));
         assert_eq!(turn["answer"], "fixture reply");
+        if provider == "gemini" {
+            let step = &turn["steps"][0];
+            assert_eq!(turn["steps"].as_array().unwrap().len(), 1, "{turn}");
+            assert_eq!(
+                (&step["action"], &step["target"]),
+                (&json!("Read"), &json!("note.txt"))
+            );
+            assert_eq!(step["output"], "Read 3 lines");
+            assert!(step["started_ms"].as_u64() <= step["ended_ms"].as_u64());
+            let chats = Store::at(&home).unwrap().chats().unwrap();
+            let usage = chats.context_usage(chat.parse().unwrap()).unwrap().unwrap();
+            assert_eq!((usage.used, usage.window), (1200, 1_048_576));
+        }
         // Automatic rollback after a late adapter failure must not affect
         // a committed turn. Explicit user removal is exercised below.
         {
