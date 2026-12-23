@@ -65,8 +65,11 @@ pub(in crate::chat) fn window(
         .build_ui_state(
             move |ui, view: &mut Window| {
                 view.chat.show(ui, &store, &cwd, &mut width, None);
-                if let Some(FileAction::Open(link)) = view.chat.file_action.take() {
-                    view.asked.push(link);
+                match view.chat.file_action.take() {
+                    Some(FileAction::Open(link)) => view.asked.push(link),
+                    Some(FileAction::Preview(link)) => view.asked.push(format!("preview {link}")),
+                    Some(FileAction::Copy(link)) => view.asked.push(format!("copy {link}")),
+                    None => {}
                 }
             },
             Window {
@@ -215,5 +218,49 @@ fn a_turn_kept_before_edits_were_looks_as_it_did() -> io::Result<()> {
     assert_eq!(super::super::timing::verb(&waiting, true), "Editing");
     assert_eq!(super::super::timing::verb(&waiting, false), "Tried to edit");
     assert!(landed(&waiting).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_file_s_menu_previews_a_page_or_markdown_and_copies_its_path() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let full = ruca_workspace::canonical_path(root.path())?.join("docs/my page.html");
+    let steps = vec![
+        edit(full.to_str().unwrap(), Kind::Added, PATCH),
+        edit("notes.md", Kind::Edited, PATCH),
+        edit("a.rs", Kind::Edited, PATCH),
+        edit("gone.md", Kind::Deleted, PATCH),
+    ];
+    let mut h = window(root.path(), &[steps])?;
+    // The rows of the turn's files first, then the cards among its steps.
+    for cards in [false, true] {
+        if cards {
+            click(&mut h, "Worked for 2s");
+        }
+        for (name, item, asked) in [
+            (
+                "my page.html",
+                "Open in Ruca Browser",
+                "preview #orca-native-chat-file-path=docs/my%20page.html",
+            ),
+            (
+                "notes.md",
+                "Open Markdown Preview",
+                "preview #orca-native-chat-file-path=notes.md",
+            ),
+            ("a.rs", "Copy Path", "copy #orca-native-chat-file-path=a.rs"),
+        ] {
+            let link = h.get_all_by_label(name).next().unwrap();
+            link.click_secondary();
+            h.run_steps(4);
+            assert_eq!(drawn(&h, "Open "), item != "Copy Path");
+            click(&mut h, item);
+            assert_eq!(std::mem::take(&mut h.state_mut().asked), [asked]);
+        }
+    }
+    let gone = h.get_all_by(|node| node.value().is_some_and(|v| v == "gone.md"));
+    gone.into_iter().next().unwrap().click_secondary();
+    h.run_steps(4);
+    assert!(!drawn(&h, "Copy Path"));
     Ok(())
 }

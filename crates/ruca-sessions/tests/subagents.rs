@@ -13,6 +13,7 @@ fn a_turn_keeps_its_subagents_apart_and_none_works_after_it_was_cut_off() {
 prompt=$(cat)
 echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a","name":"Agent","input":{"description":"Look","prompt":"Look around"}}]}}'
 echo '{"type":"assistant","parent_tool_use_id":"a","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"a.rs"}}]}}'
+[ "$CLAUDE_CODE_FORWARD_SUBAGENT_TEXT" = 1 ] && echo '{"type":"assistant","parent_tool_use_id":"a","message":{"content":[{"type":"text","text":"Halfway"}]}}'
 [ "$prompt" = cut ] && exit 1
 echo '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Seen"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e3e-5c3c-47a0-b154-142650a05e12","result":"done"}'
@@ -48,6 +49,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e
             (&state.into(), &1.into())
         );
         assert_eq!(agent["steps"][0]["target"], "a.rs");
+        assert_eq!(agent["steps"][1]["detail"], "Halfway");
         // The worker kept when the call began, and it never ended.
         let read = &agent["steps"][0];
         assert!(read["started_ms"].as_u64() >= turn["created_ms"].as_u64());

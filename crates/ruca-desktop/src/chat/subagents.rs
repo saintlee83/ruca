@@ -1,16 +1,19 @@
-//! A turn's steps, and Orca's row for each subagent among them. The row unfolds in place to what
-//! Orca's sheet holds: the prompt, the steps, with a subagent's own ones under it, and the result.
+//! A turn's steps, and Orca's row for each subagent among them, several under one that sums them
+//! up. The row unfolds in place to what Orca's sheet holds: the prompt, the steps, with a
+//! subagent's own ones under it, and the result.
 use super::{
     FileAction, Turn, appearance, controls,
     edit_cards::{EditCards, Place, flip, landed},
     egui, listed, message, step_line,
-    steps::{Step, tokens},
+    steps::{self, Step, tokens},
     timing,
 };
 use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
 use ruca_sessions::chat::subagents::{State, Subagent, Text};
 use std::{collections::HashSet, path::Path};
+
+pub(super) mod dock;
 
 /// The lines and characters of a prompt shown before Show more.
 const PROMPT_LINES: usize = 3;
@@ -20,7 +23,11 @@ type Key = (u64, Place);
 
 #[derive(Default)]
 pub(super) struct Folds {
+    /// The rows that sum up several, by where those stand.
+    groups: HashSet<Key>,
     open: HashSet<Key>,
+    /// The row the next frame scrolls to.
+    reveal: Option<Key>,
     prompts: HashSet<Key>,
 }
 
@@ -82,19 +89,78 @@ fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(ink));
 }
 
-/// The row that unfolds a subagent.
-fn row(ui: &mut Ui, agent: &Subagent, clock: Option<String>, open: bool) -> egui::Response {
+/// Orca's words for several subagents: how many, how they stand, for how long together and the
+/// tokens they used.
+fn summary(steps: &[Step], live: bool, now_ms: u64) -> (String, String, State) {
+    let agents = || steps.iter().filter_map(|step| step.agent.as_ref());
+    let count = |state| agents().filter(|agent| agent.state == state).count();
+    let told = |state| match (state, count(state)) {
+        (State::Completed, _) => "completed".to_owned(),
+        (State::Working, count) => format!("{count} working"),
+        (State::Failed, count) => format!("{count} failed"),
+        (State::Stopped, count) => format!("{count} stopped"),
+        (State::Unknown, count) => format!("{count} with status unavailable"),
+    };
+    // One that failed is told before the others end.
+    let worst = [State::Failed, State::Stopped, State::Unknown];
+    let worst = worst.into_iter().find(|state| count(*state) > 0);
+    let working = count(State::Working) > 0;
+    let (ran, state, verdict) = match worst {
+        Some(worst) if working => {
+            let verdict = format!("{} +{}", told(State::Working), told(worst));
+            ("Kicked off", State::Working, verdict)
+        }
+        None if working => ("Kicked off", State::Working, told(State::Working)),
+        worst => {
+            let state = worst.unwrap_or(State::Completed);
+            ("Ran", state, told(state))
+        }
+    };
+    let used: u64 = agents().filter_map(|agent| agent.tokens).sum();
+    let facts = [
+        Some(verdict),
+        together(steps, live, now_ms).and_then(|ms| timing::took(ms, !working)),
+        (used > 0).then(|| format!("{} tokens", tokens(used))),
+    ];
+    (
+        format!("{ran} {} subagents", agents().count()),
+        facts.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+        state,
+    )
+}
+
+/// How long at least one of the subagents worked, unless one ended nobody knows when.
+fn together(steps: &[Step], live: bool, now_ms: u64) -> Option<u64> {
+    let mut runs = vec![];
+    for step in steps {
+        let Some(agent) = &step.agent else {
+            continue;
+        };
+        let now = (live && agent.state == State::Working).then_some(now_ms);
+        let end = step.ended_ms.or(now)?;
+        runs.extend(step.started_ms.map(|start| (start, end)));
+    }
+    runs.sort_unstable();
+    let (mut covered, mut reach) = (None, 0);
+    for (start, end) in runs {
+        *covered.get_or_insert(0) += end.saturating_sub(start.max(reach));
+        reach = reach.max(end);
+    }
+    covered
+}
+
+/// The row that unfolds a subagent, or several.
+fn row(ui: &mut Ui, name: &str, facts: &str, state: State, open: bool) -> egui::Response {
     let p = appearance::palette(ui);
-    let facts = facts(agent, clock);
     let font = appearance::activity_font(ui);
     let small = egui::FontId::new(12.0, font.family.clone());
     let width = ui.available_width();
     // The name gives way first, but never to less than a third of the row.
-    let beside = controls::truncated(ui, &facts, small, p.muted_foreground, width * 0.6);
+    let beside = controls::truncated(ui, facts, small, p.muted_foreground, width * 0.6);
     let room = (width - beside.size().x - 60.0).max(width * 0.3);
-    let name = controls::truncated(ui, &agent.name, font, p.foreground, room);
+    let title = controls::truncated(ui, name, font, p.foreground, room);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
-    let label = format!("{}, {facts}", agent.name);
+    let label = format!("{name}, {facts}");
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, &label)
     });
@@ -106,18 +172,17 @@ fn row(ui: &mut Ui, agent: &Subagent, clock: Option<String>, open: bool) -> egui
     let square = |x: f32, size: f32| {
         egui::Rect::from_center_size(egui::pos2(rect.left() + x, middle), vec2(size, size))
     };
-    let failed = agent.state == State::Failed;
-    let ink = if failed {
+    let ink = if state == State::Failed {
         p.destructive
     } else {
         p.muted_foreground
     };
     icons::paint(painter, square(7.0, 13.0), Icon::Bot, ink);
-    if agent.state == State::Working {
+    if state == State::Working {
         painter.circle_filled(square(13.0, 0.0).center() + vec2(0.0, 5.0), 3.0, p.primary);
     }
     let mut x = rect.left() + 20.0;
-    for (galley, ink) in [(name, p.foreground), (beside, ink)] {
+    for (galley, ink) in [(title, p.foreground), (beside, ink)] {
         let size = galley.size();
         painter.galley_with_override_text_color(egui::pos2(x, middle - size.y / 2.0), galley, ink);
         x += size.x + 8.0;
@@ -129,33 +194,75 @@ fn row(ui: &mut Ui, agent: &Subagent, clock: Option<String>, open: bool) -> egui
     };
     let mark = square(x - rect.left() + 6.0, 13.0);
     icons::paint(painter, mark, chevron, p.muted_foreground);
-    response.on_hover_text(&agent.name)
+    response.on_hover_text(name)
 }
 
 impl Steps<'_> {
     /// Draws the steps at `place`: the turn's own, or those of the subagent that stands there.
     /// They are `live` while what they stand in still works.
     pub(super) fn show(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place, live: bool) {
+        // Several stand together where the first does, as in Orca.
+        let mut agents = steps.iter().filter(|step| step.agent.is_some()).count();
         for (index, step) in steps.iter().enumerate() {
-            if !listed(step, self.turn) || !timing::listed(step, live) {
-                continue;
-            }
-            place.push(index);
-            ui.push_id((self.turn.number, index), |ui| {
-                if let Some(agent) = &step.agent {
-                    let live = live && agent.state == State::Working;
-                    let clock = timing::clock(step, live, timing::now_ms());
-                    self.agent(ui, agent, clock, place, live);
-                } else if let Some(edit) = landed(step) {
-                    let card = ((self.turn.number, place.clone()), false);
-                    if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
-                        *self.action = Some(open);
-                    }
-                } else {
-                    step_line(ui, step, live);
+            if agents != 1 && step.agent.is_some() {
+                if agents > 1 {
+                    self.group(ui, steps, place, live);
                 }
-            });
-            place.pop();
+                agents = 0;
+            } else if listed(step, self.turn) && timing::listed(step, live) {
+                self.step(ui, index, step, place, live);
+            }
+        }
+    }
+
+    fn group(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place, live: bool) {
+        let key = (self.turn.number, place.clone());
+        ui.push_id(("subagents", self.turn.number), |ui| {
+            let (name, facts, state) = summary(steps, live, timing::now_ms());
+            let open = self.folds.groups.contains(&key);
+            if row(ui, &name, &facts, state, open).clicked() {
+                flip(&mut self.folds.groups, key);
+            }
+            if open {
+                ui.indent("subagents", |ui| {
+                    for (index, step) in steps.iter().enumerate() {
+                        if step.agent.is_some() {
+                            self.step(ui, index, step, place, live);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn step(&mut self, ui: &mut Ui, index: usize, step: &Step, place: &mut Place, live: bool) {
+        place.push(index);
+        ui.push_id((self.turn.number, index), |ui| {
+            if let Some(agent) = &step.agent {
+                let live = live && agent.state == State::Working;
+                let clock = timing::clock(step, live, timing::now_ms());
+                self.agent(ui, agent, clock, place, live);
+            } else if let Some(edit) = landed(step) {
+                let card = ((self.turn.number, place.clone()), false);
+                if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
+                    *self.action = Some(open);
+                }
+            } else if step.action == steps::MESSAGE {
+                self.words(ui, step.detail.as_deref().unwrap_or(""), place);
+            } else {
+                step_line(ui, step, live);
+            }
+        });
+        place.pop();
+    }
+
+    /// What a subagent wrote, drawn as a reply is.
+    fn words(&mut self, ui: &mut Ui, text: &str, place: &Place) {
+        let id = (self.turn.session, place);
+        let message = message::Message::new(id, self.leading, appearance::palette(ui), self.cwd);
+        message.show(ui, self.markdown, text);
+        if let Some(action) = message.file() {
+            *self.action = Some(action);
         }
     }
 
@@ -169,8 +276,12 @@ impl Steps<'_> {
     ) {
         let key = (self.turn.number, place.clone());
         let open = self.folds.open.contains(&key);
-        if row(ui, agent, clock, open).clicked() {
+        let row = row(ui, &agent.name, &facts(agent, clock), agent.state, open);
+        if row.clicked() {
             flip(&mut self.folds.open, key.clone());
+        }
+        if self.folds.reveal.as_ref() == Some(&key) {
+            row.scroll_to_me(Some(egui::Align::Min));
         }
         if !open {
             return;
@@ -242,12 +353,7 @@ impl Steps<'_> {
             ("Result", p.muted_foreground)
         };
         ui.label(RichText::new(title).size(12.0).color(ink));
-        let id = (self.turn.session, place);
-        let message = message::Message::new(id, self.leading, p, self.cwd);
-        message.show(ui, self.markdown, &agent.answer.text);
-        if let Some(action) = message.file() {
-            *self.action = Some(action);
-        }
+        self.words(ui, &agent.answer.text, place);
         if agent.answer.cut {
             note(ui, "The rest of the result was not kept.");
         }

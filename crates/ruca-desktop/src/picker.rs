@@ -21,6 +21,8 @@ enum Target {
     Field(Id),
     Import,
     Markdown(PathBuf, bool),
+    #[cfg(target_os = "macos")]
+    Pdf(Box<crate::markdown::pdf::Source>),
     Discard,
 }
 
@@ -29,6 +31,8 @@ enum Kind {
     Folder,
     File,
     Files,
+    #[cfg(target_os = "macos")]
+    Save,
 }
 
 #[derive(Clone)]
@@ -129,6 +133,17 @@ pub(crate) fn take(ctx: &Context, id: Id) -> Option<Paths> {
         }
         None
     })
+}
+
+/// Asks where a Markdown document goes as a PDF.
+#[cfg(target_os = "macos")]
+pub(crate) fn pdf(ctx: &Context, source: crate::markdown::pdf::Source) {
+    let place = source.root.join(&source.path);
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_directory(place.parent().unwrap_or(&source.root))
+        .set_file_name(format!("{}.pdf", source.name()))
+        .add_filter("PDF", &["pdf"]);
+    queue(ctx, Target::Pdf(Box::new(source)), Kind::Save, dialog);
 }
 
 pub(crate) fn folder(button: &Response, salt: impl Hash, start: Option<&Path>) -> Option<PathBuf> {
@@ -234,6 +249,8 @@ fn open(
     Ok(match kind {
         Kind::Folder => one(dialog.pick_folder()),
         Kind::File => one(dialog.pick_file()),
+        #[cfg(target_os = "macos")]
+        Kind::Save => one(dialog.save_file()),
         Kind::Files => {
             let future = dialog.pick_files();
             Box::pin(async move {
@@ -326,6 +343,9 @@ impl Desktop {
             // Import belongs to the project sidebar, also present on other
             // pages when the app rail is off. Its menu closes on selection.
             Target::Import => !sidebar_visible,
+            // It holds the text it exports.
+            #[cfg(target_os = "macos")]
+            Target::Pdf(_) => false,
             Target::Discard => true,
         };
         if stale {
@@ -360,6 +380,8 @@ impl Desktop {
             Target::Markdown(workspace, second) if let Some(file) = paths.pop() => {
                 self.open_picked_markdown(&workspace, second, file)
             }
+            #[cfg(target_os = "macos")]
+            Target::Pdf(source) if let Some(to) = paths.pop() => self.export_pdf(ctx, *source, to),
             _ => {}
         }
         ctx.request_repaint();

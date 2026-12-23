@@ -47,106 +47,157 @@ impl Query {
         &self.terms
     }
 
-    /// Keep exact phrases and label names together. Reject conflicting scopes and
-    /// boolean groups before any request. The repository always comes from Git.
+    /// Send qualifiers, phrases, AND, OR, NOT and groups as typed. A joined query
+    /// becomes one group, so no part of it can leave this repository or kind.
     pub fn parse(kind: Kind, raw: &str) -> io::Result<Self> {
         if raw.len() > 1024 || raw.chars().any(char::is_control) || raw.contains('\\') {
             return Err(invalid(
                 "Use up to 1024 bytes of single-line GitHub search text without backslashes.",
             ));
         }
-        let mut query = Self::open(kind);
-        let mut quoted = false;
-        let words = raw.split(|c: char| {
-            if c == '"' {
-                quoted = !quoted;
-            }
-            !quoted && c.is_whitespace()
-        });
-        let mut state = None;
-        let mut text_len = 0;
-        let pr = kind == Kind::PullRequest;
-        for word in words.filter(|word| !word.is_empty()) {
-            // A colon inside a quoted phrase is text. In label:"area: UI",
-            // only the first colon separates the qualifier from its value.
-            let qualifier = if word.starts_with('"') {
-                None
-            } else {
-                word.split_once(':')
-            };
-            let Some((key, value)) = qualifier else {
-                if !valid_value(word)
-                    || matches!(word.to_ascii_uppercase().as_str(), "OR" | "AND" | "NOT")
-                {
-                    return Err(invalid(
-                        "Use words or quoted phrases without boolean operators.",
-                    ));
+        let mut items: Vec<String> = vec![];
+        let mut item = String::new();
+        let mut joined = false;
+        // The start, an opening parenthesis and an operator all need a term next.
+        let mut open = true;
+        let (mut depth, mut operators, mut authors, mut text_len) = (0, 0, 0, 0);
+        for word in words(raw)? {
+            let mut term = word;
+            match term.as_str() {
+                "(" => {
+                    depth += 1;
+                    open = true;
                 }
-                if text_len > 0 {
-                    text_len += 1;
-                }
-                text_len += word.chars().count();
-                if text_len > 256 {
-                    return Err(invalid(
-                        "GitHub search text is limited to 256 characters, excluding qualifiers.",
-                    ));
-                }
-                query.terms.push(word.to_owned());
-                continue;
-            };
-            let key = key.to_ascii_lowercase();
-            let lower = value.to_ascii_lowercase();
-            let term = match (key.as_str(), lower.as_str()) {
-                ("type" | "is", "pr" | "pull-request") if pr => continue,
-                ("type" | "is", "issue") if !pr => continue,
-                ("is" | "state", "open" | "closed" | "all" | "merged")
-                    if pr || lower != "merged" =>
-                {
-                    if state.replace(lower).is_some() {
-                        return Err(invalid("Choose just one GitHub state."));
+                ")" => {
+                    if open || depth == 0 {
+                        return Err(invalid(UNFINISHED));
                     }
-                    continue;
+                    depth -= 1;
                 }
-                ("is", "draft") if pr => "draft:true".into(),
-                ("draft", "true" | "false") if pr => format!("draft:{lower}"),
-                (
-                    "author" | "assignee" | "mentions" | "involves" | "label" | "-label"
-                    | "milestone",
-                    _,
-                ) if valid_value(value) => format!("{key}:{value}"),
-                ("review-requested" | "reviewed-by" | "base" | "head", _)
-                    if pr && valid_value(value) =>
-                {
-                    format!("{key}:{value}")
-                }
-                ("in", "title" | "body" | "comments" | "title,body" | "title,body,comments") => {
-                    format!("in:{lower}")
-                }
-                ("repo" | "org" | "user", _) => {
-                    return Err(invalid(
-                        "Search is limited to this workspace’s GitHub origin. Remove the repository or owner qualifier.",
-                    ));
+                _ if is_operator(&term) => {
+                    operators += 1;
+                    if !term.eq_ignore_ascii_case("NOT") {
+                        if open {
+                            return Err(invalid(UNFINISHED));
+                        }
+                        if depth == 0 {
+                            joined = true;
+                            items.push(term);
+                            open = true;
+                            continue;
+                        }
+                    }
+                    open = true;
                 }
                 _ => {
-                    return Err(invalid(format!(
-                        "Unsupported GitHub filter in this view: {word}"
-                    )));
+                    if term.starts_with('"') || !term.contains(':') {
+                        if !valid_value(&term) {
+                            return Err(invalid(QUOTES));
+                        }
+                        text_len += term.chars().count() + usize::from(text_len > 0);
+                    } else {
+                        term = qualifier(kind, &term)?;
+                    }
+                    if term == "state:all" && !(depth == 0 && item.is_empty()) {
+                        return Err(invalid(ALL_STATES));
+                    }
+                    authors += usize::from(depth == 0 && term.starts_with("author:"));
+                    open = false;
                 }
-            };
-            if !query.terms.contains(&term) {
-                query.terms.push(term);
+            }
+            if !item.is_empty() && !item.ends_with('(') && term != ")" {
+                item.push(' ');
+            }
+            item.push_str(&term);
+            if depth == 0 && !open {
+                items.push(std::mem::take(&mut item));
             }
         }
-        if quoted {
-            return Err(invalid("Close the quoted search phrase."));
+        if depth > 0 || open && !items.is_empty() || !item.is_empty() {
+            return Err(invalid(UNFINISHED));
         }
-        match state.as_deref() {
-            Some("all") => query.terms.insert(0, "state:all".into()),
-            Some("closed") => query.terms.insert(0, "is:closed".into()),
-            Some("merged") => query.terms.insert(0, "is:merged".into()),
-            _ => {}
+        if text_len > 256 {
+            return Err(invalid(
+                "GitHub search text is limited to 256 characters, excluding qualifiers.",
+            ));
         }
-        Ok(query)
+        // Repeated authors are joined with OR when the search is sent.
+        if !joined {
+            operators += authors.max(1) - 1;
+        }
+        if operators > 5 {
+            return Err(invalid(
+                "GitHub allows five AND, OR or NOT operators in one search, counting one for each extra author. Remove some.",
+            ));
+        }
+        // A state or kind that applies to the whole search is not one of its choices.
+        let mut state = None;
+        let mut rest = vec![];
+        let mut items = items.into_iter().peekable();
+        while let Some(item) = items.next() {
+            let whole = if joined {
+                rest.is_empty() && items.peek().is_some_and(|next| !is_operator(next))
+            } else {
+                true
+            };
+            if whole && matches!(item.as_str(), "is:issue" | "is:pr") {
+                continue;
+            }
+            if whole && is_state(&item) {
+                if state.replace(item).is_some() {
+                    return Err(invalid("Choose just one GitHub state."));
+                }
+            } else if item == "state:all" {
+                return Err(invalid(ALL_STATES));
+            } else if joined || !rest.contains(&item) {
+                rest.push(item);
+            }
+        }
+        if joined {
+            rest = vec![format!("({})", rest.join(" "))];
+        }
+        if let Some(state) = state
+            && (state != "is:open" || rest.iter().any(|term| has_state(term)))
+        {
+            rest.insert(0, state);
+        }
+        Ok(Self { kind, terms: rest })
+    }
+
+    /// What follows the repository and kind in the search. Lists show open items
+    /// unless the query names a state.
+    pub(in crate::github) fn filter(&self, signed_in: bool) -> io::Result<String> {
+        if !signed_in
+            && self.terms.iter().any(|term| {
+                words(term).is_ok_and(|words| {
+                    let me = |word: &String| word.to_ascii_lowercase().ends_with(":@me");
+                    words.iter().any(me)
+                })
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GitHub needs a signed-in account for @me filters.",
+            ));
+        }
+        let mut filter = if self.terms.iter().any(|term| has_state(term)) {
+            String::new()
+        } else {
+            " is:open".to_owned()
+        };
+        // GitHub reads repeated authors as AND, which no item can match.
+        let author = |term: &&String| term.starts_with("author:");
+        let authors: Vec<_> = self.terms.iter().filter(author).cloned().collect();
+        for term in self.terms.iter().filter(|term| *term != "state:all") {
+            if authors.len() < 2 || !author(&term) {
+                filter.push(' ');
+                filter.push_str(term);
+            }
+        }
+        if authors.len() > 1 {
+            filter.push_str(&format!(" ({})", authors.join(" OR ")));
+        }
+        Ok(filter)
     }
 
     pub fn read(&self, path: &Path, page: u32) -> io::Result<Page> {
@@ -191,30 +242,12 @@ impl Query {
                 "GitHub search only returns the first 1,000 results.",
             ));
         }
-        if token.is_none()
-            && self
-                .terms
-                .iter()
-                .any(|term| term.to_ascii_lowercase().ends_with(":@me"))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "GitHub needs a signed-in account for @me filters.",
-            ));
-        }
+        let filter = self.filter(token.is_some())?;
         let kind = if self.kind == Kind::Issue {
             "issue"
         } else {
             "pr"
         };
-        let mut filter = match self.terms.first().map(String::as_str) {
-            Some("state:all" | "is:closed" | "is:merged") => String::new(),
-            _ => " is:open".to_owned(),
-        };
-        for term in self.terms.iter().filter(|term| *term != "state:all") {
-            filter.push(' ');
-            filter.push_str(term);
-        }
         let (rows, total) = search_rows(base, repo, kind, &filter, page, PAGE_SIZE, token)?;
         if offset + rows.len() as u64 > MAX_RESULTS
             || rows.iter().any(|item| !item["title"].is_string())
@@ -229,11 +262,114 @@ impl Query {
     }
 }
 
+const UNFINISHED: &str = "Close each parenthesis and put a term on both sides of AND and OR and after NOT. Quote these words to search for them as text.";
+const QUOTES: &str = "Put a whole phrase or value in quotes, as in label:\"help wanted\".";
+const ALL_STATES: &str =
+    "Put state:all before the rest of the search, outside AND, OR, NOT and parentheses.";
+
+pub fn is_operator(word: &str) -> bool {
+    ["AND", "OR", "NOT"]
+        .iter()
+        .any(|operator| word.eq_ignore_ascii_case(operator))
+}
+
+fn is_state(word: &str) -> bool {
+    matches!(
+        word.strip_prefix('-').unwrap_or(word),
+        "is:open" | "is:closed" | "is:merged" | "state:all"
+    )
+}
+
+fn has_state(term: &str) -> bool {
+    words(term).is_ok_and(|words| words.iter().any(|word| is_state(word)))
+}
+
+/// Whitespace and parentheses separate words except inside a quoted phrase.
+fn words(raw: &str) -> io::Result<Vec<String>> {
+    let mut words = vec![];
+    let mut word = String::new();
+    let mut quoted = false;
+    for c in raw.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || !(c.is_whitespace() || matches!(c, '(' | ')')) {
+            word.push(c);
+            continue;
+        }
+        if c == '(' && !word.is_empty() {
+            return Err(invalid(
+                "Put a space before a parenthesis, or quote text that contains one.",
+            ));
+        }
+        if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if !c.is_whitespace() {
+            words.push(c.into());
+        }
+    }
+    if quoted {
+        return Err(invalid("Close the quoted search phrase."));
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+/// Use one spelling for the states and kinds this list reads itself. GitHub
+/// interprets every other qualifier.
+fn qualifier(list: Kind, word: &str) -> io::Result<String> {
+    // Only the first colon separates the qualifier from its value.
+    let (key, value) = word.split_once(':').unwrap_or((word, ""));
+    if key.contains('"') || !valid_value(value) {
+        return Err(invalid(QUOTES));
+    }
+    let key = key.to_ascii_lowercase();
+    let (minus, key) = match key.strip_prefix('-') {
+        Some(key) => ("-", key),
+        None => ("", key.as_str()),
+    };
+    let lower = value.to_ascii_lowercase();
+    let pr = list == Kind::PullRequest;
+    let term = match (key, lower.as_str()) {
+        ("repo" | "org" | "user", _) => {
+            return Err(invalid(
+                "This search stays in the repositories shown. Remove repo:, org: or user:, and use Choose projects to search other registered projects.",
+            ));
+        }
+        ("type" | "is", "issue") if pr => {
+            return Err(invalid(
+                "This list shows PRs. Choose Issues, then search again.",
+            ));
+        }
+        ("type" | "is", "pr" | "pull-request")
+        | ("is" | "state", "merged")
+        | ("is", "draft")
+        | ("draft" | "review-requested" | "reviewed-by" | "base" | "head", _)
+            if !pr =>
+        {
+            return Err(invalid(format!(
+                "{word} applies to PRs. Choose PRs, then search again."
+            )));
+        }
+        ("type" | "is", "issue") => "is:issue".into(),
+        ("type" | "is", "pr" | "pull-request") => "is:pr".into(),
+        ("is" | "state", "all") if minus.is_empty() => "state:all".into(),
+        ("is" | "state", "open" | "closed" | "merged") => format!("is:{lower}"),
+        ("is", "draft") => "draft:true".into(),
+        ("is" | "state" | "draft" | "in", _) => format!("{key}:{lower}"),
+        _ => format!("{key}:{value}"),
+    };
+    Ok(format!("{minus}{term}"))
+}
+
 fn valid_value(word: &str) -> bool {
     if let Some(phrase) = word.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         !phrase.trim().is_empty() && !phrase.contains('"')
     } else {
-        !word.is_empty() && !word.contains(['"', '(', ')', ':'])
+        !word.is_empty() && !word.contains('"')
     }
 }
 
@@ -420,8 +556,21 @@ mod tests {
             "state:open is:closed",
             "bad\nquery",
             "save OR repo:acme/other",
-            "(save OR other)",
+            "(save OR -repo:acme/other)",
+            "NOT user:other",
             "save or",
+            "OR save",
+            "save AND OR other",
+            "save NOT",
+            "()",
+            "(save OR other",
+            "save) OR other",
+            "crash()",
+            "(state:all save) OR other",
+            "save OR state:all",
+            "a OR b OR c OR d OR e OR f OR g",
+            "author:a author:b author:c author:d author:e author:f author:g",
+            "(is:pr OR save)",
             "label:",
             "label:\"unfinished",
             "foo\" OR repo:acme/other \"",
@@ -443,6 +592,95 @@ mod tests {
             }
         });
         assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn grouped_searches_are_sent_as_typed_inside_one_repository_and_kind() {
+        let sent = |kind, raw: &str| {
+            let query = Query::parse(kind, raw).unwrap();
+            // The pills of the desktop join these terms and submit them again.
+            assert_eq!(Query::parse(kind, &query.terms().join(" ")).unwrap(), query);
+            query.filter(true).unwrap()
+        };
+        for (raw, filter) in [
+            ("crash OR hang", " is:open (crash OR hang)"),
+            ("is:closed crash or hang", " is:closed (crash or hang)"),
+            (
+                "label:bug (crash OR (hang AND NOT slow))",
+                " is:open label:bug (crash OR (hang AND NOT slow))",
+            ),
+            ("crash NOT hang", " is:open crash NOT hang"),
+            (
+                "(is:open label:bug) OR (is:closed author:ada)",
+                " ((is:open label:bug) OR (is:closed author:ada))",
+            ),
+            ("is:open (is:closed OR x)", " is:open (is:closed OR x)"),
+            ("state:all crash OR hang", " (crash OR hang)"),
+            ("-is:closed", " -is:closed"),
+            (
+                r#""(a OR b)" "is:closed""#,
+                r#" is:open "(a OR b)" "is:closed""#,
+            ),
+            (
+                "-author:ada No:assignee created:>=2026-01-02T03:04:05Z sort:created-asc",
+                " is:open -author:ada no:assignee created:>=2026-01-02T03:04:05Z sort:created-asc",
+            ),
+            (
+                "author:ada crash author:lin",
+                " is:open crash (author:ada OR author:lin)",
+            ),
+        ] {
+            assert_eq!(sent(Kind::Issue, raw), filter, "{raw}");
+        }
+        assert_eq!(
+            sent(Kind::PullRequest, "is:pr is:merged base:main OR head:next"),
+            " is:merged (base:main OR head:next)"
+        );
+        let quoted = Query::parse(Kind::Issue, r#"("use author:@me here" OR x)"#).unwrap();
+        assert!(quoted.filter(false).is_ok());
+        let grouped = Query::parse(Kind::Issue, "(author:@me OR label:bug)").unwrap();
+        let (result, reqs) = serve(vec![(200, data(issue(), 1))], |origin| {
+            let base = format!("{origin}/repos/acme/tools");
+            assert_eq!(
+                grouped.read_at(&base, 1, None).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            grouped.read_at(&base, 1, Some("fixture"))
+        });
+        result.unwrap();
+        assert_eq!(reqs.len(), 1);
+        let url = Url::parse(&format!("https://api.github.com{}", reqs[0].target)).unwrap();
+        let query = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            query["q"],
+            "repo:acme/tools is:issue is:open (author:@me OR label:bug)"
+        );
+        assert_eq!(query["advanced_search"], "true");
+    }
+
+    #[test]
+    fn refused_searches_say_what_to_do() {
+        let query = Query::parse(Kind::Issue, "created:soon").unwrap();
+        let (_, reqs) = serve(
+            [422, 403, 429, 500].map(|code| (code, "{}".into())).into(),
+            |origin| {
+                for (needle, kind) in [
+                    ("Check its filters", io::ErrorKind::InvalidInput),
+                    ("Wait a minute", io::ErrorKind::PermissionDenied),
+                    ("Wait a minute", io::ErrorKind::Other),
+                    ("HTTP 500", io::ErrorKind::Other),
+                ] {
+                    let error = query
+                        .read_at(&format!("{origin}/repos/acme/tools"), 1, None)
+                        .unwrap_err();
+                    assert!(error.to_string().contains(needle), "{error}");
+                    assert_eq!(error.kind(), kind);
+                }
+            },
+        );
+        assert_eq!(reqs.len(), 4);
     }
 
     #[test]

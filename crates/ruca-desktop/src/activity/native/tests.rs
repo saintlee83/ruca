@@ -330,6 +330,7 @@ fn card_row(h: &Harness<'_, Desktop>, label: &str, secondary: bool) {
 }
 
 mod cards;
+mod tab_marks;
 
 #[test]
 fn only_an_open_chat_of_an_awake_workspace_counts_as_idle() -> io::Result<()> {

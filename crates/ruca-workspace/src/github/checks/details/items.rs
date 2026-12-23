@@ -152,25 +152,7 @@ impl Api<'_> {
         page: u32,
         limit: u16,
     ) -> io::Result<(Vec<Value>, u64)> {
-        let parsed = Query::parse(kind, query)?;
-        let mut filter = String::new();
-        let has_state = parsed
-            .terms()
-            .iter()
-            .any(|s| matches!(s.as_str(), "state:all" | "is:closed" | "is:merged"));
-        if !has_state {
-            filter.push_str(" is:open")
-        }
-        for term in parsed.terms() {
-            if term == "state:all" {
-                continue;
-            }
-            if self.token.is_none() && term.to_ascii_lowercase().ends_with(":@me") {
-                return Err(invalid("Sign in for @me filters"));
-            }
-            filter.push(' ');
-            filter.push_str(term);
-        }
+        let filter = Query::parse(kind, query)?.filter(self.token.is_some())?;
         let (rows, count) = work_items::search_rows(
             self.base,
             self.slug()?,

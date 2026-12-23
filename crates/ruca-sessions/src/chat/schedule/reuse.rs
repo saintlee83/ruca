@@ -43,7 +43,7 @@ pub struct ChatRun {
     /// Started with Run now rather than by the schedule.
     pub manual: bool,
     pub slot_ms: u64,
-    /// The automation was not deleted since.
+    /// The Automations page still lists it: not deleted since, and not a bot's Look around.
     pub exists: bool,
 }
 
@@ -61,6 +61,7 @@ impl Chats {
                 "SELECT t.run,t.turn,sw.schedule,w.title,sw.slot,
                     EXISTS(SELECT 1 FROM manual_schedule_runs WHERE chat=t.run),
                     EXISTS(SELECT 1 FROM bot_schedules WHERE id=sw.schedule)
+                        AND NOT EXISTS(SELECT 1 FROM bot_look_arounds WHERE schedule=sw.schedule)
                  FROM schedule_run_turns t JOIN scheduled_work sw ON sw.chat=t.run
                  JOIN bot_work w ON w.chat=t.run WHERE t.chat=? AND t.turn BETWEEN ? AND ?",
             )

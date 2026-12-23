@@ -304,6 +304,11 @@ impl Chat {
         self.bot_cards.open.take()
     }
 
+    /// Whether the newest turn it shows is still being answered.
+    pub(crate) fn answering(&self) -> bool {
+        self.turns.last().is_some_and(is_active)
+    }
+
     /// The conversation shown, none for a new one.
     pub(crate) fn conversation(&self) -> Option<Uuid> {
         self.current
@@ -675,7 +680,7 @@ impl Chat {
         }
     }
 
-    fn go_latest(&mut self) {
+    pub(crate) fn go_latest(&mut self) {
         self.before = None;
         self.updated = None;
         self.transcript.reset();
@@ -1882,7 +1887,9 @@ impl Chat {
                 style.apply(ui);
                 let jump = std::mem::take(&mut self.jump_latest);
                 // An explicit Find jump must win over following new output.
-                let finding = self.find.destination().is_some() || self.replies.jumping();
+                let finding = self.find.destination().is_some()
+                    || self.replies.jumping()
+                    || self.subagents.leading();
                 let blocked =
                     self.find.open || finding || self.updated.is_none() || scroll_target.is_some();
                 let resuming = self.transcript.off_tail();
@@ -1909,6 +1916,8 @@ impl Chat {
                     area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
+                let dock = subagents::dock::running(&self.turns);
+                self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
                     let origin = ui.max_rect().top();
                     Frame::new().inner_margin(16).show(ui, |ui| {
@@ -2247,10 +2256,12 @@ impl Chat {
                             if self.before.is_some() || self.transcript.off_tail() {
                                 ui.add_space(40.0);
                             }
+                            ui.add_space(self.transcript.lift);
                         });
                     });
                     geometry
                 });
+                subagents::dock::show(ui, dock, shown.inner_rect, &mut self.subagents);
                 if self.transcript.finish(
                     ui,
                     sessions,

@@ -1,0 +1,145 @@
+//! Orca's Export as PDF. The page is built from the document's own text and pictures, and
+//! WebKit, which Ruca already uses for its browser, prints it.
+// shortcut: macOS only; the system web views of Linux and Windows need calls of their own.
+mod print;
+#[cfg(test)]
+mod tests;
+
+use super::{Event, Parser, Path, PathBuf, Tag, options, resolve, split_front_matter};
+use crate::{Desktop, egui, job::Job, toast};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use cap_std::{ambient_authority, fs::Dir};
+use pulldown_cmark::{Options, html::push_html};
+
+/// A document as it stood when its export was asked for.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub text: String,
+    pub front: bool,
+}
+
+/// One export under way.
+pub(crate) struct Export {
+    to: PathBuf,
+    stage: Stage,
+}
+
+enum Stage {
+    Writing(Job<String>),
+    Printing(print::Print),
+}
+
+impl Source {
+    pub(crate) fn name(&self) -> String {
+        let name = self.path.file_stem().unwrap_or(self.path.as_os_str());
+        name.to_string_lossy().into_owned()
+    }
+
+    /// The whole page. It holds the pictures itself and its policy lets nothing else load;
+    /// HTML in the document stays text, as in the preview.
+    fn html(&self, picture: impl Fn(&Path) -> Option<Vec<u8>>) -> String {
+        let (front, body) = split_front_matter(&self.text);
+        let dir = self.path.parent().unwrap_or(Path::new(""));
+        let events = Parser::new_ext(body, options() | Options::ENABLE_GFM).map(|event| {
+            let (link_type, dest_url, title, id) = match event {
+                Event::Html(text) | Event::InlineHtml(text) => return Event::Text(text),
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => (link_type, dest_url, title, id),
+                event => return event,
+            };
+            let held = resolve(dir, &dest_url).and_then(|path| data_url(&path, &picture(&path)?));
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url: held.map_or(dest_url, Into::into),
+                title,
+                id,
+            })
+        });
+        let mut page = String::from(
+            r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>"#,
+        );
+        push_html(&mut page, [Event::Text(self.name().into())].into_iter());
+        page.push_str("</title><style>");
+        page.push_str(include_str!("pdf/page.css"));
+        page.push_str("</style></head><body>");
+        if let Some(front) = front.filter(|_| self.front) {
+            page.push_str("<pre>");
+            push_html(&mut page, [Event::Text(front.trim().into())].into_iter());
+            page.push_str("</pre>");
+        }
+        push_html(&mut page, events);
+        page.push_str("</body></html>");
+        // WebKit decodes pictures after the page has loaded, and one printed before that is
+        // left blank. Text is escaped, so only pictures match.
+        page.replace("<img ", r#"<img decoding="sync" "#)
+    }
+}
+
+fn data_url(path: &Path, bytes: &[u8]) -> Option<String> {
+    let svg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let kind = if svg {
+        "image/svg+xml"
+    } else {
+        image::guess_format(bytes).ok()?.to_mime_type()
+    };
+    Some(format!(
+        "data:{kind};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
+}
+
+impl Desktop {
+    pub(crate) fn export_pdf(&mut self, ctx: &egui::Context, source: Source, to: PathBuf) {
+        let page = Job::start(ctx, move || {
+            let root = Dir::open_ambient_dir(&source.root, ambient_authority())?;
+            // In all, so a document that shows one large picture many times stays bounded too.
+            let left = std::cell::Cell::new(64 * 1024 * 1024);
+            Ok(source.html(|path| {
+                let limit = left.get().min(16 * 1024 * 1024);
+                let bytes = crate::document::read_file(&root, path, limit).ok()?;
+                left.set(left.get() - bytes.len());
+                Some(bytes)
+            }))
+        });
+        self.pdf_export = Some(Export {
+            to,
+            stage: Stage::Writing(page),
+        });
+    }
+
+    pub(crate) fn poll_pdf_export(&mut self, ctx: &egui::Context) {
+        let Some(export) = &mut self.pdf_export else {
+            return;
+        };
+        let done = match &mut export.stage {
+            Stage::Writing(page) => match page.poll() {
+                None => return,
+                Some(page) => match page.and_then(|page| print::Print::start(&page, &export.to)) {
+                    Ok(print) => {
+                        export.stage = Stage::Printing(print);
+                        None
+                    }
+                    Err(e) => Some(Err(e)),
+                },
+            },
+            Stage::Printing(print) => print.poll(),
+        };
+        let Some(done) = done else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        };
+        let to = self.pdf_export.take().unwrap().to;
+        match done {
+            Ok(()) => toast::info(ctx, format!("Exported to {}", to.display())),
+            Err(e) => self.error = Some(format!("Could not export the PDF. {e}")),
+        }
+    }
+}

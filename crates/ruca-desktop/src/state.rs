@@ -35,8 +35,12 @@ pub struct Saved {
     /// Orca's active view: the page the window showed, opened again at launch.
     #[serde(deserialize_with = "known_page")]
     pub page: crate::Page,
-    /// The last GitHub list chosen in Tasks. Its rows stay in memory only.
+    /// The last GitHub list chosen in Tasks. Its rows and page stay in memory only.
     pub task_view: crate::issues::View,
+    pub task_queries: crate::issues::search::Queries,
+    /// The projects whose GitHub lists Tasks combines, by path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task_projects: Vec<String>,
     pub task_source: crate::issues::Source,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,
@@ -141,6 +145,10 @@ pub struct Settings {
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
     pub(crate) cards: crate::sidebar::display::Display,
+    /// Orca's note about the cards was shown. A profile saved before there was one, whose
+    /// cards look as the user left them, never gets it.
+    #[serde(default = "yes")]
+    pub cards_introduced: bool,
     /// Project identity on pinned cards and the cross-project board.
     pub card_project_icon: bool,
     pub card_project_name: bool,
@@ -478,6 +486,7 @@ impl Default for Settings {
             sidebar_tint_strength: 0.08,
             compact_cards: false,
             cards: Default::default(),
+            cards_introduced: false,
             card_project_icon: true,
             card_project_name: true,
             project_marks: Default::default(),
