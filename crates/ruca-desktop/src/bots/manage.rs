@@ -251,6 +251,8 @@ impl Edit {
 }
 
 pub(super) struct Row {
+    /// The chat it was taken on in.
+    pub chat: String,
     pub number: u64,
     pub revision: u64,
     pub title: String,

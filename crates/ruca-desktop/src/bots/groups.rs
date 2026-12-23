@@ -1,9 +1,12 @@
 //! Bot groups in the sidebar: their rooms, menus and the members dialog. Every read and change
 //! runs on a worker; the rooms themselves are drawn by `chat::room`.
+pub(super) mod panel;
+
 use super::{
     Catalog, Desktop, Icon, Preferences,
     catalog::{Listed, Show},
     controls, theme,
+    visit::Visit,
 };
 use crate::{
     Page,
@@ -12,12 +15,16 @@ use crate::{
     tabs::Tab,
     theme::Palette,
 };
-use eframe::egui::{self, Rect, RichText, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Ui, pos2, vec2};
 use ruca_sessions::{
     Store, Uuid,
-    chat::groups::{Group, Room as Listing},
+    chat::groups::{Group, Room as Listing, Unseen},
 };
-use std::{collections::HashSet, io, path::Path};
+use std::{
+    collections::{BTreeSet, HashSet},
+    io,
+    path::Path,
+};
 
 const PAGE: u16 = 50;
 /// Threads shown under a group before Show more.
@@ -28,8 +35,61 @@ pub(super) struct Row {
     group: Group,
     threads: Vec<(Uuid, Listing)>,
     working: HashSet<Uuid>,
+    /// Answers the owner has not seen, in any of its rooms.
+    unseen: Vec<Unseen>,
+    /// The members' chats behind its rooms, which tell its items from their others.
+    chats: BTreeSet<String>,
     /// Nothing was posted yet, so that deleting the group loses nothing.
     empty: bool,
+}
+
+/// What a room's dot says, as on a bot's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Failed,
+    Working,
+    Unread,
+}
+
+impl Mark {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Failed => "Needs attention",
+            Self::Working => "Working",
+            Self::Unread => "Unread",
+        }
+    }
+
+    fn ink(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Failed => p.destructive,
+            Self::Working => p.status_warning,
+            Self::Unread => p.unread,
+        }
+    }
+}
+
+impl Row {
+    /// The mark of one room, or of them all. The room being read is about to be marked seen.
+    fn mark(&self, ui: &Ui, room: Option<Uuid>, open: Option<Uuid>) -> Option<Mark> {
+        let open = open.filter(|_| ui.input(|i| i.focused));
+        let mut unseen = self
+            .unseen
+            .iter()
+            .filter(|answer| room.is_none_or(|room| answer.room == room))
+            .filter(|answer| Some(answer.room) != open)
+            .peekable();
+        let unread = unseen.peek().is_some();
+        if unseen.any(|answer| answer.failed) {
+            Some(Mark::Failed)
+        } else if room.map_or(!self.working.is_empty(), |room| {
+            self.working.contains(&room)
+        }) {
+            Some(Mark::Working)
+        } else {
+            unread.then_some(Mark::Unread)
+        }
+    }
 }
 
 fn id(text: &str) -> io::Result<Uuid> {
@@ -51,6 +111,9 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Row>> {
                     .iter()
                     .map(|room| id(room))
                     .collect::<io::Result<_>>()?,
+                // After the look for ended work, which is what can end an answer.
+                unseen: chats.unseen_group_answers(group_id)?,
+                chats: chats.group_chats(group_id)?,
                 empty: chats.check_empty_group(group_id, group.revision).is_ok(),
                 threads: chats
                     .group_threads(group_id)?
@@ -131,14 +194,13 @@ impl Groups {
         }
     }
 
-    fn row(&self, id: Uuid) -> Option<&Row> {
+    pub(super) fn row(&self, id: Uuid) -> Option<&Row> {
         self.rows.iter().find(|row| row.id == id)
     }
 }
 
 impl Catalog {
-    /// The groups the sidebar's search and filters leave, in the store's order. A group has no
-    /// unread or attention mark of its own.
+    /// The groups the sidebar's search and filters leave, in the store's order.
     pub(super) fn shown_groups(
         &self,
         prefs: &Preferences,
@@ -160,8 +222,10 @@ impl Catalog {
                     .filter(|bot| row.group.members.contains(&bot.bot.id.to_string()));
                 (match prefs.show {
                     Show::All => true,
-                    Show::Awake | Show::Working => !row.working.is_empty(),
-                    Show::Unread | Show::Attention => false,
+                    Show::Awake => !row.working.is_empty() || !row.unseen.is_empty(),
+                    Show::Working => !row.working.is_empty(),
+                    Show::Unread => !row.unseen.is_empty(),
+                    Show::Attention => row.unseen.iter().any(|answer| answer.failed),
                 }) && (!prefs.workspace_only
                     || members
                         .clone()
@@ -212,6 +276,13 @@ fn rename(
 }
 
 impl Desktop {
+    fn front_room(&self) -> Option<Uuid> {
+        match self.front_tab() {
+            Some(Tab::Room(_, room, _)) => Some(*room),
+            _ => None,
+        }
+    }
+
     pub(super) fn group_rows(
         &mut self,
         ui: &mut Ui,
@@ -219,10 +290,7 @@ impl Desktop {
         shown: &[usize],
         asked: &mut Option<super::Ask>,
     ) {
-        let open = match self.front_tab() {
-            Some(Tab::Room(_, room, _)) => Some(*room),
-            _ => None,
-        };
+        let open = self.front_room();
         let Catalog {
             rows: bots,
             pictures,
@@ -243,6 +311,7 @@ impl Desktop {
                 .collect();
             ui.push_id(("group-row", row.id), |ui| {
                 if !rename(ui, &mut groups.renaming, row.id, busy, asked) {
+                    let mark = row.mark(ui, None, open);
                     let (rect, response) =
                         controls::row(ui, 28., open == Some(row.id), true, fill(p), &group.name);
                     if ui.is_rect_visible(rect) {
@@ -256,17 +325,21 @@ impl Desktop {
                             );
                             pictures.paint(ui, &self.sessions, &bot.bot, face, p.foreground);
                         }
-                        label(ui, p, rect, 29., &group.name, !row.working.is_empty());
+                        label(ui, p, rect, 29., &group.name, mark.map(|mark| mark.ink(p)));
                     }
                     let names: Vec<_> = members
                         .iter()
                         .map(|bot| bot.bot.role.name.as_str())
                         .collect();
-                    let response = response.on_hover_text(if names.is_empty() {
+                    let mut tip = if names.is_empty() {
                         "No bots in this group".to_owned()
                     } else {
                         format!("Members: {}", names.join(", "))
-                    });
+                    };
+                    if let Some(mark) = mark {
+                        tip = format!("{}\n{tip}", mark.text());
+                    }
+                    let response = response.on_hover_text(tip);
                     let visit = || {
                         super::Ask::Group(Ask::Open {
                             group: row.id,
@@ -326,6 +399,7 @@ impl Desktop {
                         if rename(ui, &mut groups.renaming, *room, busy, asked) {
                             return;
                         }
+                        let mark = row.mark(ui, Some(*room), open);
                         let (rect, response) = controls::row(
                             ui,
                             23.,
@@ -344,8 +418,19 @@ impl Desktop {
                                 Icon::Chat,
                                 p.muted_foreground,
                             );
-                            label(ui, p, rect, 45., &listing.title, row.working.contains(room));
+                            label(
+                                ui,
+                                p,
+                                rect,
+                                45.,
+                                &listing.title,
+                                mark.map(|mark| mark.ink(p)),
+                            );
                         }
+                        let response = match mark {
+                            Some(mark) => response.on_hover_text(mark.text()),
+                            None => response,
+                        };
                         let visit = || {
                             super::Ask::Group(Ask::Open {
                                 group: row.id,
@@ -601,16 +686,13 @@ fn fill(p: &Palette) -> controls::RowFill {
     }
 }
 
-/// A row's name, with Orca's working dot at its end.
-fn label(ui: &Ui, p: &Palette, rect: Rect, left: f32, name: &str, working: bool) {
+/// A row's name, with Orca's status dot at its end.
+fn label(ui: &Ui, p: &Palette, rect: Rect, left: f32, name: &str, dot: Option<Color32>) {
     let mut width = rect.width() - left - 8.;
-    if working {
+    if let Some(ink) = dot {
         width -= 12.;
-        ui.painter().circle_filled(
-            pos2(rect.right() - 11., rect.center().y),
-            3.5,
-            p.status_warning,
-        );
+        ui.painter()
+            .circle_filled(pos2(rect.right() - 11., rect.center().y), 3.5, ink);
     }
     controls::text(
         ui,

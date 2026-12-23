@@ -236,7 +236,7 @@ fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Resu
     assert!(!f.h.state().room.posts.contains_key(&1));
     let (ctx, store) = (f.h.ctx.clone(), f.h.state().store.clone());
     assert!(f.h.state().room.more);
-    f.h.state_mut().room.load_earlier(&ctx, &store);
+    f.h.state_mut().room.load_earlier(&ctx, &store, None);
     wait(&mut f.h, |h| h.state().room.posts.contains_key(&1));
     assert_eq!(f.h.state().room.posts.len(), usize::from(PAGE) + 3);
     assert!(!f.h.state().room.more);
@@ -409,5 +409,181 @@ fn only_the_named_bot_is_started_and_its_failure_is_shown_in_the_room() -> io::R
     assert_eq!(f.h.state().room.draft, "@Ivy ");
     assert_eq!(f.h.state().room.reply_to, Some(history[0].sequence));
     f.h.get_by_label("Replying to “@Ivy check this”");
+    Ok(())
+}
+
+#[test]
+fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.h.state_mut().replies.insert(f.group, Replies::Mentions);
+    f.h.state_mut().room.worker = Some(PathBuf::new());
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("plan.txt");
+    fs::write(&file, "Ship on Friday")?;
+    let drop = |f: &mut Fixture, path: &Path| {
+        let at = f.h.get_by_label("Send").rect().center();
+        f.h.input_mut().events.push(egui::Event::PointerMoved(at));
+        f.h.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_owned()),
+            ..Default::default()
+        });
+        f.h.run_steps(3);
+    };
+    drop(&mut f, &file);
+    f.write("Read this");
+    // Not until the owner has seen what would be sent.
+    f.h.key_press(egui::Key::Enter);
+    f.h.run_steps(3);
+    assert!(f.h.state().room.sending.is_none());
+    f.h.get_by_label("Review contents").click();
+    wait(&mut f.h, |h| h.query_by_label("Include contents").is_some());
+    let at = f.h.get_by_label("Include contents").rect().center();
+    for pressed in [true, false] {
+        f.h.input_mut().events.push(egui::Event::PointerMoved(at));
+        f.h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        f.h.run_steps(1);
+    }
+    f.h.run_steps(3);
+    // Changed since: nothing is posted and nothing is lost.
+    fs::write(&file, "Ship on Monday")?;
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| h.state().room.notice.is_some());
+    f.h.get_by_label("An attached file changed. Review it again before sending.");
+    assert_eq!(f.h.state().room.draft, "Read this");
+    assert!(!f.h.state().room.documents.is_empty());
+    assert!(f.history()?.is_empty());
+
+    f.h.get_by_label("Review contents").click();
+    wait(&mut f.h, |h| h.query_by_label("Include contents").is_some());
+    f.h.get_by_label("Include contents").click_accesskit();
+    f.h.run_steps(4);
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| h.state().room.documents.is_empty());
+    let history = f.history()?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].text,
+        "Read this\n\nAttachment: plan.txt\nShip on Monday"
+    );
+
+    // A picture has nobody to go to in a note.
+    let picture = folder.path().join("shot.png");
+    image::RgbImage::new(40, 30).save(&picture).unwrap();
+    drop(&mut f, &picture);
+    wait(&mut f.h, |h| h.state().room.pictures.ready());
+    f.write("And this");
+    f.h.get_by_label("Send").click();
+    f.h.run_steps(3);
+    f.h.get_by_label_contains("Pictures go only to the bots that answer.");
+    assert!(f.h.state().room.sending.is_none());
+    assert!(!f.h.state().room.pictures.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_reference_is_refused_when_a_bot_works_in_another_folder() -> io::Result<()> {
+    let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let bot = |name: &str, folder: &tempfile::TempDir| (name.to_owned(), folder.path().to_owned());
+    let same = here.path().join(".");
+    reachable("@a.rs", &same, &[bot("Sage", &here)])?;
+    reachable("@a.rs", &same, &[])?;
+    let error = reachable("@a.rs", &same, &[bot("Sage", &here), bot("Ivy", &there)]);
+    let error = error.unwrap_err().to_string();
+    assert!(error.starts_with("Ivy works in another folder and cannot open @a.rs."));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picture_reaches_every_answering_bot_and_is_shown_in_the_room() -> io::Result<()> {
+    if std::env::var_os("RUCA_ROOM_PICTURE_TEST").is_none() {
+        let bin = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/usr/bin/false", bin.path().join("codex"))?;
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "chat::room::tests::a_picture_reaches_every_answering_bot_and_is_shown_in_the_room",
+            ])
+            .env("PATH", bin.path())
+            .env("RUCA_ROOM_PICTURE_TEST", "1")
+            .status()?;
+        assert!(child.success());
+        return Ok(());
+    }
+    let mut f = fixture(false)?;
+    f.h.state_mut().room.worker = Some(f.h.state().cwd.clone());
+    let picture = f.h.state().cwd.join("shot.png");
+    image::RgbImage::new(40, 30).save(&picture).unwrap();
+    let ctx = f.h.ctx.clone();
+    f.h.state_mut().room.pictures.pick(&ctx, [picture])?;
+    wait(&mut f.h, |h| h.state().room.pictures.ready());
+    f.write("@everyone look");
+    f.h.get_by_label("Send").click();
+    wait(&mut f.h, |h| {
+        h.state().room.sending.is_none() && h.state().room.draft.is_empty()
+    });
+    assert!(f.h.state().room.pictures.is_empty());
+    let history = f.history()?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].replies.len(), 2);
+    for reply in &history[0].replies {
+        let turns = f.chats.history(reply.chat.parse().unwrap(), None, 1)?;
+        assert_eq!(turns[0].image_attachments.len(), 1);
+    }
+    f.h.get_by_label("Open image 1").click();
+    wait(&mut f.h, |h| {
+        h.query_by_label_contains("shot.png").is_some()
+    });
+    Ok(())
+}
+
+#[test]
+fn find_reaches_a_match_in_an_older_post_and_in_an_answer() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    let [sage, ivy] = f.bots;
+    let folded = format!("{}needle at the end", "line\n".repeat(30));
+    let first = f.post(&folded, &[])?;
+    for n in 0..usize::from(PAGE) * 2 {
+        f.post(&format!("Note {n}"), &[])?;
+    }
+    f.post(
+        "Go",
+        &[
+            (sage, "completed", "Nothing here", None),
+            (ivy, "completed", "A **Needle** here", None),
+        ],
+    )?;
+    f.refresh();
+    assert!(!f.h.state().room.posts.contains_key(&first));
+    f.h.get_by_label("Find in chat").click();
+    f.h.run_steps(3);
+    let event = egui::Event::Text("needle".into());
+    f.h.input_mut().events.push(event);
+    let settled = |status: &'static str| {
+        move |h: &Window| {
+            h.query_by_label(status).is_some() && h.state().room.find.destination().is_none()
+        }
+    };
+    wait(&mut f.h, settled("2/2"));
+    f.h.key_press(egui::Key::Enter);
+    wait(&mut f.h, settled("1/2"));
+    assert!(f.h.state().room.posts.contains_key(&first));
+    let view = f.h.ctx.screen_rect();
+    let shown = f.h.get_by_label_contains("needle at the end").rect();
+    assert!(view.contains(shown.center_bottom()), "{shown:?}");
+
+    // An answer that arrives while searching is counted, and the place is kept.
+    f.post("Again", &[(sage, "completed", "One more needle", None)])?;
+    f.refresh();
+    wait(&mut f.h, settled("1/3"));
+    f.h.key_press(egui::Key::Escape);
+    f.h.run_steps(3);
+    assert!(!f.h.state().room.find.open);
+    f.h.get_by_label("Show more");
     Ok(())
 }
