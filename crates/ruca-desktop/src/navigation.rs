@@ -59,6 +59,12 @@ pub enum Navigation {
     Recover(crate::state::Repair),
 }
 
+/// Orca's Default Markdown view, for a Markdown file opened afresh.
+pub(crate) fn opens_rendered(settings: &crate::state::Settings, path: &std::path::Path) -> bool {
+    settings.markdown_view == "preview"
+        && crate::diff::preview_of(path) == Some(crate::diff::Preview::Markdown)
+}
+
 impl Desktop {
     pub fn has_edits(&self) -> bool {
         self.explorer
@@ -237,11 +243,7 @@ impl Desktop {
             });
             self.error = None;
         } else if self.error.is_none() {
-            // Orca's Default Markdown view, for a Markdown file opened afresh.
-            let markdown = path.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
-            });
-            if fresh && markdown && self.settings.markdown_view == "preview" {
+            if fresh && opens_rendered(&self.settings, &path) {
                 self.previews.insert(path.clone());
             }
 
@@ -467,10 +469,7 @@ impl Desktop {
                     && let Some(tabs) = self.benches.get(&workspace)
                     && matches!(tabs.front(), Some(Tab::File(open)) if *open == path)
                 {
-                    // Diagnostics refer to the source, even when Markdown opens as a preview.
-                    self.previews.remove(&path);
-                    let id = tabs.editor_id(&workspace, &path);
-                    ctx.data_mut(|d| d.insert_temp(id.with("terminal-position"), position));
+                    self.go_to(ctx, &workspace, &path, position);
                 }
                 self.focus_opened_file(ctx, &workspace, &path);
             }

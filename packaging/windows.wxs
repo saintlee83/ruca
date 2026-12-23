@@ -33,16 +33,6 @@
             <RemoveFolder Id="RemoveMenu" On="uninstall"/>
             <RegistryValue Root="HKCU" Key="Software\ruca\Desktop" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
-          <Component Id="OpenWith" Guid="E5D2EE11-3D7F-4AD6-A605-4FC78CCDD681">
-            <RegistryValue Root="HKCU" Key="Software\ruca\Desktop" Name="OpenWith" Type="integer" Value="1" KeyPath="yes"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\ruca.msi.document" Type="string" Value="ruca document"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\ruca.msi.document\shell\open\command" Type="string" Value="&quot;[INSTALLDIR]ruca-desktop.exe&quot; &quot;%1&quot;"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\.md\OpenWithProgids" Name="ruca.msi.document" Type="string" Value="ruca document"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\.markdown\OpenWithProgids" Name="ruca.msi.document" Type="string" Value="ruca document"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\.mdx\OpenWithProgids" Name="ruca.msi.document" Type="string" Value="ruca document"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\.csv\OpenWithProgids" Name="ruca.msi.document" Type="string" Value="ruca document"/>
-            <RegistryValue Root="HKCU" Key="Software\Classes\.tsv\OpenWithProgids" Name="ruca.msi.document" Type="string" Value="ruca document"/>
-          </Component>
         </Directory>
       </Directory>
     </Directory>
@@ -61,7 +51,6 @@
       <ComponentRef Id="SymbolsNerdFontMonoLicense"/>
       <ComponentRef Id="FontNotices"/>
       <ComponentRef Id="Launcher"/>
-      <ComponentRef Id="OpenWith"/>
     </Feature>
   </Product>
 </Wix>

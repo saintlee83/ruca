@@ -86,7 +86,7 @@ impl Desktop {
             && self.file_launched.is_none()
             && let Some(path) = mac::next(ctx)
         {
-            crate::single_instance::raise(ctx);
+            crate::single_instance::bring_forward(ctx);
             self.open_launched(ctx, path);
         }
     }

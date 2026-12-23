@@ -15,24 +15,6 @@ VIAddVersionKey /LANG=1033 "FileDescription" "ruca per-user installer"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Lovecast Inc."
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\rucaUserNSIS"
 !define SHORTCUT "$SMPROGRAMS\ruca (NSIS).lnk"
-!define PROGID "ruca.nsis.document"
-
-; Only adds ruca to "Open with". The default program of a type is never written.
-!macro ForEachType action
-    !insertmacro ${action} ".md"
-    !insertmacro ${action} ".markdown"
-    !insertmacro ${action} ".mdx"
-    !insertmacro ${action} ".csv"
-    !insertmacro ${action} ".tsv"
-    ; Explorer keeps the old list until it is told: SHCNE_ASSOCCHANGED.
-    System::Call "shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)"
-!macroend
-!macro OfferType ext
-    WriteRegStr HKCU "Software\Classes\${ext}\OpenWithProgids" "${PROGID}" ""
-!macroend
-!macro WithdrawType ext
-    DeleteRegValue HKCU "Software\Classes\${ext}\OpenWithProgids" "${PROGID}"
-!macroend
 
 Page instfiles
 UninstPage uninstConfirm
@@ -66,10 +48,6 @@ Section "Install"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-    WriteRegStr HKCU "Software\Classes\${PROGID}" "" "ruca document"
-    WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\ruca.ico"
-    WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\ruca-desktop.exe" "%1"'
-    !insertmacro ForEachType OfferType
 SectionEnd
 
 Function un.onInit
@@ -105,8 +83,6 @@ Section "Uninstall"
     !insertmacro RemoveOwned "FONT-NOTICES.txt"
     !insertmacro RemoveOwned "ruca.ico"
     Delete "${SHORTCUT}"
-    !insertmacro ForEachType WithdrawType
-    DeleteRegKey HKCU "Software\Classes\${PROGID}"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"

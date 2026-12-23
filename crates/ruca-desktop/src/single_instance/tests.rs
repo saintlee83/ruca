@@ -1,4 +1,5 @@
 use super::*;
+use ruca_sessions::desktop::REQUESTS;
 use std::{
     process::{Command, Stdio},
     sync::{
@@ -19,7 +20,7 @@ fn owned(claim: Claim) -> Option<Instance> {
 }
 
 fn owner(profile: &Path) -> io::Result<Instance> {
-    Ok(owned(claim(profile, None, SHORT)?).expect("the profile is free"))
+    Ok(owned(claim(profile, None, SHORT, false)?).expect("the profile is free"))
 }
 
 fn waiting(profile: &Path) -> usize {
@@ -45,7 +46,9 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (one, two) = (root.path().join("one"), root.path().join("two"));
     let first = owner(&one)?;
-    let error = claim(&one, None, SHORT).err().expect("nobody answered");
+    let error = claim(&one, None, SHORT, false)
+        .err()
+        .expect("nobody answered");
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(waiting(&one), 0, "a late answer must not follow the error");
     // Another profile has its own window.
@@ -53,7 +56,7 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
     // A launch that waits, as a restarted window does, takes over.
     let folder = root.path().join("folder");
     let (profile, open) = (one.clone(), folder.clone());
-    let next = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT));
+    let next = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
     while waiting(&one) == 0 {
         thread::sleep(Duration::from_millis(5));
     }
@@ -86,11 +89,11 @@ fn a_killed_owner_does_not_block_the_next_start() -> io::Result<()> {
     while !profile.join("held").exists() && Instant::now() < until {
         thread::sleep(Duration::from_millis(10));
     }
-    let refused = claim(&profile, None, SHORT).is_err();
+    let refused = claim(&profile, None, SHORT, false).is_err();
     child.kill()?;
     child.wait()?;
     assert!(refused, "the child held the profile");
-    assert!(owned(claim(&profile, None, ANSWER_LIMIT)?).is_some());
+    assert!(owned(claim(&profile, None, ANSWER_LIMIT, false)?).is_some());
     Ok(())
 }
 
@@ -104,7 +107,7 @@ fn simultaneous_starts_end_with_one_owner() -> io::Result<()> {
         let owners = thread::scope(|scope| {
             let start = || {
                 gate.wait();
-                let claim = claim(&profile, None, ANSWER_LIMIT).unwrap();
+                let claim = claim(&profile, None, ANSWER_LIMIT, false).unwrap();
                 let Some(mut instance) = owned(claim) else {
                     served.fetch_add(1, Ordering::Relaxed);
                     return 0;
@@ -154,7 +157,7 @@ fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
     assert!(!old.exists());
     assert!(first.opening.is_empty());
     let long = root.path().join("x".repeat(REQUEST_LIMIT as usize));
-    assert!(claim(&profile, Some(&long), SHORT).is_err());
+    assert!(claim(&profile, Some(&long), SHORT, false).is_err());
     assert_eq!(waiting(&profile), 0);
     Ok(())
 }
@@ -171,7 +174,7 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
     let folder = ruca_workspace::canonical_path(root.path())?.join("second");
     fs::create_dir(&folder)?;
     let open = folder.clone();
-    let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT));
+    let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
     // Only the watch wakes an idle window: `accept` is not called directly here.
     let mut raised = false;
     while !launch.is_finished() {
@@ -254,7 +257,7 @@ fn an_owner_answers_a_plain_launch() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let profile = root.path().join("profile");
     let mut first = owner(&profile)?;
-    let launch = thread::spawn(move || claim(&profile, None, ANSWER_LIMIT));
+    let launch = thread::spawn(move || claim(&profile, None, ANSWER_LIMIT, false));
     let (asked, second) = answer(&mut first, launch);
     assert!(asked && owned(second?).is_none());
     assert!(first.opening.is_empty());
@@ -267,7 +270,10 @@ fn only_a_profile_that_cannot_be_locked_opens_unguarded() -> io::Result<()> {
     let broken = root.path().join("broken");
     ruca_sessions::Store::at(&broken)?;
     fs::write(broken.join(REQUESTS), "")?;
-    assert!(matches!(claim(&broken, None, SHORT)?, Claim::Unguarded(_)));
+    assert!(matches!(
+        claim(&broken, None, SHORT, false)?,
+        Claim::Unguarded(_)
+    ));
     // Another window is known here, so a request that cannot be written ends the launch.
     #[cfg(unix)]
     {
@@ -275,8 +281,27 @@ fn only_a_profile_that_cannot_be_locked_opens_unguarded() -> io::Result<()> {
         let profile = root.path().join("profile");
         let _first = owner(&profile)?;
         let folder = root.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
-        assert!(claim(&profile, Some(&folder), SHORT).is_err());
+        assert!(claim(&profile, Some(&folder), SHORT, false).is_err());
         assert_eq!(waiting(&profile), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn a_background_start_never_raises_the_window_that_won() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    // Another command looks whether a window runs. That is not a window.
+    let (_, looking) = prepare(&profile)?;
+    looking.lock_shared()?;
+    let (background, start) = (profile.clone(), Instant::now());
+    let next = thread::spawn(move || claim(&background, None, ANSWER_LIMIT, true));
+    thread::sleep(SHORT);
+    looking.unlock()?;
+    let _won = owned(next.join().unwrap()?).expect("no window had the profile");
+    // The loser of two starts at once meets the lock only here.
+    assert!(owned(claim(&profile, None, ANSWER_LIMIT, true)?).is_none());
+    assert!(start.elapsed() < ANSWER_LIMIT);
+    assert_eq!(waiting(&profile), 0);
     Ok(())
 }

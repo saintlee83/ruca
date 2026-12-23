@@ -190,6 +190,11 @@ impl Pane {
                 crate::chat::drafts::CHANGED_FILES,
                 crate::chat::drafts::LABEL,
                 crate::chat::naming::LABEL,
+                crate::chat::behavior::PERMISSION,
+                crate::chat::behavior::SCROLL,
+                crate::chat::behavior::MARK_NEW,
+                crate::chat::behavior::MARKDOWN,
+                crate::chat::behavior::CONTINUE,
             ],
             Self::Bots => &[
                 "Show bots",
@@ -311,6 +316,9 @@ impl Pane {
             return true;
         }
         if self == Self::General && general::matches(setting, wanted) {
+            return true;
+        }
+        if self == Self::Chat && crate::chat::behavior::matches(setting, wanted) {
             return true;
         }
         if self == Self::Input {
@@ -1166,6 +1174,8 @@ impl Desktop {
             Pane::Chat => {
                 section(ui, "Drafts");
                 self.chat_settings(ui);
+                section(ui, "Behavior");
+                crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
             }
             Pane::Git => {
                 // Orca's Branch prefix: the Git username, one typed, or none.

@@ -2,7 +2,10 @@
 //! profile. A later launch leaves a request in a private folder there, and the owner removes
 //! the request to accept it: "come forward", with at most one path to open.
 
-use crate::{Desktop, Page, egui, navigation::Navigation, watch::Watch};
+use crate::{Desktop, Page, cli_requests, egui, navigation::Navigation, watch::Watch};
+#[cfg(windows)]
+use ruca_sessions::desktop::WINDOW;
+use ruca_sessions::desktop::{ANSWER_LIMIT, prepare};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -12,16 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long a launch waits for the running window. A restarted window also waits this long for
-/// the one it replaces to save and leave.
-pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 const REQUEST_LIMIT: u64 = 64 * 1024;
-const LOCK: &str = "lock";
-/// Private to this user, so no other account can hold the lock or leave a request.
-const REQUESTS: &str = "desktop-launches";
-/// The native window, for the one platform that does not redraw a minimized one.
-#[cfg(windows)]
-const WINDOW: &str = "window";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,8 +26,9 @@ struct Request {
 /// Held by the process that owns the profile's window.
 pub(crate) struct Instance {
     _lock: fs::File,
-    requests: PathBuf,
+    pub(crate) requests: PathBuf,
     watch: Option<Watch>,
+    pub(crate) commands: Box<cli_requests::Requests>,
     opening: VecDeque<PathBuf>,
 }
 
@@ -46,8 +41,14 @@ pub(crate) enum Claim {
 }
 
 /// Take ownership of `profile`, or hand `open` to the window that has it. Otherwise opening it
-/// is left to the caller.
-pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io::Result<Claim> {
+/// is left to the caller. A `background` start leaves that window alone, since a request would
+/// bring it forward.
+pub(crate) fn claim(
+    profile: &Path,
+    open: Option<&Path>,
+    limit: Duration,
+    background: bool,
+) -> io::Result<Claim> {
     // Relative to this process's folder, not the running one's.
     let open = open.map(std::path::absolute).transpose()?;
     let (requests, lock) = match prepare(profile) {
@@ -69,8 +70,17 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
                     _lock: lock,
                     requests,
                     watch: None,
+                    commands: Default::default(),
                     opening: VecDeque::new(),
                 }));
+            }
+            Err(fs::TryLockError::WouldBlock) if background => {
+                // A command that only looks whether a window runs holds the lock for a moment.
+                if ruca_sessions::desktop::running(profile)? || Instant::now() >= until {
+                    return Ok(Claim::HandedOver);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
             }
             Err(fs::TryLockError::WouldBlock) => {}
             Err(fs::TryLockError::Error(e)) if sent.is_none() => return Ok(Claim::Unguarded(e)),
@@ -80,7 +90,7 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
             None => {
                 sent = Some(send(&requests, open.as_deref())?);
                 #[cfg(windows)]
-                restore_minimized(&requests);
+                ruca_sessions::desktop::restore_minimized(&requests, true);
             }
             Some(request) if !request.try_exists()? => return Ok(Claim::HandedOver),
             Some(request) if Instant::now() >= until => {
@@ -99,18 +109,6 @@ pub(crate) fn claim(profile: &Path, open: Option<&Path>, limit: Duration) -> io:
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn prepare(profile: &Path) -> io::Result<(PathBuf, fs::File)> {
-    // Creates the profile and refuses one that another account could change.
-    ruca_sessions::Store::at(profile)?;
-    let requests = ruca_sessions::owner_directory(&profile.join(REQUESTS))?;
-    let lock = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(requests.join(LOCK))?;
-    Ok((requests, lock))
 }
 
 fn send(requests: &Path, open: Option<&Path>) -> io::Result<PathBuf> {
@@ -146,7 +144,7 @@ fn read(path: &Path) -> io::Result<Request> {
 }
 
 impl Instance {
-    /// Leave the window's handle for [`restore_minimized`].
+    /// Leave the window's handle for [`ruca_sessions::desktop::restore_minimized`].
     #[cfg(windows)]
     pub(crate) fn publish_window(&self, window: &impl wry::raw_window_handle::HasWindowHandle) {
         use wry::raw_window_handle::RawWindowHandle;
@@ -160,6 +158,7 @@ impl Instance {
     /// Wake the window for later launches, also while it is idle or hidden.
     pub(crate) fn listen(&mut self, ctx: &egui::Context) {
         self.watch = Watch::start(ctx, &self.requests).ok();
+        self.commands.waiting = true;
         // Requests can already be waiting from before the watch.
         self.accept();
     }
@@ -192,7 +191,7 @@ impl Instance {
 }
 
 /// Bring the window to the front, also a minimized or hidden one.
-pub(crate) fn raise(ctx: &egui::Context) {
+pub(crate) fn bring_forward(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
     crate::lifecycle::bring_forward();
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -217,8 +216,9 @@ impl Desktop {
                 true
             }
         };
+        instance.commands.waiting |= look;
         if look && instance.accept() {
-            raise(ctx);
+            bring_forward(ctx);
         }
         if self.next.is_none()
             && self.file_launched.is_none()
@@ -235,25 +235,6 @@ impl Desktop {
             self.next = Some(Navigation::AddProject(path));
         } else {
             self.open_file(ctx, path);
-        }
-    }
-}
-
-/// A minimized window gets no redraw on Windows, so it would never see the request.
-#[cfg(windows)]
-fn restore_minimized(requests: &Path) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindowAsync};
-    let Some(window) = fs::read_to_string(requests.join(WINDOW))
-        .ok()
-        .and_then(|text| text.parse::<isize>().ok())
-    else {
-        return;
-    };
-    let window = window as windows_sys::Win32::Foundation::HWND;
-    // SAFETY: both calls accept any value and fail on one that is not a window.
-    unsafe {
-        if IsIconic(window) != 0 {
-            ShowWindowAsync(window, SW_RESTORE);
         }
     }
 }

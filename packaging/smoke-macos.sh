@@ -40,9 +40,6 @@ for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     [ "$(plutil -extract CFBundleIconFile raw -o - "$plist")" = ruca.icns ]
     [ "$(plutil -extract CFBundleName raw -o - "$plist")" = ruca ]
     [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = app.ruca.desktop ]
-    for type in 0 1; do
-        [ "$(plutil -extract "CFBundleDocumentTypes.$type.LSHandlerRank" raw -o - "$plist")" = Alternate ]
-    done
     [ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = ruca-desktop ]
     for tool in ruca ruca-desktop ruca-host ruca-remote ruca-session ruca-update; do
         cmp "$reference/$tool" "$directory/$app/Contents/MacOS/$tool"

@@ -2,8 +2,7 @@
 Version=1.0
 Type=Application
 Name=ruca
-Exec=ruca-desktop %f
+Exec=ruca-desktop
 Icon=ruca
 Terminal=false
 Categories=Development;IDE;
-MimeType=text/markdown;text/csv;text/tab-separated-values;
