@@ -268,3 +268,32 @@ fn look_now_starts_after_every_save_of_what_to_look_for() -> io::Result<()> {
     assert_eq!(sessions.chats()?.look_around(bot)?.focus, "Newer");
     Ok(())
 }
+
+#[test]
+fn what_was_typed_back_is_kept_until_an_older_save_has_ended() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, _, _, bot, _) = setup(root.path())?;
+    let sessions = h.state().sessions.clone();
+    sessions.chats()?.set_look_focus(bot, "First")?;
+    let look = sessions.chats()?.look_around(bot)?;
+    let store = sessions.clone();
+    let mut looking = super::Looking {
+        focus: Some("First".into()),
+        keeping: Some(crate::job::Job::start(&h.ctx, move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            store.chats()?.set_look_focus(bot, "Older")
+        })),
+        ..Default::default()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while looking.focus.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        looking.keep_focus(&h.ctx, &sessions, bot);
+        let shown = std::cell::RefCell::new(&mut looking);
+        eframe::egui::__run_test_ui(|ui| shown.borrow_mut().focus_field(ui, bot, &look));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(looking.keeping.is_none());
+    assert_eq!(sessions.chats()?.look_around(bot)?.focus, "First");
+    Ok(())
+}

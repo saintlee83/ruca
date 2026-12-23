@@ -305,7 +305,10 @@ impl Looking {
         let field = focus_id(bot);
         let editing = ui.memory(|memory| memory.has_focus(field));
         // Saved: what is stored shows again, so that it follows a change made in another window.
-        if !editing && self.focus.as_deref().map(focus_text).as_ref() == Some(&look.focus) {
+        // An older text may still be on its way there, so only once this one was saved.
+        let saved = self.sent && self.keeping.is_none() && self.error.is_none();
+        if saved && !editing && self.focus.as_deref().map(focus_text).as_ref() == Some(&look.focus)
+        {
             self.focus = None;
         }
         let mut text = self.focus.clone().unwrap_or_else(|| look.focus.clone());
