@@ -66,7 +66,8 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
     Ok(options)
 }
 
-pub(super) fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
+/// Whether `provider` can be given the model name `m`, listed or not.
+pub fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
     if !matches!(
         provider,
         Provider::Codex | Provider::Claude | Provider::Gemini
