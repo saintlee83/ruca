@@ -424,7 +424,7 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 - ◐ [M] Show bot status, rename, edit and hide actions — `bots/sidebar.rs`, `bots/editor.rs`. Pausing and deleting bots remain open.
 - ✓ [S] Search, filter and sort bots, including manual row order — `bots/catalog.rs`, `bots/order.rs`.
 - ✓ [M] List recent chats, threads and runs under a bot and open its searchable history — `bots/sidebar.rs`, `bots/history.rs`.
-- ◐ [M] Reuse a pinned Home Chat in the bot’s workspace — `bots/visit.rs`. A dedicated bot page remains open.
+- ✓ [M] Reuse a pinned Home Chat in the bot's workspace — `bots/visit.rs`, `bots/panel.rs`. Orca's bot page is a folder workspace of the bot's own; a Ruca bot works in an existing workspace, so its page is the pinned Home Chat with the Home and Chats tabs beside it. The right sidebar opens there unless you closed it for that bot, and an empty bot chat shows the bot's picture, name and purpose.
 - ✓ [M] Find a bot from Jump and choose a workspace bot with @ in a new chat — `sidebar.rs`, `chat.rs`. Choosing a recipient leaves the message unsent.
 - ✓ [M] Configure bot visibility, agent and permissions in Settings — `bots/settings.rs`. Changes to defaults apply to new supported chats.
 

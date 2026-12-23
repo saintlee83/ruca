@@ -33,7 +33,7 @@ fn register(app: &Desktop, dir: &Path, name: &str) -> io::Result<Uuid> {
     )
 }
 
-fn paint(app: Desktop) -> Window {
+pub(super) fn paint(app: Desktop) -> Window {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1310., 880.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);

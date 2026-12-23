@@ -353,7 +353,7 @@ impl Desktop {
             }
             return;
         }
-        self.bot_list.pictures.dialog(ctx, &self.sessions);
+        self.bot_list.pictures.get_mut().dialog(ctx, &self.sessions);
         self.group_dialogs(ctx);
         self.hand_over_dialog(ctx);
         if let Some(history) = &mut self.bot_list.history {

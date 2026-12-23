@@ -331,7 +331,7 @@ impl Desktop {
                                 )
                                 .clicked()
                                 {
-                                    self.right_sidebar_open = false;
+                                    self.toggle_right_sidebar();
                                 }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add_space(8.0);

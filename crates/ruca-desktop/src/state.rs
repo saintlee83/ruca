@@ -20,6 +20,9 @@ const FILE: &str = "desktop.json";
 pub struct Saved {
     pub sidebar_hidden: bool,
     pub right_sidebar_hidden: bool,
+    /// The bots beside whose chats the user closed the right sidebar.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub bot_panels_closed: BTreeSet<Uuid>,
     /// The browser tab's address, brought back on the next launch.
     #[serde(default)]
     pub browser_url: Option<String>,
