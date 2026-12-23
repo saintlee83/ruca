@@ -622,7 +622,8 @@ impl Room {
                         }
                     });
                     if !reply.answer.is_empty() {
-                        let message = Message::new(("room", reply.turn), style.leading, p);
+                        let folder = bot.map_or(cwd, |bot| bot.cwd.as_path());
+                        let message = Message::new(("room", reply.turn), style.leading, p, folder);
                         message.show(ui, &mut self.markdown, &reply.answer);
                         if let Some(action) = message.file() {
                             // A member's paths are its own folder's, not this workspace's.
