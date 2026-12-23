@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, Hash, PartialEq)]
 pub(super) struct FileId {
     dev: u64,
     ino: u64,
@@ -27,7 +27,7 @@ impl FileId {
         })
     }
 }
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, Hash, PartialEq)]
 pub struct Checkout {
     root: FileId,
     common: FileId,

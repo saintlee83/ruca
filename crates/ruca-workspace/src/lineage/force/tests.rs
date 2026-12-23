@@ -398,3 +398,14 @@ fn a_file_replaced_by_one_that_looks_the_same_stops_the_deletion() -> io::Result
     assert_eq!(fs::read_to_string(&file)?, "two");
     Ok(())
 }
+
+#[test]
+fn the_digest_of_a_plan_changes_with_anything_the_plan_holds() -> io::Result<()> {
+    let f = fixture()?;
+    fs::write(f.path.join("built"), "x")?;
+    let shown = f.show()?.digest();
+    assert_eq!(f.show()?.digest(), shown);
+    fs::write(f.path.join("built"), "y")?;
+    assert_ne!(f.show()?.digest(), shown);
+    Ok(())
+}

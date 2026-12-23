@@ -5,10 +5,16 @@ use crate::index::{activity, scoped};
 use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
-use std::{ffi::OsString, fs, io::Write, time::SystemTime};
+use std::{
+    ffi::OsString,
+    fs,
+    hash::{Hash, Hasher},
+    io::Write,
+    time::SystemTime,
+};
 
 /// Git's files for an operation that was started and not finished, per worktree.
-const UNFINISHED: [(&str, &str); 6] = [
+pub(super) const UNFINISHED: [(&str, &str); 6] = [
     ("rebase-merge", "rebase"),
     ("rebase-apply", "rebase or patch series"),
     ("MERGE_HEAD", "merge"),
@@ -18,14 +24,14 @@ const UNFINISHED: [(&str, &str); 6] = [
 ];
 
 /// Files that go for one reason, by their path in the worktree.
-#[derive(PartialEq, Eq)]
+#[derive(Hash, PartialEq, Eq)]
 pub struct Lost {
     pub kind: &'static str,
     pub files: Vec<String>,
 }
 
 /// Everything a forced deletion of one worktree takes with it, and what stays.
-#[derive(PartialEq, Eq)]
+#[derive(Hash, PartialEq, Eq)]
 pub struct ForcePlan {
     pub path: PathBuf,
     /// None when HEAD is detached.
@@ -42,7 +48,28 @@ pub struct ForcePlan {
     entries: BTreeMap<PathBuf, Stamp>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// Feeds what is hashed to SHA-256.
+struct Sha(Sha256);
+
+impl Hasher for Sha {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+    fn finish(&self) -> u64 {
+        unreachable!("the digest is read instead")
+    }
+}
+
+impl ForcePlan {
+    /// Stands for all of the plan, which names every file, where many are kept for a review.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut sha = Sha(Sha256::new());
+        self.hash(&mut sha);
+        sha.0.finalize().into()
+    }
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Stamp {
     directory: bool,
     len: u64,
@@ -202,7 +229,7 @@ fn take(path: &Path, root: Dir) -> io::Result<()> {
 }
 
 /// Git's own files for the worktree at `path`, which are gone once it is removed.
-fn admin(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn admin(path: &Path) -> io::Result<PathBuf> {
     let dir = PathBuf::from(git::git_line(&read(
         path,
         &["rev-parse", "--absolute-git-dir"],
@@ -276,7 +303,13 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             }
         }
     }
-    // Git reports no change in a file marked assume-unchanged or skip-worktree.
+    kinds[4].files = hidden(path, index);
+    Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+}
+
+/// Files marked assume-unchanged or skip-worktree, in which Git reports no change.
+pub(super) fn hidden(path: &Path, index: &[u8]) -> Vec<String> {
+    let mut files = vec![];
     for row in index.split(|b| *b == 0) {
         if row
             .first()
@@ -287,15 +320,15 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             if name.contains(char::REPLACEMENT_CHARACTER)
                 || fs::symlink_metadata(path.join(&name)).is_ok()
             {
-                kinds[4].files.push(name);
+                files.push(name);
             }
         }
     }
-    Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+    files
 }
 
 /// Commits no other branch, tag, remote branch or stash holds.
-fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
+pub(super) fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
     let mut args = vec![
         "rev-list".to_owned(),
         "--count".into(),
@@ -392,7 +425,7 @@ impl Store {
                 ));
             }
             let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
-            let root = scoped::root(path)?;
+            let root = scoped::root(path).map_err(untouched)?;
             let mut left = now.entries;
             let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
             let all = files(&left);
