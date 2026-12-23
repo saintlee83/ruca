@@ -7,6 +7,7 @@ use super::{
     catalog::{Listed, POLL},
     controls,
     history::History,
+    look_around::Looking,
     manage::{Bulk, Row},
     memory::Memory,
     needs::Selected,
@@ -19,7 +20,10 @@ use crate::{
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Chats, schedule::Schedule},
+    chat::{
+        Chats,
+        schedule::{Schedule, look_around::LookAround},
+    },
 };
 use std::{collections::HashMap, io, time::Instant};
 
@@ -75,6 +79,7 @@ struct Board {
     /// More open items, and more closed ones, than were read.
     more: [bool; 2],
     schedules: Vec<Schedule>,
+    look: LookAround,
 }
 
 pub(super) struct Home {
@@ -88,6 +93,7 @@ pub(super) struct Home {
     opened: HashMap<u64, Selected>,
     shown: Option<u64>,
     bulk: Bulk,
+    looking: Looking,
 }
 
 fn rows(
@@ -139,6 +145,7 @@ fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Board> {
         items,
         more,
         schedules,
+        look: chats.look_around(bot)?,
     })
 }
 
@@ -153,6 +160,7 @@ impl Home {
             opened: HashMap::new(),
             shown: None,
             bulk: Bulk::default(),
+            looking: Looking::default(),
         }
     }
 
@@ -189,6 +197,7 @@ impl Home {
     /// True after a write, so the counts elsewhere can follow it.
     pub(super) fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
         let mut wrote = self.bulk.poll();
+        wrote |= self.looking.poll(ctx);
         let mut left = None;
         for (number, item) in &mut self.opened {
             if item.poll(ctx) {
@@ -296,6 +305,7 @@ impl Home {
             }
             return None;
         };
+        self.looking.suggestions(ui, sessions, bot, &board.look);
         if board.items.is_empty() {
             ui.weak(format!(
                 "No items yet. When {} takes something on, it shows up here.",
@@ -363,6 +373,8 @@ impl Home {
                 next
             });
         }
+        self.looking
+            .settings(ui, sessions, &listed.bot, &board.look);
         if let Some(part) = more {
             self.pages[part] += 1;
             self.reload();
