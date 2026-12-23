@@ -10,10 +10,7 @@ use crate::{
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
-    chat::{
-        memory::tidy::{Change, Snapshot},
-        schedule::look_around::NO_OUTSIDE_TOOLS,
-    },
+    chat::memory::tidy::{Change, Snapshot},
 };
 use std::{
     io,
@@ -72,15 +69,6 @@ pub(super) struct Tidy {
     error: Option<String>,
 }
 
-/// Facts can come from another app's notes, so the run reaches nothing outside either.
-fn run_args(agent: &str) -> Vec<&'static str> {
-    let mut args = naming::run_args(agent).to_vec();
-    if agent == "codex" {
-        args.extend(NO_OUTSIDE_TOOLS);
-    }
-    args
-}
-
 fn propose(
     store: &Store,
     bot: Uuid,
@@ -90,9 +78,9 @@ fn propose(
     let chats = store.chats()?;
     let seen = chats.tidy_snapshot(bot)?;
     let cwd = chats.bot(bot)?.cwd;
-    let args = run_args(agent.id);
+    let args = naming::run_args(agent.id);
     let prompt = seen.prompt()?;
-    let answer = review::run_headless_until(&cwd, agent, &args, prompt, "a tidy-up", stop)?;
+    let answer = review::run_headless_until(&cwd, agent, args, prompt, "a tidy-up", stop)?;
     let changes = seen
         .parse(&review::cleaned(&answer))
         .and_then(|changes| {

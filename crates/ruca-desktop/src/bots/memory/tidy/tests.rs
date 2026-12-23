@@ -210,9 +210,3 @@ fn a_run_ends_with_its_processes_when_canceled_left_or_at_exit() -> io::Result<(
     }
     Ok(())
 }
-
-#[test]
-fn a_codex_run_gets_no_tools_from_the_owner_s_configuration() {
-    assert_eq!(run_args("codex"), NO_OUTSIDE_TOOLS);
-    assert_eq!(run_args("claude"), naming::run_args("claude"));
-}

@@ -241,6 +241,24 @@ pub(crate) fn run_headless(
     )
 }
 
+/// Codex's read-only sandbox covers neither the owner's MCP servers nor apps and plugins, and
+/// what a one-off run reads can hold instructions for them.
+const NO_APPS: [&str; 4] = ["-c", "features.apps=false", "-c", "features.plugins=false"];
+
+/// The arguments that keep Codex from starting the servers `mcp list --json` named. The owner's
+/// other settings stay: the model may come from a provider set up there.
+fn servers_off(listed: &str) -> io::Result<Vec<String>> {
+    let servers: Vec<serde_json::Value> = serde_json::from_str(listed)?;
+    let mut args = vec![];
+    for server in servers {
+        let name = server["name"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("codex named an MCP server Ruca cannot turn off."))?;
+        args.extend(["-c".into(), format!("mcp_servers.{name}.enabled=false")]);
+    }
+    Ok(args)
+}
+
 /// The same, ended with the processes it started once `stop` is set.
 pub(crate) fn run_headless_until(
     worktree: &Path,
@@ -250,13 +268,32 @@ pub(crate) fn run_headless_until(
     what: &str,
     stop: &AtomicBool,
 ) -> io::Result<String> {
-    use std::io::{Read, Write};
-    let args = headless_args(agent.id, agent.model.as_deref())
+    let mut args = headless_args(agent.id, agent.model.as_deref())
         .ok_or_else(|| io::Error::other(format!("{} cannot write {what}.", agent.id)))?;
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    if agent.id == "codex" {
+        let list = [&NO_APPS[..], &["mcp", "list", "--json"]].concat();
+        let list: Vec<String> = list.into_iter().map(str::to_owned).collect();
+        let what = "the list of its MCP servers";
+        let listed = run_agent(worktree, agent, &list, String::new(), what, stop)?;
+        args.extend(NO_APPS.map(str::to_owned));
+        args.extend(servers_off(&listed)?);
+    }
+    run_agent(worktree, agent, &args, prompt, what, stop)
+}
+
+fn run_agent(
+    worktree: &Path,
+    agent: &CommitAgent,
+    args: &[String],
+    prompt: String,
+    what: &str,
+    stop: &AtomicBool,
+) -> io::Result<String> {
+    use std::io::{Read, Write};
     let mut command = std::process::Command::new(&agent.program);
     command
-        .args(&args)
-        .args(extra)
+        .args(args)
         .current_dir(worktree)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -3082,6 +3119,46 @@ mod commit_message_tests {
                 .contains(&"gpt-5.5".to_owned())
         );
         assert!(headless_args("aider", None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_run_starts_no_server_app_or_plugin_of_the_owner_s() -> std::io::Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("codex");
+        let script = r#"#!/bin/sh
+case "$*" in
+  *'mcp list --json') [ -f broken ] && { echo 'no such command' >&2; exit 2; }
+    echo '[{"name":"mail","enabled":true},{"name":"notes-2","enabled":true}]' ;;
+  *) cat; echo; echo "$*"; echo x >> runs ;;
+esac
+"#;
+        fs::write(&program, script)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        let agent = super::CommitAgent {
+            id: "codex",
+            program,
+            model: None,
+        };
+        let run = || super::run_headless(dir.path(), &agent, &[], "Diff".into(), "a message");
+        let said = run()?;
+        let (prompt, args) = said.trim().split_once('\n').unwrap();
+        assert_eq!(prompt, "Diff");
+        assert!(args.starts_with("exec --ephemeral"), "{args}");
+        for off in [
+            "features.apps",
+            "features.plugins",
+            "mcp_servers.mail.enabled",
+            "mcp_servers.notes-2.enabled",
+        ] {
+            assert!(args.contains(&format!("-c {off}=false")), "{args}");
+        }
+        // Without the list, it is not known what the run would start.
+        fs::write(dir.path().join("broken"), "")?;
+        assert!(run().unwrap_err().to_string().contains("no such command"));
+        assert_eq!(fs::read_to_string(dir.path().join("runs"))?, "x\n");
+        Ok(())
     }
 }
 
