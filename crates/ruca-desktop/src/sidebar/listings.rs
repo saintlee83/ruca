@@ -133,10 +133,10 @@ impl Desktop {
                     ruca_workspace::github::sidebar::reviews(&project, history, &branches)?;
                 if let Some(repo) = &reviews.repo {
                     // Bot items linked to an open pull request stay open. The badges don't depend on it.
-                    let open: Vec<_> = reviews.open.iter().map(|pull| pull.number).collect();
-                    let _ = sessions
-                        .chats()
-                        .and_then(|chats| chats.note_open_pulls(repo, &open));
+                    let seen = &reviews.seen;
+                    let _ = sessions.chats().and_then(|chats| {
+                        chats.note_open_pulls(repo, &seen.open, seen.all_open, &seen.closed)
+                    });
                 }
                 Ok(reviews)
             }));

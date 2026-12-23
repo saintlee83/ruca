@@ -9,6 +9,16 @@ pub struct Reviews {
     pub badges: super::badges::Badges,
     pub open: Vec<PullRequest>,
     pub finished: Vec<Finished>,
+    pub seen: Seen,
+}
+
+/// Every pull request the same reads returned, forks included.
+#[derive(Default)]
+pub struct Seen {
+    pub open: Vec<u64>,
+    /// `open` is the whole list: a number missing from it is not open.
+    pub all_open: bool,
+    pub closed: Vec<u64>,
 }
 
 pub struct Finished {
@@ -55,10 +65,13 @@ fn read(
                     .is_some_and(|base| base.full_name.eq_ignore_ascii_case(repo))
             })
     };
-    let open: Vec<_> = api_pulls(base, token, "?state=open&per_page=100")?
-        .into_iter()
-        .filter(matches)
-        .collect();
+    let open = api_pulls(base, token, "?state=open&per_page=100")?;
+    let seen = Seen {
+        open: open.iter().map(|pull| pull.number).collect(),
+        all_open: open.len() < 100,
+        closed: vec![],
+    };
+    let open: Vec<_> = open.into_iter().filter(matches).collect();
     let requests: Vec<_> = open
         .iter()
         .filter(|pull| branches.contains(&pull.head.r#ref))
@@ -71,6 +84,7 @@ fn read(
         repo: expected.map(str::to_owned),
         badges,
         open: open.into_iter().map(Into::into).collect(),
+        seen,
         ..Default::default()
     };
     if include_finished {
@@ -80,6 +94,7 @@ fn read(
             token,
             "?state=closed&sort=updated&direction=desc&per_page=100",
         ) {
+            result.seen.closed = rows.iter().map(|pull| pull.number).collect();
             for mut row in rows.into_iter().filter(matches) {
                 let Some(commit) = row.head.sha.take().filter(|sha| {
                     matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
@@ -136,6 +151,9 @@ mod tests {
         );
         assert_eq!(rows.open.len(), 1);
         assert_eq!(rows.open[0].number, 1);
+        assert_eq!(rows.seen.open, [1, 2]);
+        assert!(rows.seen.all_open);
+        assert_eq!(rows.seen.closed, [3, 4, 5, 6]);
         assert_eq!(rows.finished.len(), 2);
         assert!(rows.finished[0].merged);
         assert_eq!(rows.finished[0].commit, sha);
@@ -151,5 +169,14 @@ mod tests {
         });
         assert_eq!(rows.open.len(), 1);
         assert!(rows.finished.is_empty());
+        assert!(rows.seen.closed.is_empty());
+        // A full page may have another one behind it. It is not asked for.
+        let page: Vec<_> = (1..=100).map(|n| row(n, "acme/app", &sha, None)).collect();
+        let (rows, requests) = serve(vec![(200, json!(page).to_string())], |base| {
+            read(base, None, false, &[]).unwrap()
+        });
+        assert_eq!(requests.len(), 1);
+        assert_eq!(rows.seen.open.len(), 100);
+        assert!(!rows.seen.all_open);
     }
 }

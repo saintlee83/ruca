@@ -86,8 +86,15 @@ fn github_pull(reference: &str) -> Option<(String, u64)> {
 }
 
 impl Chats {
-    /// Keeps what a read of one GitHub repository's open pull requests says about the ones linked to items.
-    pub fn note_open_pulls(&self, repo: &str, open: &[u64]) -> io::Result<()> {
+    /// Keeps what a read of one GitHub repository's pull requests says about the ones linked to items.
+    /// One in neither list is closed only if `open` is the whole list (`all_open`). Otherwise what was known stays.
+    pub fn note_open_pulls(
+        &self,
+        repo: &str,
+        open: &[u64],
+        all_open: bool,
+        closed: &[u64],
+    ) -> io::Result<()> {
         let linked = self
             .db
             .prepare(
@@ -106,17 +113,20 @@ impl Chats {
             else {
                 continue;
             };
-            if open.contains(&number) {
+            // The closed list is read last, so it wins.
+            if closed.contains(&number) || (all_open && !open.contains(&number)) {
+                self.db.execute(
+                    "DELETE FROM bot_item_open_pulls WHERE reference=?",
+                    [&reference],
+                )
+            } else if open.contains(&number) {
                 self.db.execute(
                     "INSERT INTO bot_item_open_pulls(reference,seen) VALUES(?,?)
                      ON CONFLICT(reference) DO UPDATE SET seen=excluded.seen",
                     params![reference, at],
                 )
             } else {
-                self.db.execute(
-                    "DELETE FROM bot_item_open_pulls WHERE reference=?",
-                    [&reference],
-                )
+                continue;
             }
             .map_err(db_err)?;
         }

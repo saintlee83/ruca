@@ -149,10 +149,10 @@ fn a_pull_request_last_seen_open_keeps_its_item_open_until_it_is_not() -> io::Re
     let url = "https://github.com/Team/App/pull/12/files";
     f.link(LinkKind::Url, url)?;
     f.link(LinkKind::Url, "https://example.com/team/app/pull/12")?;
-    f.chats.note_open_pulls("team/other", &[12])?;
-    f.chats.note_open_pulls("team/app", &[12, 40])?;
+    f.chats.note_open_pulls("team/other", &[12], true, &[])?;
+    f.chats.note_open_pulls("team/app", &[12, 40], true, &[])?;
     f.refused(&format!("Open pull request: {url}"), "open pull request")?;
-    f.chats.note_open_pulls("team/other", &[])?;
+    f.chats.note_open_pulls("team/other", &[], true, &[])?;
     f.refused(url, "open pull request")?;
     // Nothing read this project for a day, so what was seen no longer counts.
     let seen = f.chats.db.execute(
@@ -166,9 +166,34 @@ fn a_pull_request_last_seen_open_keeps_its_item_open_until_it_is_not() -> io::Re
         .db
         .execute_batch("ROLLBACK TO aged; RELEASE aged")
         .map_err(db_err)?;
-    f.chats.note_open_pulls("team/app", &[12])?;
+    f.chats.note_open_pulls("team/app", &[12], true, &[])?;
     f.refused(url, "open pull request")?;
-    f.chats.note_open_pulls("team/app", &[40])?;
+    f.chats.note_open_pulls("team/app", &[40], true, &[])?;
+    f.close()?;
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_missing_from_a_partial_list_stays_open_until_it_is_read_as_closed()
+-> io::Result<()> {
+    let f = fixture()?;
+    let url = "https://github.com/team/app/pull/12";
+    f.link(LinkKind::Url, url)?;
+    // Never seen: a partial list says nothing about it.
+    f.chats.note_open_pulls("team/app", &[40], false, &[])?;
+    let known = || {
+        f.chats
+            .db
+            .query_row("SELECT count(*) FROM bot_item_open_pulls", [], |r| {
+                r.get::<_, u64>(0)
+            })
+            .map_err(db_err)
+    };
+    assert_eq!(known()?, 0);
+    f.chats.note_open_pulls("team/app", &[12], false, &[])?;
+    f.chats.note_open_pulls("team/app", &[40], false, &[13])?;
+    f.refused(url, "open pull request")?;
+    f.chats.note_open_pulls("team/app", &[40], false, &[12])?;
     f.close()?;
     Ok(())
 }
