@@ -304,13 +304,13 @@ fn a_different_view_retires_the_previous_read_and_keeps_its_own_filter() {
     state.table = Read::Pending(Job::start(&ctx, || Ok(table())));
     state.detail = Some(2);
     state.select(1);
-    assert!(state.board && state.detail.is_none());
+    assert!(state.layout == Layout::Board && state.detail.is_none());
     assert!(matches!(state.table, Read::Idle));
     assert_eq!(state.filters.get("board").map(String::as_str), Some(""));
     assert!(state.draft.is_empty());
     state.select(0);
     assert_eq!(state.draft, "assignee:@me");
-    assert!(!state.board);
+    assert!(state.layout == Layout::Table);
 }
 
 #[test]

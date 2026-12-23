@@ -1,7 +1,8 @@
-//! Saved views. Both layouts use the same ordered item indexes.
+//! Saved views. All layouts use the same ordered item indexes.
 
 use super::cells::{Cells, Place};
 use super::data::{Field, ProjectViews, View};
+use super::{Layout, roadmap};
 use crate::{controls, theme};
 use eframe::egui::{self, Color32, Response, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
 
@@ -49,14 +50,15 @@ pub(super) fn show(
     ui: &mut Ui,
     place: Place<'_>,
     view: &View,
-    board: bool,
+    layout: Layout,
+    timeline: &mut roadmap::State,
     selected: &mut Option<usize>,
     cells: &mut Cells,
 ) -> Option<String> {
     let Place { project, table, .. } = place;
     let item = selected.and_then(|index| table.rows.get(index));
-    let board = board && !table.board.is_empty();
-    if item.is_some() || board {
+    let layout = table.layout(layout);
+    if item.is_some() || layout != Layout::Table {
         // The cells are not drawn, so an open editor would never see its focus go.
         cells.leave(ui.ctx(), place.path);
     }
@@ -116,14 +118,16 @@ pub(super) fn show(
     if view.layout == "BOARD_LAYOUT" && table.board.is_empty() {
         ui.small("This board has no usable single-select or iteration field. Showing its table.");
     }
-    if view.layout == "ROADMAP_LAYOUT" && !board {
-        ui.small("Showing the roadmap as a table. Open the view in GitHub for its timeline.");
+    if view.layout == "ROADMAP_LAYOUT" && table.roadmap.is_none() {
+        ui.small(
+            "This roadmap view has no date or iteration field to place items on, so Ruca is listing them instead.",
+        );
     }
-    if board {
-        *selected = super::board::show(ui, place, cells);
-    } else {
-        *selected = grid(ui, place, cells);
-    }
+    *selected = match (layout, &table.roadmap) {
+        (Layout::Board, _) => super::board::show(ui, place, cells),
+        (Layout::Roadmap, Some(roadmap)) => roadmap::show(ui, place, roadmap, timeline),
+        _ => grid(ui, place, cells),
+    };
     None
 }
 

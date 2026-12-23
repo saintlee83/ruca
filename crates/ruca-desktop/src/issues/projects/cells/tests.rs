@@ -1,5 +1,5 @@
 use super::super::{
-    Choice, Projects, Read, Selection,
+    Choice, Layout, Projects, Read, Selection,
     data::{ProjectViews, Table, View},
 };
 use super::*;
@@ -352,7 +352,7 @@ fn restricted_items_and_other_fields_have_no_editor() {
 fn a_refresh_the_board_and_an_opened_item_finish_the_editor() {
     let leave: [fn(&mut Window); 3] = [
         |ui| ui.state_mut().refresh = true,
-        |ui| selection(ui).board = true,
+        |ui| selection(ui).layout = Layout::Board,
         |ui| selection(ui).detail = Some(0),
     ];
     for leave in leave {

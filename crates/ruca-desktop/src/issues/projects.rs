@@ -5,6 +5,7 @@ mod board;
 mod cells;
 mod data;
 mod render;
+mod roadmap;
 #[cfg(test)]
 mod tests;
 
@@ -67,6 +68,13 @@ impl<T: Send + 'static> Read<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    Table,
+    Board,
+    Roadmap,
+}
+
 #[derive(Default)]
 pub(super) struct Projects {
     input: String,
@@ -85,7 +93,8 @@ struct Selection {
     /// explicitly clears it for the current session.
     filters: BTreeMap<String, String>,
     draft: String,
-    board: bool,
+    layout: Layout,
+    timeline: roadmap::State,
     detail: Option<usize>,
     /// The table may not hold what a saved change made of it: it is read again.
     stale: bool,
@@ -235,7 +244,8 @@ impl Selection {
             table: Read::Idle,
             filters: BTreeMap::new(),
             draft: String::new(),
-            board: false,
+            layout: Layout::Table,
+            timeline: Default::default(),
             detail: None,
             stale: false,
         }
@@ -248,7 +258,12 @@ impl Selection {
         if let Read::Ready(list) = &self.views {
             let view = &list.views[index];
             self.draft = self.filters.get(&view.id).cloned().unwrap_or_default();
-            self.board = view.layout == "BOARD_LAYOUT";
+            self.timeline = Default::default();
+            self.layout = match view.layout.as_str() {
+                "BOARD_LAYOUT" => Layout::Board,
+                "ROADMAP_LAYOUT" => Layout::Roadmap,
+                _ => Layout::Table,
+            };
         }
     }
 
@@ -376,7 +391,6 @@ impl Selection {
         let changed = self.table.poll();
         if changed && let Read::Ready(table) = &self.table {
             self.draft = self.filters.get(&view.id).unwrap_or(&table.filter).clone();
-            self.board &= !table.board.is_empty();
         }
         // Reading again by itself must not take away what the user has open.
         let free = !cells.editing() && self.detail.is_none() && !egui::Popup::is_any_open(ui.ctx());
@@ -432,14 +446,17 @@ impl Selection {
                         fetch = true;
                     }
                     if let Read::Ready(table) = &self.table {
-                        if !table.board.is_empty()
-                            && let Some(board) = controls::segmented(
-                                ui,
-                                self.board,
-                                &[(false, "Table"), (true, "Board")],
-                            )
+                        let mut layouts = vec![
+                            (Layout::Table, "Table"),
+                            (Layout::Board, "Board"),
+                            (Layout::Roadmap, "Roadmap"),
+                        ];
+                        layouts.retain(|(layout, _)| table.layout(*layout) == *layout);
+                        if layouts.len() > 1
+                            && let Some(layout) =
+                                controls::segmented(ui, table.layout(self.layout), &layouts)
                         {
-                            self.board = board;
+                            self.layout = layout;
                             self.detail = None;
                         }
                         let count = if table.rows.len() < table.total {
@@ -478,7 +495,15 @@ impl Selection {
                         project: &list.project,
                         table,
                     };
-                    render::show(ui, place, view, self.board, &mut self.detail, cells)
+                    render::show(
+                        ui,
+                        place,
+                        view,
+                        self.layout,
+                        &mut self.timeline,
+                        &mut self.detail,
+                        cells,
+                    )
                 })
                 .inner;
             open = url.or(open);
