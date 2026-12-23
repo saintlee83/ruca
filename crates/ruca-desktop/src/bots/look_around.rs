@@ -29,6 +29,7 @@ pub(super) struct Looking {
     /// What the owner typed to look for, until it is saved, and whether that was tried.
     focus: Option<String>,
     sent: bool,
+    keeping: Option<Job<()>>,
     /// The suggestions that were new when the list came on show, and the pass that last drew it.
     fresh: HashSet<Uuid>,
     pass: u64,
@@ -254,23 +255,40 @@ impl Looking {
                 ui.weak(format!("Last look: {ago}. {result}").trim_end());
             }
         }
-        // Saved on leaving the field, but not between a press and its release: a button that is
-        // off for the moment of the write would lose the click.
-        let editing = ui.memory(|memory| memory.has_focus(focus_id(id)));
-        if let Some(focus) = self.focus.clone()
-            && !editing
-            && !self.sent
-            && self.writing.is_none()
-            && !ui.input(|i| i.pointer.any_down())
-        {
-            self.sent = true;
-            self.write(ui.ctx(), sessions, move |chats| {
-                chats.set_look_focus(id, &focus)?;
-                Ok(None)
-            });
-        }
         if let Some(error) = &self.error {
             ui.colored_label(theme::palette(ui.ctx()).destructive, error);
+        }
+    }
+
+    /// Saves what the owner typed once they leave the field, also when its page went with it.
+    pub(super) fn keep_focus(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
+        if let Some(result) = self.keeping.as_ref().and_then(Job::poll) {
+            self.keeping = None;
+            if let Err(error) = result {
+                self.error = Some(error.to_string());
+            }
+        }
+        if let Some(focus) = self.focus.clone()
+            && !self.sent
+            && self.keeping.is_none()
+            && !ctx.memory(|memory| memory.has_focus(focus_id(bot)))
+        {
+            self.sent = true;
+            self.error = None;
+            let store = sessions.clone();
+            self.keeping = Some(Job::start(ctx, move || {
+                store.chats()?.set_look_focus(bot, &focus)
+            }));
+        }
+    }
+
+    /// Ruca is closing: what is typed is saved now, as no later frame will.
+    pub(super) fn finish_focus(&self, sessions: &Store, bot: Uuid) -> io::Result<()> {
+        match &self.focus {
+            Some(focus) if !self.sent || self.keeping.is_some() => {
+                sessions.chats()?.set_look_focus(bot, focus)
+            }
+            _ => Ok(()),
         }
     }
 

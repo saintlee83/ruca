@@ -297,6 +297,7 @@ fn links_are_bounded_and_a_bad_one_never_costs_the_suggestion() {
     assert_eq!(
         of(serde_json::json!([
             "src/\u{202e}main.rs:12",
+            "src/\nmain.rs",
             7,
             "javascript:alert(1)",
             "mailto:a@example.invalid",
@@ -304,14 +305,14 @@ fn links_are_bounded_and_a_bad_one_never_costs_the_suggestion() {
             "x".repeat(LINK_CHARS + 1),
             "",
             "HTTPS:\\\\Example.invalid\\pull/1",
-            "src/main.rs:12",
-            "notes.md:3",
+            " src/main.rs:12 ",
+            "my  own\u{a0}notes.md:3",
             "one/too/many"
         ])),
         [
-            "src/main.rs:12",
             "https://example.invalid/pull/1",
-            "notes.md:3"
+            "src/main.rs:12",
+            "my  own\u{a0}notes.md:3"
         ]
     );
     // A look-alike host is stored as the one that opens.

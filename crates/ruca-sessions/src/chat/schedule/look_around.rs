@@ -184,7 +184,11 @@ pub fn focus_text(text: &str) -> String {
 
 /// A web address in the form it opens as, or what may be a file. Anything else is None.
 fn link_of(text: &str) -> Option<String> {
-    let text = line(text, usize::MAX);
+    // Spaces are part of a file's name. One with characters taken out would be another file.
+    let text = text.trim().to_owned();
+    if text.chars().any(|c| c.is_control() || hidden(c)) {
+        return None;
+    }
     let link = match url::Url::parse(&text) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => {
             // A name before the host reads like the host, or is a login.

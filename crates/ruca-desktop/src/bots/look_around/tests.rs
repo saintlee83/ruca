@@ -190,5 +190,28 @@ fn what_to_look_for_is_saved_on_leaving_the_field() -> io::Result<()> {
     wait(&mut h, |h| field(h) == "Failing checks");
     chats.set_look_focus(bot, "Open questions")?;
     wait(&mut h, |h| field(h) == "Open questions");
+
+    // Typed and not left when the page goes, and when Ruca does.
+    let typed = |h: &mut Window, text: &str| {
+        h.get_by_role_and_label(eframe::egui::accesskit::Role::TextInput, "Look for")
+            .focus();
+        h.run_steps(2);
+        let typed = eframe::egui::Event::Text(text.into());
+        h.input_mut().events.push(typed);
+        h.run_steps(3);
+    };
+    typed(&mut h, " and builds");
+    h.state_mut().activity = crate::right_sidebar::Activity::BotChats;
+    wait(&mut h, |_| {
+        chats.look_around(bot).unwrap().focus == "Open questions and builds"
+    });
+    h.state_mut().activity = crate::right_sidebar::Activity::BotHome;
+    wait(&mut h, |h| h.query_by_label("Look now").is_some());
+    typed(&mut h, " today");
+    h.state().finish_look_focus();
+    assert_eq!(
+        chats.look_around(bot)?.focus,
+        "Open questions and builds today"
+    );
     Ok(())
 }
