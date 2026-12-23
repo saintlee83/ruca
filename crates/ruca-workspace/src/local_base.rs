@@ -1,13 +1,14 @@
 //! Orca's Keep local main up to date and its one-click Sync. A workspace made from a remote
 //! branch such as `origin/main` moves the local `main` up to it when `main` is only behind;
 //! a `main` with commits the remote lacks can be matched to the remote, its commits kept on a
-//! new backup branch, and put back. Refs only: no checkout, index or file is touched, nothing
-//! is deleted, and a branch any worktree has checked out is never moved.
+//! new backup branch, and put back. Those are refs only: no checkout, index or file is touched,
+//! nothing is deleted, and a branch any worktree has checked out is left to
+//! [`fast_forward_checked_out`], whose `git merge --ff-only` moves its files with it.
 
 use std::{
     fs,
     io::{self, ErrorKind, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Output, Stdio},
     thread,
     time::Duration,
@@ -32,8 +33,8 @@ pub enum Status {
         commits: u64,
         request: Request,
     },
-    /// Only behind, by `commits`, and free for [`refresh`] to move: Orca's suggestion to turn
-    /// Keep local main up to date on, while it is off.
+    /// Only behind, by `commits`, in at most one checkout: Orca's suggestion to turn Keep local
+    /// main up to date on, while it is off.
     Behind {
         commits: u64,
     },
@@ -117,6 +118,16 @@ impl Failure {
 
 // Why: update-ref runs the reference-transaction hook; these writes never run repository code.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+/// What Git keeps in a worktree's own folder while an operation there is unfinished.
+const UNFINISHED: [&str; 7] = [
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+];
 const MAX_NAME_RACES: usize = 3;
 const MAX_BACKUP_SUFFIX: u32 = 100;
 /// Orca's waits before trying again while another Git holds a lock.
@@ -140,6 +151,23 @@ impl Store {
         )
     }
 
+    /// [`fast_forward_checked_out`] for the same base, for a thread nothing waits on.
+    pub fn fast_forward_checked_out_base(
+        &self,
+        project: &Project,
+        base: Option<&str>,
+        created: &str,
+    ) {
+        if let Ok(saved) = self.repo_settings(&project.path) {
+            fast_forward_checked_out(
+                self.profile_dir(),
+                &project.path,
+                base.or(saved.base_ref.as_deref()).unwrap_or("HEAD"),
+                created,
+            );
+        }
+    }
+
     /// Orca's suggestion while Keep local main up to date is off: [`behind`] for the base a
     /// new workspace was made from, or else the project's base. It only reads.
     pub fn local_base_behind(&self, project: &Project, base: Option<&str>) -> Option<Report> {
@@ -152,7 +180,7 @@ impl Store {
 }
 
 /// How many commits the local branch named like the remote branch `base` names is behind
-/// it, when [`refresh`] would move it: only behind, and checked out nowhere. Moves nothing.
+/// it, when it is only behind and no more than one worktree has it. Moves nothing.
 pub fn behind(repo: &Path, base: &str) -> Option<Report> {
     let (branch, remote) = tracking(repo, base)?;
     let Inspection::Behind { commits, .. } =
@@ -218,11 +246,14 @@ enum Inspection {
         local: String,
         remote: String,
         commits: u64,
+        /// The one worktree that has the branch checked out: only there may it move.
+        owner: Option<PathBuf>,
     },
     Tell(Status),
 }
 
-/// Orca's read-only inspection of a branch no worktree has checked out.
+/// Orca's read-only inspection of the branch. One checked out is told of only while it is
+/// strictly behind.
 fn inspect(repo: &Path, branch: &str, remote_ref: &str) -> Inspection {
     let local_ref = &format!("refs/heads/{branch}");
     let (Ok(local), Ok(remote)) = (commit(repo, local_ref), commit(repo, remote_ref)) else {
@@ -242,12 +273,13 @@ fn inspect(repo: &Path, branch: &str, remote_ref: &str) -> Inspection {
         Some(true) => return Inspection::Nothing,
         None => return Inspection::Tell(Status::Error),
     }
-    match in_use(repo, local_ref) {
-        Ok(false) => {}
-        // Its checkout, or a rebase or bisect, owns it.
-        Ok(true) => return Inspection::Nothing,
+    let owner = match usage(repo, local_ref) {
+        Ok(Use::Free) => None,
+        Ok(Use::CheckedOut(Some(owner))) => Some(owner),
+        // A rebase or bisect, or several checkouts, own it.
+        Ok(_) => return Inspection::Nothing,
         Err(_) => return Inspection::Tell(Status::Error),
-    }
+    };
     let range = format!("{local}...{remote}");
     let counts = match git::git(repo)
         .args(["rev-list", "--left-right", "--count", &range])
@@ -262,6 +294,7 @@ fn inspect(repo: &Path, branch: &str, remote_ref: &str) -> Inspection {
                 _ => None,
             }
         }
+        Err(_) if owner.is_some() => return Inspection::Nothing,
         Err(_) => return Inspection::Tell(Status::NotFastForward),
     };
     if let Some((0, behind)) = counts
@@ -271,7 +304,11 @@ fn inspect(repo: &Path, branch: &str, remote_ref: &str) -> Inspection {
             local,
             remote,
             commits: behind,
+            owner,
         };
+    }
+    if owner.is_some() {
+        return Inspection::Nothing;
     }
     let shallow = shallow(repo);
     if shallow == Some(true) && merge_base_missing(repo, &local, &remote) {
@@ -300,6 +337,8 @@ fn fast_forward(repo: &Path, branch: &str, remote_ref: &str) -> Option<Status> {
     let (local, remote) = match inspect(repo, branch, remote_ref) {
         Inspection::Nothing => return None,
         Inspection::Tell(status) => return Some(status),
+        // Left to fast_forward_checked_out.
+        Inspection::Behind { owner: Some(_), .. } => return None,
         Inspection::Behind { local, remote, .. } => (local, remote),
     };
     let full = format!("refs/heads/{branch}");
@@ -324,6 +363,86 @@ fn fast_forward(repo: &Path, branch: &str, remote_ref: &str) -> Option<Status> {
             _ => Some(Status::Error),
         },
     }
+}
+
+/// Orca's update of a base some worktree has checked out, once the workspace is made: a
+/// `merge --ff-only` in that worktree when it has no tracked changes and nothing unfinished.
+/// Silent: a skipped one is tried again by the next workspace. It has no time limit, as
+/// stopping a merge halfway leaves half of the files updated, so nothing may wait on it.
+pub fn fast_forward_checked_out(profile: &Path, repo: &Path, base: &str, created: &str) {
+    if let Some((branch, remote)) = tracking(repo, base)
+        && branch != created
+        && let Inspection::Behind {
+            local,
+            remote,
+            owner: Some(owner),
+            ..
+        } = inspect(repo, &branch, &format!("refs/remotes/{remote}"))
+        && let Ok(_mutation) = crate::index::activity::begin_in(profile, &owner)
+    {
+        let _ = merge_in(repo, &owner, &branch, &local, &remote);
+    }
+}
+
+/// Fast-forwards `branch` from `local` to `remote` in `owner`, the worktree that has it. False
+/// when something there forbids it, checked again right before the merge.
+fn merge_in(
+    repo: &Path,
+    owner: &Path,
+    branch: &str,
+    local: &str,
+    remote: &str,
+) -> io::Result<bool> {
+    // `-c branch.<name>.mergeOptions=` ends at the first `=`, so it cannot be reset for such a name.
+    if branch.contains('=') {
+        return Ok(false);
+    }
+    let read = |path: &Path, args: &[&str]| -> io::Result<String> {
+        let out = git::checked(git::git(path).args(args).output()?)?;
+        Ok(git::git_line(&out)?.to_owned())
+    };
+    // Another repository can stand where a worktree was removed by hand.
+    let common = |path: &Path| -> io::Result<PathBuf> {
+        fs::canonicalize(path.join(read(path, &["rev-parse", "--git-common-dir"])?))
+    };
+    if common(owner)? != common(repo)? {
+        return Ok(false);
+    }
+    let dir = owner.join(read(owner, &["rev-parse", "--git-dir"])?);
+    for name in UNFINISHED {
+        if dir.join(name).try_exists()? {
+            return Ok(false);
+        }
+    }
+    // Read without index.lock, so that it cannot fail a Git the user runs there meanwhile.
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+    ];
+    if !read(owner, &status)?.is_empty() {
+        return Ok(false);
+    }
+    let full = format!("refs/heads/{branch}");
+    if !matches!(usage(repo, &full)?, Use::CheckedOut(Some(now)) if now == owner)
+        || read(owner, &["symbolic-ref", "-q", "HEAD"])? != full
+        || commit(owner, "HEAD")? != local
+    {
+        return Ok(false);
+    }
+    // Orca's arguments: settings that would stash, squash, make a merge commit or start a
+    // cleanup are off, and files Git ignores are not overwritten. Git refuses the rest itself.
+    let out = git::git(owner)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(NO_HOOKS)
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        .args(["-c", "merge.autoStash=false", "-c"])
+        .arg(format!("branch.{branch}.mergeOptions="))
+        .args(["merge", "--ff-only", "-s", "recursive"])
+        .args(["--no-overwrite-ignore", "--no-stat", "-q", remote])
+        .output()?;
+    Ok(out.status.success())
 }
 
 /// Orca's Sync: saves the local tip on a new `<branch>-backup` branch and moves the branch to
@@ -617,10 +736,22 @@ fn write_unless_in_use(repo: &Path, full_ref: &str, args: &[&str], stdin: Option
     unreachable!("the last try returns")
 }
 
+enum Use {
+    Free,
+    /// A rebase or bisect holds it.
+    Reserved,
+    /// The worktree, when just one has the branch, and under its own name.
+    CheckedOut(Option<PathBuf>),
+}
+
+fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
+    Ok(!matches!(usage(repo, full_ref)?, Use::Free))
+}
+
 /// Git's rule for a branch in use: checked out in any worktree, prunable ones too and through a
 /// branch alias, or reserved by a rebase or bisect. Compared without case, as a case-insensitive
 /// file system checks `Main` out as `main`.
-fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
+fn usage(repo: &Path, full_ref: &str) -> io::Result<Use> {
     let same = |name: &str| {
         let name = name.trim();
         name.eq_ignore_ascii_case(full_ref)
@@ -633,12 +764,15 @@ fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
             .output()?,
     )?;
     let listed = String::from_utf8_lossy(&listed);
-    if listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("branch "))
-        .any(|name| name.trim().eq_ignore_ascii_case(full_ref))
-    {
-        return Ok(true);
+    let (mut path, mut owners) = (None, Vec::new());
+    for line in listed.lines() {
+        if let Some(worktree) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(worktree));
+        } else if let Some(name) = line.strip_prefix("branch ").map(str::trim)
+            && name.eq_ignore_ascii_case(full_ref)
+        {
+            owners.push(path.take().filter(|_| name == full_ref));
+        }
     }
     // A rebase or bisect reserves its branch while the worktree shows a detached HEAD.
     let common = git::checked(
@@ -668,14 +802,17 @@ fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
             "BISECT_START",
         ] {
             match fs::read_to_string(dir.join(file)) {
-                Ok(text) if text.lines().any(same) => return Ok(true),
+                Ok(text) if text.lines().any(same) => return Ok(Use::Reserved),
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
         }
     }
-    Ok(false)
+    Ok(match owners.pop() {
+        None => Use::Free,
+        Some(owner) => Use::CheckedOut(owner.filter(|_| owners.is_empty())),
+    })
 }
 
 /// The full id of the commit `name` names.
@@ -854,6 +991,54 @@ mod tests {
             Write::Done
         ));
         assert_eq!(tips(), (Some(remote.clone()), Some(newer)));
+    }
+
+    #[test]
+    fn a_checkout_that_changed_since_it_was_looked_at_is_not_merged_into() {
+        let dir = tempfile::tempdir().unwrap();
+        run(dir.path(), &["init", "-q", "-b", "main", "repo"]);
+        // As Git spells it in its listing.
+        let at = |path: &Path| PathBuf::from(run(path, &["rev-parse", "--show-toplevel"]));
+        let repo = &at(&dir.path().join("repo"));
+        run(repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let local = run(repo, &["rev-parse", "HEAD"]);
+        run(repo, &["switch", "-q", "-c", "ahead"]);
+        run(repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let middle = run(repo, &["rev-parse", "HEAD"]);
+        run(repo, &["commit", "-q", "--allow-empty", "-m", "three"]);
+        let remote = run(repo, &["rev-parse", "HEAD"]);
+        let merge = || merge_in(repo, repo, "main", &local, &remote).unwrap();
+
+        // Another branch is checked out there now, one that could be fast-forwarded too.
+        run(repo, &["switch", "-q", "-c", "other", &local]);
+        assert!(!merge());
+        assert_eq!(tip(repo, "refs/heads/other"), Some(local.clone()));
+        assert_eq!(tip(repo, "refs/heads/main"), Some(local.clone()));
+        // The branch moved, though it is still only behind.
+        run(repo, &["switch", "-q", "main"]);
+        run(repo, &["merge", "-q", "--ff-only", &middle]);
+        assert!(!merge());
+        assert_eq!(tip(repo, "refs/heads/main"), Some(middle));
+        run(repo, &["reset", "-q", "--hard", &local]);
+        assert!(merge());
+        assert_eq!(tip(repo, "refs/heads/main"), Some(remote.clone()));
+
+        // A clone stands where the worktree was removed by hand: Git still lists the path.
+        run(repo, &["reset", "-q", "--hard", &local]);
+        run(repo, &["switch", "-q", "--detach"]);
+        let linked = repo.with_file_name("linked");
+        run(
+            repo,
+            &["worktree", "add", "-q", linked.to_str().unwrap(), "main"],
+        );
+        let linked = at(&linked);
+        fs::remove_dir_all(&linked).unwrap();
+        run(
+            repo.parent().unwrap(),
+            &["clone", "-q", "-b", "main", "repo", "linked"],
+        );
+        assert!(!merge_in(repo, &linked, "main", &local, &remote).unwrap());
+        assert_eq!(run(&linked, &["rev-parse", "HEAD"]), local);
     }
 
     #[test]

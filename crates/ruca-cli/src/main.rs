@@ -1652,7 +1652,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         }) => {
             if refresh {
                 let (reference, commit, status) =
-                    store.refresh_worktree_base(&repo, base.as_deref())?;
+                    store.refresh_worktree_base(&repo, base.as_deref(), None)?;
                 let result =
                     serde_json::json!({"reference":reference,"commit":commit,"refresh":status});
                 print(
@@ -1745,7 +1745,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                     };
                     let base = if refresh_base {
                         let (reference, commit, status) =
-                            store.refresh_worktree_base(&project.path, base.as_deref())?;
+                            store.refresh_worktree_base(&project.path, base.as_deref(), None)?;
                         if status == "cached" {
                             eprintln!(
                                 "ruca: remote refresh failed. Using cached {reference} at {commit}"

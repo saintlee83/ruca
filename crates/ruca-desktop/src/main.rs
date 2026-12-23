@@ -3456,6 +3456,7 @@ impl Desktop {
             self.open_settings(ctx, Some(settings::Pane::Git));
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
         }
+        self.unshallow(ctx);
         self.finish_provision();
         self.poll_plugins(ctx);
         self.load_appearance();

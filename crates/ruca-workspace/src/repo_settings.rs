@@ -342,7 +342,13 @@ impl Store {
         let settings = self.repo_settings(&project.path)?;
         let name = if let Some(remote) = remote {
             let branch = base.ok_or_else(|| invalid("Choose the remote branch to fetch"))?;
-            crate::index::remote::fetch_base(self.profile_dir(), &project.path, remote, branch)?
+            crate::index::remote::fetch_base(
+                self.profile_dir(),
+                &project.path,
+                remote,
+                branch,
+                None,
+            )?
         } else {
             base.or(settings.base_ref.as_deref())
                 .unwrap_or("HEAD")
@@ -351,21 +357,23 @@ impl Store {
         let commit = resolve_base(&project, &name)?;
         Ok((name, commit))
     }
+    /// With a `limit` the fetch is hidden: it asks nothing and is stopped past it.
     pub fn refresh_worktree_base(
         &self,
         repo: &Path,
         requested: Option<&str>,
+        limit: Option<std::time::Duration>,
     ) -> io::Result<(String, String, &'static str)> {
         let project = self.get(repo)?;
         if project.kind != ProjectKind::Git {
             return Err(invalid("Choose a registered Git repository"));
         }
         if let Some(base) = requested {
-            return crate::index::remote::refresh_base(self.profile_dir(), &project, base);
+            return crate::index::remote::refresh_base(self.profile_dir(), &project, base, limit);
         }
         if let Some(base) = self.repo_settings(&project.path)?.base_ref
             && let Ok(prepared) =
-                crate::index::remote::refresh_base(self.profile_dir(), &project, &base)
+                crate::index::remote::refresh_base(self.profile_dir(), &project, &base, limit)
         {
             return Ok(prepared);
         }
@@ -374,7 +382,7 @@ impl Store {
         } else {
             "HEAD"
         };
-        crate::index::remote::refresh_base(self.profile_dir(), &project, base)
+        crate::index::remote::refresh_base(self.profile_dir(), &project, base, limit)
     }
 
     pub fn set_base(&self, path: &Path, name: Option<&str>) -> io::Result<Settings> {

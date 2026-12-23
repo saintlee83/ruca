@@ -194,12 +194,110 @@ fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Res
         ..Default::default()
     };
     assert_eq!(
-        source.resolve(&app.store, &project, Some("origin/main"), &ctx)?,
+        source.resolve(&app.store, &project, Some("origin/main"), false, &ctx)?,
         Some(new)
     );
     assert_eq!(
-        source.resolve(&app.store, &project, Some("refs/heads/main"), &ctx)?,
+        source.resolve(&app.store, &project, Some("refs/heads/main"), false, &ctx)?,
         Some(old)
+    );
+    Ok(())
+}
+
+#[test]
+fn keep_local_main_fetches_first_moves_a_checked_out_base_and_works_offline() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let repo = project.path.clone();
+    let remote = temp.path().join("remote.git");
+    git(
+        &repo,
+        &["clone", "-q", "--bare", ".", remote.to_str().unwrap()],
+    )?;
+    git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    )?;
+    git(&repo, &["fetch", "-q", "origin"])?;
+    let old = git(&repo, &["rev-parse", "main"])?;
+    git(temp.path(), &["clone", "-q", "remote.git", "other"])?;
+    let other = temp.path().join("other");
+    let publish = |text: &str| -> io::Result<String> {
+        fs::write(other.join("notes"), text)?;
+        git(&other, &["commit", "-qam", text])?;
+        git(&other, &["push", "-q", "origin", "main"])?;
+        git(&other, &["rev-parse", "HEAD"])
+    };
+    let new = publish("newer")?;
+    let mut h = Harness::new(|ctx| toast::show(ctx, &mut None, false));
+    let ctx = h.ctx.clone();
+    let create = |app: &mut Desktop, name: &str| {
+        let mut request = asked(app, name);
+        request.base = Some("origin/main".into());
+        app.start_creation(&ctx, request);
+        finish(app, &ctx);
+        match app.next.take() {
+            Some(Navigation::Created(made)) => made.workspace.head,
+            _ => panic!("{:?}", app.creation_error),
+        }
+    };
+    // Off, as it starts: nothing is fetched and nothing moves.
+    assert_eq!(create(&mut app, "off"), Some(old.clone()));
+    assert_eq!(
+        git(&repo, &["rev-parse", "origin/main", "main"])?,
+        format!("{old}\n{old}")
+    );
+
+    // On: the workspace starts from the fetched commit, and the checkout of `main` follows.
+    app.settings.refresh_local_base = true;
+    assert_eq!(create(&mut app, "on"), Some(new.clone()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while git(&repo, &["rev-parse", "main"])? != new {
+        assert!(Instant::now() < deadline, "main was not moved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read_to_string(repo.join("notes"))?, "newer");
+    // A local base, and none at all, stay what they are.
+    let local = Source::default();
+    assert_eq!(local.resolve(&app.store, &project, None, true, &ctx)?, None);
+
+    // Offline: the workspace is made from the copy fetched earlier, and says so.
+    publish("unseen")?;
+    fs::rename(&remote, temp.path().join("away"))?;
+    assert_eq!(create(&mut app, "offline"), Some(new));
+    h.run_steps(3);
+    h.get_by_label("Could not fetch the latest origin/main, so this workspace started from the copy fetched earlier and may be missing recent remote changes.");
+    Ok(())
+}
+
+#[test]
+fn unshallow_opens_a_terminal_in_the_repository_s_workspace_on_show() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let made = app.store.create_worktree(&project, "topic", None)?.path;
+    app.workspace = Some(made.clone());
+    // The failed launch supplies an inert record. Never run a real command.
+    assert!(app.sessions.start(&made, &[], &made).is_err());
+    let inert = app.sessions.list()?.remove(0).id;
+    let ctx = egui::Context::default();
+    let ask = |app: &mut Desktop| {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), inert));
+        app.page = crate::Page::Settings;
+        app.local_base.unshallow = Some((project.path.clone(), "origin".into()));
+        app.unshallow(&ctx);
+        app.unshallow(&ctx);
+        assert_eq!(app.session_starts.len(), 1);
+        app.session_starts.remove(0).workspace
+    };
+    assert_eq!(ask(&mut app), made);
+    assert!(app.page == crate::Page::Workbench && app.next.is_none());
+    // Another project is on show by then: the window goes to the repository's checkout.
+    app.project = None;
+    assert_eq!(ask(&mut app), project.path);
+    assert!(
+        matches!(&app.next, Some(Navigation::Open(at, path)) if *at == project && *path == project.path)
     );
     Ok(())
 }

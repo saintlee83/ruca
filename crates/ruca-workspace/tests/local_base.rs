@@ -1,7 +1,8 @@
 use std::{fs, path::Path, process::Command};
 
 use ruca_workspace::local_base::{
-    Outcome, Reason, Report, Request, Status, behind, reconcile, refresh, sync, undo,
+    Outcome, Reason, Report, Request, Status, behind, fast_forward_checked_out, reconcile, refresh,
+    sync, undo,
 };
 use tempfile::tempdir;
 
@@ -120,7 +121,7 @@ fn a_new_workspace_reports_local_only_commits_and_fast_forwards_a_branch_only_be
 }
 
 #[test]
-fn the_suggestion_counts_a_branch_only_behind_that_the_refresh_would_move_and_moves_nothing() {
+fn the_suggestion_counts_a_branch_only_behind_that_would_be_moved_and_moves_nothing() {
     let dir = tempdir().unwrap();
     let (repo, request) = diverged(dir.path());
     // Commits only local `main` has: not only behind, nothing to count.
@@ -143,13 +144,17 @@ fn the_suggestion_counts_a_branch_only_behind_that_the_refresh_would_move_and_mo
     );
     // A base that is no remote branch is not looked at.
     assert_eq!(behind(&repo, "main"), None);
-    // Checked out, it is never moved, so it is not counted either.
+    // Checked out, its checkout would be moved with it; with two of them, neither is.
     let linked = dir.path().join("linked");
     git(
         &repo,
         &["worktree", "add", "-q", linked.to_str().unwrap(), "main"],
     );
+    let counted = behind(&repo, "origin/main").map(|report| report.status);
+    assert_eq!(counted, Some(Status::Behind { commits: 1 }));
+    git(&repo, &["switch", "-q", "--ignore-other-worktrees", "main"]);
     assert_eq!(behind(&repo, "origin/main"), None);
+    git(&repo, &["switch", "-q", "develop"]);
     git(&repo, &["worktree", "remove", linked.to_str().unwrap()]);
     assert_eq!(tip(&repo, "main"), local);
     // Up to date: nothing to tell.
@@ -196,6 +201,82 @@ fn a_branch_checked_out_or_reserved_anywhere_is_never_reported_or_moved() {
     );
     assert_eq!(tip(&repo, "main"), Some(request.local_oid.clone()));
     fs::remove_dir_all(&state).unwrap();
+}
+
+#[test]
+fn a_checked_out_base_is_fast_forwarded_only_when_nothing_there_is_in_the_way() {
+    let dir = tempdir().unwrap();
+    let (repo, _) = diverged(dir.path());
+    let other = dir.path().join("other");
+    fs::write(other.join("file"), "two\n").unwrap();
+    fs::write(other.join("new"), "theirs\n").unwrap();
+    fs::write(other.join(".gitignore"), "ignored\n").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "files"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    git(&repo, &["switch", "-q", "main"]);
+    let upstream = tip(&repo, "origin/main");
+    let update = |created: &str| {
+        // The branch-only update leaves a checked-out branch alone, whatever its state.
+        let before = tip(&repo, "main");
+        assert_eq!(refresh(&repo, "origin/main", created), None);
+        assert_eq!(tip(&repo, "main"), before);
+        fast_forward_checked_out(&dir.path().join("profile"), &repo, "origin/main", created);
+    };
+    let unmoved = |why: &str| {
+        let (before, files) = (tip(&repo, "main"), checkout(&repo));
+        update("topic");
+        assert_eq!(tip(&repo, "main"), before, "{why}");
+        assert_eq!(checkout(&repo), files, "{why}");
+    };
+    unmoved("local commits");
+    git(&repo, &["reset", "-q", "--hard", "main~2"]);
+
+    fs::write(repo.join("file"), "my edit\n").unwrap();
+    unmoved("an uncommitted change");
+    git(&repo, &["add", "file"]);
+    unmoved("a staged change");
+    git(&repo, &["reset", "-q", "--hard"]);
+    fs::write(repo.join("new"), "mine\n").unwrap();
+    unmoved("an untracked file the update has too");
+    // Ignored files too are the user's own.
+    let exclude = repo.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, "new\n").unwrap();
+    unmoved("an ignored file the update has too");
+    assert_eq!(fs::read_to_string(repo.join("new")).unwrap(), "mine\n");
+    fs::remove_file(repo.join("new")).unwrap();
+    // Unfinished work on a clean tree, with HEAD still on the branch.
+    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
+        let state = repo.join(".git").join(name);
+        fs::write(&state, format!("{}\n", tip(&repo, "develop").unwrap())).unwrap();
+        unmoved(name);
+        fs::remove_file(state).unwrap();
+    }
+    for name in ["rebase-merge", "rebase-apply", "sequencer"] {
+        let state = repo.join(".git").join(name);
+        fs::create_dir(&state).unwrap();
+        unmoved(name);
+        fs::remove_dir(state).unwrap();
+    }
+    // The new workspace's own branch is not looked at.
+    let before = tip(&repo, "main");
+    update("main");
+    assert_eq!(tip(&repo, "main"), before);
+
+    // Clean, with an unrelated untracked file; settings that would squash or make a merge
+    // commit do not apply.
+    fs::write(repo.join("notes"), "mine\n").unwrap();
+    git(&repo, &["config", "branch.main.mergeOptions", "--squash"]);
+    git(&repo, &["config", "pull.twohead", "ours"]);
+    update("topic");
+    assert_eq!(tip(&repo, "main"), upstream);
+    assert_eq!(git(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "?? notes");
+    assert_eq!(fs::read_to_string(repo.join("file")).unwrap(), "two\n");
+    assert_eq!(fs::read_to_string(repo.join("notes")).unwrap(), "mine\n");
 }
 
 #[test]
