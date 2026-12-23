@@ -362,10 +362,14 @@ fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
 
 /// The control of this label in the section from the top.
 fn click_nth(h: &mut Window, label: &str, section: usize) {
+    // A section that reads its changes again has none for a moment.
+    until(h, label, |h| {
+        h.query_all_by_label(label).nth(section).is_some()
+    });
     let at = h
         .query_all_by_label(label)
         .nth(section)
-        .unwrap_or_else(|| panic!("no {label} in section {section}"))
+        .unwrap()
         .rect()
         .center();
     h.input_mut().events.push(egui::Event::PointerMoved(at));
