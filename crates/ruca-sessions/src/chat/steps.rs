@@ -4,6 +4,7 @@
 use super::{
     Provider,
     edits::{self, Edit},
+    opened_pulls,
     subagents::{self, Subagent},
     timing,
 };
@@ -41,6 +42,12 @@ pub struct Step {
     /// The subagent the call started, with what it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Box<Subagent>>,
+    /// The whole command of a call that creates a pull request, until its result comes.
+    #[serde(skip)]
+    pub creates: Option<String>,
+    /// The addresses of the pull requests the command opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pulls: Vec<String>,
     /// When the worker saw it begin and end. A step has only what its provider reported, and one
     /// that began without an end was cut off, or still runs while its turn does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,13 +58,7 @@ pub struct Step {
 
 /// A tool's result: the id of the call it answers, what came back, whether it was an error, and
 /// what it says about an edit and about a subagent.
-type Answer = (
-    String,
-    Option<String>,
-    bool,
-    edits::Outcome,
-    subagents::Reply,
-);
+type Answer = (String, String, bool, edits::Outcome, subagents::Reply);
 
 /// The most of a tool's output that is kept.
 const OUTPUT_LIMIT: usize = 4 * 1024;
@@ -98,7 +99,7 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
         let id = event["tool_id"].as_str().map(str::to_owned);
         let failed = event["status"] == "error";
         let (outcome, reply) = (edits::Outcome::Unsaid, subagents::reply(&Value::Null, text));
-        let answer = id.map(|id| (id, output(text), failed, outcome, reply));
+        let answer = id.map(|id| (id, text.to_owned(), failed, outcome, reply));
         return answer.into_iter().collect();
     }
     if provider != Provider::Claude || event["type"] != "user" {
@@ -131,7 +132,7 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
             };
             let outcome = edits::outcome(structured, &text);
             let reply = subagents::reply(structured, &text);
-            Some((id, output(&text), block["is_error"] == true, outcome, reply))
+            Some((id, text, block["is_error"] == true, outcome, reply))
         })
         .collect()
 }
@@ -143,7 +144,9 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
     let mut changed = false;
     for step in found {
         let outcome = [COMPACTED, COMPACTION_FAILED].contains(&step.action.as_str());
-        let room = steps.len() < LIMIT;
+        // A turn's pull request often comes last, after more steps than are kept.
+        let opens = step.creates.is_some() || !step.pulls.is_empty();
+        let room = steps.len() < if opens { 2 * LIMIT } else { LIMIT };
         match steps.iter_mut().rev().find(|kept| {
             (kept.id.is_some() && kept.id == step.id)
                 || (outcome && kept.action == COMPACTING)
@@ -248,7 +251,10 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool
                 changed = true;
                 continue;
             }
-            (step.output, step.failed, changed) = (text, failed, true);
+            if let Some(command) = step.creates.take() {
+                step.pulls = opened_pulls::opened(&command, &text, failed);
+            }
+            (step.output, step.failed, changed) = (output(&text), failed, true);
             step.ended_ms.get_or_insert(now);
             if let Some(edit) = &mut step.edit {
                 edit.settle(outcome, failed);
@@ -301,6 +307,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     call.edit = edits::claude(name, &block["input"]);
                     call.agent = subagents::claude(name, &block["input"]);
                     call.id = block["id"].as_str().map(str::to_owned);
+                    call.creates = block["input"]["command"]
+                        .as_str()
+                        .filter(|command| name == "Bash" && opened_pulls::creates(command))
+                        .map(str::to_owned);
                     Some(call)
                 }
                 Some("thinking") => block["thinking"]
@@ -364,12 +374,16 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             match item["type"].as_str().unwrap_or("") {
                 "command_execution" => {
                     let exit = item["exit_code"].as_i64();
+                    let failed = exit.is_some_and(|code| code != 0) || item["status"] == "failed";
+                    let command = item["command"].as_str().unwrap_or("");
+                    let said = item["aggregated_output"].as_str().unwrap_or("");
                     vec![Step {
                         id,
-                        output: output(item["aggregated_output"].as_str().unwrap_or("")),
+                        output: output(said),
                         exit,
-                        failed: exit.is_some_and(|code| code != 0) || item["status"] == "failed",
-                        ..step("Ran", item["command"].as_str().unwrap_or(""))
+                        failed,
+                        pulls: opened_pulls::opened(command, said, failed),
+                        ..step("Ran", command)
                     }]
                 }
                 // Codex names the files and how each changed, not the lines, and says for all of
@@ -493,6 +507,33 @@ mod tests {
             .into_iter()
             .map(|s| (s.action, s.target))
             .collect()
+    }
+
+    #[test]
+    fn a_pull_request_is_kept_with_its_command_past_the_limits_of_a_turn() {
+        let url = "https://github.com/acme/app/pull/42";
+        // Longer than the words and the output that are kept.
+        let command = format!("git commit -m '{}'\ngh pr create --fill", "x".repeat(300));
+        let said = format!("{}\n{url}", "hook output\n".repeat(1000));
+        let mut steps = vec![step("Read", "a"); LIMIT];
+        let call = json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": command}},
+            {"type": "tool_use", "id": "2", "name": "Bash", "input": {"command": "ls"}}]}});
+        assert!(observe(&mut steps, Provider::Claude, &call, 1));
+        assert_eq!(steps.len(), LIMIT + 1);
+        assert!(steps[LIMIT].pulls.is_empty());
+        let result = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "1", "content": said}]}});
+        assert!(observe(&mut steps, Provider::Claude, &result, 1));
+        assert_eq!(steps[LIMIT].pulls, [url]);
+        let codex = json!({"type": "item.completed", "item": {"type": "command_execution",
+            "command": format!("/bin/zsh -lc \"{command}\""), "aggregated_output": said,
+            "exit_code": 0, "status": "completed"}});
+        assert_eq!(of(Provider::Codex, &codex)[0].pulls, [url]);
+        // The same address in a reply or in another command's output opens nothing.
+        let codex = json!({"type": "item.completed", "item": {"type": "command_execution",
+            "command": "cat notes", "aggregated_output": url, "exit_code": 0}});
+        assert!(of(Provider::Codex, &codex)[0].pulls.is_empty());
     }
 
     #[test]

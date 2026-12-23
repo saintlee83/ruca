@@ -12,7 +12,7 @@ use ruca_sessions::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::Path,
     time::{Duration, Instant},
@@ -223,11 +223,14 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
     Ok(rows)
 }
 
+/// The bots, and the groups, whose failure must not hide the bots.
+type Loaded = (Vec<Listed>, io::Result<Vec<super::groups::Row>>);
+
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub(super) rows: Vec<Listed>,
     observed: Option<Instant>,
-    pending: Option<Job<Vec<Listed>>>,
+    pending: Option<Job<Loaded>>,
     pub(super) error: Option<String>,
     pub(super) search: Option<String>,
     pub(super) expanded: HashSet<Uuid>,
@@ -235,6 +238,9 @@ pub(crate) struct Catalog {
     pub(super) history: Option<super::history::History>,
     pub(super) needs: Option<super::needs::Needs>,
     pub(super) panel: super::panel::Panel,
+    pub(super) groups: super::groups::Groups,
+    /// The group rooms opened in this window, with their unsent text.
+    pub(crate) rooms: HashMap<Uuid, crate::chat::room::Room>,
 }
 
 impl Catalog {
@@ -252,7 +258,8 @@ impl Catalog {
             self.observed = Some(Instant::now());
             self.pending = None;
             match reply {
-                Ok(rows) => {
+                Ok((rows, groups)) => {
+                    self.groups.loaded(groups);
                     self.pictures.retain(&rows);
                     self.expanded
                         .retain(|id| rows.iter().any(|row| row.bot.id == *id));
@@ -270,7 +277,9 @@ impl Catalog {
             .map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
         if wait.is_zero() {
             let store = sessions.clone();
-            self.pending = Some(Job::start(ctx, move || read(&store)));
+            self.pending = Some(Job::start(ctx, move || {
+                Ok((read(&store)?, super::groups::read(&store)))
+            }));
         } else {
             ctx.request_repaint_after(wait);
         }

@@ -438,7 +438,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
-- [L] Add bot groups and group rooms — `bots.rs`
+- ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. Attachments, find, unread marks, the group panel and deleting a group with messages remain.
 - [L] Render bot cards and rows in chat — `chat.rs`
 - [M] Render agent-to-agent message cards — `chat.rs`
 - [L] Add Look around suggestions — `bots.rs`
@@ -455,8 +455,8 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
 - ✓ [M] Add the plugin page header and alerts — `plugins.rs`
 - ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
-- [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
-- [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
+- ✓ [L] Add the Adds to Orca section with Try it actions — `plugins/adds.rs` — themes can be used and commands run; the kinds Ruca has no use for are named as not supported.
+- ✓ [S] Ship VS Code default and GitHub themes as bundled theme packs — `ruca-workspace themes/` — app themes only: the GitHub pack's terminal palettes are left out, as Ruca's packs have no terminal themes.
 
 ### 28. Workspace lifecycle features that need new local backend
 
@@ -561,9 +561,9 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
 - ✓ [S] Offer a remote base fetch before creating a workspace and identify a cached fallback — `creation/source.rs`.
-- [M] Show opened-PR and CI lines in chat — `chat.rs`
+- ✓ [M] Show opened-PR and CI lines in chat — `chat/github_links.rs`, `ruca-sessions/chat/opened_pulls.rs` — One line per pull request that a Claude or Codex turn opened with `gh pr create`, with its current checks.
 - ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
-- [M] Show link previews for GitHub links in chat — `chat.rs`
+- ✓ [M] Show link previews for GitHub links in chat — `chat/github_links.rs` — Hover or focus an issue or PR link to see its card.
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
 
 ### 34. GitHub Projects and GitLab
