@@ -22,6 +22,7 @@ pub mod find;
 pub mod gates;
 mod gemini_acp;
 pub mod groups;
+mod idle_compaction;
 pub(crate) mod images;
 pub mod import;
 pub mod items;

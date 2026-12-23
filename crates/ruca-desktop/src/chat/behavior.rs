@@ -11,6 +11,8 @@ pub(crate) const MARK_NEW: &str = "Mark new messages";
 pub(crate) const MARKDOWN: &str = "Format Markdown as you type";
 /// Orca's Show Continue in terminal button, by the name the button has here.
 pub(crate) const CONTINUE: &str = "Show Continue in CLI button";
+pub(crate) const CONTINUE_LIMITS: &str = "Resume chats when usage limits reset";
+pub(crate) const COMPACT_IDLE: &str = "Compact idle Claude chats";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -50,6 +52,9 @@ pub(crate) struct Behavior {
     pub mark_new: bool,
     pub markdown: bool,
     pub continue_button: bool,
+    /// Both spend usage while nobody watches, so unlike in Orca they start off.
+    pub continue_limits: bool,
+    pub compact_idle: bool,
 }
 
 impl Default for Behavior {
@@ -60,6 +65,8 @@ impl Default for Behavior {
             mark_new: true,
             markdown: true,
             continue_button: true,
+            continue_limits: false,
+            compact_idle: false,
         }
     }
 }
@@ -72,6 +79,8 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
         MARK_NEW => "unread",
         MARKDOWN => "markdown rich text",
         CONTINUE => "continue in terminal cli",
+        CONTINUE_LIMITS => "auto-continue usage limit reset",
+        COMPACT_IDLE => "compaction prompt cache usage context",
         _ => "",
     };
     aliases.contains(wanted)
@@ -92,6 +101,16 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
     });
     ui.label(RichText::new("New chats only.").weak());
     for (on, label, about) in [
+        (
+            &mut behavior.continue_limits,
+            CONTINUE_LIMITS,
+            "When the limit resets at a known time, Ruca asks the agent to resume with the same models, including for subagents. You can cancel it in each chat. Ruca has to be open.",
+        ),
+        (
+            &mut behavior.compact_idle,
+            COMPACT_IDLE,
+            "When an open Claude chat over 200k tokens sits idle for most of an hour, compacts it before Claude’s prompt cache expires, so your next message costs far less of your usage. Compacting uses some of it too. Ruca has to be open.",
+        ),
         (
             &mut behavior.scroll_on_send,
             SCROLL,

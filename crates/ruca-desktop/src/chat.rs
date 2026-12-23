@@ -1148,8 +1148,14 @@ impl Chat {
                         continue_turn = self.continuation.notice(ui, cut);
                     }
                     if live {
-                        self.limit
-                            .show(ui, sessions, self.current, agent, editable && !active);
+                        self.limit.show(
+                            ui,
+                            sessions,
+                            self.current,
+                            agent,
+                            editable && !active,
+                            self.behavior.continue_limits,
+                        );
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
