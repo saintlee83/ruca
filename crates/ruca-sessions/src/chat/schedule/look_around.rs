@@ -20,7 +20,7 @@ const NEVER_MS: u64 = 253_370_764_800_000;
 
 /// The read-only sandbox does not cover MCP servers, apps and plugins, which can send things.
 /// Without the owner's configuration Codex does not trust the workspace's own either.
-pub const NO_OUTSIDE_TOOLS: &[&str] = &[
+const NO_OUTSIDE_TOOLS: &[&str] = &[
     "--ignore-user-config",
     "--disable",
     "apps",
