@@ -83,24 +83,35 @@ fn a_bot_looks_only_once_turned_on_and_its_suggestion_becomes_an_item() -> io::R
 }
 
 #[test]
-fn a_bot_whose_agent_has_no_read_only_mode_says_why_it_cannot_look() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let (mut h, a, ..) = setup(root.path())?;
-    let bot = h.state().sessions.chats()?.register_bot(
-        &a,
-        Provider::Claude,
-        Role {
-            name: "Claudia".into(),
-            purpose: "Review".into(),
-            watches: None,
-            does: None,
-            reports: None,
-        },
-    )?;
-    h.state_mut().bot_list.invalidate();
-    visit(&mut h, bot, &a)?;
-    h.get_by_label_contains("Not available for Claude bots.");
-    assert!(h.query_by_label("Look now").is_none());
+fn the_setting_says_what_a_look_of_the_bot_s_agent_may_do() -> io::Result<()> {
+    for (provider, says, can) in [
+        (Provider::Claude, "uses your Claude plan", true),
+        (Provider::Gemini, "Not available for Gemini bots.", false),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut h, a, ..) = setup(root.path())?;
+        let chats = h.state().sessions.chats()?;
+        let bot = chats.register_bot(
+            &a,
+            provider,
+            Role {
+                name: "Ada".into(),
+                purpose: "Review".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+        )?;
+        h.state_mut().bot_list.invalidate();
+        visit(&mut h, bot, &a)?;
+        h.get_by_label_contains(says);
+        assert!(h.query_by_label("Look now").is_none());
+        if can {
+            pressed(&mut h, "Look around");
+            wait(&mut h, |h| h.query_by_label("Look now").is_some());
+            assert_eq!(chats.look_around(bot)?.every, Some(Every::WhenAsked));
+        }
+    }
     Ok(())
 }
 
