@@ -205,17 +205,8 @@ impl Chats {
             ));
         }
         let bot = self.bot(bot)?;
-        let existing: Option<String> = self
-            .db
-            .query_row(
-                "SELECT chat FROM bot_threads WHERE bot=? AND name=?",
-                params![bot.id.to_string(), name],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-        if let Some(id) = existing {
-            return id.parse().map_err(io::Error::other);
+        if let Some(id) = self.bot_thread(bot.id, name)? {
+            return Ok(id);
         }
         let chat = self.insert_chat(&bot.cwd, bot.provider)?;
         self.db
@@ -225,6 +216,19 @@ impl Chats {
             )
             .map_err(db_err)?;
         Ok(chat)
+    }
+    /// The chat of a bot's thread that exists already.
+    pub fn bot_thread(&self, bot: Uuid, name: &str) -> io::Result<Option<Uuid>> {
+        self.db
+            .query_row(
+                "SELECT chat FROM bot_threads WHERE bot=? AND name=?",
+                params![bot.to_string(), name],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
     }
     pub fn open_bot_thread(&self, bot: Uuid, name: &str) -> io::Result<Uuid> {
         let tx =

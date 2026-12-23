@@ -5,6 +5,7 @@ mod editor;
 mod groups;
 mod hand_over;
 mod history;
+mod link;
 mod manage;
 mod memory;
 mod needs;

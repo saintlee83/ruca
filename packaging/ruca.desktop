@@ -2,7 +2,8 @@
 Version=1.0
 Type=Application
 Name=ruca
-Exec=ruca-desktop
+Exec=ruca-desktop %u
 Icon=ruca
 Terminal=false
 Categories=Development;IDE;
+MimeType=x-scheme-handler/ruca;

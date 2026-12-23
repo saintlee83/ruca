@@ -268,6 +268,16 @@ impl Chat {
             || self.commands.clearing()
     }
 
+    /// Keeps the queued messages until the user sends them.
+    pub(crate) fn hold_queue(&mut self) {
+        self.stalled = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_held(&self) -> bool {
+        self.stalled
+    }
+
     pub(crate) fn focus_after_resume(&mut self) {
         self.focus_composer = true;
     }
@@ -1181,6 +1191,15 @@ impl Chat {
                                     .color(p.muted_foreground),
                             );
                         }
+                    }
+                    if self.stalled
+                        && self.error.is_none()
+                        && self.queued.first().is_some_and(|next| self.queue_state.can_dispatch(next))
+                    {
+                        ui.horizontal(|ui| {
+                            ui.weak("Queued messages are waiting for you.");
+                            retry |= ui.small_button("Send queued messages").clicked();
+                        });
                     }
                     // Orca's hidden-character warning, until dismissed or the draft that held
                     // text empties: it was sent or cleared.

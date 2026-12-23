@@ -4,7 +4,10 @@ use super::{AUTOMATIONS, HOME, HOME_TITLE};
 use crate::{Desktop, Page, chat::Chat, navigation::Navigation, tabs::Tab};
 use ruca_sessions::{
     Uuid,
-    chat::{Provider, bots::inbox::Entry},
+    chat::{
+        Provider,
+        bots::{Bot, inbox::Entry},
+    },
 };
 use ruca_workspace::{Project, simplified_path};
 use std::{
@@ -16,6 +19,8 @@ pub(crate) struct Visit {
     bot: Uuid,
     folder: PathBuf,
     target: Target,
+    /// Asked for by a `ruca://` link, which any web page can hold.
+    linked: bool,
 }
 
 enum Target {
@@ -39,6 +44,7 @@ impl Visit {
             target: Target::Home {
                 just_created: false,
             },
+            linked: false,
         }
     }
 
@@ -47,6 +53,7 @@ impl Visit {
             bot,
             folder,
             target: Target::Home { just_created: true },
+            linked: false,
         }
     }
 
@@ -55,6 +62,7 @@ impl Visit {
             bot,
             folder,
             target: Target::New,
+            linked: false,
         }
     }
 
@@ -69,7 +77,23 @@ impl Visit {
                 version: String::new(),
                 home: false,
             },
+            linked: false,
         }
+    }
+
+    /// A chat a link names: `home` for the bot's Home Chat.
+    pub(super) fn linked(bot: &Bot, session: Uuid, home: bool) -> Self {
+        let title = if home {
+            HOME_TITLE.to_owned()
+        } else {
+            format!("{} Chat", bot.role.name)
+        };
+        let mut visit = Self::recorded(bot.id, bot.cwd.clone(), session, title);
+        if let Target::Existing { home: at, .. } = &mut visit.target {
+            *at = home;
+        }
+        visit.linked = true;
+        visit
     }
 
     pub(super) fn existing(bot: Uuid, folder: &Path, entry: &Entry) -> Self {
@@ -82,6 +106,7 @@ impl Visit {
                 version: entry.version.clone(),
                 home: entry.kind == "thread" && entry.title == HOME,
             },
+            linked: false,
         }
     }
 }
@@ -103,8 +128,12 @@ impl Desktop {
     }
 
     pub(crate) fn visit_bot(&mut self, visit: Visit) {
+        let on_screen = visit.linked.then(|| self.chats_on_screen());
         if let Err(error) = self.visit_bot_checked(visit) {
             self.error = Some(error.to_string());
+        }
+        if let Some(on_screen) = on_screen {
+            self.hold_queues(&on_screen);
         }
     }
 
@@ -220,10 +249,13 @@ impl Desktop {
         if home {
             tabs.pin(tabs.front);
         }
-        self.conversations
+        let chat = self
+            .conversations
             .entry(session)
-            .or_insert_with(|| Chat::of(session))
-            .focus_after_resume();
+            .or_insert_with(|| Chat::of(session));
+        if !visit.linked {
+            chat.focus_after_resume();
+        }
         self.page = Page::Workbench;
         self.scroll_to_current = true;
         self.activity_view = false;
