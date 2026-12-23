@@ -239,6 +239,21 @@ fn fixture() -> Harness<'static, Fixture> {
     harness
 }
 
+/// Waits for the pane's own read. It fails here, and its error moves what is below it, which
+/// must not happen between the press and the release of a click.
+fn settle(h: &mut Harness<'static, Fixture>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.run_steps(3);
+        let pane = h.state().checks.pane.as_ref();
+        if pane.is_none_or(|(_, pane)| !pane.busy()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the read never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn loading_absent_blocked_and_empty_are_distinct() {
     let mut panel = fixture();
@@ -286,7 +301,7 @@ fn the_panel_opens_links_and_discloses_job_steps_annotations_and_log_excerpts() 
             "logState":"available","logTail":"error: compile failed"}]
     })));
     panel.state_mut().checks.accept(failed_view(row));
-    panel.run_steps(3);
+    settle(&mut panel);
     panel.get_by_label("#23").click();
     panel.run_steps(2);
     assert_eq!(panel.state().opened.as_deref(), Some(PR_URL));
@@ -330,7 +345,7 @@ fn approval_only_suites_expand_without_a_run_lookup() {
             rows: vec![row],
         }),
     ));
-    panel.run_steps(2);
+    settle(&mut panel);
     panel.get_by_label("Build, action required").click();
     panel.run_steps(2);
     panel.get_by_label("Open the pull request on GitHub to review the required action.");
@@ -376,7 +391,7 @@ fn the_checks_tab_announces_its_dot_and_drops_it_after_a_branch_switch() -> io::
 fn only_completed_failures_offer_an_agent_prompt_in_the_checks_panel() {
     let mut h = fixture();
     h.state_mut().checks.accept(failed_view(failure()));
-    h.run_steps(3);
+    settle(&mut h);
     h.get_by_label("Fix checks with AI").click();
     h.run_steps(3);
     assert!(h.state_mut().checks.help.take().is_some());
@@ -500,7 +515,7 @@ fn an_unlinked_pull_request_is_hidden_and_another_of_the_branch_is_not() {
 fn the_panel_unlinks_from_its_menu_and_offers_the_link_again() {
     let mut h = fixture();
     h.state_mut().checks.accept(failed_view(failure()));
-    h.run_steps(3);
+    settle(&mut h);
     h.get_by_label("More PR actions").click();
     h.run_steps(3);
     h.get_by_label("Unlink PR from workspace").click();

@@ -298,10 +298,11 @@ impl Grants {
                 if job.new_run.is_some() {
                     drop(guard);
                 }
-                let chat = chats
+                let run = chats
                     .run_schedule_once(&job, request_id, worker)
                     .map_err(fault)?;
-                Ok(json!({"chat":chat,"runId":chat,"automationId":id}))
+                let chat = chats.run_chat(run).map_err(fault)?;
+                Ok(json!({"chat":chat,"runId":run,"automationId":id}))
             }
             _ => Err(DENIED),
         }
