@@ -190,6 +190,12 @@ impl Chats {
             ));
         }
         let target = self.bot(to)?;
+        if target.paused {
+            return Err(io::Error::other(format!(
+                "{} is paused, so do the work yourself or tell the asker to try again once its owner unpauses it.",
+                target.role.name
+            )));
+        }
         let prompt = self.saved_prompt(to, saved)?;
         target.provider.executable()?;
         let worker = worker.canonicalize()?;

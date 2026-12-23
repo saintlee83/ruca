@@ -326,6 +326,7 @@ impl Desktop {
                         let ink = match status {
                             "Needs attention" | "Unavailable" => p.destructive,
                             "Working" => p.status_warning,
+                            "Paused" => p.muted_foreground,
                             _ => p.unread,
                         };
                         let tag =
@@ -350,7 +351,11 @@ impl Desktop {
                         right - rect.left() - 29.,
                         &bot.role.name,
                         theme::sans(13.),
-                        p.foreground,
+                        if bot.paused {
+                            p.muted_foreground
+                        } else {
+                            p.foreground
+                        },
                     );
                 }
                 let hint = format!(
@@ -402,6 +407,11 @@ impl Desktop {
                         *asked = Some(Ask::Edit(bot.id));
                         ui.close();
                     }
+                    let (icon, label) = pause_item(bot.paused);
+                    if controls::menu_item(ui, icon, label).clicked() {
+                        *asked = Some(Ask::Pause(bot.id, !bot.paused));
+                        ui.close();
+                    }
                     if controls::menu_item(ui, Icon::Smile, "Bot picture…").clicked() {
                         *asked = Some(Ask::Picture(bot.id));
                         ui.close();
@@ -444,6 +454,14 @@ impl Desktop {
             moved.apply(&mut self.settings.bots, rows, &shown);
         }
         self.group_rows(ui, p, &groups, asked);
+    }
+}
+
+pub(super) fn pause_item(paused: bool) -> (Icon, &'static str) {
+    if paused {
+        (Icon::Play, "Resume bot")
+    } else {
+        (Icon::named("Pause"), "Pause bot")
     }
 }
 

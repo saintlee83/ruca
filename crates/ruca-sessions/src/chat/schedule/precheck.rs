@@ -90,17 +90,24 @@ impl Chats {
         started
     }
 
-    fn run_precheck(&self, chat: Uuid) -> io::Result<()> {
+    pub(super) fn run_precheck(&self, chat: Uuid) -> io::Result<()> {
         let id = chat.to_string();
+        // Paused since the slot was claimed: the run waits, and its check comes after the pause.
         let claimed = self
             .db
-            .execute(
-                "UPDATE schedule_run_options SET state='running' WHERE chat=? AND state='waiting'",
+            .query_row(
+                "UPDATE schedule_run_options SET state=iif(EXISTS(
+                    SELECT 1 FROM bot_work w JOIN paused_bots p ON p.bot=w.bot WHERE w.chat=?1),'deferred','running')
+                 WHERE chat=?1 AND state='waiting' RETURNING state='running'",
                 [&id],
+                |r| r.get::<_, bool>(0),
             )
+            .optional()
             .map_err(db_err)?;
-        if claimed != 1 {
-            return Err(invalid("precheck already started"));
+        match claimed {
+            Some(true) => {}
+            Some(false) => return Ok(()),
+            None => return Err(invalid("precheck already started")),
         }
         let (command, seconds): (String, u32) = self
             .db

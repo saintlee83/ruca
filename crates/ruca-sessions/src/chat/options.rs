@@ -3,7 +3,7 @@ use rusqlite::TransactionBehavior;
 use serde::Serialize;
 use std::io;
 
-#[derive(Default, Serialize)]
+#[derive(Default, PartialEq, Eq, Serialize)]
 pub struct Options {
     pub model: Option<String>,
     /// Interactive-only metadata. Preserve the public options JSON shape.
