@@ -240,7 +240,7 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
         let mut runs = chats.schedule_history(schedule.id, runs::PER_SCHEDULE)?;
         // A delayed dispatch and a manual run can have differing slot and
         // creation order. Last run always means the most recent actual launch.
-        runs.sort_by_key(|run| std::cmp::Reverse((run.created_ms, run.slot_ms, run.chat)));
+        runs.sort_by_key(|run| std::cmp::Reverse((run.created_ms, run.slot_ms, run.id)));
         rows.push(Row {
             schedule,
             workspace: bot.cwd.clone(),
@@ -509,6 +509,12 @@ impl Desktop {
                             detail(ui, "Agent", format!("{:?}", row.provider));
                             detail(ui, "Next run", next_run(row, now));
                             let options = &row.schedule.options;
+                            let session = if options.reuse_session {
+                                "Reuse the last session"
+                            } else {
+                                "Fresh each run"
+                            };
+                            detail(ui, "Session", session.into());
                             detail(ui, "Missed-run grace", grace_words(options.grace_minutes));
                             match &options.precheck {
                                 Some(precheck) => detail(

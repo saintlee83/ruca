@@ -1,5 +1,5 @@
 //! Local run history. Schedule IDs distinguish identically named rules and
-//! chat IDs distinguish two runs launched during the same millisecond.
+//! run IDs distinguish two runs launched during the same millisecond.
 use super::{Ask, BotTarget, Row, Run, Uuid, controls, place, theme};
 use eframe::egui::{self, Align2, RichText, Ui, pos2, vec2};
 use ruca_sessions::Store;
@@ -23,14 +23,14 @@ pub(super) enum Refresh {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     schedule: Uuid,
-    chat: Uuid,
+    run: Uuid,
 }
 
 impl Key {
     pub(super) fn of(row: &Row, run: &Run) -> Self {
         Self {
             schedule: row.schedule.id,
-            chat: run.chat,
+            run: run.id,
         }
     }
 }
@@ -365,7 +365,7 @@ impl Dashboard {
                     .any(|s| searchable(s).contains(&query)))
         });
         all.sort_by_key(|(row, run)| {
-            Reverse((run.created_ms, run.slot_ms, row.schedule.id, run.chat))
+            Reverse((run.created_ms, run.slot_ms, row.schedule.id, run.id))
         });
         let period = match self.days {
             1 => " · Last 24 hours",
@@ -565,7 +565,7 @@ pub(super) fn rail(ui: &mut Ui, row: &Row, now: u64) -> Option<Ask> {
             crate::chat::ago(run.created_ms, now)
         );
         let link = ui
-            .push_id(run.chat, |ui| {
+            .push_id(run.id, |ui| {
                 ui.link(label).on_hover_text(format!(
                     "{}\n{}",
                     stamp(run.created_ms),

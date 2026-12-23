@@ -1,11 +1,18 @@
 //! A foldable path tree next to one file's patch. Viewed marks are local to this
 //! pull request pane and are never sent to GitHub.
 
+mod filter;
+
 use super::{detail::Pages, line_comment};
-use crate::{controls, diff::DiffView, icons::Icon, theme, toast};
+use crate::{
+    controls,
+    diff::{self, DiffView},
+    icons::Icon,
+    theme, toast,
+};
 use eframe::egui::{self, RichText, Ui};
+use filter::Filter;
 use ruca_workspace::github::pull_details::{Collection, Header, Revision};
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -26,11 +33,11 @@ pub(super) struct Files {
     data: Pages,
     folded: BTreeSet<String>,
     hidden: bool,
+    filter: Filter,
     tree: Vec<Node>,
     selected: usize,
     focus: Option<String>,
     patch: Option<(usize, DiffView)>,
-    split: bool,
 }
 
 struct Node {
@@ -41,12 +48,7 @@ struct Node {
 
 /// Order by path components so all descendants are contiguous even when
 /// a sibling has the same prefix (for example src.rs and src/file.rs).
-fn tree(rows: &[Value]) -> Vec<Node> {
-    let mut paths = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| Some((row["filename"].as_str()?, i)))
-        .collect::<Vec<_>>();
+fn tree(mut paths: Vec<(&str, usize)>) -> Vec<Node> {
     paths.sort_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));
     let mut seen = BTreeSet::new();
     let mut nodes = Vec::new();
@@ -93,7 +95,7 @@ impl Files {
             focus,
             hidden: self.hidden,
             folded: self.folded,
-            split: self.split,
+            filter: self.filter,
             ..Default::default()
         }
     }
@@ -103,7 +105,7 @@ impl Files {
     }
 
     #[cfg(test)]
-    pub(super) fn fixture(rows: Vec<Value>) -> Self {
+    pub(super) fn fixture(rows: Vec<serde_json::Value>) -> Self {
         Self {
             data: Pages {
                 loaded: true,
@@ -160,6 +162,17 @@ impl Files {
                     .inner_margin(egui::Margin::same(6)),
             )
             .show_inside(ui, |ui| {
+                if self.filter.show(ui, &self.data.rows) {
+                    self.tree = tree(self.filter.kept(&self.data.rows, marks));
+                }
+                if self.filter.active() {
+                    let kept = self.tree.iter().filter(|node| node.index.is_some()).count();
+                    if kept == 0 {
+                        ui.weak("No files match the current filters.");
+                    } else {
+                        ui.weak(format!("{kept} of {} files", self.data.rows.len()));
+                    }
+                }
                 let collapse = self.folded.is_empty();
                 if controls::ghost_button(
                     ui,
@@ -231,14 +244,14 @@ impl Files {
         viewed: &mut Viewed,
     ) -> Option<String> {
         let rev = &header.revision;
+        let marks = viewed.marks(rev);
         let old = self.data.rows.len();
         self.data.poll(ui.ctx(), path, rev, Collection::Files);
         if self.data.rows.len() != old || self.tree.is_empty() {
-            self.tree = tree(&self.data.rows);
+            self.tree = tree(self.filter.kept(&self.data.rows, marks));
         }
         self.resolve_selection();
         let mut url = None;
-        let marks = viewed.marks(rev);
         let total = header.item["changed_files"]
             .as_u64()
             .unwrap_or(self.data.rows.len() as u64);
@@ -259,8 +272,15 @@ impl Files {
             }
             ui.weak(format!("{} / {total} files viewed", marks.len()));
             if split.is_none() {
-                ui.checkbox(&mut self.split, "Side by side");
+                let mut side = diff::split_view(ui.ctx());
+                if ui.checkbox(&mut side, "Side by side").changed() {
+                    diff::set_split_view(ui.ctx(), side);
+                }
             }
+            let options = controls::icon_button(ui, Icon::Ellipsis, "Diff options");
+            egui::Popup::menu(&options)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(diff::options_menu);
             if controls::icon_button(ui, Icon::ExternalLink, "Open files on GitHub").clicked() {
                 url = Some(format!("{}/files", rev.url()));
             }
@@ -303,6 +323,11 @@ impl Files {
                 } else {
                     marks.remove(filename);
                 }
+                if self.filter.hides_viewed() {
+                    // Built again the next time this is shown.
+                    self.tree.clear();
+                    ui.ctx().request_repaint();
+                }
             }
             if controls::icon_button(ui, Icon::Copy, "Copy file path").clicked() {
                 toast::copy(ui.ctx(), filename, "file path");
@@ -341,7 +366,7 @@ impl Files {
             self.patch = Some((self.selected, view));
         }
         let (_, patch) = self.patch.as_mut().unwrap();
-        patch.split = split.unwrap_or(self.split);
+        patch.split = split.unwrap_or_else(|| diff::split_view(ui.ctx()));
         ui.push_id(("pr-file", self.selected), |ui| {
             patch.show(ui);
         });
@@ -357,7 +382,96 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::state::Settings;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::{Value, json};
+
+    #[derive(Default)]
+    struct Pane {
+        files: Files,
+        viewed: Viewed,
+        settings: Settings,
+    }
+
+    fn window(rows: Vec<Value>) -> Harness<'static, Pane> {
+        let item = json!({"number":7,"id":1,"base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40)},
+            "head":{"sha":"a".repeat(40)}});
+        let header = Header {
+            revision: Revision::from_item("owner/repo", 7, &item).unwrap(),
+            item,
+            access: None,
+        };
+        let pane = Pane {
+            files: Files::fixture(rows),
+            ..Default::default()
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960., 680.))
+            .build_state(
+                move |ctx, pane: &mut Pane| {
+                    diff::begin_frame(ctx, &pane.settings);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let path = Path::new("offline");
+                        pane.files.show(ui, path, &header, None, &mut pane.viewed);
+                    });
+                    diff::finish_frame(ctx, &mut pane.settings);
+                },
+                pane,
+            );
+        h.run_steps(3);
+        h
+    }
+
+    fn click(h: &mut Harness<'static, Pane>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn display_options_are_the_saved_diff_settings() {
+        let long = format!("@@ -1 +1 @@\n-a\n+{}\n", "word ".repeat(300));
+        let mut h = window(vec![json!({"filename":"a.rs","patch":long})]);
+        click(&mut h, "Side by side");
+        assert!(h.state().settings.split_diff);
+        assert!(h.state().files.patch.as_ref().unwrap().1.split);
+        click(&mut h, "Diff options");
+        click(&mut h, "Hide whitespace");
+        click(&mut h, "Wrap lines");
+        let settings = &h.state().settings;
+        assert!(settings.diff_show_whitespace && settings.diff_word_wrap);
+        h.get_by_label("Whitespace On");
+        // A change made in Settings is what this shows.
+        h.state_mut().settings.split_diff = false;
+        h.run_steps(3);
+        assert!(!h.state().files.patch.as_ref().unwrap().1.split);
+    }
+
+    #[test]
+    fn the_tree_hides_viewed_files_and_leaves_the_open_one_in_view() {
+        let mut h = window(vec![
+            json!({"filename":"src/a.rs","patch":"@@ -1 +1 @@\n-a\n+b\n"}),
+            json!({"filename":"src/b.md"}),
+        ]);
+        click(&mut h, "Filter diff files");
+        click(&mut h, "Viewed files");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("a.rs");
+        click(&mut h, "Viewed");
+        assert!(h.query_by_label("✓ a.rs").is_none());
+        h.get_by_label("b.md");
+        h.get_by_label("1 of 2 files");
+        h.get_by_label("src/a.rs");
+        click(&mut h, "Viewed");
+        h.get_by_label("a.rs");
+        click(&mut h, "Viewed");
+        click(&mut h, "Filter diff files");
+        click(&mut h, ".md");
+        h.get_by_label("No files match the current filters.");
+        click(&mut h, "Reset filters");
+        h.get_by_label("✓ a.rs");
+        h.get_by_label("b.md");
+    }
 
     #[test]
     fn a_new_revision_discards_stale_patch_data_and_restores_by_path_after_paging() {
@@ -367,12 +481,12 @@ mod tests {
         ]);
         files.select(1);
         files.hidden = true;
-        files.split = true;
         files.folded.insert("other".into());
+        files.filter = Filter::hiding_viewed();
         files.patch = Some((1, DiffView::new("stale".into())));
         let mut next = files.for_new_revision();
         assert!(next.patch.is_none() && next.data.rows.is_empty() && !next.data.loaded);
-        assert!(next.hidden && next.split && next.folded.contains("other"));
+        assert!(next.hidden && next.filter.hides_viewed() && next.folded.contains("other"));
         next.data.rows = vec![json!({"filename":"new"}), json!({"filename":"one"})];
         next.resolve_selection();
         assert_eq!(next.focus.as_deref(), Some("src/two"));

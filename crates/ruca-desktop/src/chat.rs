@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) mod appearance;
+mod automation_runs;
 pub(crate) mod behavior;
 mod commands;
 mod composer;
@@ -130,6 +131,7 @@ pub(super) struct Chat {
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
+    automation_runs: automation_runs::AutomationRuns,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
@@ -255,6 +257,11 @@ impl Chat {
 
     pub(crate) fn focus_on_activation(&mut self, ctx: &egui::Context) {
         self.activation_pass = Some(ctx.cumulative_pass_nr());
+    }
+
+    /// The automation a run's row asked to show.
+    pub(crate) fn take_automation(&mut self) -> Option<Uuid> {
+        self.automation_runs.open.take()
     }
 
     /// The conversation shown, none for a new one.
@@ -420,6 +427,7 @@ impl Default for Chat {
             error: None,
             markdown: Default::default(),
             file_action: None,
+            automation_runs: Default::default(),
             unfolded: Default::default(),
             edit_cards: Default::default(),
             subagents: Default::default(),
@@ -560,6 +568,10 @@ impl Chat {
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
+            self.automation_runs.runs = match (self.turns.first(), self.turns.last()) {
+                (Some(first), Some(last)) => chats.chat_runs(id, first.number..=last.number)?,
+                _ => Vec::new(),
+            };
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
@@ -1744,7 +1756,9 @@ impl Chat {
                         .show(ui, |ui| {
                             for t in &self.turns {
                                 let (_, body) = Quote::split(&t.prompt);
-                                if !body.to_lowercase().contains(&wanted) {
+                                if self.automation_runs.sent(t.number)
+                                    || !body.to_lowercase().contains(&wanted)
+                                {
                                     continue;
                                 }
                                 any = true;
@@ -1862,6 +1876,7 @@ impl Chat {
                                 } else {
                                     body.to_owned()
                                 };
+                                self.automation_runs.row(ui, t, &local_now);
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     Frame::new()

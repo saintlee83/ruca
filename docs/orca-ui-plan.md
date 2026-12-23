@@ -408,8 +408,8 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [M] Add the automation detail pane — `automations.rs`
 - ✓ [M] Add the runs rail, Runs tab and run page, and show Last run — `automations.rs`, `automations/runs/detail.rs`. Each entry links to the original chat and its first turn.
 - ✓ [M] Add the runs dashboard across automations — `automations/runs.rs`. Filter by schedule, search text or outcome. Totals use the most recent 50 recorded runs per schedule.
-- [M] Show automation cards in chat — `chat.rs`
-- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — The picker lists installed agents. Opening in a terminal and reusing sessions are pending.
+- ✓ [M] Show automation cards in chat — `chat/automation_runs.rs`, `chat/schedule/reuse.rs`. The row names the automation, says Scheduled or Run now and opens the automation. Runs from before this version have no row.
+- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs` — The picker lists installed agents. Reuse continues the last run's chat. Runs always open in Chat: Ruca cannot tell when an agent in a terminal has finished its run.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
 - ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
@@ -540,7 +540,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
 - ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
-- ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
+- ✓ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds and filters by name, extension and Viewed mark. Viewed marks follow the selected revision in memory. Side by side, Hide whitespace and Wrap lines are the saved diff settings. The tab shows one file at a time, so Orca's Collapse all for file sections has no counterpart.
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - ✓ [M] Request and remove reviewers — `pulls/people.rs` — The Conversation tab shows each reviewer with their review state. Requested teams can be removed but not added.
