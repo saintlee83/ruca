@@ -1608,6 +1608,7 @@ impl Desktop {
                 SavedTab::Draft(_) => list.push(Tab::new_chat()),
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Conversation(id, title) => list.push(Tab::Conversation(id, title)),
+                SavedTab::Room(group, room, title) => list.push(Tab::Room(group, room, title)),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::BrowserPage(id, url) => {
                     let id = browser_pages.restore(id, url.as_deref());
@@ -1946,6 +1947,9 @@ impl Desktop {
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Conversation(id, title) => {
                         Some(SavedTab::Conversation(*id, title.clone()))
+                    }
+                    Tab::Room(group, room, title) => {
+                        Some(SavedTab::Room(*group, *room, title.clone()))
                     }
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::BrowserPage(id) => Some(SavedTab::BrowserPage(
@@ -5203,6 +5207,8 @@ mod tests {
         harness.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         harness.run_steps(2);
         wait_for(&mut harness, "No bots yet.");
+        harness.get_by_label("New bot or group").click();
+        harness.run_steps(2);
         harness.get_by_label("New bot").click();
         harness.run_steps(2);
         // A Modal's row takes pointer presses, not accessibility clicks.

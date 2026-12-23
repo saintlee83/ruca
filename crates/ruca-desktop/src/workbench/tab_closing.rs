@@ -319,6 +319,7 @@ impl Desktop {
                     | Tab::CommitDiff(_)
                     | Tab::Draft(_)
                     | Tab::Conversation(..)
+                    | Tab::Room(..)
                     | Tab::Chat
             )
         );

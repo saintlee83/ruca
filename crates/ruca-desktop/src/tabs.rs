@@ -21,6 +21,8 @@ pub enum Tab {
     Draft(Uuid),
     /// Orca's chat in a tab of its own, by its conversation and the title it last had.
     Conversation(Uuid, String),
+    /// A bot group's room: the group, the room, and the title it last had.
+    Room(Uuid, Uuid, String),
     /// The original Browser tab is still the destination of workspace links.
     Browser,
     /// A user-created browser has a page of its own, independent of its position.
@@ -66,7 +68,7 @@ impl Tab {
             Tab::Chat => "Chat".to_owned(),
             Tab::Draft(_) => "New chat".to_owned(),
             Tab::Conversation(_, title) if title.is_empty() => "Chat".to_owned(),
-            Tab::Conversation(_, title) => title.clone(),
+            Tab::Conversation(_, title) | Tab::Room(_, _, title) => title.clone(),
             Tab::Browser => "Browser".to_owned(),
             Tab::BrowserPage(_) => "New Browser Tab".to_owned(),
             Tab::Changes => "Changes".to_owned(),
@@ -102,6 +104,7 @@ impl Tab {
             Tab::Starting(id) => format!("starting:{id}"),
             Tab::Draft(id) => format!("draft:{id}"),
             Tab::Conversation(id, _) => format!("chat:{id}"),
+            Tab::Room(_, id, _) => format!("room:{id}"),
             Tab::BrowserPage(id) => format!("browser:{id}"),
             other => other.title(),
         }
@@ -122,6 +125,7 @@ impl Tab {
             (Tab::Starting(a), Tab::Starting(b))
             | (Tab::Draft(a), Tab::Draft(b))
             | (Tab::Conversation(a, _), Tab::Conversation(b, _))
+            | (Tab::Room(_, a, _), Tab::Room(_, b, _))
             | (Tab::BrowserPage(a), Tab::BrowserPage(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
