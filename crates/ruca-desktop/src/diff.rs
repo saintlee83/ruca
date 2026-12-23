@@ -11,7 +11,10 @@ mod preference_tests;
 mod preferences;
 mod projection;
 pub(crate) use pick::Position;
-pub(crate) use preferences::{begin_frame, finish_frame, show_whitespace, whitespace_button};
+pub(crate) use preferences::{
+    begin_frame, finish_frame, options_menu, set_split_view, show_whitespace, split_view,
+    whitespace_button,
+};
 use projection::{Projection, Shown};
 mod ranges;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
