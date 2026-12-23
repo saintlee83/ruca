@@ -28,6 +28,7 @@ fn guarded() -> Options {
             timeout_seconds: 5,
         }),
         extra_args: Some("--model opus".into()),
+        reuse_session: false,
     }
 }
 

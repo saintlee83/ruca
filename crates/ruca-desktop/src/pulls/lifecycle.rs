@@ -108,6 +108,11 @@ impl Lifecycle {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
     fn collect(&mut self, ctx: &egui::Context, path: &Path, header: &Header) {
         if (self.status.is_none() || self.stale) && self.reading.is_none() {
             self.stale = false;

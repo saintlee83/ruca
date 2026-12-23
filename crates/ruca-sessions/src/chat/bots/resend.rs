@@ -70,6 +70,8 @@ impl Chats {
             || job.new_run.is_some()
             // Sending it from here would pass over the command that has to allow it.
             || job.options.precheck.is_some()
+            // It goes to this run's own chat, not to the conversation the automation continues.
+            || job.options.reuse_session
             || job.last_chat != Some(chat)
             || job.prompt.trim().is_empty()
             || job.prompt.len() > PROMPT_LIMIT
@@ -310,6 +312,7 @@ impl Chats {
             params![review.chat.to_string(), sid.to_string(), job.prompt, at],
         )
         .map_err(db_err)?;
+        self.record_run_turn(review.chat, review.chat, tx.last_insert_rowid() as u64)?;
         let lease = self.prepare_scheduler_lease(&tx)?;
         tx.commit().map_err(db_err)?;
         if lease.is_some() {
