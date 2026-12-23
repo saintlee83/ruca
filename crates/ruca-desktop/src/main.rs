@@ -8255,6 +8255,8 @@ mod tests {
             .unwrap()
             .adding = ".env".into();
         harness.run_steps(1);
+        harness.get_by_label("Add").scroll_to_me();
+        harness.run_steps(12);
         harness.get_by_label("Add").click();
         harness.run_steps(2);
         assert_eq!(
@@ -8273,6 +8275,8 @@ mod tests {
             .unwrap()
             .adding = "../out".into();
         harness.run_steps(1);
+        harness.get_by_label("Add").scroll_to_me();
+        harness.run_steps(12);
         harness.get_by_label("Add").click();
         harness.run_steps(2);
         assert!(harness.state_mut().error.take().is_some());

@@ -7,7 +7,7 @@ use crate::{
     review::{self, CommitAgent},
     tabs::Tab,
 };
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use ruca_sessions::{Store, Uuid, chat::titles::Change};
 use std::{collections::HashMap, io};
 
@@ -19,9 +19,8 @@ const HINT: &str = "Titles default to the first message. Turn this on to have th
 const LONGEST: usize = 48;
 
 pub(super) fn setting(ui: &mut egui::Ui, on: &mut bool) {
-    ui.add_space(8.0);
     controls::switch_row(ui, on, LABEL);
-    ui.label(RichText::new(HINT).weak());
+    crate::settings::quiet(ui, HINT);
 }
 
 /// Each chat being named: whether the user asked for it, and the name once it is stored.
