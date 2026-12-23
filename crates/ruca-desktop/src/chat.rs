@@ -107,7 +107,7 @@ struct Pending {
 
 pub(super) struct Chat {
     /// The providers a new conversation can be held with, read when the pane first shows.
-    providers: Option<Vec<Provider>>,
+    pub(crate) providers: Option<Vec<Provider>>,
     provider: Provider,
     current: Option<Uuid>,
     bot: Option<Uuid>,

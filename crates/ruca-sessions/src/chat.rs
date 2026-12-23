@@ -145,16 +145,18 @@ impl Provider {
                 "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
             ));
         }
-        let agents = installed();
-        if self == Self::OpenCode
-            && let Some(cli) = agents.iter().find(|a| a.id == "opencode2")
-        {
-            return Ok(cli.executable.clone());
-        }
-        agents
-            .into_iter()
-            .find(|a| a.id == self.name())
-            .map(|a| a.executable)
+        let find = || {
+            let agents = installed();
+            let named = |id: &str| agents.iter().find(|a| a.id == id);
+            (self == Self::OpenCode)
+                .then(|| named("opencode2"))
+                .flatten()
+                .or_else(|| named(self.name()))
+                .map(|a| a.executable.clone())
+        };
+        find()
+            // It may be on the PATH that is just being read.
+            .or_else(|| shell_env::settle().then(find).flatten())
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,

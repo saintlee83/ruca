@@ -64,17 +64,13 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
     }
     quiet(
         ui,
-        "Always includes PATH, locale and SSH_AUTH_SOCK. Applies from the next message, in chats and automations that this window starts. Work started by the ruca command or a remote host does not get them. Chats with an account of their own and tasks handed to another bot get only PATH and locale. Ruca saves the names, never the values.",
+        "Ruca finds and starts agents with the shell’s PATH, in terminals too. Chats always get PATH, locale and SSH_AUTH_SOCK. Applies from the next message, in chats and automations that this window starts. Work started by the ruca command or a remote host does not get them. Chats with an account of their own and tasks handed to another bot get only PATH and locale. Ruca saves the names, never the values.",
     );
     ui.horizontal_wrapped(|ui| {
         let status = shell_env::status();
         match status {
             Status::Unread => {}
-            Status::Reading => {
-                quiet(ui, "Reading your login shell…");
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(200));
-            }
+            Status::Reading => quiet(ui, "Reading your login shell…"),
             Status::Read => {
                 let unset: Vec<_> = names
                     .iter()
@@ -100,7 +96,8 @@ pub(crate) fn settings(ui: &mut egui::Ui, names: &mut Vec<String>) {
             .on_hover_text("Picks up a changed shell profile. Ruca reads it once, when it starts.")
             .clicked()
         {
-            shell_env::read();
+            let ctx = ui.ctx().clone();
+            shell_env::read(move || ctx.request_repaint());
         }
     });
 }

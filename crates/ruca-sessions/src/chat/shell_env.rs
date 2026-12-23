@@ -8,9 +8,10 @@ use std::{
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
-/// Orca's baseline. These say nothing private, so every turn gets them.
-const OPEN: [&str; 4] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE"];
-/// The rest of Orca's baseline. It gives access, as the variables the user names may.
+/// Orca's baseline is these and PATH, which every agent gets from `agents::search_path`, and
+/// `AGENT_SOCKET`. They say nothing private, so every turn gets them.
+const OPEN: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
+/// It gives access, as the variables the user names may.
 const AGENT_SOCKET: &str = "SSH_AUTH_SOCK";
 /// Goes before a variable that is only for the agent, so that it does not change the turn's worker.
 const PREFIX: &str = "RUCA_CHAT_SHELL_";
@@ -60,12 +61,15 @@ struct Shell {
     names: Vec<String>,
     variables: Variables,
     status: Status,
+    /// A reading has given a PATH that nobody has looked at yet.
+    fresh: bool,
 }
 
 static SHELL: Mutex<Shell> = Mutex::new(Shell {
     names: Vec::new(),
     variables: BTreeMap::new(),
     status: Status::Unread,
+    fresh: false,
 });
 static DONE: Condvar = Condvar::new();
 
@@ -84,7 +88,7 @@ pub fn is_name(name: &str) -> bool {
 pub fn is_reserved(name: &str) -> bool {
     name.starts_with("RUCA_")
         || name.starts_with("ORCA_")
-        || name == AGENT_SOCKET
+        || ["PATH", AGENT_SOCKET].contains(&name)
         || [&OPEN, SESSION, PLACE].iter().any(|l| l.contains(&name))
 }
 
@@ -93,19 +97,36 @@ pub fn choose(names: &[String]) {
     shell().names = names.to_vec();
 }
 
-/// Starts the login shell once in the background. A later call reads a changed profile.
-pub fn read() {
+/// The shell's folders first, then this process's own.
+fn joined(path: &OsStr, own: &OsStr) -> Option<OsString> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for path in env::split_paths(path).chain(env::split_paths(own)) {
+        if path.is_absolute() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    env::join_paths(paths).ok().filter(|path| !path.is_empty())
+}
+
+/// Starts the login shell once in the background, and calls `done` after it. A later call reads
+/// a changed profile.
+pub fn read(done: impl FnOnce() + Send + 'static) {
     let mut shell_now = shell();
     if shell_now.status == Status::Reading {
         return;
     }
     shell_now.status = Status::Reading;
     drop(shell_now);
-    thread::spawn(|| {
+    thread::spawn(move || {
         let found = capture(&ruca_terminal::default_shell(), LIMIT);
         let mut shell = shell();
         shell.status = match found {
             Ok(variables) => {
+                let own = env::var_os("PATH").unwrap_or_default();
+                if let Some(path) = variables.get("PATH").and_then(|path| joined(path, &own)) {
+                    ruca_terminal::agents::set_search_path(path);
+                    shell.fresh = true;
+                }
                 shell.variables = variables;
                 Status::Read
             }
@@ -113,7 +134,27 @@ pub fn read() {
         };
         drop(shell);
         DONE.notify_all();
+        done();
     });
+}
+
+/// Whether agents may be found that were not before. True once after each reading.
+pub fn take_fresh() -> bool {
+    std::mem::take(&mut shell().fresh)
+}
+
+/// A reading that still runs ends at its time limit.
+fn settled() -> MutexGuard<'static, Shell> {
+    DONE.wait_timeout_while(shell(), LIMIT + Duration::from_secs(1), |shell| {
+        shell.status == Status::Reading
+    })
+    .unwrap_or_else(PoisonError::into_inner)
+    .0
+}
+
+/// Waits for a reading that still runs. Whether the last one succeeded.
+pub(super) fn settle() -> bool {
+    settled().status == Status::Read
 }
 
 pub fn status() -> Status {
@@ -125,46 +166,25 @@ pub fn is_set(name: &str) -> bool {
     shell().variables.contains_key(name)
 }
 
-/// What a turn's worker is started with. `shared` is false for a chat with an account of its own
-/// and for a handed-over task, which get nothing that could give access.
-fn select(
-    variables: &Variables,
-    names: &[String],
-    own_path: &OsStr,
-    shared: bool,
-) -> Vec<(OsString, OsString)> {
-    let mut chosen = Vec::new();
-    for name in OPEN {
-        let Some(value) = variables.get(name) else {
-            continue;
-        };
-        let mut value = value.clone();
-        if name == "PATH" {
-            let mut paths: Vec<PathBuf> = Vec::new();
-            for path in env::split_paths(&value).chain(env::split_paths(own_path)) {
-                if path.is_absolute() && !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-            match env::join_paths(paths) {
-                Ok(joined) if !joined.is_empty() => value = joined,
-                _ => continue,
-            }
-        }
-        chosen.push((name.into(), value));
+/// What an agent gets besides PATH. `shared` is false for a chat with an account of its own and
+/// for a handed-over task, which get nothing that could give access.
+fn select(variables: &Variables, names: &[String], shared: bool) -> Vec<(String, OsString)> {
+    let named = names.iter().map(String::as_str);
+    let named = named.filter(|name| is_name(name) && !is_reserved(name));
+    let private = named.chain([AGENT_SOCKET]).filter(|_| shared);
+    OPEN.into_iter()
+        .chain(private)
+        .filter_map(|name| Some((name.to_owned(), variables.get(name)?.clone())))
+        .collect()
+}
+
+/// For an agent that this process starts without a worker.
+pub(super) fn lend(cmd: &mut Command, shared: bool) {
+    let shell = shell();
+    cmd.envs(select(&shell.variables, &shell.names, shared));
+    if let Some(path) = ruca_terminal::agents::search_path() {
+        cmd.env("PATH", path);
     }
-    if shared {
-        let names = names.iter().map(String::as_str);
-        for name in names.filter(|n| is_name(n) && !is_reserved(n)) {
-            if let Some(value) = variables.get(name) {
-                chosen.push((format!("{PREFIX}{name}").into(), value.clone()));
-            }
-        }
-        if let Some(value) = variables.get(AGENT_SOCKET) {
-            chosen.push((format!("{PREFIX}{AGENT_SOCKET}").into(), value.clone()));
-        }
-    }
-    chosen
 }
 
 /// Gives the agent what its worker was started with for it.
@@ -177,7 +197,7 @@ pub(super) fn apply(cmd: &mut Command) {
 }
 
 impl Chats {
-    /// Waits for a reading that still runs, which ends at its time limit.
+    /// What the worker of `turn` is started with, for `apply`.
     pub(super) fn shell_environment(&self, turn: Uuid) -> io::Result<Vec<(OsString, OsString)>> {
         // The host and the command line never read the shell.
         if status() == Status::Unread {
@@ -193,14 +213,15 @@ impl Chats {
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        let own_path = env::var_os("PATH").unwrap_or_default();
-        let shell = DONE
-            .wait_timeout_while(shell(), LIMIT + Duration::from_secs(1), |shell| {
-                shell.status == Status::Reading
+        let shell = settled();
+        Ok(select(&shell.variables, &shell.names, shared)
+            .into_iter()
+            .map(|(name, value)| match OPEN.contains(&name.as_str()) {
+                // An account's agent takes these from the worker.
+                true => (name.into(), value),
+                false => (format!("{PREFIX}{name}").into(), value),
             })
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
-        Ok(select(&shell.variables, &shell.names, &own_path, shared))
+            .collect())
     }
 }
 

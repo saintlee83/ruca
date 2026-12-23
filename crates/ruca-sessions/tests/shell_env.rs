@@ -36,10 +36,21 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"111111
 "#
             .to_owned(),
         ),
+        // It knows its session only in the database that the variable names.
+        (
+            "opencode2",
+            r#"#!/bin/sh
+[ "$OTHER_TOKEN" = other ] || exit 1
+if [ "$1" = api ]; then echo '{"data":{"id":"ses_df3f4eacdffeClPVXyHyCfall7"}}'; exit; fi
+/bin/cat > /dev/null
+/bin/cat recording
+"#
+            .to_owned(),
+        ),
         (
             "shell",
             format!(
-                "#!/bin/sh\n. \"$HOME/profile.sh\"\nexport API_TOKEN={SECRET} OTHER_TOKEN=other LANG=ko_KR.UTF-8 SSH_AUTH_SOCK=/agent RUCA_HOME=/elsewhere\neval \"$2\"\n"
+                "#!/bin/sh\n. \"$HOME/profile.sh\"\nexport PATH=\"$HOME/shell-bin\" API_TOKEN={SECRET} OTHER_TOKEN=other LANG=ko_KR.UTF-8 SSH_AUTH_SOCK=/agent RUCA_HOME=/elsewhere\neval \"$2\"\n"
             ),
         ),
     ] {
@@ -48,8 +59,10 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"111111
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
     }
     fs::write(dir.join("profile.sh"), "")?;
+    let recording = include_str!("fixtures/opencode-run-2.2.7.jsonl");
+    fs::write(dir.join("recording"), recording)?;
     // macOS checks a new script before its first run, which can take longer than Ruca waits.
-    for name in ["shell", "claude"] {
+    for name in ["shell", "claude", "opencode2"] {
         Command::new(dir.join(name))
             .args(["-ilc", ":"])
             .env("HOME", &dir)
@@ -57,13 +70,17 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"111111
             .stdin(std::process::Stdio::null())
             .output()?;
     }
+    for (name, folder) in [("claude", "own-bin"), ("opencode2", "shell-bin")] {
+        fs::create_dir(dir.join(folder))?;
+        fs::rename(dir.join(name), dir.join(folder).join(name))?;
+    }
     let output = Command::new(env::current_exe()?)
         .env_clear()
         .env("RUCA_SHELL_ENV_FIXTURE", "1")
         .env("HOME", &dir)
         .env("SHELL", dir.join("shell"))
         .env("RUCA_HOME", dir.join("state"))
-        .env("PATH", &dir)
+        .env("PATH", dir.join("own-bin"))
         .current_dir(&dir)
         .args([
             "--exact",
@@ -109,22 +126,24 @@ fn exercise() -> io::Result<()> {
     let store = Store::at(&state)?;
     let chats = store.chats()?;
     let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
-    let turn = |account: Option<&str>| -> io::Result<String> {
-        let id = match account {
-            Some(name) => chats.create_with_account(&dir, Provider::Claude, Some(name))?,
-            None => chats.create(&dir, Provider::Claude)?,
-        };
+    let send = |id| -> io::Result<()> {
         chats.send(id, "hi", worker)?;
         let until = Instant::now() + Duration::from_secs(90);
         loop {
             let all = chats.history(id, None, 1)?;
             match all[0].state.as_str() {
-                "completed" => break,
+                "completed" => return Ok(()),
                 "queued" | "running" => assert!(Instant::now() < until, "{all:?}"),
                 _ => panic!("{all:?}"),
             }
             thread::sleep(Duration::from_millis(20));
         }
+    };
+    let turn = |account: Option<&str>| -> io::Result<String> {
+        send(match account {
+            Some(name) => chats.create_with_account(&dir, Provider::Claude, Some(name))?,
+            None => chats.create(&dir, Provider::Claude)?,
+        })?;
         fs::read_to_string(dir.join("got"))
     };
     let home = state.display();
@@ -132,9 +151,13 @@ fn exercise() -> io::Result<()> {
     let none = format!("token= other= lang= sock= profile={home}\n0\n");
     shell_env::choose(&["API_TOKEN".into(), "RUCA_HOME".into()]);
     assert_eq!(turn(None)?, none);
+    assert!(Provider::OpenCode.executable().is_err());
 
-    // The turn waits for the reading that has just started.
-    shell_env::read();
+    // The agent that only the shell's PATH has, and the turn, wait for the reading that has
+    // just started.
+    fs::rename(dir.join("own-bin/claude"), dir.join("shell-bin/claude"))?;
+    shell_env::read(|| {});
+    assert!(Provider::OpenCode.executable().is_ok());
     let named = format!("token={SECRET} other= lang=ko_KR.UTF-8 sock=/agent profile={home}\n0\n");
     assert_eq!(turn(None)?, named);
     assert_eq!(settled(), Status::Read);
@@ -145,10 +168,30 @@ fn exercise() -> io::Result<()> {
     // A profile that breaks later leaves what was read, and the next turn has the new choice.
     fs::write(dir.join("profile.sh"), "exit 1")?;
     shell_env::choose(&["OTHER_TOKEN".into()]);
-    shell_env::read();
+    shell_env::read(|| {});
     assert!(matches!(settled(), Status::Failed(_)));
     let other = format!("token= other=other lang=ko_KR.UTF-8 sock=/agent profile={home}\n0\n");
     assert_eq!(turn(None)?, other);
+
+    // The second message looks the session up first.
+    let id = chats.create(&dir, Provider::OpenCode)?;
+    send(id)?;
+    send(id)?;
+
+    // A program in a terminal gets the PATH and nothing else.
+    let script = "echo $PATH $OTHER_TOKEN > got.tmp; /bin/mv got.tmp terminal";
+    store.start(
+        &dir,
+        &["/bin/sh".into(), "-c".into(), script.into()],
+        worker,
+    )?;
+    let until = Instant::now() + Duration::from_secs(90);
+    while !dir.join("terminal").exists() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let path = format!("{0}/shell-bin:{0}/own-bin\n", dir.display());
+    assert_eq!(fs::read_to_string(dir.join("terminal"))?, path);
     assert!(!stored(&state)?);
     Ok(())
 }

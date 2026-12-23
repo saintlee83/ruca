@@ -523,6 +523,12 @@ impl Store {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            // A shell makes its own from its profile.
+            if !boot.argv.is_empty()
+                && let Some(path) = ruca_terminal::agents::search_path()
+            {
+                command.env("PATH", path);
+            }
             if let Some(Purpose::Turn(_, variables)) = purpose {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }

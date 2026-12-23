@@ -26,7 +26,7 @@ fn only_whole_free_names_are_taken() {
 #[test]
 fn a_turn_gets_the_baseline_and_the_named_and_an_account_only_what_is_open() {
     let variables: Variables = [
-        ("PATH", "/shell:relative:/both"),
+        ("PATH", "/shell"),
         ("LANG", "ko_KR.UTF-8"),
         ("SSH_AUTH_SOCK", "/agent"),
         ("API_TOKEN", "secret"),
@@ -39,17 +39,20 @@ fn a_turn_gets_the_baseline_and_the_named_and_an_account_only_what_is_open() {
     // A settings file edited by hand can hold any name.
     let names = ["API_TOKEN", "RUCA_HOME", "PATH", "A=B", "MISSING"].map(str::to_owned);
     let got = |shared| {
-        select(&variables, &names, "/both:/own".as_ref(), shared)
+        select(&variables, &names, shared)
             .into_iter()
-            .map(|(k, v)| format!("{}={}", k.display(), v.display()))
+            .map(|(k, v)| format!("{k}={}", v.display()))
             .collect::<Vec<_>>()
     };
-    let open = ["PATH=/shell:/both:/own", "LANG=ko_KR.UTF-8"];
+    let open = ["LANG=ko_KR.UTF-8"];
     assert_eq!(got(false), open);
     let mut all = open.to_vec();
-    all.push("RUCA_CHAT_SHELL_API_TOKEN=secret");
-    all.push("RUCA_CHAT_SHELL_SSH_AUTH_SOCK=/agent");
+    all.push("API_TOKEN=secret");
+    all.push("SSH_AUTH_SOCK=/agent");
     assert_eq!(got(true), all);
+    let path = joined("/shell:relative:/both".as_ref(), "/both:/own".as_ref());
+    assert_eq!(path.unwrap(), "/shell:/both:/own");
+    assert_eq!(joined("relative".as_ref(), "".as_ref()), None);
 }
 
 #[cfg(unix)]

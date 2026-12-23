@@ -1596,16 +1596,15 @@ impl Desktop {
                 });
             }
         });
-        if refresh {
-            self.installed_agents = ruca_terminal::agents::installed();
-            self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
-        }
         agent_docs::available(ui, &self.installed_agents);
         // Empty entries are no choice: the settings file keeps only what was set.
         settings
             .agent_paths
             .retain(|_, path| !path.trim().is_empty());
         settings.agent_env.retain(|_, env| !env.is_empty());
+        if refresh {
+            self.find_agents();
+        }
         let (enable, disable) = match shown {
             Some((id, true)) => (vec![id.to_owned()], vec![]),
             Some((id, false)) => (vec![], vec![id.to_owned()]),
