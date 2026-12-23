@@ -39,11 +39,16 @@ pub(super) fn now_ms() -> u64 {
 
 /// How long the step took, or has taken so far once that is a second.
 pub(super) fn clock(step: &Step, live: bool, now_ms: u64) -> Option<String> {
-    let until = step.ended_ms.unwrap_or(now_ms);
-    let ms = until.saturating_sub(step.started_ms?);
-    match step.ended_ms {
-        Some(_) if ms < 1000 => Some(format!("{ms}ms")),
-        None if !live || ms < 1000 => None,
+    let until = step.ended_ms.or(live.then_some(now_ms))?;
+    took(
+        until.saturating_sub(step.started_ms?),
+        step.ended_ms.is_some(),
+    )
+}
+
+pub(super) fn took(ms: u64, ended: bool) -> Option<String> {
+    match ms {
+        0..1000 => ended.then(|| format!("{ms}ms")),
         _ => Some(span(ms)),
     }
 }

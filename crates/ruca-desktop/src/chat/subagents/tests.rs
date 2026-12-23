@@ -40,6 +40,14 @@ fn read(target: &str) -> Step {
     }
 }
 
+/// Draws frames without a new read, which would find that no worker has the turn.
+fn steady(h: &mut Harness<'static, Window>, frames: usize) {
+    for _ in 0..frames {
+        h.state_mut().chat.updated = Some(std::time::Instant::now());
+        h.run_steps(1);
+    }
+}
+
 fn folds(h: &Harness<'static, Window>) -> usize {
     let chat: &Chat = &h.state().chat;
     chat.subagents.open.len()
@@ -66,6 +74,7 @@ fn a_row_says_how_a_subagent_stands_and_unfolds_what_it_did() -> io::Result<()> 
     ];
     let mut h = window(root.path(), &[steps])?;
     click(&mut h, "Worked for 2s");
+    click(&mut h, "Ran 2 subagents, 1 with status unavailable");
     assert!(drawn(
         &h,
         "Outer, General purpose · Completed · 2 tool calls"
@@ -108,6 +117,11 @@ fn a_row_says_how_long_a_subagent_took_and_what_it_used() -> io::Result<()> {
     cut.started_ms = Some(1_000);
     let mut h = window(root.path(), &[vec![done, cut]])?;
     click(&mut h, "Worked for 2s");
+    // How long they took together is not known either.
+    click(
+        &mut h,
+        "Ran 2 subagents, 1 with status unavailable · 41.2k tokens",
+    );
     assert!(drawn(
         &h,
         "Done, General purpose · Completed · 7s · 0 tool calls · 41.2k tokens"
@@ -134,6 +148,7 @@ fn what_was_left_out_or_never_told_is_said() -> io::Result<()> {
     codex.agent.as_mut().unwrap().calls = None;
     let mut h = window(root.path(), &[vec![busy, codex]])?;
     click(&mut h, "Worked for 2s");
+    click(&mut h, "Ran 2 subagents, completed");
     click(&mut h, "Silent, General purpose · Completed");
     assert!(drawn(&h, "does not report what its subagents do"));
     click(&mut h, "Silent, General purpose · Completed");
@@ -165,5 +180,108 @@ fn a_subagents_edits_count_in_the_turns_files() -> io::Result<()> {
             .count(),
         2
     );
+    Ok(())
+}
+
+#[test]
+fn several_subagents_are_summed_up() {
+    let timed = |state, start: Option<u64>, end: Option<u64>, used: Option<u64>| {
+        let mut step = started("One", state, vec![], "");
+        (step.started_ms, step.ended_ms) = (start, end);
+        step.agent.as_mut().unwrap().tokens = used;
+        step
+    };
+    let said = |steps: &[Step], live| {
+        let (name, facts, state) = summary(steps, live, 20_000);
+        (format!("{name}, {facts}"), state)
+    };
+    // Side by side counts once, and the time between two runs not at all.
+    let done = |start, end, used| timed(State::Completed, Some(start), Some(end), used);
+    let ended = [
+        read("main.rs"),
+        done(1_000, 5_000, Some(1_000)),
+        done(2_000, 6_000, None),
+        done(10_000, 12_000, Some(500)),
+    ];
+    assert_eq!(
+        said(&ended, false),
+        (
+            "Ran 3 subagents, completed · 7s · 1.5k tokens".to_owned(),
+            State::Completed
+        )
+    );
+    let mut mixed = ended.to_vec();
+    mixed.push(timed(State::Failed, Some(12_000), Some(13_000), None));
+    mixed.push(timed(State::Stopped, Some(12_000), Some(13_000), None));
+    assert_eq!(
+        said(&mixed, false).0,
+        "Ran 5 subagents, 1 failed · 8s · 1.5k tokens"
+    );
+    mixed.push(timed(State::Working, Some(15_000), None, None));
+    assert_eq!(
+        said(&mixed, true),
+        (
+            "Kicked off 6 subagents, 1 working +1 failed · 13s · 1.5k tokens".to_owned(),
+            State::Working
+        )
+    );
+    // One that ended at an unknown time leaves the whole time unknown.
+    mixed.push(timed(State::Completed, Some(1), None, None));
+    assert_eq!(
+        said(&mixed, true).0,
+        "Kicked off 7 subagents, 1 working +1 failed · 1.5k tokens"
+    );
+}
+
+#[test]
+fn what_a_subagent_said_reads_as_text_between_its_steps() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let said = Step {
+        action: steps::MESSAGE.into(),
+        detail: Some("Found **two** files".into()),
+        ..Step::default()
+    };
+    let agent = started("Look", State::Completed, vec![said, read("a.rs")], "Done");
+    let mut h = window(root.path(), &[vec![agent]])?;
+    click(&mut h, "Worked for 2s");
+    click(&mut h, "Look, General purpose · Completed · 2 tool calls");
+    assert!(drawn(&h, "Found") && drawn(&h, "two") && !drawn(&h, "**"));
+    assert!(!drawn(&h, "Thought"));
+    Ok(())
+}
+
+#[test]
+fn the_dock_counts_what_runs_and_leads_to_it_without_moving_the_composer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let inner = started("Inner", State::Working, vec![], "");
+    let mut turn = vec![
+        started("Done", State::Completed, vec![], "Fine"),
+        started("Outer", State::Working, vec![inner], ""),
+    ];
+    turn.extend((0..80).map(|n| read(&format!("{n}.rs"))));
+    let mut h = window(root.path(), &[turn.clone()])?;
+    let field = |h: &Harness<'static, Window>| {
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect()
+    };
+    let composer = field(&h);
+    assert!(!drawn(&h, "running"));
+    let shown = &mut h.state_mut().chat.turns[0];
+    (shown.state, shown.finished_ms, shown.steps) = ("running".into(), None, turn);
+    steady(&mut h, 6);
+    let chip = h.get_by_label("2 subagents running").rect();
+    assert_eq!(field(&h), composer);
+    assert!(chip.bottom() < composer.top());
+    h.get_by_label("2 subagents running").click();
+    steady(&mut h, 4);
+    assert!(!drawn(&h, "Go to Done"));
+    let hidden = "Inner, General purpose · Working · 0 tool calls";
+    assert!(!drawn(&h, hidden));
+    h.get_by_label("Go to Inner").click();
+    steady(&mut h, 4);
+    let row = h.get_by_label(hidden).rect();
+    assert!(row.top() >= 0.0 && row.bottom() < chip.top(), "{row}");
+    assert!(!drawn(&h, "Go to Inner"));
+    assert_eq!(field(&h), composer);
     Ok(())
 }

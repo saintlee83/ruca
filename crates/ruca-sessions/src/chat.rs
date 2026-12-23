@@ -1169,6 +1169,9 @@ impl Chats {
                 // partial messages say when it starts to think.
                 cmd.args(["--output-format", "stream-json", "--verbose"]);
                 cmd.arg("--include-partial-messages");
+                // What subagents say between their steps. An older Claude ignores the variable,
+                // where the flag for it would end the turn.
+                cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
                 if !image_ids.is_empty() {
                     cmd.args(["--input-format", "stream-json"]);
                 }

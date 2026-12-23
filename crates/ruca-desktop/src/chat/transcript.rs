@@ -98,6 +98,8 @@ pub(super) struct Transcript {
     focused: bool,
     away: bool,
     held_focus: Option<egui::Id>,
+    /// What stands over the transcript's end, below Jump to latest.
+    pub(super) lift: f32,
 }
 
 impl Transcript {
@@ -323,7 +325,7 @@ impl Transcript {
             }
         }
         if older_page || self.off_tail() || below > JUMP {
-            let at = egui::pos2(viewport.center().x, viewport.bottom() - 24.);
+            let at = egui::pos2(viewport.center().x, viewport.bottom() - 24. - self.lift);
             let response = egui::Area::new(ui.id().with("jump-latest"))
                 .pivot(egui::Align2::CENTER_CENTER)
                 .fixed_pos(at)
