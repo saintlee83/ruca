@@ -10,7 +10,8 @@ fn accept(h: &mut Harness<'_, Desktop>, path: &Path, chats: &[(Uuid, &str)], tur
             cwd: path.to_owned(),
             provider: "claude",
             turn: Some(turn),
-            state: (*state).into(),
+            state: state.replace("asking", "running"),
+            asking: *state == "asking",
             finished_ms: None,
         };
         (*id, path.to_owned(), snapshot)
@@ -71,6 +72,8 @@ fn chat_tabs_in_both_groups_say_their_status_at_one_width() -> io::Result<()> {
         (1, "running", Some("Working")),
         (1, "completed", Some("Done")),
         (2, "queued", Some("Working")),
+        (2, "asking", Some("Needs attention")),
+        (2, "running", Some("Working")),
         (2, "failed", Some("Needs attention")),
     ] {
         accept(&mut h, &path, &ids.map(|id| (id, state)), turn);

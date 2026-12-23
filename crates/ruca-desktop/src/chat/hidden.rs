@@ -244,6 +244,29 @@ pub(crate) fn strip(
     before: Option<char>,
     after: Option<char>,
 ) -> (String, Option<Removal>) {
+    sift(raw, before, after, false)
+}
+
+/// `raw` with each character [`strip`] would take out written as its code, for text that has to
+/// be read as it is: what a command really says.
+pub(crate) fn reveal(raw: &str) -> String {
+    let mut marked = raw.replace("\r\n", "\n");
+    for c in ['\r', '\u{2028}', '\u{2029}'] {
+        marked = marked.replace(c, &code(c));
+    }
+    sift(&marked, None, None, true).0
+}
+
+fn code(c: char) -> String {
+    format!("⟨U+{:04X}⟩", c as u32)
+}
+
+fn sift(
+    raw: &str,
+    before: Option<char>,
+    after: Option<char>,
+    mark: bool,
+) -> (String, Option<Removal>) {
     let normalized = raw
         .replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
@@ -298,6 +321,9 @@ pub(crate) fn strip(
             }
             Some(kind) => {
                 previous_kept = previous;
+                if mark {
+                    kept.push_str(&code(c));
+                }
                 removed.add(Removal {
                     count: 1,
                     kinds: vec![kind],
@@ -396,6 +422,13 @@ mod tests {
             let gone = raw.chars().count() - text.chars().count();
             assert_eq!(removed.count, gone, "{raw:?}");
         }
+    }
+
+    #[test]
+    fn a_command_says_which_hidden_characters_it_has() {
+        let raw = format!("rm a\u{202E}b\rc\r\nd{} 👩🏽\u{200D}💻", tags("x"));
+        let shown = "rm a⟨U+202E⟩b⟨U+000D⟩c\nd⟨U+E0078⟩ 👩🏽\u{200D}💻";
+        assert_eq!(reveal(&raw), shown);
     }
 
     #[test]

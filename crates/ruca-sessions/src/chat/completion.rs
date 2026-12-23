@@ -11,6 +11,8 @@ pub struct CompletionReader {
     #[cfg(unix)]
     cached: Option<Open>,
     recent: Option<Recent>,
+    /// The requests that waited at the last look.
+    asked: Option<HashSet<String>>,
 }
 
 // The provider worker timestamps a completion before it waits for SQLite's
@@ -117,7 +119,8 @@ impl CompletionReader {
         Ok(Some(Open { chats, file }))
     }
 
-    /// Visit newly finished turns in order and return the next timestamp.
+    /// Visit newly finished turns in order, then the chats with a new request to the user as
+    /// `asking`, and return the next timestamp. The first look only learns what waits already.
     /// A failed read releases the connection so a later poll can reopen it.
     pub fn poll(
         &mut self,
@@ -177,6 +180,29 @@ impl CompletionReader {
                 seen.push((id, at));
             }
         }
+        let mut waiting = HashSet::new();
+        {
+            let mut query = chats
+                .db
+                .prepare("SELECT item,chat FROM chat_asks WHERE state='pending' ORDER BY rowid")
+                .map_err(db_err)?;
+            let mut rows = query.query([]).map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let item: String = row.get(0).map_err(db_err)?;
+                let chat: String = row.get(1).map_err(db_err)?;
+                if self.asked.as_ref().is_some_and(|old| !old.contains(&item))
+                    && let Ok(chat) = Uuid::parse_str(&chat)
+                {
+                    match chats.info(chat) {
+                        Ok(info) => notices.push((info, "asking".to_owned())),
+                        Err(error) if invalid_row(&error) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                waiting.insert(item);
+            }
+        }
+        self.asked = Some(waiting);
         let after = after.max(latest.saturating_sub(OVERLAP_MS));
         self.recent = Some(Recent {
             root: store.root.clone(),
@@ -270,6 +296,33 @@ mod tests {
         let next = record(&store, cwd, 50000)?;
         assert_eq!(read(&mut reader, &store, 11000)?, (50000, vec![next]));
         assert_eq!(reader.recent.as_ref().unwrap().seen.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_to_the_user_is_told_once_and_not_at_the_first_look() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::at(&temp.path().join("profile"))?;
+        let writer = store.chats()?;
+        let id = writer.create(temp.path(), Provider::Claude)?;
+        let ask = |item: &str| {
+            let sql = "INSERT INTO chat_asks(item,chat,session,created,label,state)
+                 VALUES(?,?,'s',1,'Bash','pending')";
+            writer.db.execute(sql, [item, &id.to_string()]).unwrap();
+        };
+        let mut reader = CompletionReader::default();
+        let mut told = || {
+            let mut told = vec![];
+            reader.poll(&store, 0, |info, state| {
+                told.push((info.id, state.to_owned()))
+            })?;
+            io::Result::Ok(told)
+        };
+        ask("before");
+        assert!(told()?.is_empty());
+        ask("new");
+        assert_eq!(told()?, [(id, "asking".to_owned())]);
+        assert!(told()?.is_empty());
         Ok(())
     }
 

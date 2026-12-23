@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod activity;
 pub mod agent_delivery;
 pub mod approvals;
+pub mod asks;
 pub mod attachments;
 pub mod bots;
 pub mod codex;
@@ -220,6 +221,7 @@ pub struct Chats {
     store: Store,
     db: Connection,
     observe_pressure: bool,
+    attended: bool,
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
 }
 
@@ -242,6 +244,7 @@ impl Store {
             store: self.clone(),
             scheduler_run: Default::default(),
             observe_pressure: false,
+            attended: false,
         })
     }
 }
@@ -855,7 +858,8 @@ impl Chats {
         let automatic = matches!(admission, Admission::Schedule { .. } | Admission::Event);
         let interactive = matches!(admission, Admission::InteractiveApprovals);
         let questions = matches!(admission, Admission::InteractiveQuestions);
-        let tx = (automatic || interactive || questions || still_current.is_some())
+        let asks = self.may_ask(id, info.provider, &admission)?;
+        let tx = (automatic || interactive || questions || asks || still_current.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
@@ -913,6 +917,9 @@ impl Chats {
         }
         if questions {
             self.enable_turn_questions(id, sid)?;
+        }
+        if asks {
+            self.enable_asks(sid)?;
         }
         if let Some(tx) = tx {
             let lease = if automatic {
@@ -1116,6 +1123,7 @@ impl Chats {
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
+        let asks = self.asks_enabled(sid)?;
         let (prompt, files) = images::input(
             &self.db,
             info.id,
@@ -1180,8 +1188,11 @@ impl Chats {
                 // What subagents say between their steps. An older Claude ignores the variable,
                 // where the flag for it would end the turn.
                 cmd.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
-                if !image_ids.is_empty() {
+                if asks || !image_ids.is_empty() {
                     cmd.args(["--input-format", "stream-json"]);
+                }
+                if asks {
+                    cmd.args(["--permission-prompt-tool", "stdio"]);
                 }
                 cmd.args(options::permission_args(
                     provider,
@@ -1296,7 +1307,21 @@ impl Chats {
                 };
             }
         };
-        let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
+        let (asker, writing) = if asks {
+            let prompt = if image_ids.is_empty() {
+                images::user_message(serde_json::json!([{"type":"text","text":prompt}]))
+            } else {
+                prompt
+            };
+            let full_access = options.permission.as_deref() == Some("full-access");
+            let turn = (info.id, sid);
+            let (asker, writing) =
+                asks::Asker::start(self.store.clone(), turn, full_access, input, prompt);
+            (Some(asker), writing)
+        } else {
+            let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
+            (None, writing)
+        };
         let mut completed = false;
         let mut thread_id = previous.clone();
         let mut answer = String::new();
@@ -1332,6 +1357,11 @@ impl Chats {
                     continue;
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
+                if let Some(asker) = &asker
+                    && asker.takes(&e)?
+                {
+                    continue;
+                }
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
                 limit.observe(provider, &e);
@@ -1443,6 +1473,8 @@ impl Chats {
         if let Err(error) = &parsed {
             limit.record(self, provider, sid, &error.to_string());
         }
+        // Claude waits for its input to end.
+        drop(asker);
         let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();
         let wrote = writing
