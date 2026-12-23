@@ -202,7 +202,10 @@ impl Desktop {
                 self.page = Page::Workbench;
                 self.focus_agent_pane(&target.path, target.pane);
             } else {
-                self.next = Some(Navigation::Activity(target.path, Some(target.pane)));
+                self.next = Some(Navigation::Activity(
+                    target.path,
+                    Some(crate::activity::ThreadKey::Terminal(target.pane)),
+                ));
             }
         }
     }
