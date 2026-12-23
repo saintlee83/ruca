@@ -129,6 +129,30 @@ fn a_slot_starts_one_read_only_look_also_after_sleep_restart_and_off_and_on() ->
 }
 
 #[test]
+fn stopping_a_look_leaves_a_follow_up_in_its_chat_alone() -> io::Result<()> {
+    let (_temp, chats, bot) = setup(Provider::Codex)?;
+    chats.set_look_around(bot, Some(Every::Morning))?;
+    let run = looked(&chats, bot, "");
+    let set = |sql: &str| chats.db.execute(sql, []).unwrap();
+    let states = || -> io::Result<Vec<String>> {
+        let turns = chats.history(run, None, 9)?.into_iter();
+        Ok(turns.map(|turn| turn.state).collect())
+    };
+    set("UPDATE turns SET state='queued'");
+    chats.stop_look(bot, run)?;
+    assert_eq!(states()?, ["canceled"]);
+    // It ended after it was seen running, and the owner went on in its chat.
+    set(
+        "INSERT INTO turns(chat,session,prompt,state,created)
+         SELECT chat,'8a6e0804-2bd0-4672-b79d-d97027f9071a','And now?','queued',created FROM turns",
+    );
+    assert!(chats.stop_look_turn(run).is_err());
+    assert_eq!(states()?, ["canceled", "queued"]);
+    assert!(chats.stop_look(bot, run).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_look_replaces_open_suggestions_and_never_repeats_an_answered_one() -> io::Result<()> {
     let (_temp, chats, bot) = setup(Provider::Codex)?;
     chats.set_look_around(bot, Some(Every::Morning))?;

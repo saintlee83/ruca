@@ -310,13 +310,23 @@ impl Chats {
             })
     }
 
-    /// Stops the look the owner saw running, never a later one.
+    /// Stops the look the owner saw running, never a later one or a follow-up in its chat.
     pub fn stop_look(&self, bot: Uuid, run: Uuid) -> io::Result<()> {
         let look = self.look_around(bot)?;
         if !look.running() || look.last.is_none_or(|last| last.id != run) {
             return Err(invalid("That look already ended."));
         }
-        self.cancel(run)
+        self.stop_look_turn(run)
+    }
+
+    /// The look can end, and the owner write in its chat, before this gets to it.
+    fn stop_look_turn(&self, run: Uuid) -> io::Result<()> {
+        let (_, turn) = self.run_turn(&run.to_string())?;
+        let turn = turn.ok_or_else(|| invalid("That look is still starting. Try again."))?;
+        match self.stop_owned_turns(&[turn], "You stopped it.")? {
+            0 => Err(invalid("That look already ended.")),
+            _ => Ok(()),
+        }
     }
 
     /// Accepting adds a planned item and returns its number. No agent starts.
