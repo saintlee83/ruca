@@ -136,8 +136,11 @@ fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::R
         "one, ".repeat(50)
     );
     put(&export, "about.txt", &long)?;
+    // A name is judged as it is shown.
+    put(&export, "cook\u{200b}ie.txt", "opaque")?;
     let files = read(&export, None)?;
     assert_eq!(files.purpose, "");
+    assert!(files.left[0].ends_with("not read: cookie.txt"));
     assert!(facts(&files).iter().any(|fact| **fact == long));
     Ok(())
 }

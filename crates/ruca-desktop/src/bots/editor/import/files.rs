@@ -571,12 +571,13 @@ fn notes(dir: &Dir, known: bool, left: &mut Left) -> io::Result<Vec<(usize, Stri
         let shown = clean(&entry.file_name().to_string_lossy());
         let name = entry.file_name().into_string().unwrap_or_default();
         let lower = name.to_ascii_lowercase();
+        // As shown: a hidden character in the name must not keep it from being recognized.
         let private = if kind.is_dir() {
-            PRIVATE_FOLDER.is_match(&name)
+            PRIVATE_FOLDER.is_match(&shown)
         } else {
-            PRIVATE_NOTE.is_match(&name)
+            PRIVATE_NOTE.is_match(&shown)
         };
-        if private || PRIVATE_FILE.is_match(&name) {
+        if private || PRIVATE_FILE.is_match(&shown) {
             left.private.push(shown);
         } else if kind.is_symlink() {
             left.links.push(shown);
@@ -608,7 +609,7 @@ fn named(names: &mut [String]) -> String {
 
 /// Reads a bot's folder: one `find` returned, with its name, or one the user chose.
 pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
-    let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    let id = clean(&folder.file_name().unwrap_or_default().to_string_lossy());
     if PRIVATE_FOLDER.is_match(&id) || PRIVATE_FILE.is_match(&id) {
         return Err(io::Error::other(
             "This folder may hold logins or chat history, so it is not read. Choose the bot's own folder.",
