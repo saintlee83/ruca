@@ -286,6 +286,10 @@ impl Looking {
     pub(super) fn finish_focus(&self, sessions: &Store, bot: Uuid) -> io::Result<()> {
         match &self.focus {
             Some(focus) if !self.sent || self.keeping.is_some() => {
+                // A write under way has an older text and must not come last.
+                let limit = std::time::Duration::from_secs(3);
+                self.keeping.iter().for_each(|job| job.settle(limit));
+                self.writing.iter().for_each(|job| job.settle(limit));
                 sessions.chats()?.set_look_focus(bot, focus)
             }
             _ => Ok(()),

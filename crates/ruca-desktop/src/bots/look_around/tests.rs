@@ -217,3 +217,23 @@ fn what_to_look_for_is_saved_on_leaving_the_field() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn an_older_save_does_not_come_after_the_one_on_closing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, _, _, bot, _) = setup(root.path())?;
+    let sessions = h.state().sessions.clone();
+    let store = sessions.clone();
+    let looking = super::Looking {
+        focus: Some("Newer".into()),
+        keeping: Some(crate::job::Job::start(&h.ctx, move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            store.chats()?.set_look_focus(bot, "Older")
+        })),
+        ..Default::default()
+    };
+    looking.finish_focus(&sessions, bot)?;
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(sessions.chats()?.look_around(bot)?.focus, "Newer");
+    Ok(())
+}
