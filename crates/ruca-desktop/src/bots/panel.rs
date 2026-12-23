@@ -41,8 +41,11 @@ pub(super) const GROUPS: [(&str, bool); 6] = [
     ("Closed", false),
 ];
 const PAGE: u16 = 50;
-/// The width a bot's chat keeps when the sidebar opens beside it by itself.
-const CHAT_ROOM: f32 = 320.;
+
+/// Whether a bot's chat keeps 320 points when the sidebar opens beside it by itself.
+fn fits(room: f32, sidebar: f32, side_rail: bool) -> bool {
+    room - sidebar - if side_rail { 40. } else { 0. } >= 320.
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -62,6 +65,8 @@ pub(super) struct Panel {
     own_open: Option<bool>,
     /// Whether the sidebar was open before the tab in front last changed.
     was_open: Option<bool>,
+    /// The user's own switch while the chat's bot was still being looked up.
+    chose: Option<bool>,
     pub(super) homes: HashMap<Uuid, Home>,
     pub(super) groups: super::groups::panel::Views,
     chats: HashMap<Uuid, History>,
@@ -78,6 +83,14 @@ impl Panel {
     #[cfg(test)]
     pub(super) fn shows(&self, bot: Uuid) -> bool {
         self.bot == Some(bot)
+    }
+
+    fn remember(&mut self, bot: Uuid, open: bool) {
+        if open {
+            self.closed.remove(&bot);
+        } else {
+            self.closed.insert(bot);
+        }
     }
 
     pub(super) fn shown(&self) -> Option<Uuid> {
@@ -453,6 +466,7 @@ impl Desktop {
         if panel.front != front {
             panel.front = front;
             panel.owner = None;
+            panel.chose = None;
             panel.looking = front.map(|chat| {
                 let store = self.sessions.clone();
                 Job::start(ctx, move || store.chats()?.bot_of_chat(chat))
@@ -479,18 +493,25 @@ impl Desktop {
             self.bot_list.rows.iter().any(|row| row.bot.id == *id)
                 || self.bot_list.groups.row(*id).is_some()
         });
+        let listed = bot.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
+        if (listed.is_some() || owner.is_none())
+            && let Some(open) = self.bot_list.panel.chose.take()
+            && let Some(bot) = listed
+        {
+            self.bot_list.panel.remember(bot, open);
+        }
         if self.bot_list.panel.bot == bot {
             self.bot_list.panel.was_open = Some(open);
             return;
         }
-        let listed = bot.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
         // The room this frame's panels leave for the work area and the right sidebar.
         let sidebar =
             egui::containers::panel::PanelState::load(ctx, egui::Id::new("right-sidebar"))
                 .map(|state| state.rect.width())
                 .or(self.saved.right_sidebar_width)
                 .unwrap_or(300.);
-        let fits = ctx.available_rect().width() - sidebar >= CHAT_ROOM;
+        let room = ctx.available_rect().width();
+        let fits = fits(room, sidebar, self.settings.activity_bar_side);
         let panel = &mut self.bot_list.panel;
         if let Some(left) = panel.bot {
             panel.places.insert(left, self.activity);
@@ -523,15 +544,11 @@ impl Desktop {
     pub(crate) fn toggle_right_sidebar(&mut self) {
         self.right_sidebar_open = !self.right_sidebar_open;
         let panel = &mut self.bot_list.panel;
-        if let Some(bot) = panel.bot
-            && panel.own_open.is_some()
-            && panel.looking.is_none()
-        {
-            if self.right_sidebar_open {
-                panel.closed.remove(&bot);
-            } else {
-                panel.closed.insert(bot);
+        match panel.bot {
+            Some(bot) if panel.own_open.is_some() && panel.looking.is_none() => {
+                panel.remember(bot, self.right_sidebar_open);
             }
+            _ => panel.chose = Some(self.right_sidebar_open),
         }
     }
 

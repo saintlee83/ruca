@@ -432,6 +432,34 @@ fn a_narrow_window_keeps_its_room_for_the_chat() -> io::Result<()> {
 }
 
 #[test]
+fn the_side_rail_counts_as_room_taken() {
+    assert!(super::fits(630., 300., false));
+    assert!(!super::fits(630., 300., true));
+}
+
+#[test]
+fn closing_the_sidebar_while_the_bot_is_looked_up_is_remembered() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
+    wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
+    let ctx = h.ctx.clone();
+    // Another chat of the same bot, or the first one, while the answer takes its time.
+    h.state_mut().bot_list.panel.looking = Some(Job::start(&ctx, move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Ok(Some(one))
+    }));
+    h.state_mut().right_sidebar_open = true;
+    pressed(&mut h, "Toggle right sidebar");
+    assert!(h.state().bot_list.panel.closed.is_empty());
+    wait(&mut h, |h| h.state().bot_list.panel.looking.is_none());
+    assert!(h.state().bot_list.panel.closed.contains(&one));
+    assert!(!h.state().right_sidebar_open);
+    Ok(())
+}
+
+#[test]
 fn only_a_bot_s_empty_chat_greets_as_the_bot() -> io::Result<()> {
     const PLAIN: &str = "Send a message to start a conversation in this workspace.";
     let root = tempfile::tempdir()?;
