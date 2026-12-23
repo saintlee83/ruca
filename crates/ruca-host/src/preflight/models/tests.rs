@@ -5,6 +5,7 @@ fn selects_the_same_model_and_effort_identifiers_as_native_chat() {
     for (agent, options) in [
         (Agent::Codex, codex::MODELS),
         (Agent::Claude, CLAUDE_MODELS),
+        (Agent::Gemini, GEMINI_MODELS),
     ] {
         let result = catalog(agent);
         assert_eq!(result["origin"], "unknown");
@@ -30,7 +31,7 @@ fn selects_the_same_model_and_effort_identifiers_as_native_chat() {
             }
         }
     }
-    for unsupported in [Agent::Gemini, Agent::OpenCode, Agent::OpenCode2] {
+    for unsupported in [Agent::OpenCode, Agent::OpenCode2] {
         let result = catalog(unsupported);
         assert_eq!(result["models"], json!([]));
         assert!(result.get("fetchedAt").is_none());

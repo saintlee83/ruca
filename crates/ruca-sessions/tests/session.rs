@@ -320,6 +320,9 @@ id=06bfdde7-a6b2-4dff-8f25-afb7eae5ca80
 prompt=$(cat)
 if [ "$prompt" = first ]; then
   test "$#" = 4
+elif [ "$prompt" = chosen ]; then
+  test "$#" = 8
+  test "$5 $6 $7 $8" = "--resume $id --model gemini-2.5-pro"
 else
   test "$#" = 6
   test "$5 $6" = "--resume $id"
@@ -355,7 +358,13 @@ echo '{"type":"result","status":"success"}'
     let chat = run(&["new", "--provider", "gemini"]);
     assert!(chat.status.success());
     let id = std::str::from_utf8(&chat.stdout).unwrap().trim();
-    for prompt in ["first", "second", "fail"] {
+    for prompt in ["first", "second", "chosen", "fail"] {
+        if prompt == "chosen" {
+            let chosen = run(&["options", id, "--model", "gemini-2.5-pro"]);
+            assert!(chosen.status.success());
+        } else if prompt == "fail" {
+            assert!(run(&["options", id, "--clear-model"]).status.success());
+        }
         let output = run(&["send", id, "--prompt", prompt, "--wait"]);
         assert_eq!(output.status.success(), prompt != "fail");
         let turn: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
