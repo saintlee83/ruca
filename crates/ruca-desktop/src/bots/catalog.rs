@@ -238,6 +238,7 @@ pub(crate) struct Catalog {
     pub(super) history: Option<super::history::History>,
     pub(super) hand_over: Option<super::hand_over::HandOver>,
     pub(super) needs: Option<super::needs::Needs>,
+    pub(super) import: Option<super::editor::Find>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
     /// The group rooms opened in this window, with their unsent text.
