@@ -31,6 +31,12 @@ pub(super) fn verb(step: &Step, live: bool) -> &str {
     }
 }
 
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// How long the step took, or has taken so far once that is a second.
 pub(super) fn clock(step: &Step, live: bool, now_ms: u64) -> Option<String> {
     let until = step.ended_ms.unwrap_or(now_ms);

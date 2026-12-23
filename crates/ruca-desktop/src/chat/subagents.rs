@@ -4,7 +4,7 @@ use super::{
     FileAction, Turn, appearance, controls,
     edit_cards::{EditCards, Place, flip, landed},
     egui, listed, message, step_line,
-    steps::Step,
+    steps::{Step, tokens},
     timing,
 };
 use crate::icons::{self, Icon};
@@ -55,8 +55,9 @@ fn role(role: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What stands beside a subagent's name: its type, how it stands and its tool calls.
-fn facts(agent: &Subagent) -> String {
+/// What stands beside a subagent's name: its type, how it stands and for how long, its tool calls
+/// and the tokens it used.
+fn facts(agent: &Subagent, clock: Option<String>) -> String {
     let calls = agent.calls.map(|count| match count {
         1 => "1 tool call".to_owned(),
         count => format!("{count} tool calls"),
@@ -64,7 +65,11 @@ fn facts(agent: &Subagent) -> String {
     [
         Some(role(&agent.role)).filter(|role| !role.is_empty() && agent.role != agent.name),
         Some(status(agent.state).to_owned()),
+        clock,
         calls,
+        agent
+            .tokens
+            .map(|count| format!("{} tokens", tokens(count))),
     ]
     .into_iter()
     .flatten()
@@ -78,9 +83,9 @@ fn note(ui: &mut Ui, text: &str) {
 }
 
 /// The row that unfolds a subagent.
-fn row(ui: &mut Ui, agent: &Subagent, open: bool) -> egui::Response {
+fn row(ui: &mut Ui, agent: &Subagent, clock: Option<String>, open: bool) -> egui::Response {
     let p = appearance::palette(ui);
-    let facts = facts(agent);
+    let facts = facts(agent, clock);
     let font = appearance::activity_font(ui);
     let small = egui::FontId::new(12.0, font.family.clone());
     let width = ui.available_width();
@@ -138,7 +143,9 @@ impl Steps<'_> {
             place.push(index);
             ui.push_id((self.turn.number, index), |ui| {
                 if let Some(agent) = &step.agent {
-                    self.agent(ui, agent, place, live);
+                    let live = live && agent.state == State::Working;
+                    let clock = timing::clock(step, live, timing::now_ms());
+                    self.agent(ui, agent, clock, place, live);
                 } else if let Some(edit) = landed(step) {
                     let card = ((self.turn.number, place.clone()), false);
                     if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
@@ -152,10 +159,17 @@ impl Steps<'_> {
         }
     }
 
-    fn agent(&mut self, ui: &mut Ui, agent: &Subagent, place: &mut Place, live: bool) {
+    fn agent(
+        &mut self,
+        ui: &mut Ui,
+        agent: &Subagent,
+        clock: Option<String>,
+        place: &mut Place,
+        live: bool,
+    ) {
         let key = (self.turn.number, place.clone());
         let open = self.folds.open.contains(&key);
-        if row(ui, agent, open).clicked() {
+        if row(ui, agent, clock, open).clicked() {
             flip(&mut self.folds.open, key.clone());
         }
         if !open {
@@ -165,12 +179,7 @@ impl Steps<'_> {
             if !agent.prompt.text.is_empty() {
                 self.prompt(ui, &agent.prompt, key);
             }
-            self.show(
-                ui,
-                &agent.steps,
-                place,
-                live && agent.state == State::Working,
-            );
+            self.show(ui, &agent.steps, place, live);
             if agent.omitted {
                 note(ui, "Later steps are not shown.");
             }

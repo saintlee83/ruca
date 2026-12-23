@@ -220,7 +220,7 @@ struct Preference {
 }
 
 /// Opens a regular local file, never a link, a pipe or a device.
-pub(super) fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
     if !path.symlink_metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }

@@ -159,7 +159,7 @@ fn unmatched_blank_lines_endings_conflicts_and_truncated_hunks_are_not_hidden() 
     let project = |patch: &str| {
         let view = DiffView::new(patch.to_owned());
         view.projection
-            .visible(&view.text, &view.lines, &view.files, &view.folded)
+            .visible(&view.text, &view.lines, &view.files, &view.folded, None)
             .text
     };
     for patch in [
@@ -200,6 +200,7 @@ fn settings_search_persists_both_diff_preferences_and_leaves_editor_whitespace_a
     for (query, label, target) in [
         ("indentation", "Show whitespace in diffs", "On"),
         ("combined diff", "Default diff file tree", "Shown"),
+        ("hide unchanged", "Collapse unchanged lines", "On"),
     ] {
         h.state_mut().settings_search = query.into();
         h.run_steps(3);
@@ -214,8 +215,13 @@ fn settings_search_persists_both_diff_preferences_and_leaves_editor_whitespace_a
             h.state().settings_pane,
             h.state().settings_target
         );
-        h.get_all_by_label(target)
+        // Another setting has an "On" too: take the one in this setting's row.
+        let row = (h.get_all_by_label(label))
             .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .unwrap()
+            .rect();
+        h.get_all_by_label(target)
+            .find(|node| node.rect().y_range().contains(row.center().y))
             .unwrap()
             .click();
         h.run_steps(3);
@@ -226,6 +232,7 @@ fn settings_search_persists_both_diff_preferences_and_leaves_editor_whitespace_a
     assert!(loaded.diff_tree_visible && loaded.diff_show_whitespace);
     let legacy: Settings = serde_json::from_str("{}")?;
     assert!(!legacy.diff_tree_visible && !legacy.diff_show_whitespace);
+    assert!(loaded.diff_collapse_unchanged && !legacy.diff_collapse_unchanged);
     Ok(())
 }
 
@@ -277,9 +284,9 @@ fn the_display_retains_each_sides_exact_payload_even_in_repeated_and_shifted_blo
                 text.push_str(&format!("+{line}\n"));
             }
             let view = DiffView::new(text.clone());
-            let shown = view
-                .projection
-                .visible(&view.text, &view.lines, &view.files, &view.folded);
+            let shown =
+                view.projection
+                    .visible(&view.text, &view.lines, &view.files, &view.folded, None);
             let mut before = vec![];
             let mut after = vec![];
             let mut numbers = vec![];

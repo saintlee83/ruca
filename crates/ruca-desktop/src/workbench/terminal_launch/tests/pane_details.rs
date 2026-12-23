@@ -129,10 +129,17 @@ fn a_pane_reached_from_elsewhere_flashes_once_and_the_window_rests_again() -> io
     };
     let delay =
         |harness: &Harness| harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-    harness.run_steps(20);
+    // A background read that ends just then asks for one more frame.
+    let rest = |harness: &mut Harness| {
+        harness.run_steps(20);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while delay(harness).is_zero() {
+            assert!(std::time::Instant::now() < until, "The window never rests.");
+            harness.step();
+        }
+    };
+    rest(&mut harness);
     assert!(rims(&harness).is_empty());
-    let resting = delay(&harness);
-    assert!(!resting.is_zero());
     let ids = split(harness.state_mut(), &path)
         .leaves()
         .iter()
@@ -149,9 +156,8 @@ fn a_pane_reached_from_elsewhere_flashes_once_and_the_window_rests_again() -> io
     let pane = harness.ctx.read_response(ids[1].1).unwrap().rect;
     assert_eq!(rim.len(), 1);
     assert!(rim[0].contains(pane.center()));
-    harness.run_steps(20);
+    rest(&mut harness);
     assert!(rims(&harness).is_empty());
-    assert!(!delay(&harness).is_zero());
 
     split(harness.state_mut(), &path).focus_step(true);
     harness.step();

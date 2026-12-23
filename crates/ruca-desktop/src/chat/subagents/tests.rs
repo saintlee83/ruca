@@ -98,6 +98,28 @@ fn a_row_says_how_a_subagent_stands_and_unfolds_what_it_did() -> io::Result<()> 
 }
 
 #[test]
+fn a_row_says_how_long_a_subagent_took_and_what_it_used() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut done = started("Done", State::Completed, vec![], "Fine");
+    (done.started_ms, done.ended_ms) = (Some(1_000), Some(8_400));
+    done.agent.as_mut().unwrap().tokens = Some(41_200);
+    // The turn is over and nothing says when this one ended.
+    let mut cut = started("Cut off", State::Working, vec![], "");
+    cut.started_ms = Some(1_000);
+    let mut h = window(root.path(), &[vec![done, cut]])?;
+    click(&mut h, "Worked for 2s");
+    assert!(drawn(
+        &h,
+        "Done, General purpose · Completed · 7s · 0 tool calls · 41.2k tokens"
+    ));
+    assert!(drawn(
+        &h,
+        "Cut off, General purpose · Status unavailable · 0 tool calls"
+    ));
+    Ok(())
+}
+
+#[test]
 fn what_was_left_out_or_never_told_is_said() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut busy = started("Busy", State::Completed, vec![read("a.rs")], "Fine");

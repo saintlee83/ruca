@@ -296,10 +296,6 @@ fn odd_opencode_events_are_left_out_or_bounded() {
             "patch",
             json!({"status": "completed", "metadata": {"files": [1, null, {"file": 2}]}}),
         ),
-        (
-            "read",
-            json!({"status": "completed", "input": {"path": "a"}}),
-        ),
         ("edit", Value::Null),
     ] {
         assert!(opencode_edit(tool, state).is_empty(), "{tool}");

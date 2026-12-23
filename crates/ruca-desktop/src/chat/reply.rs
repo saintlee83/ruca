@@ -94,9 +94,10 @@ impl Replies {
     }
 
     /// Capture one selection, so a later Reply click survives this send.
-    pub fn compose(&self, chat: Option<Uuid>, body: &str) -> (String, Option<Uuid>) {
+    /// `pasted` says the message has attached text, which can be all of the reply.
+    pub fn compose(&self, chat: Option<Uuid>, body: &str, pasted: bool) -> (String, Option<Uuid>) {
         match self.current(chat) {
-            Some(target) if !body.trim().is_empty() => {
+            Some(target) if pasted || !body.trim().is_empty() => {
                 (target.quote.wrap(body), Some(target.token))
             }
             _ => (body.to_owned(), None),
@@ -426,7 +427,7 @@ mod tests {
         let prompt = h
             .state()
             .replies
-            .compose(h.state().current, h.state().composer())
+            .compose(h.state().current, h.state().composer(), false)
             .0;
         assert_eq!(
             prompt,
@@ -501,13 +502,13 @@ mod tests {
         chat.turns.push(turn());
         chat.pick_reply(42, Some(Provider::Codex));
         chat.prompt = "first".into();
-        let (text, original) = chat.replies.compose(Some(a), &chat.prompt);
+        let (text, original) = chat.replies.compose(Some(a), &chat.prompt, false);
         assert!(text.contains("from Codex:"));
         chat.pick_reply(42, None);
         chat.open(b);
         assert!(chat.prompt.is_empty());
         assert_eq!(
-            chat.replies.compose(Some(b), "second"),
+            chat.replies.compose(Some(b), "second", false),
             ("second".into(), None)
         );
         chat.turns.push(turn());

@@ -505,6 +505,16 @@ impl Desktop {
                 ui,
                 "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
             );
+            let options = [(false, "Off"), (true, "On")];
+            let collapse = row(
+                ui,
+                "Collapse unchanged lines",
+                "Show changes with surrounding lines. Expand hidden lines as needed. All changes always collapses unchanged lines.",
+                |ui| controls::segmented(ui, self.settings.diff_collapse_unchanged, &options),
+            );
+            if let Some(collapse) = collapse {
+                self.settings.diff_collapse_unchanged = collapse;
+            }
             let options = [(true, "Shown"), (false, "Hidden")];
             let shown = row(
                 ui,

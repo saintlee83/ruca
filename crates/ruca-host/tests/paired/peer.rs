@@ -57,7 +57,9 @@ impl Peer {
             | "orchestration.workerStart"
             | "orchestration.dispatch"
             | "orchestration.gateResolve"
-            | "automation.runNow" => 15,
+            | "automation.runNow"
+            | "plugins.catalogAdd"
+            | "plugins.catalogRemove" => 15,
             _ => 4,
         };
         tokio::time::timeout(Duration::from_secs(seconds), async {

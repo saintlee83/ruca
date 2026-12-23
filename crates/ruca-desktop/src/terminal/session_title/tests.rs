@@ -196,8 +196,8 @@ fn titles_are_one_bounded_line_without_hidden_characters() {
 #[test]
 fn a_command_that_leaves_the_conversation_is_noticed() {
     let left = |parts: &[&str]| {
-        let mut follow = Follow::at(Provider::Claude, Uuid::new_v4(), PathBuf::new());
-        parts.iter().any(|part| follow.left(part.as_bytes()))
+        let mut typed = Typed::default();
+        parts.iter().any(|part| typed.left(part.as_bytes()))
     };
     assert!(left(&["/", "c", "l", "\r"]));
     assert!(left(&["\u{1b}[200~/resume other\u{1b}[201~", "\r"]));
