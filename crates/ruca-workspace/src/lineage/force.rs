@@ -179,18 +179,25 @@ fn take(path: &Path, root: Dir) -> io::Result<()> {
     let pointer = root.read(".git")?;
     root.remove_file(".git")?;
     drop(root);
-    let Err(e) = fs::remove_dir(path) else {
-        return Ok(());
-    };
-    let root = scoped::root(path)?;
-    // Windows keeps the folder a program runs in. Empty, it may stay.
-    if names(&root)?.is_empty() {
-        return Ok(());
+    // Windows keeps the folder a program runs in, such as a Git that just read it.
+    let tries = if cfg!(windows) { 20 } else { 1 };
+    for _ in 0..tries {
+        let Err(e) = fs::remove_dir(path) else {
+            return Ok(());
+        };
+        let root = scoped::root(path)?;
+        if !names(&root)?.is_empty() {
+            let mut new = cap_std::fs::OpenOptions::new();
+            root.open_with(".git", new.write(true).create_new(true))?
+                .write_all(&pointer)?;
+            return Err(io::Error::new(e.kind(), "a file was added meanwhile"));
+        }
+        if tries > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
-    let mut new = cap_std::fs::OpenOptions::new();
-    root.open_with(".git", new.write(true).create_new(true))?
-        .write_all(&pointer)?;
-    Err(io::Error::new(e.kind(), "a file was added meanwhile"))
+    // Empty, it may stay.
+    Ok(())
 }
 
 /// Git's own files for the worktree at `path`, which are gone once it is removed.

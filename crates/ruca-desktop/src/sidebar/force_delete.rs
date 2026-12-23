@@ -41,7 +41,8 @@ pub(super) struct Held {
 fn check_runs(sessions: &ruca_sessions::Store, path: &Path, shown: &[Uuid]) -> io::Result<()> {
     let busy = sessions.list()?.iter().any(|s| {
         matches!(s.state, State::Starting | State::Running | State::Lost)
-            && s.cwd.starts_with(path)
+            // Windows spells a session's folder in its long form.
+            && ruca_workspace::simplified_path(&s.cwd).starts_with(path)
             && !shown.contains(&s.id)
     });
     if busy {

@@ -180,7 +180,11 @@ fn unsaved_edits_and_detached_commits_are_named_before_they_go() -> io::Result<(
     assert!(says(&h, &command));
     press(&mut h, "Force delete");
     until(&mut h, |h| h.state().prompt.is_none());
-    assert!(!topic.path.exists() && !h.state().has_edits());
+    // Windows may keep the empty folder while something has it open.
+    assert!(
+        fs::read_dir(&topic.path).map_or(true, |mut rows| cfg!(windows) && rows.next().is_none())
+    );
+    assert!(!h.state().has_edits());
     // The way back outlives the dialog.
     assert!(crate::toast::showing(&h.ctx, TOAST) && says(&h, &command));
     Ok(())
