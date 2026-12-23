@@ -244,6 +244,7 @@ pub(super) fn show(
                         .show(ui)
                 })
                 .inner;
+            crate::text_menu::drawn(&output, markdown);
             Styling::remember(ui, id, held.as_ref(), &output.galley.job);
             if ui
                 .data_mut(|d| d.remove_temp::<bool>(id.with("markdown-reveal")))
@@ -368,6 +369,22 @@ mod tests {
         h.key_press(Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().text, "a\n\n");
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn the_context_menu_formats_the_draft() {
+        use crate::text_menu::tests::{choose, right_click};
+        let mut h = editor("one");
+        crate::text_menu::install(&h.ctx);
+        h.run_steps(2);
+        let field = h.ctx.read_response(field_id()).unwrap().rect;
+        right_click(&mut h, field.left_top() + egui::vec2(12.0, 12.0));
+        choose(&mut h, "Format");
+        h.run_steps(3);
+        choose(&mut h, "Checklist");
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- [ ] one");
         assert!(h.state().sent.is_empty());
     }
 

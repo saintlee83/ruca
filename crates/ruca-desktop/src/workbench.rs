@@ -3212,6 +3212,7 @@ impl Desktop {
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
+                crate::text_menu::drawn(&output, markdown);
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
