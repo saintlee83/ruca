@@ -184,16 +184,14 @@ impl super::Chat {
         paths: &[PathBuf],
     ) -> bool {
         if self.composer_input != Some(input)
-            || self.documents.active.owner != Some(owner)
             || self.loaded_workspace.as_deref() != Some(workspace)
             || self.pending.is_some()
             || self.editing.is_some()
-            || self.documents.review.is_some()
             || self.bot.is_some()
+            || !self.documents.accept_drop(workspace, owner, paths)
         {
             return false;
         }
-        self.documents.pick_paths(workspace, paths.iter().cloned());
         self.focus_after_resume();
         true
     }
@@ -252,6 +250,15 @@ impl Documents {
             checking: None,
         });
         Ok(())
+    }
+
+    /// Takes what was dropped for `owner`, unless the files now belong elsewhere or are reviewed.
+    pub fn accept_drop(&mut self, workspace: &Path, owner: Id, paths: &[PathBuf]) -> bool {
+        let here = self.active.owner == Some(owner) && self.review.is_none();
+        if here {
+            self.pick_paths(workspace, paths.iter().cloned());
+        }
+        here
     }
 
     pub fn pick(&mut self, where_to: Destination<'_>, paths: Vec<PathBuf>) {
@@ -554,6 +561,16 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
+    /// The first file sent as a reference only, which the agent must be able to open itself.
+    pub fn reference(&self) -> Option<&str> {
+        self.selected
+            .iter()
+            .find_map(|(_, approval)| match approval {
+                Permission::Reference { token, .. } => Some(token.as_str()),
+                Permission::Contents { .. } => None,
+            })
+    }
+
     /// Only an explicit Send/Queue reaches this step. Validate every choice
     /// before the first upload, conversation creation or goal update.
     pub fn prepare(

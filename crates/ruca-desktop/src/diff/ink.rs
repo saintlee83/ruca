@@ -13,7 +13,7 @@ const COLOURED_LINE: usize = 1000;
 const CONTRAST: f32 = 4.5;
 
 /// A line's text without its marker, which stands in the first byte of a changed line.
-fn body(line: &str) -> &str {
+pub(super) fn body(line: &str) -> &str {
     let line = line.strip_suffix('\n').unwrap_or(line);
     line.strip_prefix(['+', '-', ' ']).unwrap_or(line)
 }
@@ -34,46 +34,58 @@ pub(super) fn job(
     let marks = marks(&lines);
     let mut job = LayoutJob::default();
     for (((line, kind), inks), marks) in lines.iter().zip(&inks).zip(&marks) {
-        let mut add = |text: &str, color, background| {
-            let format = TextFormat {
-                font_id: font.clone(),
-                color,
-                background,
-                ..Default::default()
-            };
-            job.append(text, 0.0, format);
-        };
-        let plain = line_ink(*kind, p);
-        if inks.is_empty() && marks.is_empty() {
-            add(line, plain, Color32::TRANSPARENT);
-            continue;
-        }
-        let shown = body(line);
-        let start = usize::from(line.starts_with(['+', '-', ' ']));
-        add(&line[..start], plain, Color32::TRANSPARENT);
-        // The same tint again, so a changed word stands out from its line.
-        let mark = tint(Some(kind), p).unwrap_or_default();
-        let ranges = inks.iter().map(|(range, _)| range).chain(marks);
-        let mut cuts: Vec<_> = ranges.flat_map(|r| [r.start, r.end]).collect();
-        cuts.extend([0, shown.len()]);
-        cuts.sort_unstable();
-        cuts.dedup();
-        for cut in cuts.windows(2) {
-            let within = |range: &Range<usize>| range.contains(&cut[0]);
-            let behind = if marks.iter().any(within) {
-                mark
-            } else {
-                Color32::TRANSPARENT
-            };
-            let ink = inks.iter().find(|(range, _)| within(range));
-            let ink = ink.map_or(plain, |(_, ink)| {
-                readable(*ink, p.card.blend(mark).blend(behind), p.foreground)
-            });
-            add(&shown[cut[0]..cut[1]], ink, behind);
-        }
-        add(&line[start + shown.len()..], plain, Color32::TRANSPARENT);
+        append(&mut job, p, &font, (line, *kind), inks, marks);
     }
     job
+}
+
+/// Adds one line, with the syntax colours and the changed words its body has.
+pub(super) fn append(
+    job: &mut LayoutJob,
+    p: &Palette,
+    font: &FontId,
+    (line, kind): (&str, Line),
+    inks: &[(Range<usize>, Color32)],
+    marks: &[Range<usize>],
+) {
+    let mut add = |text: &str, color, background| {
+        let format = TextFormat {
+            font_id: font.clone(),
+            color,
+            background,
+            ..Default::default()
+        };
+        job.append(text, 0.0, format);
+    };
+    let plain = line_ink(kind, p);
+    if inks.is_empty() && marks.is_empty() {
+        add(line, plain, Color32::TRANSPARENT);
+        return;
+    }
+    let shown = body(line);
+    let start = usize::from(line.starts_with(['+', '-', ' ']));
+    add(&line[..start], plain, Color32::TRANSPARENT);
+    // The same tint again, so a changed word stands out from its line.
+    let mark = tint(Some(&kind), p).unwrap_or_default();
+    let ranges = inks.iter().map(|(range, _)| range).chain(marks);
+    let mut cuts: Vec<_> = ranges.flat_map(|r| [r.start, r.end]).collect();
+    cuts.extend([0, shown.len()]);
+    cuts.sort_unstable();
+    cuts.dedup();
+    for cut in cuts.windows(2) {
+        let within = |range: &Range<usize>| range.contains(&cut[0]);
+        let behind = if marks.iter().any(within) {
+            mark
+        } else {
+            Color32::TRANSPARENT
+        };
+        let ink = inks.iter().find(|(range, _)| within(range));
+        let ink = ink.map_or(plain, |(_, ink)| {
+            readable(*ink, p.card.blend(mark).blend(behind), p.foreground)
+        });
+        add(&shown[cut[0]..cut[1]], ink, behind);
+    }
+    add(&line[start + shown.len()..], plain, Color32::TRANSPARENT);
 }
 
 /// The colour, moved toward the text's own only as far as it takes to read it.
@@ -144,7 +156,7 @@ fn inks(ui: &Ui, lines: &[(&str, Line)], path: &str) -> Vec<Inks> {
 }
 
 /// The changed words of each line's body: removed lines against the added ones after them.
-fn marks(lines: &[(&str, Line)]) -> Vec<Vec<Range<usize>>> {
+pub(super) fn marks(lines: &[(&str, Line)]) -> Vec<Vec<Range<usize>>> {
     let mut marks = vec![vec![]; lines.len()];
     let mut at = 0;
     while at < lines.len() {

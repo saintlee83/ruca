@@ -1,4 +1,4 @@
-//! Find across one conversation. Keep counts per matching turn and fetch just
+//! Find across one conversation or group room. Keep counts per matching turn and fetch just
 //! the ordinary history page containing the selected occurrence.
 
 use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, theme};
@@ -44,6 +44,25 @@ fn stamp(turn: u64, reply: &str) -> (u64, u64) {
     (turn, hash.finish())
 }
 
+/// What is searched.
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Chat(Uuid),
+    /// A group, and one of its rooms.
+    Room(Uuid, Uuid),
+}
+
+/// A room's messages take the place of turns: post `post` itself is part 0, and its answers
+/// follow in the order they are shown. A post has at most 32.
+pub(super) fn part(post: u64, part: usize) -> u64 {
+    post * 64 + part as u64
+}
+
+/// The post a room's message belongs to.
+pub(super) fn post(message: u64) -> u64 {
+    message / 64
+}
+
 struct Row {
     turn: u64,
     /// Cursor of this 25-turn page. Turn numbers are shared by all chats.
@@ -61,22 +80,18 @@ struct Results {
 }
 
 impl Results {
-    fn scan(chats: &Chats, id: Uuid, query: &str, canceled: impl Fn() -> bool) -> io::Result<Self> {
+    fn scan(
+        chats: &Chats,
+        source: Source,
+        query: &str,
+        canceled: impl Fn() -> bool,
+    ) -> io::Result<Self> {
         let pattern = RegexBuilder::new(&regex::escape(query))
             .case_insensitive(true)
             .build()
             .map_err(io::Error::other)?;
         let mut rows = Vec::new();
-        let mut tail = None;
-        let mut before = None;
-        let mut page = 0;
-        chats.visit_messages(id, |turn, prompt, reply| {
-            if canceled() {
-                return false;
-            }
-            tail.get_or_insert_with(|| stamp(turn, reply));
-            let prompt = pattern.find_iter(prompt).count();
-            let reply = reply_count(reply, &pattern);
+        let mut keep = |turn, before, prompt, reply| {
             if prompt + reply > 0 {
                 rows.push(Row {
                     turn,
@@ -86,6 +101,35 @@ impl Results {
                     reply,
                 });
             }
+        };
+        let mut tail = None;
+        let mut before = None;
+        let mut page = 0;
+        let id = match source {
+            Source::Chat(id) => id,
+            Source::Room(group, room) => {
+                chats.visit_group_messages(group, room, |post, text, answers| {
+                    if canceled() {
+                        return false;
+                    }
+                    keep(part(post, 0), None, pattern.find_iter(text).count(), 0);
+                    for (index, answer) in answers.iter().enumerate() {
+                        let count = reply_count(answer, &pattern);
+                        keep(part(post, index + 1), None, 0, count);
+                    }
+                    true
+                })?;
+                return Ok(Self::of(pattern, rows, None));
+            }
+        };
+        chats.visit_messages(id, |turn, prompt, reply| {
+            if canceled() {
+                return false;
+            }
+            tail.get_or_insert_with(|| stamp(turn, reply));
+            let prompt = pattern.find_iter(prompt).count();
+            let reply = reply_count(reply, &pattern);
+            keep(turn, before, prompt, reply);
             page += 1;
             if page == HISTORY_PAGE {
                 before = Some(turn);
@@ -94,17 +138,21 @@ impl Results {
             true
         })?;
         rows.reverse();
+        Ok(Self::of(pattern, rows, tail))
+    }
+
+    fn of(pattern: Regex, mut rows: Vec<Row>, tail: Option<(u64, u64)>) -> Self {
         let mut total = 0;
         for row in &mut rows {
             row.first = total;
             total += row.prompt + row.reply;
         }
-        Ok(Self {
+        Self {
             pattern,
             rows,
             total,
             tail,
-        })
+        }
     }
 
     fn at(&self, index: usize) -> Option<&Row> {
@@ -128,6 +176,7 @@ pub(super) struct Find {
     error: Option<String>,
     index: usize,
     reveal: bool,
+    stale: bool,
     layouts: HashMap<(u64, bool), Layout>,
 }
 
@@ -153,6 +202,11 @@ impl Find {
             query: std::mem::take(&mut self.query),
             ..Default::default()
         };
+    }
+
+    /// What is searched has changed: count again, keeping the place.
+    pub(super) fn stale(&mut self) {
+        self.stale = true;
     }
 
     fn changed(&mut self) {
@@ -195,20 +249,32 @@ impl Find {
         Ok(())
     }
 
-    fn update(&mut self, ctx: &egui::Context, sessions: &Store, id: Option<Uuid>, anchor: u64) {
+    fn update(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        source: Option<Source>,
+        anchor: u64,
+    ) {
+        if self.stale && self.results.is_some() && self.pending.is_none() && self.due.is_none() {
+            self.due = Some(Instant::now());
+        }
         if let Some(at) = self.due {
             if at > Instant::now() {
                 ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
                 return;
             }
             self.due = None;
-            let Some(id) = id else { return };
+            let Some(source) = source else { return };
+            self.stale = false;
             let sessions = sessions.clone();
             let query = self.query.clone();
             let token = Arc::new(());
             let lease = Arc::downgrade(&token);
             let task = Job::start(ctx, move || {
-                Results::scan(&sessions.chats()?, id, &query, || lease.strong_count() == 0)
+                Results::scan(&sessions.chats()?, source, &query, || {
+                    lease.strong_count() == 0
+                })
             });
             self.pending = Some((token, task));
         }
@@ -271,7 +337,7 @@ impl Find {
         &mut self,
         ui: &mut Ui,
         sessions: &Store,
-        id: Option<Uuid>,
+        source: Option<Source>,
         anchor: u64,
         composer: egui::Id,
     ) {
@@ -318,7 +384,7 @@ impl Find {
             if input.changed() {
                 self.changed();
             }
-            self.update(ui.ctx(), sessions, id, anchor);
+            self.update(ui.ctx(), sessions, source, anchor);
             if let Some(forward) = step {
                 self.step(forward);
             }

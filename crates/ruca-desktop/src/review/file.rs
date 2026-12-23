@@ -266,6 +266,7 @@ impl View {
             self.patch = None;
             self.owner = Some(workspace.to_owned());
         }
+        let reading = self.pending.is_some();
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
             // A newer write supersedes an in-flight read. Coalesce refreshes
@@ -292,7 +293,11 @@ impl View {
                 }
             }
         }
-        if self.generation != Some(generation) && self.pending.is_none() {
+        // The patch is hidden while it is read again, which would end a drag over it.
+        if self.generation != Some(generation)
+            && self.pending.is_none()
+            && (reading || self.patch.is_none() || !super::pointer_held(ctx))
+        {
             let target = self.target.clone();
             let path = workspace.to_owned();
             self.generation = Some(generation);
