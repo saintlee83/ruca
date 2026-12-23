@@ -13,7 +13,8 @@ const LATE_START_TOLERANCE_MS: u64 = 2 * 60 * 1000;
 const CHECK_MARGIN_MS: u64 = 75_000;
 pub const MAX_PRECHECK_SECONDS: u32 = 600;
 const MAX_PRECHECK_BYTES: usize = 16 * 1024;
-const MISSED: &str = "This run was past its missed-run grace window when Ruca next checked.";
+pub(super) const MISSED: &str =
+    "This run was past its missed-run grace window when Ruca next checked.";
 const CHANGED: &str = "The automation changed before this run could launch.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -246,7 +247,7 @@ impl Chats {
 
     /// Prechecks of this schedule stop, and runs waiting for one never start.
     pub(super) fn cancel_prechecks(&self, schedule: &str) -> io::Result<()> {
-        const PENDING: &str = "state IN ('waiting','running','passed')";
+        const PENDING: &str = "state IN ('waiting','running','passed','deferred')";
         self.db
             .execute(
                 &format!(
@@ -267,29 +268,41 @@ impl Chats {
 
     /// Claims a run whose precheck passed. A run is claimed here once, also after a restart.
     pub(super) fn claim_checked(&self) -> io::Result<Option<Claim>> {
+        let at = now();
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let ready = tx
-            .query_row(
+        let checked = tx
+            .prepare(
                 "SELECT r.chat,r.schedule,r.branch,sw.slot
                  FROM schedule_run_options r JOIN scheduled_work sw ON sw.chat=r.chat
                  JOIN bot_work w ON w.chat=r.chat JOIN schedule_settings s ON s.id=r.schedule
-                 WHERE r.state='passed' AND s.enabled=1 AND w.created+r.precheck_seconds*1000+?1>?2
-                   AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
-                 ORDER BY sw.slot LIMIT 1",
-                params![CHECK_MARGIN_MS, now()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, u64>(3)?,
-                    ))
-                },
+                 WHERE (r.state='deferred' OR r.state='passed' AND w.created+r.precheck_seconds*1000+?1>?2)
+                   AND s.enabled=1 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
+                 ORDER BY sw.slot",
             )
-            .optional()
+            .map_err(db_err)?
+            .query_map(params![CHECK_MARGIN_MS, at], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, u64>(3)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
-        let Some((id, schedule, branch, slot_ms)) = ready else {
+        let mut ready = None;
+        for (id, schedule, branch, slot) in checked {
+            let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
+            if self.ready_to_continue(&job, &id, slot, at)? {
+                ready = Some((id, job, branch, slot));
+                break;
+            }
+        }
+        let Some((id, job, branch, slot_ms)) = ready else {
+            // Runs may have been deferred or skipped.
+            tx.commit().map_err(db_err)?;
             return Ok(None);
         };
         tx.execute(
@@ -298,7 +311,6 @@ impl Chats {
         )
         .map_err(db_err)?;
         let chat: Uuid = id.parse().map_err(io::Error::other)?;
-        let job = self.schedule_by_id(schedule.parse().map_err(io::Error::other)?)?;
         // An edit cancels the precheck, so this is still the definition the slot was claimed with.
         let worktree = job
             .new_run
@@ -344,6 +356,9 @@ impl Chats {
 
     /// How long a claimed run may take until its agent starts.
     pub(in crate::chat) fn start_wait(&self, chat: &str, own_worktree: bool) -> io::Result<u64> {
+        if self.deferred(chat)? {
+            return Ok(u64::MAX);
+        }
         let precheck: Option<u64> = self
             .db
             .query_row(

@@ -287,3 +287,107 @@ fn a_chat_says_which_of_its_turns_an_automation_sent() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_checked_run_waits_for_the_users_turn_within_its_grace() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let checked = Options {
+        precheck: Some(Precheck {
+            command: "true".into(),
+            timeout_seconds: 5,
+        }),
+        ..reuse()
+    };
+    let job = f.save(CREATE, "app", Provider::Claude, checked)?;
+    let (first, chat, _) = f.run(&job, "completed")?;
+    let state = |run: Uuid, to: &str| {
+        let sql = "UPDATE schedule_run_options SET state=? WHERE chat=?";
+        f.chats.db.execute(sql, [to, &run.to_string()]).unwrap()
+    };
+    let claim = || -> io::Result<Uuid> {
+        let next = f.chats.schedule_by_id(job.id)?.next_ms;
+        Ok(f.chats.claim_due(next)?.unwrap().dispatch.chat.unwrap())
+    };
+    state(first, "started");
+    let run = claim()?;
+    let mine = f.turn(chat, "My question", "running");
+    state(run, "passed");
+    assert!(f.chats.claim_checked()?.is_none());
+    // It waits for longer than a start may take, and keeps its place.
+    f.chats
+        .db
+        .execute(
+            "UPDATE bot_work SET created=1 WHERE chat=?",
+            [run.to_string()],
+        )
+        .unwrap();
+    let latest = || -> io::Result<Run> { Ok(f.chats.schedule_history(job.id, 1)?.remove(0)) };
+    assert_eq!((latest()?.id, latest()?.state.as_str()), (run, "queued"));
+    assert!(!f.chats.precheck_pending()?);
+    let next = f.chats.schedule_by_id(job.id)?.next_ms;
+    assert_eq!(f.chats.claim_due(next)?.unwrap().dispatch.chat, None);
+    // Another automation's checked run is not held up.
+    let other = Options {
+        reuse_session: false,
+        ..job.options.clone()
+    };
+    let other = f.save(CREATE, "app", Provider::Claude, other)?;
+    let theirs = f.chats.claim_due(other.next_ms)?.unwrap().dispatch;
+    assert_eq!(theirs.schedule, other.id);
+    state(theirs.chat.unwrap(), "passed");
+    let started = f.chats.claim_checked()?.unwrap().dispatch;
+    assert_eq!(started.schedule, other.id);
+    assert!(f.chats.claim_checked()?.is_none());
+
+    f.finish(mine);
+    let claimed = f.chats.claim_checked()?.unwrap();
+    assert_eq!(claimed.dispatch.chat, Some(run));
+    // The user was faster than the start of the claimed run.
+    let mine = f.turn(chat, "Another question", "running");
+    let error = f
+        .chats
+        .submit_task(run, &job.prompt, Path::new("worker"), claimed.reservation)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        (latest()?.state.as_str(), latest()?.error),
+        ("queued", None)
+    );
+    f.finish(mine);
+    assert!(f.chats.claim_checked()?.is_some());
+
+    f.turn(chat, "One more question", "running");
+    state(run, "deferred");
+    f.chats
+        .db
+        .execute(
+            "UPDATE scheduled_work SET slot=1000 WHERE chat=?",
+            [run.to_string()],
+        )
+        .unwrap();
+    assert!(f.chats.claim_checked()?.is_none());
+    let runs = f.chats.schedule_history(job.id, 5)?;
+    let skipped = runs.iter().find(|r| r.id == run).unwrap();
+    assert_eq!(skipped.state, "skipped_missed");
+    assert!(skipped.error.as_ref().unwrap().contains("grace"));
+    Ok(())
+}
+
+#[test]
+fn a_run_without_a_precheck_waits_too_and_ends_with_its_automation() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let job = f.save(CREATE, "app", Provider::Claude, reuse())?;
+    let (_, chat, _) = f.run(&job, "completed")?;
+    let next = f.chats.schedule_by_id(job.id)?.next_ms;
+    let claim = f.chats.claim_due(next)?.unwrap();
+    let run = claim.dispatch.chat.unwrap();
+    f.turn(chat, "My question", "running");
+    f.chats
+        .submit_task(run, &job.prompt, Path::new("worker"), claim.reservation)
+        .unwrap_err();
+    assert_eq!(f.chats.schedule_history(job.id, 1)?[0].state, "queued");
+    f.chats.delete_schedule(job.id)?;
+    let work = f.chats.work(job.bot, 10)?;
+    assert!(work.iter().any(|t| t.state == "canceled"));
+    Ok(())
+}

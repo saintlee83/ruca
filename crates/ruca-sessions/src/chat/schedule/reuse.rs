@@ -15,7 +15,8 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS schedule_reuse(schedule TEXT PRIMARY KEY);
          CREATE TRIGGER IF NOT EXISTS schedule_reuse_removed AFTER DELETE ON bot_schedules
-            BEGIN DELETE FROM schedule_reuse WHERE schedule=OLD.id; END;
+            BEGIN DELETE FROM schedule_reuse WHERE schedule=OLD.id;
+            UPDATE schedule_run_options SET state='canceled' WHERE schedule=OLD.id AND state='deferred'; END;
          CREATE TABLE IF NOT EXISTS schedule_run_turns(
             run TEXT PRIMARY KEY, chat TEXT NOT NULL, turn INTEGER NOT NULL UNIQUE);
          CREATE INDEX IF NOT EXISTS schedule_run_chats ON schedule_run_turns(chat,turn);
@@ -167,6 +168,80 @@ impl Chats {
             .map_err(db_err)?
             .map(|id| id.parse().map_err(io::Error::other))
             .transpose()
+    }
+
+    /// Whether a run whose precheck passed can start now. While the user's turn runs in its
+    /// conversation it is deferred, which keeps the precheck's answer, until its grace is over.
+    /// Caller holds the transaction.
+    pub(super) fn ready_to_continue(
+        &self,
+        job: &Schedule,
+        run: &str,
+        slot: u64,
+        at: u64,
+    ) -> io::Result<bool> {
+        let deferred = self.deferred(run)?;
+        let busy = match self.free_conversation(job) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
+            other => other.map(|_| false)?,
+        };
+        if !busy && !deferred {
+            return Ok(true);
+        }
+        if job.options.missed(slot, at) {
+            self.db
+                .execute(
+                    "UPDATE schedule_run_options SET state='skipped_missed' WHERE chat=?",
+                    [run],
+                )
+                .map_err(db_err)?;
+            self.db
+                .execute(
+                    "UPDATE bot_work SET error=? WHERE chat=?",
+                    [options::MISSED, run],
+                )
+                .map_err(db_err)?;
+            return Ok(false);
+        }
+        if busy && !deferred {
+            self.db
+                .execute(
+                    "UPDATE schedule_run_options SET state='deferred' WHERE chat=?",
+                    [run],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(!busy)
+    }
+
+    pub(super) fn deferred(&self, run: &str) -> io::Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schedule_run_options WHERE chat=? AND state='deferred')",
+                [run],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    /// The user's turn can also start between the claim of a run and its own turn. The run then
+    /// waits like one that found it before. Run now reports the busy conversation instead.
+    pub(in crate::chat) fn defer_claimed(&self, schedule: Uuid, run: Uuid) -> io::Result<bool> {
+        let job = self.schedule_by_id(schedule)?;
+        if !matches!(self.free_conversation(&job), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        {
+            return Ok(false);
+        }
+        let changed = self
+            .db
+            .execute(
+                "INSERT INTO schedule_run_options(chat,schedule,state)
+                 SELECT ?1,?2,'deferred' WHERE NOT EXISTS(SELECT 1 FROM manual_schedule_runs WHERE chat=?1)
+                 ON CONFLICT(chat) DO UPDATE SET state='deferred' WHERE state='started'",
+                [run.to_string(), schedule.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(changed == 1)
     }
 
     /// The conversation the next run continues, refused while another turn runs in it.

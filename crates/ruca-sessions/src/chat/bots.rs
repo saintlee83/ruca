@@ -350,6 +350,12 @@ impl Chats {
         match sent {
             Ok(turn) => Ok(turn),
             Err(e) => {
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && let Some(r) = &schedule
+                    && self.defer_claimed(r.schedule, chat)?
+                {
+                    return Err(e);
+                }
                 self.record_task_failure(chat, &e, schedule)?;
                 Err(e)
             }
