@@ -365,3 +365,83 @@ fn a_group_post_names_its_room_in_the_member_s_chat() -> io::Result<()> {
     assert!(entries[0].heads_turn());
     Ok(())
 }
+
+#[test]
+fn an_automation_and_memory_changes_show_only_in_the_chat_they_were_made_in() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, bot) = (&f.chats, f.bot);
+    let home = chats.open_bot_thread(bot, "home")?;
+    let side = chats.open_bot_thread(bot, "side")?;
+    chats.save_prompt(bot, "nightly", "Check it")?;
+    let make = |chat: Option<Uuid>| {
+        chats.create_schedule_with(&Default::default(), |chats| {
+            let id = chats.schedule(bot, "nightly", 3600, false, false)?;
+            if let Some(chat) = chat {
+                chats.record_schedule_chat(id, chat)?;
+            }
+            Ok(id)
+        })
+    };
+    make(None)?;
+    let schedule = make(Some(home))?;
+    chats.edit_memory(bot, None, Some("Made in Settings"), None)?;
+    let edit = |old, new| chats.edit_memory_in(Some(home), bot, old, new, None);
+    edit(None, Some("Use tabs"))?;
+    let changed = edit(Some("Use tabs"), Some("Use spaces"))?;
+    // A change that changes nothing has no row.
+    edit(None, Some("Use spaces"))?;
+    chats.undo_memory_in(Some(home), bot, changed.sequence)?;
+
+    let whole = |text: &str| {
+        Some(Excerpt {
+            text: text.into(),
+            cut: false,
+        })
+    };
+    let shown = |exists| {
+        vec![
+            What::Automation {
+                schedule,
+                name: "nightly".into(),
+                exists,
+            },
+            What::Memory {
+                old: None,
+                new: whole("Use tabs"),
+            },
+            What::Memory {
+                old: whole("Use tabs"),
+                new: whole("Use spaces"),
+            },
+            What::Memory {
+                old: whole("Use spaces"),
+                new: whole("Use tabs"),
+            },
+        ]
+    };
+    let read = |chat| -> io::Result<Vec<What>> {
+        let entries = chats.bot_record(chat, None)?.entries;
+        Ok(entries.into_iter().map(|entry| entry.what).collect())
+    };
+    // The automation came first, but all of it can fall in one millisecond.
+    let mut found = read(home)?;
+    found.sort_by_key(|what| !matches!(what, What::Automation { .. }));
+    assert_eq!(found, shown(true));
+    assert_eq!(read(side)?, []);
+    chats.delete_schedule(schedule)?;
+    assert!(read(home)?.contains(&shown(false)[0]));
+
+    assert_eq!(chats.calling_chat(bot, Some(side))?, Some(side));
+    assert!(chats.calling_chat(f.other, Some(side)).is_err());
+    // Pruned history takes its link along.
+    chats
+        .db
+        .execute("DELETE FROM bot_memory_history", [])
+        .unwrap();
+    let left: u64 = chats
+        .db
+        .query_row("SELECT count(*) FROM bot_memory_chats", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+    Ok(())
+}

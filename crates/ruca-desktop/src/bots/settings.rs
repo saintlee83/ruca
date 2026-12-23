@@ -7,6 +7,7 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         self.bot_list.refresh(ui.ctx(), &self.sessions);
         let providers = self.bot_providers();
+        let agent = self.commit_agent();
         let mut action = None;
         let prefs = &mut self.settings.bots;
         ui.add_space(10.0);
@@ -122,6 +123,7 @@ impl Desktop {
                         if controls::ghost_button(ui, true, label).clicked() {
                             if memory.open {
                                 memory.open = false;
+                                memory.leave();
                             } else {
                                 memory.show(ui.ctx(), &self.sessions, bot.id);
                             }
@@ -151,7 +153,7 @@ impl Desktop {
                         }
                     });
                     if let Some(memory) = memories.get_mut(&bot.id).filter(|memory| memory.open) {
-                        memory.ui(ui, &self.sessions, bot.id);
+                        memory.ui(ui, &self.sessions, bot.id, agent.as_ref());
                     }
                 });
             }

@@ -3957,6 +3957,7 @@ impl Desktop {
             }
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
+                self.activity_view = false;
                 self.sidebar_open = true;
                 self.list_cursor = Some(self.visible_workspace_position().unwrap_or(0));
                 ui_focus_release(ctx);

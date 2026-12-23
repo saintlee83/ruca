@@ -1,7 +1,7 @@
 //! What a bot remembers, under the bot in Settings as in Orca: its facts, and
 //! every change to them with Undo. Changes are made by the owner here and never start the bot.
 use super::{Icon, controls, theme};
-use crate::job::Job;
+use crate::{job::Job, review::CommitAgent};
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
@@ -11,6 +11,7 @@ use std::{collections::HashSet, io};
 
 #[cfg(test)]
 mod tests;
+pub(super) mod tidy;
 
 const PAGE: u16 = 50;
 const ALREADY: &str = "That fact is already in memory.";
@@ -56,6 +57,7 @@ pub(super) struct Memory {
     saving: Option<(Write, Job<Receipt>)>,
     note: Option<&'static str>,
     error: Option<String>,
+    tidy: tidy::Tidy,
 }
 
 fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Read> {
@@ -120,7 +122,15 @@ impl Memory {
         self.reading = Some(Job::start(ctx, move || read(&store, bot, pages)));
     }
 
+    /// Stops a tidy-up that is no longer shown.
+    pub(super) fn leave(&mut self) {
+        self.tidy.leave();
+    }
+
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
+        if self.tidy.poll() {
+            self.load(ctx, sessions, bot);
+        }
         if let Some(result) = self.saving.as_ref().and_then(|(_, job)| job.poll()) {
             let (write, _) = self.saving.take().expect("a write was under way");
             match result {
@@ -160,7 +170,13 @@ impl Memory {
         self.saving = Some((kind, job));
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, sessions: &Store, bot: Uuid) {
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui,
+        sessions: &Store,
+        bot: Uuid,
+        agent: Option<&CommitAgent>,
+    ) {
         self.poll(ui.ctx(), sessions, bot);
         let tabs = [(Tab::Facts, "What it knows"), (Tab::History, "History")];
         if let Some(tab) = controls::segmented(ui, self.tab, &tabs) {
@@ -180,7 +196,11 @@ impl Memory {
             return;
         };
         ui.add_enabled_ui(self.saving.is_none(), |ui| match self.tab {
-            Tab::Facts => self.facts(ui, sessions, bot, &read),
+            Tab::Facts => {
+                self.tidy
+                    .ui(ui, sessions, bot, agent, !read.facts.is_empty());
+                self.facts(ui, sessions, bot, &read);
+            }
             Tab::History => self.history(ui, sessions, bot, &read),
         });
         self.read = Some(read);

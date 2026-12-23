@@ -256,6 +256,32 @@ pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f3
     ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.18 }, easing)
 }
 
+/// An egui collapsing section, told apart by `salt`, with the timing of [`fold`]. egui reads its
+/// time from the context's style, which hover and pop-ups share, before it draws the body: the
+/// style is changed for the header alone.
+pub fn section<R>(
+    ui: &mut Ui,
+    header: egui::CollapsingHeader,
+    salt: impl std::hash::Hash,
+    add_body: impl FnOnce(&mut Ui) -> R,
+) -> egui::CollapsingResponse<R> {
+    let ctx = ui.ctx().clone();
+    let key = ui.id().with(&salt).with("section-open");
+    let open = ctx.data(|d| d.get_temp(key)).unwrap_or(false);
+    let shared = ctx.style().animation_time;
+    let restore = || ctx.style_mut(|s| s.animation_time = shared);
+    ctx.style_mut(|s| s.animation_time = if open { 0.2 } else { 0.18 });
+    let shown = header.id_salt(&salt).show(ui, |ui| {
+        restore();
+        add_body(ui)
+    });
+    restore();
+    // The header owns its state, under an id of its own.
+    let state = egui::collapsing_header::CollapsingState::load(&ctx, shown.header_response.id);
+    ctx.data_mut(|d| d.insert_temp(key, state.is_some_and(|s| s.is_open())));
+    shown
+}
+
 pub fn hairline_below(ui: &Ui, rect: Rect) {
     let p = theme::palette(ui.ctx());
     ui.painter()
@@ -1197,6 +1223,45 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 mod tests {
     use super::{Glide, handle_band, shortcodes};
     use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn a_section_folds_with_orcas_timing_and_leaves_the_shared_one_alone() {
+        use eframe::egui::{self, Key, accesskit::Role};
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.01)
+            .build_ui_state(
+                |ui, shown: &mut (f32, Vec<f32>)| {
+                    let header = egui::CollapsingHeader::new("Details");
+                    let section = super::section(ui, header, "details", |ui| {
+                        ui.label("Body");
+                        shown.1.push(ui.ctx().style().animation_time);
+                    });
+                    shown.1.push(ui.ctx().style().animation_time);
+                    shown.0 = section.openness;
+                },
+                (0.0, vec![]),
+            );
+        let shared = h.ctx.style().animation_time;
+        h.run_steps(2);
+        // A header the keys reach and open, as egui's own.
+        h.get_by_role_and_label(Role::Button, "Details").focus();
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        // egui's own time is over well before these frames are.
+        h.run_steps(15);
+        assert!((0.5..1.0).contains(&h.state().0), "{}", h.state().0);
+        h.run_steps(10);
+        assert_eq!(h.state().0, 1.0);
+        h.get_by_label("Body");
+        h.key_press(Key::Enter);
+        h.run_steps(14);
+        assert!((0.0001..0.5).contains(&h.state().0), "{}", h.state().0);
+        h.run_steps(8);
+        assert_eq!(h.state().0, 0.0);
+        assert!(h.query_by_label("Body").is_none());
+        assert!(h.state().1.iter().all(|time| *time == shared));
+    }
 
     #[test]
     fn composition_keys_cannot_open_a_workspace_or_file_and_new_visits_reset_selection() {
