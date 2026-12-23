@@ -150,18 +150,28 @@ fn a_state_does_not_outlive_its_agent() -> io::Result<()> {
     let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
     f.says("working");
     f.look();
+    f.pane().reported.at = ago(200);
+    f.pane().session.output_at = Some(ago(60));
+    f.look();
+    assert_eq!(f.status(), "Working", "it still draws");
     // The report of its end was lost.
+    f.pane().session.output_at = None;
     f.pane().reported.at = ago(119);
     f.look();
     assert_eq!(f.status(), "Working");
     f.pane().reported.at = ago(121);
     f.look();
     assert_ne!(f.status(), "Working");
-    f.pane().session.output_at = Some(ago(60));
-    f.look();
-    assert_eq!(f.status(), "Working", "it still draws");
     // Escape: no hook tells of it, and the agent falls quiet.
+    f.says("working");
+    f.look();
+    assert_eq!(f.status(), "Working");
+    f.pane().reported.at = ago(9);
     f.pane().reported.typed = Some(ago(7));
+    f.look();
+    assert_ne!(f.status(), "Working");
+    // The next prompt is being typed: what that prints is no work of the turn before.
+    f.pane().session.output_at = Some(ago(3));
     f.look();
     assert_ne!(f.status(), "Working");
     // The terminal ended.

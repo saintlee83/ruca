@@ -21,21 +21,22 @@ const LIMIT: u64 = 128;
 
 /// Run as `status.sh AGENT STATE PID`, with the hook's JSON on its input. Of that it only
 /// looks whether the event is a subagent's: those say nothing about the agent itself, except
-/// that the user has to answer one, and that the user did.
+/// that the user has to answer one, and that the user did. And whether a subagent still runs
+/// when the turn ends: its end starts the next turn, so that the agent is not done. Quotes in
+/// a text are escaped there, so that no text looks like either.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done. It keeps nothing else, prints nothing and always succeeds.
 exec >/dev/null 2>&1
 umask 077
-child=$(LC_ALL=C command -p grep -c '"agent_id":')
+found=$(LC_ALL=C command -p grep -oE '"agent_id":|"type":"subagent","status":"running"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
 file=$file/agent-report
 state=$2
-case $child in
-  '' | 0) ;;
-  *)
+case $found in
+  *'"agent_id":'*)
     if [ "$state" = waiting ]; then
       state=child-waiting
     else
@@ -43,6 +44,7 @@ case $child in
       [ "$before" = child-waiting ] || exit 0
     fi
     ;;
+  ?*) [ "$state" = done ] && state=working ;;
 esac
 printf '%s %s %s\n' "$state" "$3" "$1" >"$file"
 exit 0

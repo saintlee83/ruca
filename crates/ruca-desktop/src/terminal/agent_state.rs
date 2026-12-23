@@ -15,6 +15,8 @@ pub(super) struct Reported {
     /// The setting is on: a report from before it was turned off says nothing.
     pub on: bool,
     at: Instant,
+    /// It stopped holding, and what is drawn later does not bring it back.
+    over: bool,
     /// When the user last typed.
     pub typed: Option<Instant>,
     /// A question came up since the last ask.
@@ -27,6 +29,7 @@ impl Default for Reported {
             reports: Reports::default(),
             on: true,
             at: Instant::now(),
+            over: false,
             typed: None,
             asked: false,
         }
@@ -35,17 +38,17 @@ impl Default for Reported {
 
 impl Reported {
     /// The state that still holds.
-    fn state(&self, output: Option<Instant>) -> Option<State> {
+    fn state(&mut self, output: Option<Instant>) -> Option<State> {
         let state = self.reports.current().filter(|_| self.on)?.state;
         let typed = self.typed.is_some_and(|at| at > self.at);
         let quiet = output.map_or(self.at, |at| at.max(self.at)).elapsed();
-        let over = match state {
+        self.over |= match state {
             // The answer is a key. What it prints next tells the rest.
             State::Waiting => typed,
             State::Working => quiet >= if typed { INTERRUPTED } else { LAPSE },
             State::Idle | State::Done => false,
         };
-        (!over).then_some(state)
+        (!self.over).then_some(state)
     }
 }
 
@@ -58,6 +61,7 @@ impl Terminal {
         let new = self.reported.reports.poll(&self.session.session);
         if new.is_some() {
             self.reported.at = Instant::now();
+            self.reported.over = false;
         }
         let state = self.reported.state(self.session.output_at)?;
         Some((state, new == Some(true)))

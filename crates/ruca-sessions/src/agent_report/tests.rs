@@ -128,6 +128,16 @@ fn a_subagent_only_says_that_it_needs_the_user() -> io::Result<()> {
     agent.runs(State::Working, child);
     reports.poll(&session);
     assert_eq!(state(&reports), Some(State::Working));
+    // The turn ended, and the end of the subagent will start the next one.
+    let left = |status| {
+        format!(r#"{{"background_tasks":[{{"id":"a1","type":"subagent","status":"{status}"}}]}}"#)
+    };
+    agent.runs(State::Done, &left("running"));
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Working));
+    agent.runs(State::Done, &left("completed"));
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Done));
     // One that quotes the key in its input is the agent itself.
     agent.runs(State::Waiting, r#"{"command":"echo \"agent_id\":"}"#);
     agent.runs(State::Working, child);
