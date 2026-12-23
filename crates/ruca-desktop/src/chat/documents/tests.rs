@@ -456,6 +456,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
         workspace: Workspace {
             changed_files: true,
             behavior: Default::default(),
+            pictures: None,
             active: true,
             drafts: None,
             cwd: path,

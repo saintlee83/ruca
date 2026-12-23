@@ -318,7 +318,9 @@ impl Desktop {
                         pos2(rect.left() + 14., rect.center().y),
                         vec2(18., 18.),
                     );
-                    pictures.paint(ui, &self.sessions, bot, mark, p.foreground);
+                    pictures
+                        .get_mut()
+                        .paint(ui, &self.sessions, bot, mark, p.foreground);
                     let mut right = rect.right() - 8.;
                     if let Some(status) = item.status() {
                         let ink = match status {

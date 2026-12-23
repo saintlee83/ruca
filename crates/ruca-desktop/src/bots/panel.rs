@@ -25,7 +25,11 @@ use ruca_sessions::{
         schedule::{Schedule, look_around::LookAround},
     },
 };
-use std::{collections::HashMap, io, time::Instant};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+    time::Instant,
+};
 
 /// Orca's groups in its order, and whether each starts open.
 pub(super) const GROUPS: [(&str, bool); 6] = [
@@ -37,6 +41,8 @@ pub(super) const GROUPS: [(&str, bool); 6] = [
     ("Closed", false),
 ];
 const PAGE: u16 = 50;
+/// The width a bot's chat keeps when the sidebar opens beside it by itself.
+const CHAT_ROOM: f32 = 320.;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -50,6 +56,12 @@ pub(super) struct Panel {
     before: Activity,
     /// The tab last shown for each bot and group.
     places: HashMap<Uuid, Activity>,
+    /// The bots beside whose chats the user closed the sidebar.
+    pub(super) closed: BTreeSet<Uuid>,
+    /// Whether the workspace's own sidebar is open, while a bot's chat is in front.
+    own_open: Option<bool>,
+    /// Whether the sidebar was open before the tab in front last changed.
+    was_open: Option<bool>,
     pub(super) homes: HashMap<Uuid, Home>,
     pub(super) groups: super::groups::panel::Views,
     chats: HashMap<Uuid, History>,
@@ -434,8 +446,10 @@ impl Desktop {
         let front = self.front_chat().filter(|_| self.settings.bots.enabled);
         // Kept up to date while the bot shows: the user may look at Home again before leaving.
         let before = self.workspace_activity();
+        let open = self.right_sidebar_open;
         let panel = &mut self.bot_list.panel;
         panel.before = before;
+        let was_open = *panel.was_open.get_or_insert(open);
         if panel.front != front {
             panel.front = front;
             panel.owner = None;
@@ -466,8 +480,17 @@ impl Desktop {
                 || self.bot_list.groups.row(*id).is_some()
         });
         if self.bot_list.panel.bot == bot {
+            self.bot_list.panel.was_open = Some(open);
             return;
         }
+        let listed = bot.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
+        // The room this frame's panels leave for the work area and the right sidebar.
+        let sidebar =
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new("right-sidebar"))
+                .map(|state| state.rect.width())
+                .or(self.saved.right_sidebar_width)
+                .unwrap_or(300.);
+        let fits = ctx.available_rect().width() - sidebar >= CHAT_ROOM;
         let panel = &mut self.bot_list.panel;
         if let Some(left) = panel.bot {
             panel.places.insert(left, self.activity);
@@ -483,6 +506,39 @@ impl Desktop {
         self.activity = bot
             .and_then(|bot| panel.places.get(&bot).copied().or_else(first))
             .unwrap_or(before);
+        let own = panel.own_open.unwrap_or(was_open);
+        // Opened or closed on the way here: that choice is newer than the remembered one.
+        if open == was_open {
+            self.right_sidebar_open = match listed {
+                Some(bot) if panel.closed.contains(&bot) => false,
+                Some(_) if fits && first().is_some() => true,
+                _ => own,
+            };
+        }
+        panel.own_open = listed.map(|_| own);
+        panel.was_open = Some(self.right_sidebar_open);
+    }
+
+    /// The user's own switch. Beside a bot's chat it is a choice for that bot only.
+    pub(crate) fn toggle_right_sidebar(&mut self) {
+        self.right_sidebar_open = !self.right_sidebar_open;
+        let panel = &mut self.bot_list.panel;
+        if let Some(bot) = panel.bot
+            && panel.own_open.is_some()
+            && panel.looking.is_none()
+        {
+            if self.right_sidebar_open {
+                panel.closed.remove(&bot);
+            } else {
+                panel.closed.insert(bot);
+            }
+        }
+    }
+
+    /// Whether the right sidebar is open beside anything but a bot's chat.
+    pub(crate) fn workspace_right_sidebar(&self) -> bool {
+        let own = self.bot_list.panel.own_open;
+        own.unwrap_or(self.right_sidebar_open)
     }
 
     pub(crate) fn bot_home(&mut self, ui: &mut Ui) {

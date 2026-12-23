@@ -22,6 +22,7 @@ mod visit;
 
 pub(crate) use catalog::Catalog;
 pub(crate) use editor::NewBot;
+pub(crate) use picture::Pictures;
 pub(crate) use preferences::Preferences;
 pub(crate) use visit::Visit;
 
@@ -172,7 +173,7 @@ impl Desktop {
                 Ask::Edit(id) => {
                     self.new_bot = Some(NewBot::for_bot(self.sessions.chats()?.bot(id)?)?)
                 }
-                Ask::Picture(id) => self.bot_list.pictures.edit(
+                Ask::Picture(id) => self.bot_list.pictures.get_mut().edit(
                     ctx,
                     &self.sessions,
                     &self.sessions.chats()?.bot(id)?,

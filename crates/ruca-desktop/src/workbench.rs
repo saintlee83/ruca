@@ -1295,7 +1295,7 @@ impl Desktop {
                 if controls::icon_button_tip(ui, Icon::PanelRight, "Toggle right sidebar", &tip)
                     .clicked()
                 {
-                    self.right_sidebar_open = true;
+                    self.toggle_right_sidebar();
                 }
                 ui.add_space(6.0);
             }
@@ -2197,6 +2197,7 @@ impl Desktop {
             files: links,
             changed_files: self.settings.chat_changed_files,
             behavior: self.settings.chat_behavior,
+            pictures: Some(&self.bot_list.pictures),
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
@@ -3931,7 +3932,7 @@ impl Desktop {
                 self.sidebar_open = true;
             }
             Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
-            Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
+            Command::ToggleRightSidebar => self.toggle_right_sidebar(),
             Command::Explorer => self.toggle_activity(Activity::Explorer),
             Command::SourceControl if git || self.has_folder_tools() => {
                 self.toggle_activity(Activity::SourceControl)
@@ -4204,7 +4205,7 @@ impl Desktop {
     /// Shows the right sidebar on `activity`, or hides it when it already shows that.
     fn toggle_activity(&mut self, activity: Activity) {
         if self.right_sidebar_open && self.activity == activity {
-            self.right_sidebar_open = false;
+            self.toggle_right_sidebar();
         } else {
             self.right_sidebar_open = true;
             self.show_activity(activity);

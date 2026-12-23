@@ -65,6 +65,7 @@ impl Fixture {
                                 behavior: view.behavior,
                                 cwd: &cwd,
                                 files: None,
+                                pictures: None,
                             },
                             &mut width,
                             &mut view.appearance,
