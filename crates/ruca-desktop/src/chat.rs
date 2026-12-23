@@ -17,6 +17,7 @@ use std::{
 };
 
 pub(crate) mod appearance;
+mod attach;
 mod automation_runs;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
@@ -707,17 +708,8 @@ impl Chat {
         to: Option<documents::Destination<'_>>,
         paths: Vec<PathBuf>,
     ) {
-        let (images, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
-            path.extension().is_some_and(|ext| {
-                pictures::TYPES
-                    .iter()
-                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-            })
-        });
-        if let Some(to) = to {
-            self.documents.pick(to, others);
-        }
-        if let Err(e) = self.pictures.pick(ctx, images) {
+        let taken = attach::paths(ctx, to, paths, &mut self.pictures, &mut self.documents);
+        if let Err(e) = taken {
             self.error = Some(e.to_string());
         }
     }
@@ -1114,15 +1106,8 @@ impl Chat {
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry) = (false, false);
         let mut exit_goal = false;
-        // A drop belongs to the visible destination under the pointer.
-        if editable && supports_images && ui.rect_contains_pointer(ui.max_rect()) {
-            let paths: Vec<_> = ui.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|f| f.path.clone())
-                    .collect()
-            });
+        if editable && supports_images {
+            let paths = attach::dropped(ui);
             if !paths.is_empty() {
                 self.attach_paths(ui.ctx(), documents, paths);
             }
@@ -1550,29 +1535,14 @@ impl Chat {
                                 egui::vec2(ui.available_width(), 32.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    let attachable = editable && supports_images && self.pictures.room();
-                                    let attach = ui
-                                        .add_enabled_ui(attachable, |ui| {
-                                            controls::small_icon_button(
-                                                ui,
-                                                Icon::Plus,
-                                                "Attach images",
-                                            )
-                                        })
-                                        .inner;
-                                    if let Some(paths) = crate::picker::images(&attach, field_id, pictures::TYPES)
-                                        && attachable
-                                        && let Err(e)=self.pictures.pick(ui.ctx(),paths)
-                                    {
-                                        self.error=Some(e.to_string());
-                                    }
-                                    if let Some(to) = documents {
-                                        let button = ui.add_enabled_ui(editable, |ui| {
-                                            controls::small_icon_button(ui, Icon::named("Paperclip"), "Attach files")
-                                        }).inner;
-                                        if let Some(paths) = crate::picker::files(&button, field_id.with(to.id)) && editable {
-                                            send = false;
-                                            self.attach_paths(ui.ctx(), Some(to), paths);
+                                    let chosen = attach::buttons(
+                                        ui, field_id, documents, editable, supports_images,
+                                        &mut self.pictures, &mut self.documents,
+                                    );
+                                    if let Some(chosen) = chosen {
+                                        send = false;
+                                        if let Err(e) = chosen {
+                                            self.error = Some(e.to_string());
                                         }
                                     }
                                     // Orca's permission chip, amber once the agent is not asked.
@@ -1799,7 +1769,8 @@ impl Chat {
         }
         if self.find.open {
             let anchor = self.turns.first().map_or(0, |turn| turn.number);
-            self.find.bar(ui, sessions, self.current, anchor, field_id);
+            let source = self.current.map(find::Source::Chat);
+            self.find.bar(ui, sessions, source, anchor, field_id);
             if let Some((number, before)) = self.find.destination()
                 && !self.turns.iter().any(|turn| turn.number == number)
                 && (self.before != before || self.transcript.off_tail())
@@ -1942,16 +1913,12 @@ impl Chat {
                                 } else {
                                     Quote::split(&t.prompt)
                                 };
-                                let long = body.lines().count() > 12 || body.len() > 1200;
+                                let folded = folded(body);
+                                let long = folded.is_some();
                                 let unfolded = searching || self.long_prompts.contains(&t.number);
-                                let shown_prompt = if long && !unfolded {
-                                    let cut: String =
-                                        body.lines().take(8).collect::<Vec<_>>().join("\n");
-                                    let cut: String = cut.chars().take(600).collect();
-                                    format!("{cut}…")
-                                } else {
-                                    body.to_owned()
-                                };
+                                let shown_prompt = folded
+                                    .filter(|_| !unfolded)
+                                    .unwrap_or_else(|| body.to_owned());
                                 self.automation_runs.row(ui, t, &local_now);
                                 self.bot_cards.over(ui, t, &local_now);
                                 let mut toggle_prompt = false;
@@ -2470,6 +2437,15 @@ impl Chat {
 
 fn is_active(turn: &Turn) -> bool {
     matches!(turn.state.as_str(), "running" | "queued")
+}
+
+/// Orca folds a long message to its start.
+fn folded(text: &str) -> Option<String> {
+    (text.lines().count() > 12 || text.len() > 1200).then(|| {
+        let cut = text.lines().take(8).collect::<Vec<_>>().join("\n");
+        let cut: String = cut.chars().take(600).collect();
+        format!("{cut}…")
+    })
 }
 
 /// Orca's round composer button: filled while it can act.

@@ -5,6 +5,7 @@ use crate::{
     controls,
     egui::{self, Context, Id, Ui},
     icons::Icon,
+    job::Job,
     state::Settings,
 };
 
@@ -106,7 +107,32 @@ impl DiffView {
         let show = show_whitespace(ctx);
         if self.projection.show_whitespace != show {
             self.projection = Projection::new(&self.text, &self.lines, show);
+            self.marks = None;
+            self.marking = None;
             self.invalidate_layout();
+        }
+    }
+
+    /// Finds the changed words on a worker thread. Until it is done the lines have none.
+    pub(super) fn sync_marks(&mut self, ctx: &Context) {
+        if self.marks.is_some() {
+            return;
+        }
+        let marking = self.marking.get_or_insert_with(|| {
+            let projection = self.projection.clone();
+            let (text, lines) = (self.text.clone(), self.lines.clone());
+            Job::start(ctx, move || Ok(projection.marks(&text, &lines)))
+        });
+        if let Some(marks) = marking.poll() {
+            self.marking = None;
+            let marks = marks.unwrap_or_default();
+            if !marks.is_empty() {
+                self.galley = None;
+                if let Some((_, left, right)) = &mut self.sides {
+                    (*left, *right) = (None, None);
+                }
+            }
+            self.marks = Some(marks);
         }
     }
 

@@ -120,6 +120,9 @@ impl Desktop {
             chat.pictures.release_hidden(frame);
             chat.documents.release_hidden(frame);
         }
+        for room in self.bot_list.rooms.values_mut() {
+            room.release_hidden(frame);
+        }
         for tabs in self.benches.values_mut() {
             let ready: Vec<_> = tabs
                 .chat_drafts

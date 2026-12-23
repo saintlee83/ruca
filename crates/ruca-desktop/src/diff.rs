@@ -15,16 +15,17 @@ pub(crate) use preferences::{
     begin_frame, finish_frame, options_menu, set_split_view, show_whitespace, split_view,
     whitespace_button,
 };
-use projection::{Projection, Shown};
+use projection::{Marks, Projection, Shown};
 mod ranges;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
 mod sections;
 mod tree;
 mod unchanged;
+use crate::job::Job;
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Color32, Galley, Rect, Shape, TextFormat, Ui, text::LayoutJob};
+use eframe::egui::{self, Color32, Galley, Rect, Shape, Ui, text::LayoutJob};
 use sections::{File, files_of};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
@@ -331,29 +332,30 @@ fn wraps(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
-fn laid(
+fn laid<'a>(
     cache: &mut Option<Laid>,
     ui: &Ui,
     p: Palette,
     text: &str,
     kinds: &[Line],
     width: f32,
+    marks: impl Fn(usize) -> &'a [Range<usize>],
 ) -> Arc<Galley> {
     laid_as(cache, ui, p, width, |font| {
         let mut job = LayoutJob::default();
-        for (line, kind) in text.split_inclusive('\n').zip(kinds) {
-            job.append(
-                line,
-                0.0,
-                TextFormat {
-                    font_id: font.clone(),
-                    color: line_ink(*kind, &p),
-                    ..Default::default()
-                },
-            );
+        for (at, (line, kind)) in text.split_inclusive('\n').zip(kinds).enumerate() {
+            ink::append(&mut job, &p, &font, (line, *kind), &[], marks(at));
         }
         job
     })
+}
+
+fn marks_of<'a>(marks: &'a Option<Marks>, raw: Option<&usize>) -> &'a [Range<usize>] {
+    let words = marks
+        .as_ref()
+        .zip(raw)
+        .and_then(|(marks, raw)| marks.get(raw));
+    words.map_or(&[], Vec::as_slice)
 }
 
 fn line_ink(kind: Line, p: &Palette) -> Color32 {
@@ -449,6 +451,12 @@ pub struct DiffView {
     /// text and its kinds.
     shown: Option<Shown>,
     projection: Projection,
+    /// The changed words, once they are found, and the search for them.
+    marks: Option<Marks>,
+    marking: Option<Job<Marks>>,
+    /// How many patches were shown in this place before. Text selected in one is not selected
+    /// in the next, whose lines may be others.
+    refreshes: usize,
     /// Whether unchanged lines away from a change are folded, and those shown again.
     collapse: bool,
     opened: Vec<std::ops::Range<usize>>,
@@ -472,6 +480,9 @@ impl DiffView {
             lines,
             text,
             projection,
+            marks: None,
+            marking: None,
+            refreshes: 0,
             collapse: false,
             opened: vec![],
             initialized: false,
@@ -644,6 +655,7 @@ impl DiffView {
         let p = theme::palette(ui.ctx());
         let tree = self.combined_controls(ui);
         self.sync_whitespace(ui.ctx());
+        self.sync_marks(ui.ctx());
         self.sync_unchanged(ui.ctx());
         // Read here, where a diff is in view, and only while nothing else has the keyboard:
         // a program in a terminal beside the diff has its own use for the key.
@@ -698,7 +710,8 @@ impl DiffView {
             kinds,
             ..
         } = view;
-        let galley = laid(&mut self.galley, ui, p, shown, kinds, width);
+        let marks = |at: usize| marks_of(&self.marks, kept.get(at));
+        let galley = laid(&mut self.galley, ui, p, shown, kinds, width, marks);
         let mut note = None;
         let mut action = None;
         let content = ui.available_rect_before_wrap();
@@ -711,6 +724,7 @@ impl DiffView {
                     ui.add_space(gutter);
                     // Reserved before the text so the tints paint behind it.
                     let tints = ui.painter().add(Shape::Noop);
+                    ui.skip_ahead_auto_ids(self.refreshes);
                     let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
                     let origin = response.rect.min;
                     let clip = ui.clip_rect();
@@ -815,9 +829,21 @@ impl DiffView {
         let (sides, left, right) = self
             .sides
             .get_or_insert_with(|| (sides(shown, kinds, originals), None, None));
+        let marks = |lines: &[Option<usize>], row: usize| {
+            let at = lines.get(row).copied().flatten();
+            marks_of(&self.marks, at.and_then(|at| kept.get(at)))
+        };
         let columns = [
             (
-                laid(left, ui, p, &sides.left, &sides.left_kinds, f32::INFINITY),
+                laid(
+                    left,
+                    ui,
+                    p,
+                    &sides.left,
+                    &sides.left_kinds,
+                    f32::INFINITY,
+                    |row| marks(&sides.removed, row),
+                ),
                 &sides.left_kinds,
             ),
             (
@@ -828,6 +854,7 @@ impl DiffView {
                     &sides.right,
                     &sides.right_kinds,
                     f32::INFINITY,
+                    |row| marks(&sides.modified, row),
                 ),
                 &sides.right_kinds,
             ),
@@ -895,6 +922,7 @@ impl DiffView {
                                             self.picker.is_some() || side == 1 && self.notes;
                                         ui.add_space(if marked { ranges::GUTTER } else { 12.0 });
                                         let label = egui::Label::new(galley.clone());
+                                        ui.skip_ahead_auto_ids(self.refreshes);
                                         let origin = ui.add(label.selectable(true)).rect.min;
                                         if side == 0 {
                                             origin_y = origin.y;
@@ -1201,3 +1229,6 @@ mod fold_tests;
 
 #[cfg(test)]
 mod range_tests;
+
+#[cfg(test)]
+mod mark_tests;

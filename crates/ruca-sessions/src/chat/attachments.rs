@@ -88,6 +88,82 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
         CREATE TABLE IF NOT EXISTS chat_attachment_chunks(id TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,pos));").map_err(db_err)
 }
+/// Makes room for one file in the caller's transaction.
+fn reserve(
+    tx: &Connection,
+    chat: Uuid,
+    name: &str,
+    size: u64,
+    expected: Option<&str>,
+) -> io::Result<Attachment> {
+    if size > MAX_BYTES
+        || name.trim() != name
+        || name.is_empty()
+        || matches!(name, "." | "..")
+        || name.len() > 255
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+        || expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(invalid(
+            "Choose a filename up to 255 bytes and an attachment up to 50 MiB; optional SHA-256 must have 64 hex digits",
+        ));
+    }
+    let stale = now().saturating_sub(24 * 3600 * 1000);
+    tx.execute("DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE ready=0 AND updated<?1)",[stale]).map_err(db_err)?;
+    tx.execute(
+        "DELETE FROM chat_attachments WHERE ready=0 AND updated<?1",
+        [stale],
+    )
+    .map_err(db_err)?;
+    let (bytes, count): (u64, u64) = tx
+        .query_row(
+            "SELECT coalesce(sum(size),0),count(*) FROM chat_attachments",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db_err)?;
+    if bytes + size > 128 * 1024 * 1024 || count >= 4096 {
+        return Err(invalid(
+            "Attachment storage is full. Remove an attachment or abort an upload.",
+        ));
+    }
+    let id = Uuid::new_v4();
+    tx.execute(
+        "INSERT INTO chat_attachments(id,chat,name,size,sha,updated) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![
+            id.to_string(),
+            chat.to_string(),
+            name,
+            size,
+            expected.map(str::to_ascii_lowercase),
+            now()
+        ],
+    )
+    .map_err(db_err)?;
+    get(tx, chat, id)
+}
+
+/// Keeps a whole file in the caller's transaction, so a rollback leaves nothing of it.
+pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io::Result<Uuid> {
+    let sha = hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes));
+    let size = bytes.len() as u64;
+    let id = reserve(tx, chat, name, size, Some(&sha))?.id;
+    for (index, chunk) in bytes.chunks(WRITE_CHUNK).enumerate() {
+        tx.execute(
+            "INSERT INTO chat_attachment_chunks(id,pos,data) VALUES(?1,?2,?3)",
+            params![id.to_string(), index * WRITE_CHUNK, chunk],
+        )
+        .map_err(db_err)?;
+    }
+    tx.execute(
+        "UPDATE chat_attachments SET received=size,ready=1 WHERE id=?",
+        [id.to_string()],
+    )
+    .map_err(db_err)?;
+    Ok(id)
+}
+
 impl Chats {
     pub fn attachment_start(
         &self,
@@ -99,54 +175,9 @@ impl Chats {
         if self.info(chat)?.imported.is_some() {
             return Err(invalid("Imported conversations are read-only"));
         }
-        if size > MAX_BYTES
-            || name.trim() != name
-            || name.is_empty()
-            || matches!(name, "." | "..")
-            || name.len() > 255
-            || name.contains(['/', '\\'])
-            || name.chars().any(char::is_control)
-            || expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(invalid(
-                "Choose a filename up to 255 bytes and an attachment up to 50 MiB; optional SHA-256 must have 64 hex digits",
-            ));
-        }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let stale = now().saturating_sub(24 * 3600 * 1000);
-        tx.execute("DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE ready=0 AND updated<?1)",[stale]).map_err(db_err)?;
-        tx.execute(
-            "DELETE FROM chat_attachments WHERE ready=0 AND updated<?1",
-            [stale],
-        )
-        .map_err(db_err)?;
-        let (bytes, count): (u64, u64) = tx
-            .query_row(
-                "SELECT coalesce(sum(size),0),count(*) FROM chat_attachments",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(db_err)?;
-        if bytes + size > 128 * 1024 * 1024 || count >= 4096 {
-            return Err(invalid(
-                "Attachment storage is full. Remove an attachment or abort an upload.",
-            ));
-        }
-        let id = Uuid::new_v4();
-        tx.execute(
-            "INSERT INTO chat_attachments(id,chat,name,size,sha,updated) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                id.to_string(),
-                chat.to_string(),
-                name,
-                size,
-                expected.map(str::to_ascii_lowercase),
-                now()
-            ],
-        )
-        .map_err(db_err)?;
-        let item = get(&tx, chat, id)?;
+        let item = reserve(&tx, chat, name, size, expected)?;
         tx.commit().map_err(db_err)?;
         Ok(item)
     }

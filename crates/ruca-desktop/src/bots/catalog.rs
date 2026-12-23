@@ -246,7 +246,7 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.observed = None;
         self.pending = None;
     }
