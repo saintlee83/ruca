@@ -3,7 +3,7 @@ use ruca_remote::{
     RuntimeRequest,
     preflight::{Agent, AgentModels, CAPABILITY},
 };
-use ruca_sessions::chat::{CLAUDE_MODELS, codex};
+use ruca_sessions::chat::{CLAUDE_MODELS, GEMINI_MODELS, codex};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
 const MODELS: &str = "preflight.agentModels";
@@ -261,7 +261,12 @@ async fn model_catalog_follows_current_installation_and_picker_without_account_o
     binary(&bin, "gemini")?;
     let gemini = peer.call(MODELS, request(&id, "gemini")).await?;
     assert_eq!(gemini["result"]["origin"], "unknown");
-    assert_eq!(gemini["result"]["models"], json!([]));
+    let rows = gemini["result"]["models"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .map(|m| &m["id"])
+            .eq(GEMINI_MODELS.iter().map(|m| m.0))
+    );
     assert_eq!(fs::read(home.join("projects.json"))?, snapshot);
     assert_eq!(chat_db.exists(), existing);
 

@@ -65,6 +65,16 @@ impl<'a> PanelTarget<'a> {
     }
 }
 
+/// Whether the pointer may be dragging over a patch, up to the frame that takes its release.
+/// What waits for the end is drawn in the frame after it.
+fn pointer_held(ctx: &egui::Context) -> bool {
+    let (down, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+    if released {
+        ctx.request_repaint();
+    }
+    down || released
+}
+
 struct DisplayedPatch {
     generation: u64,
     request: Option<RequestKey>,
@@ -2609,7 +2619,13 @@ impl Review {
         self.diff.poll(ui.ctx(), worktree, self.view, target);
         match &self.diff.result {
             Some(Ok(data)) => {
-                if self.patch.as_ref().map(|patch| patch.generation) != Some(self.diff.generation) {
+                let shown = self.patch.as_ref();
+                let current = shown.is_some_and(|old| old.generation == self.diff.generation);
+                // Lines must not move under a drag, nor a note land on another one.
+                let waits = shown.is_some_and(|old| old.request == self.diff.requested)
+                    && !current
+                    && pointer_held(ui.ctx());
+                if !current && !waits {
                     let previous = self.patch.take().filter(|old| {
                         old.request == self.diff.requested && old.revision == self.diff.revision
                     });
@@ -2645,10 +2661,12 @@ impl Review {
                         view,
                     });
                 }
-                if data.truncated {
+                // The patch still shown, not the one that waits.
+                let shown = self.patch.as_ref();
+                if shown.is_some_and(|patch| patch.truncated) {
                     notice(ui, "Showing the first 256 KiB.");
                 }
-                if data.text.is_empty() {
+                if shown.is_some_and(|patch| patch.view.matches_patch("")) {
                     controls::empty_state(
                         ui,
                         match self.view {
@@ -2657,11 +2675,14 @@ impl Review {
                             _ => "No unstaged changes.",
                         },
                     );
-                } else if let Some(DisplayedPatch { view: patch, .. }) = &mut self.patch {
+                } else if let Some(DisplayedPatch {
+                    view: patch,
+                    revision,
+                    ..
+                }) = &mut self.patch
+                {
                     patch.split = self.split;
-                    let revision = self
-                        .diff
-                        .revision
+                    let revision = revision
                         .as_ref()
                         .map(|r| (&r.reference, &r.merge_base, &r.head));
                     let key = (

@@ -326,3 +326,61 @@ fn whitespace_projection_keeps_modified_note_ranges_across_mixed_replacements() 
         }
     }
 }
+
+#[test]
+fn text_selected_before_a_refresh_does_not_become_other_text_after_it() {
+    for split in [false, true] {
+        let mut h = window(PATCH, split);
+        let from = line(&h, 21) + egui::vec2(52., 0.);
+        let to = line(&h, 23) + egui::vec2(52., 0.);
+        drag(&mut h, from, to);
+        let selected =
+            |h: &Window| egui::text_selection::LabelSelectionState::load(&h.ctx).has_selection();
+        assert!(selected(&h));
+        let mut next = DiffView::new(format!("{OTHER}{PATCH}"));
+        next.split = split;
+        next.notes = true;
+        next.restore_sections(&h.state().view, false, false);
+        h.state_mut().view = next;
+        h.run_steps(2);
+        assert!(!selected(&h));
+    }
+}
+
+#[test]
+fn a_note_being_written_moves_with_its_unchanged_file_and_no_other() {
+    for split in [false, true] {
+        let mut h = window(PATCH, split);
+        let (from, to) = (line(&h, 21), line(&h, 23));
+        drag(&mut h, from, to);
+        text(&mut h, "half");
+        let mut next = |patch: String| {
+            let mut next = DiffView::new(patch);
+            next.split = split;
+            next.notes = true;
+            next.restore_sections(&h.state().view, false, false);
+            h.state_mut().view = next;
+            h.run_steps(3);
+            h.query_by_label("demo.rs:21-23").is_some()
+        };
+        assert!(next(format!("{OTHER}{PATCH}")));
+        text(&mut h, " done");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let note = &h.state().saved[0];
+        assert_eq!((note.start_line, note.line), (Some(21), 23));
+        assert_eq!(
+            (note.path.as_str(), note.text.as_str()),
+            ("demo.rs", "half done")
+        );
+        // Its own file changed, so the lines it was for may be gone.
+        let mut h = window(PATCH, split);
+        let (from, to) = (line(&h, 21), line(&h, 23));
+        drag(&mut h, from, to);
+        let mut next = DiffView::new(PATCH.replace("new second", "newer"));
+        next.restore_sections(&h.state().view, false, false);
+        h.state_mut().view = next;
+        h.run_steps(3);
+        assert!(h.query_by_label("Add note").is_none());
+    }
+}

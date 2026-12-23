@@ -28,6 +28,12 @@ If you see **Saving stopped**, fix the reported disk or permission issue and cho
 
 If Ruca reports **Session restore failed**, you can restart after correcting the file yourself. For a damaged layout, choose **Review recovery**, select the saved copy or default settings, then confirm **Repair and restart**. Ruca checks that the files still match your selection and keeps the unreadable original in the profile. Project files and session history stay in place.
 
+### Project list recovery
+
+Each time Ruca saves its project list, `projects.json`, it keeps the previous version beside it as `projects.backup.json`. If the list is damaged, Ruca shows **Ruca cannot read its project list**. Choose **Review recovery**, then restore the backup or start with an empty list. Project folders, worktrees and chats stay in place, and the damaged file is kept as `projects.unreadable-….json`. The file also holds groups, project settings, remote hosts, account names and agent preferences, so an empty list resets those too and turns plugins off.
+
+If another program changes the list while you decide, Ruca replaces nothing and checks the file again. A list saved by a newer version of Ruca is not damaged. Update Ruca to open it.
+
 ### If Ruca closes unexpectedly on macOS
 
 Check recent desktop events in the macOS system log with this command.

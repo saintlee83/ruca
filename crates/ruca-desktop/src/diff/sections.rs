@@ -132,11 +132,32 @@ impl DiffView {
         sections
     }
 
+    /// A note being written stays while its own file's section is the same: its line numbers
+    /// then still name the same lines.
+    fn restore_draft(&mut self, old: &Self, was_truncated: bool, truncated: bool) {
+        let Some(span) = old.comments.noted() else {
+            return;
+        };
+        let sections = old.complete_sections(was_truncated);
+        let Some((from, section)) = sections.into_iter().find(|(from, text)| {
+            (*from..from + text.lines().count()).contains(&span) && !text.contains('\u{fffd}')
+        }) else {
+            return;
+        };
+        let mut same = self.complete_sections(truncated);
+        same.retain(|(_, text)| *text == section);
+        if let [(to, _)] = same[..] {
+            self.comments.resume(&old.comments, from, to);
+        }
+    }
+
     /// The caller has verified the worktree, scope and comparison endpoints.
     /// Restore manual folding independently of Viewed, so a reviewed file
     /// deliberately opened for another look stays open on refresh.
     pub(crate) fn restore_sections(&mut self, old: &Self, was_truncated: bool, truncated: bool) {
         self.initialized = old.initialized;
+        self.refreshes = old.refreshes + 1;
+        self.restore_draft(old, was_truncated, truncated);
         self.tree.closed.clone_from(&old.tree.closed);
         if old.folded.is_empty() && old.viewed.is_empty() && old.opened.is_empty() {
             return;

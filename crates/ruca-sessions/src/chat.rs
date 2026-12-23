@@ -65,6 +65,14 @@ pub const CLAUDE_MODELS: &[(&str, &str)] = &[
     ("sonnet", "Sonnet"),
     ("haiku", "Haiku"),
 ];
+/// Orca's Gemini choices. Without one, Gemini's own routing chooses.
+pub const GEMINI_MODELS: &[(&str, &str)] = &[
+    ("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("gemini-3-flash-preview", "Gemini 3 Flash Preview"),
+    ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+    ("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+];
 /// The slash commands `claude --print` carries out, with Orca's words for them. The other
 /// providers' one-shot runs read a command as text.
 pub const CLAUDE_COMMANDS: &[(&str, &str)] = &[
@@ -1198,6 +1206,9 @@ impl Chats {
                     if let Some(id) = &previous {
                         cmd.args(["--resume", id]);
                     }
+                }
+                if let Some(model) = &options.model {
+                    cmd.arg("--model").arg(model);
                 }
             }
         }

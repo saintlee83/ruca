@@ -2,7 +2,8 @@
 //! did before each could be changed.
 use super::PERMISSIONS;
 use crate::controls;
-use eframe::egui::{self, RichText};
+use crate::settings::{quiet, row};
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const PERMISSION: &str = "Permissions for new chats";
@@ -87,8 +88,7 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
 }
 
 pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(PERMISSION).size(14.0));
+    row(ui, PERMISSION, "New chats only.", |ui| {
         egui::ComboBox::from_id_salt(PERMISSION)
             .selected_text(behavior.permission.words().0)
             .show_ui(ui, |ui| {
@@ -99,7 +99,6 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
                 }
             });
     });
-    ui.label(RichText::new("New chats only.").weak());
     for (on, label, about) in [
         (
             &mut behavior.continue_limits,
@@ -130,7 +129,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
     ] {
         controls::switch_row(ui, on, label);
         if !about.is_empty() {
-            ui.label(RichText::new(about).weak());
+            quiet(ui, about);
         }
     }
 }

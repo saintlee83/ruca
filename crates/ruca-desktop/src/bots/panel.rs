@@ -1,4 +1,5 @@
 //! The right sidebar's Home and Chats tabs beside a bot's chat, as on Orca's bot page.
+//! Beside a group's room they are the group's, drawn by `groups::panel`.
 //! Every read runs in the background. Each bot keeps its own state here, so an
 //! answer that arrives late and a half-typed reply stay with the bot they belong to.
 use super::{
@@ -23,7 +24,7 @@ use ruca_sessions::{
 use std::{collections::HashMap, io, time::Instant};
 
 /// Orca's groups in its order, and whether each starts open.
-const GROUPS: [(&str, bool); 6] = [
+pub(super) const GROUPS: [(&str, bool); 6] = [
     ("Needs you", true),
     ("In progress", true),
     ("Waiting", true),
@@ -39,13 +40,14 @@ pub(super) struct Panel {
     front: Option<Uuid>,
     owner: Option<Uuid>,
     looking: Option<Job<Option<Uuid>>>,
-    /// The bot whose tabs show.
+    /// The bot, or the group, whose tabs show.
     bot: Option<Uuid>,
     /// The workspace's own tab, shown again beside anything but a bot's chat.
     before: Activity,
-    /// The tab last shown for each bot.
+    /// The tab last shown for each bot and group.
     places: HashMap<Uuid, Activity>,
-    homes: HashMap<Uuid, Home>,
+    pub(super) homes: HashMap<Uuid, Home>,
+    pub(super) groups: super::groups::panel::Views,
     chats: HashMap<Uuid, History>,
     /// Shown under each bot in Settings.
     pub(super) memories: HashMap<Uuid, Memory>,
@@ -55,6 +57,10 @@ impl Panel {
     #[cfg(test)]
     pub(super) fn shows(&self, bot: Uuid) -> bool {
         self.bot == Some(bot)
+    }
+
+    pub(super) fn shown(&self) -> Option<Uuid> {
+        self.bot
     }
 
     /// Shows an item on its bot's Home, which stands beside that bot's chats.
@@ -71,7 +77,7 @@ struct Board {
     schedules: Vec<Schedule>,
 }
 
-struct Home {
+pub(super) struct Home {
     /// Pages read of the open and the closed items.
     pages: [usize; 2],
     reading: Option<Job<Board>>,
@@ -104,6 +110,7 @@ fn rows(
                 _ => "Planned",
             };
             items.push(Row {
+                chat: item["chatId"].as_str().unwrap_or_default().to_owned(),
                 number: item["item"].as_u64().unwrap_or_default(),
                 revision: item["revision"].as_u64().unwrap_or_default(),
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
@@ -136,7 +143,7 @@ fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Board> {
 }
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             pages: [1, 1],
             reading: None,
@@ -149,6 +156,30 @@ impl Home {
         }
     }
 
+    /// The items read so far, if any were, or why there are none.
+    pub(super) fn items(&self) -> Result<Option<&[Row]>, &str> {
+        match (&self.board, &self.error) {
+            (Some(board), _) => Ok(Some(&board.items)),
+            (None, Some(error)) => Err(error),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// Whether an opened item covers the list.
+    pub(super) fn showing(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    pub(super) fn has_more(&self) -> bool {
+        let board = self.board.as_ref();
+        board.is_some_and(|board| board.more.contains(&true))
+    }
+
+    pub(super) fn read_more(&mut self) {
+        self.pages = self.pages.map(|pages| pages + 1);
+        self.reload();
+    }
+
     /// Reads again now. An answer still under way predates the change and is dropped.
     fn reload(&mut self) {
         self.reading = None;
@@ -156,7 +187,7 @@ impl Home {
     }
 
     /// True after a write, so the counts elsewhere can follow it.
-    fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
+    pub(super) fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
         let mut wrote = self.bulk.poll();
         let mut left = None;
         for (number, item) in &mut self.opened {
@@ -206,7 +237,7 @@ impl Home {
         wrote
     }
 
-    fn open(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, number: u64) {
+    pub(super) fn open(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, number: u64) {
         self.shown = Some(number);
         let item = self
             .opened
@@ -217,7 +248,7 @@ impl Home {
         }
     }
 
-    fn ui(
+    pub(super) fn ui(
         &mut self,
         ui: &mut Ui,
         sessions: &Store,
@@ -365,7 +396,10 @@ impl Desktop {
     }
 
     pub(crate) fn bot_needs(&self) -> u64 {
-        self.shown_bot().map_or(0, |row| row.needs)
+        self.shown_bot()
+            .map(|row| row.needs)
+            .or_else(|| self.group_needs())
+            .unwrap_or_default()
     }
 
     /// The tab the workspace shows without a bot's chat in front.
@@ -401,12 +435,19 @@ impl Desktop {
             // Unreadable counts as no bot: the workspace's tabs work without the answer.
             panel.owner = found.ok().flatten();
         }
-        let owner = panel.owner;
+        let group = match self.front_tab() {
+            Some(crate::tabs::Tab::Room(group, ..)) if self.settings.bots.enabled => Some(*group),
+            _ => None,
+        };
+        let owner = group.or(self.bot_list.panel.owner);
         if owner.is_some() {
             self.bot_list.refresh(ctx, &self.sessions);
         }
         // The Automations page's own helpers are not listed and get no tabs.
-        let bot = owner.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
+        let bot = owner.filter(|id| {
+            self.bot_list.rows.iter().any(|row| row.bot.id == *id)
+                || self.bot_list.groups.row(*id).is_some()
+        });
         if self.bot_list.panel.bot == bot {
             return;
         }
@@ -428,6 +469,9 @@ impl Desktop {
     }
 
     pub(crate) fn bot_home(&mut self, ui: &mut Ui) {
+        if self.group_home(ui) {
+            return;
+        }
         self.bot_tab(ui, |app, ui, at| {
             let listed = &app.bot_list.rows[at];
             let bot = listed.bot.id;
@@ -449,6 +493,9 @@ impl Desktop {
     }
 
     pub(crate) fn bot_chats(&mut self, ui: &mut Ui) {
+        if self.group_chats(ui) {
+            return;
+        }
         let current = self.front_chat();
         self.bot_tab(ui, |app, ui, at| {
             let bot = &app.bot_list.rows[at].bot;

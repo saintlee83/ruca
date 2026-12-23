@@ -1,5 +1,5 @@
 //! Local profile and tool discovery. The two provider requests require a separate click.
-use super::{Desktop, Icon, Ui, controls, egui, icons, section, theme};
+use super::{Desktop, Icon, RichText, Ui, card, controls, egui, group, icons, quiet, theme};
 use crate::job::Job;
 use ruca_workspace::{
     Store,
@@ -181,13 +181,17 @@ impl Integrations {
             self.loading = None;
             self.snapshot = Some(result);
         }
+        ui.add_space(16.0);
         ui.horizontal(|ui| {
-            section(ui, "Task sources");
+            ui.label(RichText::new("Task sources").size(15.0));
             if controls::icon_button(ui, Icon::Refresh, "Refresh integrations").clicked() {
                 self.load(ui.ctx(), store, workspace, project);
             }
         });
-        ui.weak("Ruca uses the workspace’s account settings. CLI detection only checks the local search path.");
+        quiet(
+            ui,
+            "Ruca uses the workspace’s account settings. CLI detection only checks the local search path.",
+        );
         let snapshot = match &self.snapshot {
             Some(Ok(snapshot)) => snapshot,
             Some(Err(e)) => {
@@ -200,97 +204,95 @@ impl Integrations {
             }
         };
         for (provider, name, vars) in PROVIDERS {
-            ui.push_id(name, |ui| {
-                ui.add_space(10.0);
-                egui::Frame::new()
-                    .fill(p.card)
-                    .corner_radius(8)
-                    .inner_margin(12)
-                    .stroke((1.0, p.border))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                            if provider == Service::Gitlab {
-                                icons::paint(ui.painter(), rect, Icon::Gitlab, p.foreground);
-                            } else {
-                                icons::paint_brand(
-                                    ui.painter(),
-                                    rect,
-                                    &name.to_ascii_lowercase(),
-                                    p.foreground,
-                                );
-                            }
-                            ui.strong(name);
-                        });
-                        if let Some(label) = snapshot.accounts.get(&provider) {
-                            ui.label(label);
-                        } else {
-                            ui.weak(format!("Environment · {vars}"));
-                        }
-                        let command = match provider {
-                            Service::Github => Some(("gh", &snapshot.gh, &mut self.github)),
-                            Service::Gitlab => Some(("glab", &snapshot.glab, &mut self.gitlab)),
-                            _ => None,
-                        };
-                        if let Some((tool, location, quota)) = command {
-                            if let Some(path) = location {
-                                ui.add(
-                                    egui::Label::new(format!("{name} CLI · {}", path.display()))
-                                        .truncate(),
-                                )
-                                .on_hover_text(path.display().to_string());
-                            } else {
-                                ui.weak(format!("{name} CLI · {tool} not found on PATH"));
-                            }
-                            quota.show(ui, workspace, provider);
-                        }
-                    });
+            card(ui, name, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    if provider == Service::Gitlab {
+                        icons::paint(ui.painter(), rect, Icon::Gitlab, p.foreground);
+                    } else {
+                        icons::paint_brand(
+                            ui.painter(),
+                            rect,
+                            &name.to_ascii_lowercase(),
+                            p.foreground,
+                        );
+                    }
+                    ui.strong(name);
+                });
+                if let Some(label) = snapshot.accounts.get(&provider) {
+                    ui.label(label);
+                } else {
+                    ui.weak(format!("Environment · {vars}"));
+                }
+                let command = match provider {
+                    Service::Github => Some(("gh", &snapshot.gh, &mut self.github)),
+                    Service::Gitlab => Some(("glab", &snapshot.glab, &mut self.gitlab)),
+                    _ => None,
+                };
+                if let Some((tool, location, quota)) = command {
+                    if let Some(path) = location {
+                        ui.add(
+                            egui::Label::new(format!("{name} CLI · {}", path.display())).truncate(),
+                        )
+                        .on_hover_text(path.display().to_string());
+                    } else {
+                        ui.weak(format!("{name} CLI · {tool} not found on PATH"));
+                    }
+                    quota.show(ui, workspace, provider);
+                }
             });
         }
         if workspace.is_none() {
             ui.weak("Choose a workspace to check API limits.");
         }
-        section(ui, "PR check frequency");
-        ui.label("Choose how often the paired host refreshes GitHub pull request checks. Manual refresh stays available.");
-        let current = snapshot.policy.cadence;
-        let mut selected = current;
-        ui.add_enabled_ui(self.saving.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("checks-cadence")
-                .selected_text(cadence_name(current))
-                .show_ui(ui, |ui| {
-                    for item in [
-                        Cadence::Default,
-                        Cadence::Reduced,
-                        Cadence::Minimal,
-                        Cadence::Off,
-                    ] {
-                        ui.selectable_value(&mut selected, Some(item), cadence_name(Some(item)));
-                    }
-                })
-                .response
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::ComboBox,
-                        true,
-                        "PR check frequency",
-                    )
-                });
+        group(ui, "PR check frequency", |ui| {
+            quiet(
+                ui,
+                "Choose how often the paired host refreshes GitHub pull request checks. Manual refresh stays available.",
+            );
+            let current = snapshot.policy.cadence;
+            let mut selected = current;
+            ui.add_enabled_ui(self.saving.is_none(), |ui| {
+                egui::ComboBox::from_id_salt("checks-cadence")
+                    .selected_text(cadence_name(current))
+                    .show_ui(ui, |ui| {
+                        for item in [
+                            Cadence::Default,
+                            Cadence::Reduced,
+                            Cadence::Minimal,
+                            Cadence::Off,
+                        ] {
+                            ui.selectable_value(
+                                &mut selected,
+                                Some(item),
+                                cadence_name(Some(item)),
+                            );
+                        }
+                    })
+                    .response
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::ComboBox,
+                            true,
+                            "PR check frequency",
+                        )
+                    });
+            });
+            if selected != current {
+                let store = store.clone();
+                self.save_error = None;
+                self.saving = Some(Job::start(ui.ctx(), move || {
+                    store.set_github_check_policy(selected, None)
+                }));
+            }
+            if self.saving.is_some() {
+                ui.spinner();
+            }
+            if let Some(error) = &self.save_error {
+                ui.colored_label(p.destructive, error.to_string());
+            }
         });
-        if selected != current {
-            let store = store.clone();
-            self.save_error = None;
-            self.saving = Some(Job::start(ui.ctx(), move || {
-                store.set_github_check_policy(selected, None)
-            }));
-        }
-        if self.saving.is_some() {
-            ui.spinner();
-        }
-        if let Some(error) = &self.save_error {
-            ui.colored_label(p.destructive, error.to_string());
-        }
     }
 }
 

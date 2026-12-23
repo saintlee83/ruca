@@ -4,6 +4,7 @@ mod db;
 mod worker;
 
 use super::{Uuid, egui};
+use crate::settings::{group, quiet};
 use crate::{Desktop, controls};
 use egui::{Context, Event, Id, ImeEvent, Key as Button, RichText, Ui};
 use regex::Regex;
@@ -157,22 +158,31 @@ impl Desktop {
     }
 
     pub(crate) fn chat_settings(&mut self, ui: &mut Ui) {
-        controls::switch_row(ui, &mut self.settings.chat_changed_files, CHANGED_FILES);
-        ui.label(RichText::new("List changed files and line counts below each reply.").weak());
-        let now = controls::switch_row(ui, &mut self.settings.remember_chat_text, LABEL);
-        if now.changed() {
-            self.sync_chat_drafts(ui.ctx());
-        }
-        ui.label(ENABLE_HINT);
-        ui.label(RichText::new("Up to 128 drafts of 64 KiB each. Attachments, replies, generated prompts and recognizable credentials are excluded. Avoid entering secrets.").weak());
-        if let Some(error) = self.chat_text.failure {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if error == ERASE_FAILED && ui.button("Retry deletion").clicked() {
-                self.chat_text.requested = Some(true);
+        group(ui, "Turn activity", |ui| {
+            controls::switch_row(ui, &mut self.settings.chat_changed_files, CHANGED_FILES);
+            quiet(ui, "List changed files and line counts below each reply.");
+        });
+        group(ui, "Drafts", |ui| {
+            let now = controls::switch_row(ui, &mut self.settings.remember_chat_text, LABEL);
+            if now.changed() {
                 self.sync_chat_drafts(ui.ctx());
             }
-        }
-        super::naming::setting(ui, &mut self.settings.chat_auto_name);
+            quiet(ui, ENABLE_HINT);
+            quiet(
+                ui,
+                "Up to 128 drafts of 64 KiB each. Attachments, replies, generated prompts and recognizable credentials are excluded. Avoid entering secrets.",
+            );
+            if let Some(error) = self.chat_text.failure {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                if error == ERASE_FAILED && ui.button("Retry deletion").clicked() {
+                    self.chat_text.requested = Some(true);
+                    self.sync_chat_drafts(ui.ctx());
+                }
+            }
+        });
+        group(ui, "Chat names", |ui| {
+            super::naming::setting(ui, &mut self.settings.chat_auto_name);
+        });
     }
 }
 
