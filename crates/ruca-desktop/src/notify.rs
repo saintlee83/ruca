@@ -1,47 +1,62 @@
-//! Desktop notifications, through the tool each platform already has.
+//! Desktop notifications: the app's own on macOS once it runs from a bundle, otherwise
+//! through the tool each platform already has.
 
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
+mod mac;
 pub(crate) mod sound;
 #[cfg(all(test, unix))]
 mod tests;
 
-/// Shows a notification. Best effort: on a machine without the platform's tool nothing
-/// is shown, and the dot on the tab still says what happened.
-// shortcut: macOS and Linux only, and macOS shows it as Script Editor's; use the platform
-// notification APIs once the app ships with an identity of its own.
-pub fn send(title: &str, body: &str, sound: &str, volume: u8) {
+use crate::{activity::ThreadKey, egui};
+use std::{path::PathBuf, sync::Mutex};
+
+/// The workspace and the pane or chat a notification is about. It stays in this process: what
+/// a notification hands back only says that it was clicked.
+pub(crate) type Target = (PathBuf, ThreadKey);
+
+/// The last click not followed yet, with its target when the notification has one.
+static CLICKED: Mutex<Option<Option<Target>>> = Mutex::new(None);
+
+pub(crate) fn clicked() -> Option<Option<Target>> {
+    CLICKED.lock().unwrap().take()
+}
+
+#[cfg(unix)]
+#[cfg_attr(test, allow(dead_code))]
+fn follow(ctx: &egui::Context, target: Option<Target>) {
+    *CLICKED.lock().unwrap() = Some(target);
+    ctx.request_repaint();
+}
+
+/// Shows a notification, whose click leads to `target`. Best effort: on a machine without the
+/// platform's tool nothing is shown, and the dot on the tab still says what happened.
+// shortcut: macOS and Linux only; add Windows when its notifications are taken up.
+pub(crate) fn send(
+    ctx: &egui::Context,
+    title: &str,
+    body: &str,
+    sound: &str,
+    volume: u8,
+    target: Option<Target>,
+) {
     #[cfg(not(test))]
     sound::play(sound, volume, None);
-    #[cfg(all(unix, not(test)))]
-    {
+    #[cfg(all(target_os = "macos", not(test)))]
+    if mac::bundled() {
+        mac::send(ctx, title, body, target);
+    } else {
         // The texts go in as arguments: nothing in a pane's name is read as a script.
-        #[cfg(target_os = "macos")]
-        let (program, script): (_, &[&str]) = (
-            "osascript",
-            &[
+        let mut command = std::process::Command::new("osascript");
+        command
+            .args([
                 "-e",
                 "on run argv",
                 "-e",
                 "display notification (item 2 of argv) with title (item 1 of argv)",
                 "-e",
                 "end run",
-            ],
-        );
-        #[cfg(not(target_os = "macos"))]
-        let (program, script): (_, &[&str]) = if sound == "system" {
-            ("notify-send", &["--app-name=Ruca", "--"])
-        } else {
-            (
-                "notify-send",
-                &[
-                    "--app-name=Ruca",
-                    "--hint=boolean:suppress-sound:true",
-                    "--",
-                ],
-            )
-        };
-        let mut command = std::process::Command::new(program);
-        command
-            .args(script)
+            ])
             .args([title, body])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -49,6 +64,78 @@ pub fn send(title: &str, body: &str, sound: &str, volume: u8) {
         // Waited for off the UI thread, so the tool leaves no zombie behind.
         std::thread::spawn(move || drop(command.status()));
     }
+    #[cfg(all(unix, not(target_os = "macos"), not(test)))]
+    {
+        let (ctx, texts) = (ctx.clone(), [title.to_owned(), body.to_owned()]);
+        let quiet = sound != "system";
+        std::thread::spawn(move || {
+            if notify_send("notify-send".as_ref(), &texts, quiet) {
+                follow(&ctx, target);
+            }
+        });
+    }
     #[cfg(not(all(unix, not(test))))]
-    let _ = (title, body, sound, volume);
+    let _ = (ctx, title, body, sound, volume, target);
+}
+
+/// Shows a notification with `notify-send` and waits until it is gone. True when it was clicked.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn notify_send(program: &std::ffi::OsStr, texts: &[String; 2], quiet: bool) -> bool {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // shortcut: a click on a notification past this many open ones does nothing; speak to the
+    // desktop's D-Bus service directly to follow any number without a process each.
+    const FOLLOWED: usize = 16;
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+    let run = |action: &[&str]| {
+        let mut command = Command::new(program);
+        command.arg("--app-name=Ruca").args(action);
+        if quiet {
+            command.arg("--hint=boolean:suppress-sound:true");
+        }
+        command
+            .arg("--")
+            .args(texts)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    };
+    let shown = (WAITING.fetch_add(1, Ordering::Relaxed) < FOLLOWED)
+        // The action a click on the notification itself stands for.
+        .then(|| run(&["--action=default=Open", "--wait"]).ok())
+        .flatten()
+        .filter(|out| out.status.success());
+    WAITING.fetch_sub(1, Ordering::Relaxed);
+    match shown {
+        Some(out) => out.stdout.trim_ascii() == b"default",
+        // Before libnotify 0.8 the tool refuses the options without showing anything.
+        None => {
+            let _ = run(&[]);
+            false
+        }
+    }
+}
+
+/// Orca's first notification on macOS, sent once so that the system asks for permission then.
+#[cfg(target_os = "macos")]
+pub(crate) fn introduce(ctx: &egui::Context, settings: &mut crate::state::Settings) {
+    if !settings.notifications || settings.notify_introduced || !mac::bundled() {
+        return;
+    }
+    settings.notify_introduced = true;
+    send(
+        ctx,
+        "Ruca is ready to notify you",
+        "Allow notifications so Ruca can alert you when agents finish or terminals need attention.",
+        "none",
+        0,
+        None,
+    );
+}
+
+/// Whether the user turned Ruca's notifications off in macOS, as last heard from the system.
+#[cfg(target_os = "macos")]
+pub(crate) fn refused(ctx: &egui::Context) -> bool {
+    mac::bundled() && mac::refused(ctx)
 }

@@ -21,6 +21,8 @@ pub enum Navigation {
     Workspace(PathBuf),
     Created(Box<crate::creation::Created>),
     Attached(Box<crate::right_sidebar::folder::Visit>),
+    /// A file handed over by the system, in another workspace.
+    Launched(Box<crate::open_files::Found>),
     Linked(Box<(Project, crate::issues::workspaces::OpenTarget)>),
     /// Resume only after any edits in the originating workspace have been settled.
     ResumeConversation(
@@ -28,7 +30,7 @@ pub enum Navigation {
         ruca_sessions::Uuid,
         crate::workbench::agent_drop::SessionTarget,
     ),
-    Activity(PathBuf, Option<ruca_sessions::Uuid>),
+    Activity(PathBuf, Option<crate::activity::ThreadKey>),
     ChatActivity(PathBuf, ChatTarget),
     Bot(crate::bots::Visit),
     OpenTab(crate::sidebar::TabTarget),
@@ -400,7 +402,7 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Activity(path, pane) => self.visit_activity(path, pane),
+            Navigation::Activity(path, thread) => self.visit_activity(path, thread),
             Navigation::ChatActivity(path, ChatTarget::Conversation(id)) => {
                 self.visit_chat_thread(path, id)
             }
@@ -414,6 +416,7 @@ impl Desktop {
             }
             Navigation::Created(new) => self.open_created(ctx, *new),
             Navigation::Attached(visit) => self.visit_attached(ctx, *visit),
+            Navigation::Launched(found) => self.show_file(ctx, *found),
             Navigation::Linked(visit) => self.visit_task_target(ctx, visit.0, visit.1),
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;

@@ -1,4 +1,4 @@
-//! Only read the selected run's first turn. A chat can have later replies,
+//! Only read the selected run's own turn. A chat can have other replies,
 //! and its current automation may now use a different prompt or bot.
 use super::{Ask, BotTarget, Key, Refresh, Row, Run, Status, controls, destination, stamp, theme};
 use crate::job::Job;
@@ -52,8 +52,13 @@ impl Detail {
                 self.content = None;
             }
             self.observed = Some(current);
-            let (store, id, number, folder) =
-                (sessions.clone(), run.chat, run.turn, run.workspace.clone());
+            let (store, key, id, number, folder) = (
+                sessions.clone(),
+                run.id,
+                run.chat,
+                run.turn,
+                run.workspace.clone(),
+            );
             self.pending = Some(Job::start(ui.ctx(), move || {
                 let chats = store.chats()?;
                 let record = chats.info(id)?;
@@ -68,15 +73,13 @@ impl Detail {
                             .history(id, n.checked_add(1), 1)?
                             .pop()
                             .filter(|t| t.number == n)
-                            .ok_or_else(|| {
-                                io::Error::other("This run’s first turn is unavailable.")
-                            })
+                            .ok_or_else(|| io::Error::other("This run’s turn is unavailable."))
                     })
                     .transpose()?;
                 Ok(Content {
                     provider: record.provider,
                     precheck: if turn.is_none() {
-                        chats.precheck_output(id)?
+                        chats.precheck_output(key)?
                     } else {
                         None
                     },
@@ -108,7 +111,7 @@ impl Detail {
         } else {
             "Back to runs"
         };
-        let index = row.runs.iter().position(|run| run.chat == self.key.chat);
+        let index = row.runs.iter().position(|run| run.id == self.key.run);
         let mut step = None;
         let mut leave = false;
         ui.horizontal_wrapped(|ui| {

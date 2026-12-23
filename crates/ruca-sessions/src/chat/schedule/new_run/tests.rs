@@ -248,7 +248,7 @@ fn a_schedule_stored_before_new_run_keeps_its_workspace() -> io::Result<()> {
         .db
         .execute_batch(
             "DROP VIEW ended_unstarted_runs; DROP VIEW schedule_settings; DROP TRIGGER schedule_worktree_guard;
-             DROP TRIGGER schedule_worktree_removed; DROP TABLE schedule_worktrees;",
+             DROP TRIGGER schedule_worktree_removed; DROP TABLE schedule_worktrees; DROP TABLE schedule_run_turns;",
         )
         .unwrap();
     drop(chats);

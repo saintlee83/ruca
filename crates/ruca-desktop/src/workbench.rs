@@ -2125,6 +2125,7 @@ impl Desktop {
         let mut resume = None;
         let mut history = None;
         let mut file_action = None;
+        let mut automation = None;
         let here = path.clone();
         let links = self
             .explorer
@@ -2226,6 +2227,7 @@ impl Desktop {
                     );
                 });
                 file_action = chat.file_action.take();
+                automation = chat.take_automation();
                 resume = chat.continue_cli.take();
                 history = chat.history.take();
             }
@@ -2244,6 +2246,7 @@ impl Desktop {
                 let opened = chat.take_open_tab();
                 history = chat.history.take();
                 file_action = chat.file_action.take();
+                automation = chat.take_automation();
                 if let Some(opened) = opened {
                     self.benches.entry(path.clone()).or_default().reveal(opened);
                 }
@@ -2275,6 +2278,7 @@ impl Desktop {
                     *title = now;
                 }
                 file_action = chat.file_action.take();
+                automation = chat.take_automation();
             }
             Some(Tab::Room(group, id, title)) => {
                 let room = self
@@ -2413,6 +2417,9 @@ impl Desktop {
             // A workspace with no tab left offers the page that starts a session.
             Some(Tab::Starting(_)) => controls::empty_state(ui, "Starting terminal…"),
             Some(Tab::NewSession) | None => self.session_page(ui, path),
+        }
+        if let Some(id) = automation {
+            self.open_automation(id);
         }
         if let Some(action) = file_action {
             self.chat_file_action(ui.ctx(), &here, index, action);
