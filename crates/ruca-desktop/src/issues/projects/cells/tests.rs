@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod board;
+
 fn project() -> Project {
     serde_json::from_value(json!({"id":"P","host":"github.com","owner":"acme",
         "ownerType":"organization","number":12,"title":"Road safety"}))
@@ -30,7 +32,7 @@ fn reply(view: &str, number: u32, estimate: f64) -> Value {
         {"id":"i1","title":"Sprint 1","startDate":"2026-01-05","duration":14,"completed":true},
         {"id":"i2","title":"Sprint 2","startDate":"2026-01-19","duration":14,"completed":false}]});
     let estimates = field("E", "NUMBER", "Estimate");
-    json!({"ok":true,"data":{"project":{"id":"P","host":"github.com","owner":"acme","ownerType":"organization","number":12,"title":"Road safety"},
+    json!({"ok":true,"data":{"project":{"id":"P","host":"github.com","owner":"acme","ownerType":"organization","number":12,"title":"Road safety","editable":true},
     "selectedView":{"id":view,"number":number,"name":view,"layout":"TABLE_LAYOUT","filter":"",
         "fields":[field("T","TITLE","Title"),status,sprint,estimates,field("N","TEXT","Note"),field("D","DATE","Due"),field("R","REPOSITORY","Repository")],
         "verticalGroupByFields":[status],"groupByFields":[],"sortByFields":[{"direction":"ASC","field":estimates}]},

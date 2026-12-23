@@ -86,6 +86,28 @@ impl Issue {
             loaded: Instant::now(),
         })
     }
+
+    fn item(&self, remote: Remote) -> Option<people::Item> {
+        Some(people::Item::Issue(self.target.clone()?, remote))
+    }
+
+    /// Shows a label, assignee or state changed here before the issue is read again.
+    fn apply_people(&mut self, remote: Remote, ctx: &egui::Context) {
+        let Some(item) = self.item(remote) else {
+            return;
+        };
+        let shared = people::editor(ctx, &item);
+        let mut editor = shared.lock().unwrap();
+        if let Some(item) = editor
+            .confirmed(ctx, &self.updated, self.loaded)
+            .and_then(Issue::from_item)
+        {
+            self.state = item.state;
+            self.labels = item.labels;
+            self.assignees = item.assignees;
+            self.updated = item.updated;
+        }
+    }
 }
 
 /// What a worktree for an issue starts with.
@@ -643,6 +665,11 @@ impl Issues {
             }
             return None;
         }
+        let remote = self.remote;
+        for issue in &mut self.rows {
+            issue.apply_people(remote, ui.ctx());
+        }
+        people::notices(ui, self.rows.iter().filter_map(|issue| issue.item(remote)));
         let fill = RowFill {
             hover: p.hover(p.background),
             current: p.accent,
@@ -709,25 +736,52 @@ impl Issues {
                                 "Closed" => (Icon::named("CircleX"), p.destructive),
                                 _ => (Icon::CircleDot, p.status_success),
                             };
-                            let pill_text = if issue.state == "Open" {
-                                format!("#{}", issue.number)
-                            } else {
-                                format!("#{} · {}", issue.number, issue.state)
-                            };
                             let row = row.on_hover_text(format!(
                                 "#{} {} · {}",
                                 issue.number, issue.title, issue.state
                             ));
+                            let assigned = people::assigned(&issue.assignees);
+                            let item = issue.item(remote);
+                            let editor = item.as_ref().map(|item| people::editor(ui.ctx(), item));
+                            let mut editing = item
+                                .as_ref()
+                                .zip(editor.as_ref().map(|editor| editor.lock().unwrap()));
+                            let state = match &editing {
+                                Some((_, editor)) if editor.sending() => "Saving…",
+                                _ => issue.state,
+                            };
+                            let pill_text = if state == "Open" {
+                                format!("#{}", issue.number)
+                            } else {
+                                format!("#{} · {state}", issue.number)
+                            };
+                            let state_label =
+                                format!("Status of #{}: {}", issue.number, issue.state);
                             if wide {
                                 use table::Item;
-                                let labels = issue.labels.join(" · ");
-                                table::columns(rect).paint(
+                                let labels = issue.labels.iter().cloned().chain(assigned);
+                                let mut cells = table::columns(rect);
+                                if let Some((item, editor)) = &mut editing {
+                                    let at = cells.status.expand2(egui::vec2(5., -10.));
+                                    let button = people::hit(ui, at, item, "state", &state_label);
+                                    editor.states(ui, &button, path, item, issue.state);
+                                    let tools = cells.tools();
+                                    editor.row(
+                                        ui,
+                                        tools,
+                                        path,
+                                        item,
+                                        &issue.labels,
+                                        &issue.assignees,
+                                    );
+                                }
+                                cells.paint(
                                     ui,
                                     table::Data {
-                                        detail: &labels,
+                                        detail: &labels.collect::<Vec<_>>().join(" · "),
                                         ..issue.data()
                                     },
-                                    Some((issue.state, color)),
+                                    Some((state, color)),
                                 );
                             } else {
                                 let galley = controls::truncated(
@@ -741,6 +795,21 @@ impl Issues {
                                     pos2(rect.left() + 10.0, top - 9.0),
                                     egui::vec2(galley.size().x + 26.0, 18.0),
                                 );
+                                let mut end = start_rect.left() - 12.0;
+                                if let Some((item, editor)) = &mut editing {
+                                    let button = people::hit(ui, pill, item, "state", &state_label);
+                                    editor.states(ui, &button, path, item, issue.state);
+                                    let tools = rect.with_min_x(end - 48.).with_max_x(end);
+                                    editor.row(
+                                        ui,
+                                        tools,
+                                        path,
+                                        item,
+                                        &issue.labels,
+                                        &issue.assignees,
+                                    );
+                                    end = tools.left() - 6.;
+                                }
                                 ui.painter().rect_stroke(
                                     pill,
                                     6,
@@ -762,7 +831,6 @@ impl Issues {
                                     p.muted_foreground,
                                 );
                                 let mut x = pill.right() + 10.0;
-                                let end = start_rect.left() - 12.0;
                                 x += controls::text(
                                     ui,
                                     pos2(x, top),
@@ -805,7 +873,10 @@ impl Issues {
                                     ui,
                                     pos2(pill.left(), rect.top() + 37.0),
                                     end - pill.left(),
-                                    &issue.author,
+                                    &std::iter::once(issue.author.clone())
+                                        .chain(assigned)
+                                        .collect::<Vec<_>>()
+                                        .join(" · "),
                                     theme::sans(12.0),
                                     p.muted_foreground,
                                 );

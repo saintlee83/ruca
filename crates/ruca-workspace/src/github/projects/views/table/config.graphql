@@ -5,3 +5,4 @@ view(number:$view){
   __VERTICAL__
   sortByFields(first:10){nodes{direction field{...ViewField}}}
 }
+viewerCanUpdate closed

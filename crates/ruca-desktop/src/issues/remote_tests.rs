@@ -55,7 +55,21 @@ fn window() -> Window {
 }
 
 fn switch(h: &mut Window, label: &str) {
-    h.get_by_label(label).click();
+    if label.starts_with('#') {
+        // The middle of a row can be one of its buttons, so click its title.
+        let pos = h.get_by_label(label).rect().left_center() + egui::vec2(120., 0.);
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+    } else {
+        h.get_by_label(label).click();
+    }
     h.run_steps(4);
     let shown = h.state().tasks.issues.as_ref().unwrap();
     match label {
