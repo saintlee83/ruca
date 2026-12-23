@@ -46,6 +46,7 @@ mod pictures;
 mod queue;
 mod reply;
 pub(crate) mod room;
+pub(crate) mod shell_variables;
 pub(crate) mod stopped;
 mod subagents;
 mod tabs;

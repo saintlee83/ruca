@@ -218,6 +218,10 @@ fn run_desktop(
             // Full screen would switch to the window's own space.
             desktop.fullscreen_pending &= !background;
             desktop.prepare_window(&cc.egui_ctx);
+            if !cfg!(windows) {
+                ruca_sessions::chat::shell_env::choose(&desktop.settings.chat_shell_variables);
+                ruca_sessions::chat::shell_env::read();
+            }
             desktop.instance = instance;
             if let Some(instance) = &mut desktop.instance {
                 #[cfg(windows)]

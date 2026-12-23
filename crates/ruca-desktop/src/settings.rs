@@ -205,6 +205,8 @@ impl Pane {
                 crate::chat::behavior::LINK_PREVIEWS,
                 crate::chat::behavior::MARKDOWN,
                 crate::chat::behavior::CONTINUE,
+                #[cfg(not(windows))]
+                crate::chat::shell_variables::LABEL,
             ],
             Self::Bots => &[
                 "Show bots",
@@ -1192,6 +1194,13 @@ impl Desktop {
                 self.chat_settings(ui);
                 group(ui, "Behavior", |ui| {
                     crate::chat::behavior::settings(ui, &mut self.settings.chat_behavior);
+                    // Windows gives an app the user's variables itself.
+                    if !cfg!(windows) {
+                        crate::chat::shell_variables::settings(
+                            ui,
+                            &mut self.settings.chat_shell_variables,
+                        );
+                    }
                 });
             }
             Pane::Git => self.git_settings(ui),

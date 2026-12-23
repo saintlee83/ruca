@@ -44,6 +44,7 @@ pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
+pub mod shell_env;
 pub mod sleep;
 pub mod steps;
 pub mod stopped;
@@ -957,14 +958,16 @@ impl Chats {
             TURN_WORKER.into(),
             sid.to_string().into(),
         ];
-        match self.store.start_as(
-            sid,
-            cwd,
-            &args,
-            worker,
-            Some(super::Purpose::Turn(provider.name())),
-            None,
-        ) {
+        match self.shell_environment(sid).and_then(|variables| {
+            self.store.start_as(
+                sid,
+                cwd,
+                &args,
+                worker,
+                Some(super::Purpose::Turn(provider.name(), &variables)),
+                None,
+            )
+        }) {
             Ok(session) => Ok(session.worker),
             Err(err) => {
                 self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;
@@ -1096,6 +1099,7 @@ impl Chats {
         });
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
+        shell_env::apply(&mut cmd);
         if handoff {
             delegation::provider_environment(&mut cmd);
         }

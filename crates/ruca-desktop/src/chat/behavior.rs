@@ -91,6 +91,9 @@ pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
         MARKDOWN => "markdown rich text",
         CONTINUE => "continue in terminal cli",
         CONTINUE_LIMITS => "auto-continue usage limit reset",
+        super::shell_variables::LABEL => {
+            "share shell variables with chats environment env login shell profile export path"
+        }
         COMPACT_IDLE => "compaction prompt cache usage context",
         _ => "",
     };
