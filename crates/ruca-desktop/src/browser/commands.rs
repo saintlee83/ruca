@@ -168,6 +168,7 @@ impl Browser {
                 self.retry()
             }
             Back | Forward | Reload | HardReload | Stop => {
+                self.page.dialogs.leave();
                 if action == Stop {
                     self.loading = false;
                     self.page.wanted = None;
@@ -282,7 +283,16 @@ impl Browser {
                     if finished {
                         self.apply_zoom();
                         self.find.loaded();
+                        // A local page has its files from the workspace, and none for its tab.
+                        if self.local_root.is_none()
+                            && let (Some(view), Some(native)) = (&self.page.view, &self.page.native)
+                        {
+                            native.icon(view, self.icon.ask(self.committed.as_ref()));
+                        }
                     } else {
+                        self.icon.ask(None);
+                        self.page.dialogs = Default::default();
+                        self.page.uploads.left_page();
                         self.title = None;
                         self.idle.committed();
                         self.find.changed_page();
@@ -290,6 +300,8 @@ impl Browser {
                     }
                 }
                 Told::Title(value) => self.title = clean_title(&value),
+                Told::Icon(turn, icon) => self.icon.answered(ctx, turn, icon),
+                Told::Dialog(asked) => self.page.dialogs.ask(asked),
                 Told::Found(id, matched) => self.find.found(id, matched),
                 Told::Failed { url, domain, code } => self.failed(url, &domain, code, editing),
                 Told::Crashed => {
@@ -300,6 +312,8 @@ impl Browser {
                 }
             }
         }
+        self.icon.poll(ctx);
+        self.page.uploads.poll(ctx);
         (activate, popup)
     }
 }

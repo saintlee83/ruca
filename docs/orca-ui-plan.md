@@ -356,7 +356,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
-- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and Mute Tab remain.
+- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `browser/favicon.rs`, `workbench/tab_menu.rs`. Embedded macOS pages show their icon. Mute Tab remains: WKWebView has no public way to mute a page. WebKitGTK and WebView2 have one, but their pages run in separate windows that wry gives no mute call for.
 - ✓ [S] Offer Back, Forward, Reload, Stop, Retry and Hard Reload — `browser/commands.rs`, `browser/recovery.rs` on macOS.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
@@ -380,8 +380,8 @@ Further visible browser features; platform-specific via wry and page scripts —
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
 - ✓ [M] Allow downloads with a download list — `browser/downloads.rs`. Files go to Downloads under a free name. The web view adapter reports no progress and offers no cancel, so the list shows neither. Local previews refuse downloads.
 - ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.
-- [M] Drop workspace files onto page file inputs — `browser.rs`
-- ◐ [M] Handle media permission requests and JavaScript dialogs — `browser/native.rs`. Local previews deny media requests. Web pages use WebKit’s default permission handling. Custom dialog handling remains open.
+- ✓ [M] Drop workspace files onto page file inputs — `browser/upload.rs`, `workbench/file_drop.rs`. Embedded macOS pages only. The page gets temporary copies, so a text field that takes a file’s path does not learn where the workspace is.
+- ◐ [M] Handle media permission requests and JavaScript dialogs — `browser/native.rs`, `browser/dialogs.rs`. Local previews deny media requests. Web pages use WebKit’s default permission handling. Embedded macOS pages show alert, confirm and prompt in Ruca’s own dialog. As in Orca, beforeunload never holds a page back. Linux and Windows windows keep their system dialogs, and a separate macOS window still shows none.
 - ✓ [L] Preview saved HTML in a workspace browser tab — `browser/preview.rs`. The embedded page is scoped to the originating workspace.
 
 ### 23. Browser annotate and grab
@@ -621,7 +621,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Offer additional commands with no default shortcut — `shortcuts.rs, workbench/changes_mode.rs`
 - ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
-- ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane or a chat input. Browser upload controls and the workspace creation note remain.
+- ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane, a chat input or an embedded macOS page. The workspace creation note remains.
 - ◐ [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — `cli_requests.rs, single_instance.rs, ruca-sessions/src/desktop.rs, ruca-cli/src/desktop.rs` — The commands work on the window of the same profile. `terminal close` refuses a working or pinned terminal. Starting and waking the real app without focus has not been verified, and panes of a workspace that was not opened in the window yet cannot be reached.
 - ◐ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs` — Every text field offers Cut, Copy, Paste and Select All. Spelling suggestions, Add to Dictionary and the rich Markdown Format and Insert submenus remain.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`

@@ -1,0 +1,218 @@
+//! The page's `alert`, `confirm` and `prompt`, shown over that page only. The page stands still
+//! until it has its answer, so a dialog gives one however it goes away.
+//!
+//! WebKit has no public hook for `beforeunload` and lets the page go, as Orca does.
+use super::{Url, egui};
+use crate::controls;
+use egui::{Align2, RichText};
+use std::time::{Duration, Instant};
+
+/// Characters of a page's words that are shown.
+const TEXT: usize = 10_000;
+/// Seconds before a dialog takes an answer, so that the key or double click that made the page
+/// open it does not also close it.
+// shortcut: a key held through a longer system repeat delay still answers, ask AppKit for the
+// key's state if that ever matters.
+const HELD: f64 = 0.5;
+/// How long a page the user is leaving gets no more dialogs. Moving within a page ends without
+/// a word from WebKit, so this ends by itself.
+const LEAVING: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
+type Answer = Box<dyn FnOnce(Option<&str>)>;
+
+pub(super) struct Asked {
+    kind: Kind,
+    title: String,
+    message: String,
+    text: String,
+    answer: Option<Answer>,
+}
+
+impl Asked {
+    /// `answer` is called once: with the prompt's text for OK, and with none for anything else.
+    pub fn new(
+        kind: Kind,
+        origin: Option<&Url>,
+        message: &str,
+        text: &str,
+        answer: impl FnOnce(Option<&str>) + 'static,
+    ) -> Self {
+        let short = |text: &str| text.chars().take(TEXT).collect();
+        Self {
+            kind,
+            title: origin.map_or("This page says".into(), |url| {
+                format!("{} says", url.origin().ascii_serialization())
+            }),
+            message: short(message),
+            text: short(text),
+            answer: Some(Box::new(answer)),
+        }
+    }
+
+    fn reply(&mut self, accepted: bool) {
+        if let Some(answer) = self.answer.take() {
+            answer(accepted.then_some(self.text.as_str()));
+        }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.reply(false);
+    }
+}
+
+struct Open {
+    asked: Asked,
+    since: Option<f64>,
+    ready: bool,
+    /// The keyboard was here, or nowhere, when the last frame ended.
+    held: bool,
+    composing: bool,
+    stop: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Dialogs {
+    open: Option<Open>,
+    count: u32,
+    quiet: bool,
+    left: Option<Instant>,
+}
+
+impl Dialogs {
+    /// One dialog at a time: a second frame's is dismissed, as in Orca.
+    pub fn ask(&mut self, asked: Asked) {
+        let leaving = self.left.is_some_and(|at| at.elapsed() < LEAVING);
+        if self.quiet || leaving || self.open.is_some() {
+            return;
+        }
+        self.count += 1;
+        self.open = Some(Open {
+            asked,
+            since: None,
+            ready: false,
+            held: true,
+            composing: false,
+            stop: false,
+        });
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The user leaves the page, which cannot go while it waits for an answer.
+    pub fn leave(&mut self) {
+        self.open = None;
+        self.left = Some(Instant::now());
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, id: egui::Id, place: egui::Rect, focused: bool) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let wait = HELD - (now - *open.since.get_or_insert(now));
+        let ready = wait <= 0.0;
+        if !ready {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+        let grab = ready
+            && focused
+            && !std::mem::replace(&mut open.ready, ready)
+            && ctx.memory(|m| m.focused().is_none());
+        let mut answer = None;
+        egui::Area::new(id)
+            .order(egui::Order::Middle)
+            .pivot(Align2::CENTER_CENTER)
+            .fixed_pos(place.center())
+            .constrain_to(place)
+            .show(ctx, |ui| {
+                controls::dialog_frame(ctx).show(ui, |ui| {
+                    ui.set_width((place.width() - 64.0).clamp(160.0, 400.0));
+                    let asked = &mut open.asked;
+                    ui.label(RichText::new(&asked.title).size(16.0).strong());
+                    egui::ScrollArea::vertical()
+                        .max_height(place.height() * 0.5)
+                        .show(ui, |ui| {
+                            let text = RichText::new(&asked.message).size(13.0).weak();
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                    let mut ours = Vec::new();
+                    let mut composing = false;
+                    if asked.kind == Kind::Prompt {
+                        composing = controls::ime_navigation(ui, &mut open.composing, open.held);
+                        let field = ui.add_enabled(
+                            ready,
+                            egui::TextEdit::singleline(&mut asked.text)
+                                .id(id.with("answer"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        ctx.accesskit_node_builder(field.id, |node| node.set_label("Answer"));
+                        controls::keep_ime_focus(&field, open.composing);
+                        if grab {
+                            super::select_all(ctx, &field, &asked.text);
+                        }
+                        if !composing
+                            && field.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            answer = Some(true);
+                        }
+                        ours.push(field.id);
+                    }
+                    if self.count > 1 {
+                        let label = "Don’t let this page open more dialogs";
+                        ours.push(ui.checkbox(&mut open.stop, label).id);
+                    }
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        let ok = controls::primary_button(ui, ready, "OK");
+                        if ok.clicked() {
+                            answer = Some(true);
+                        }
+                        if grab && asked.kind != Kind::Prompt {
+                            ok.request_focus();
+                        }
+                        ours.push(ok.id);
+                        if asked.kind != Kind::Alert {
+                            let cancel = controls::ghost_button(ui, ready, "Cancel");
+                            if cancel.clicked() {
+                                answer = Some(false);
+                            }
+                            ours.push(cancel.id);
+                        }
+                    });
+                    let free = ctx.memory(|m| m.top_modal_layer().is_none())
+                        && !egui::Popup::is_any_open(ctx);
+                    if ready
+                        && focused
+                        && open.held
+                        && free
+                        && !composing
+                        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        answer = answer.or(Some(false));
+                    }
+                    open.held = ctx.memory(|m| m.focused().is_none_or(|id| ours.contains(&id)));
+                });
+            });
+        if let Some(accepted) = answer {
+            self.quiet = open.stop;
+            open.asked.reply(accepted);
+            self.open = None;
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
