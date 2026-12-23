@@ -689,6 +689,8 @@ pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
                 facts: parsed.facts,
                 over: parsed.over,
             });
+        } else if parsed.over > 0 {
+            left.unusable.push(clean(&file));
         }
     }
     if read.notes.is_empty() {
