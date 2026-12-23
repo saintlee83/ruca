@@ -370,30 +370,39 @@ impl Failure {
     }
 }
 
+impl super::Review {
+    /// The failure's dialog, and the agent request it or the panel's AI Fix made.
+    pub(crate) fn recovery(&mut self, ctx: &egui::Context) -> Option<super::Activation> {
+        let state = &mut self.actions;
+        let (worktree, failure) = (self.worktree.as_ref()?, state.failure.as_ref()?);
+        if state.details && failure.dialog(ctx, &mut state.message, &mut state.fix) {
+            state.details = false;
+        }
+        std::mem::take(&mut state.fix).then(|| {
+            state.details = false;
+            let (action, prompt) = failure.prompt(worktree);
+            super::Activation::Agent(action, prompt)
+        })
+    }
+}
+
 impl Desktop {
     /// Process these controls after the agent picker, so the key or click that
     /// asks for AI assistance cannot also confirm an agent launch.
     pub(crate) fn review_recovery_dialog(&mut self, ctx: &egui::Context) {
-        let state = &mut self.review.actions;
         if self.page != Page::Workbench
             || !self.right_sidebar_open
             || self.activity != Activity::SourceControl
             || self.workspace != self.review.worktree
         {
-            state.details = false;
-            state.fix = false;
+            self.review.actions.details = false;
+            self.review.actions.fix = false;
             return;
         }
-        let (Some(worktree), Some(failure)) = (&self.workspace, &state.failure) else {
-            return;
-        };
-        if state.details && failure.dialog(ctx, &mut state.message, &mut state.fix) {
-            state.details = false;
-        }
-        if std::mem::take(&mut state.fix) {
-            state.details = false;
-            let (action, prompt) = failure.prompt(worktree);
-            self.open_agent_action(worktree.clone(), action, &prompt);
+        if let Some(worktree) = self.workspace.clone()
+            && let Some(request) = self.review.recovery(ctx)
+        {
+            self.activate_review(ctx, &worktree, Some(request));
             ctx.request_repaint();
         }
     }

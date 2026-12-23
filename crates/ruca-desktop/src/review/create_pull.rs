@@ -108,7 +108,7 @@ impl Review {
             done |= pane.poll_submission(ctx);
         }
         if done {
-            self.invalidate();
+            self.outdate();
             self.pulls_changed = Some(worktree.to_owned());
         }
     }
