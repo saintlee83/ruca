@@ -45,7 +45,7 @@ static PRIVATE_NOTE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PRIVATE_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(credentials|devices|identity|sessions|vault|mcp-tokens|logs|sandboxes|codex-home|\.git|node_modules)$",
+        r"(?i)^(credentials|devices|identity|vault|mcp-tokens|logs|sandboxes|codex-home|\.git|node_modules|histor(y|ies)|(session|cookie|login|password|transcript|conversation|chat|message)s?([^a-z]*(histor(y|ies)|logs?|exports?))?)$",
     )
 });
 const SECRET_WORD: &str = r"(?i)\b(passwords?|passwd|passcodes?|pins?|api ?keys?|secrets?|tokens?|private ?keys?|cookies?|credentials?|authorization)\b";

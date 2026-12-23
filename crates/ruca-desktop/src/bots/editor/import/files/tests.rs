@@ -110,6 +110,12 @@ fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::R
         ]
     );
     assert!(read(&bot.join("credentials"), None).is_err());
+    for private in ["chat-history", "Cookies", "messages_export"] {
+        put(&root.path().join(private), "0001.txt", "hidden-value")?;
+        assert!(read(&root.path().join(private), None).is_err(), "{private}");
+    }
+    put(&root.path().join("chat-helper"), "about.txt", "Hello")?;
+    assert!(read(&root.path().join("chat-helper"), None).is_ok());
     assert!(
         read(&bot.join("skills"), None).is_err(),
         "no notes of its own"
