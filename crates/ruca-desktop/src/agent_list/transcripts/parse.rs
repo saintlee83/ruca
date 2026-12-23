@@ -5,7 +5,7 @@ use crate::terminal::{clean_title, open_regular};
 use ruca_sessions::Uuid;
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
@@ -134,7 +134,8 @@ impl Session {
 /// The list's row for a file; none when it holds no conversation of the user's.
 pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
     let document = file.path.extension().is_some_and(|e| e == "json");
-    let (bytes, partial) = read(&file.path, document)?;
+    let (bytes, end) = read(&file.path, document)?;
+    let partial = end.is_some();
     let mut session = Session {
         id: file_id(file),
         ..Default::default()
@@ -146,30 +147,22 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
         if file.agent == "opencode" {
             opencode(&mut session, &value, &file.path);
         } else {
-            gemini(&mut session, &value);
+            gemini_session(&mut session, &value);
             for message in value["messages"].as_array().into_iter().flatten() {
-                gemini(&mut session, message);
+                gemini_session(&mut session, message);
+                gemini_message(&mut session, message);
             }
         }
     } else {
-        let records = bytes
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
+        let end = end.unwrap_or_default();
+        let (start, end) = (records(&bytes), records(&end));
         match file.agent {
-            "claude" => claude(&mut session, records, &file.path),
-            "codex" => codex(&mut session, records),
-            "copilot" => records.for_each(|record| copilot(&mut session, &record)),
-            _ => {
-                // Gemini writes a message again as its tools run.
-                let mut seen = HashSet::new();
-                for record in records {
-                    if said(&record["content"]).is_empty()
-                        || text(&record["id"]).is_none_or(|id| seen.insert(id.to_owned()))
-                    {
-                        gemini(&mut session, &record);
-                    }
-                }
-            }
+            "claude" => claude(&mut session, start.chain(end), &file.path),
+            "codex" => codex(&mut session, start.chain(end)),
+            "copilot" => start
+                .chain(end)
+                .for_each(|record| copilot(&mut session, &record)),
+            _ => gemini_log(&mut session, start, end),
         }
     }
     let empty = session.talk.count == 0 && !partial && file.agent != "opencode";
@@ -208,9 +201,14 @@ pub(super) fn row(file: &File) -> io::Result<Option<Row>> {
     }))
 }
 
-/// The file, or for a big one the whole lines of its start and its end, and whether that
-/// left something out.
-fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, bool)> {
+fn records(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+}
+
+/// The file, or for a big one the whole lines of its start, and those of its end.
+fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
     let (mut file, meta) = open_regular(path)?;
     let size = meta.len();
     let mut bytes = Vec::new();
@@ -219,7 +217,7 @@ fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, bool)> {
     }
     if document || size <= 2 * END {
         file.take(size).read_to_end(&mut bytes)?;
-        return Ok((bytes, false));
+        return Ok((bytes, None));
     }
     (&mut file).take(END).read_to_end(&mut bytes)?;
     bytes.truncate(
@@ -232,10 +230,12 @@ fn read(path: &Path, document: bool) -> io::Result<(Vec<u8>, bool)> {
     file.seek(SeekFrom::Start(size - END - 1))?;
     let mut end = Vec::new();
     file.take(END + 1).read_to_end(&mut end)?;
-    if let Some(at) = end.iter().position(|b| *b == b'\n') {
-        bytes.extend_from_slice(&end[at + 1..]);
-    }
-    Ok((bytes, true))
+    let first = end
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(end.len(), |at| at + 1);
+    end.drain(..first);
+    Ok((bytes, Some(end)))
 }
 
 /// The session ID a file's name gives; most agents also write it inside.
@@ -389,36 +389,101 @@ fn codex(session: &mut Session, records: impl Iterator<Item = Value>) {
     session.internal |= !found;
 }
 
-/// A line of Gemini's log, its document's fields, or one of the document's messages.
-fn gemini(session: &mut Session, record: &Value) {
+/// What a record of Gemini's says about the session itself.
+fn gemini_session(session: &mut Session, record: &Value) {
     for key in ["startTime", "lastUpdated", "timestamp"] {
         session.at(&record[key]);
+        session.at(&record["$set"][key]);
     }
-    session.at(&record["$set"]["lastUpdated"]);
-    if let Some(id) = text(&record["sessionId"]) {
+    if let Some(id) = text(&record["sessionId"]).or_else(|| text(&record["$set"]["sessionId"])) {
         session.id = id.into();
     }
-    match record["type"].as_str() {
-        Some("user") => {
-            let said = said(&record["content"]);
-            if said.starts_with("<session_context>") {
-                let listed = said.split_once("**Workspace Directories:**");
-                let first = listed.and_then(|(_, list)| {
-                    let line = list.lines().find(|line| !line.trim().is_empty())?;
-                    line.trim().strip_prefix("- ")
-                });
-                if session.cwd.is_none() {
-                    session.cwd = first.map(str::to_owned);
-                }
-            } else {
-                session.talk.add(true, &record["content"]);
-            }
+    if session.cwd.is_none()
+        && record["type"] == "user"
+        && let Some(context) = gemini_context(&said(&record["content"]))
+        && let Some((_, list)) = context.split_once("**Workspace Directories:**")
+    {
+        let line = list.lines().find(|line| !line.trim().is_empty());
+        session.cwd = line
+            .and_then(|line| line.trim().strip_prefix("- "))
+            .map(str::to_owned);
+    }
+}
+
+/// The context Gemini opens a session with, as if the user had said it.
+fn gemini_context(said: &str) -> Option<&str> {
+    said.starts_with("<session_context>").then_some(said)
+}
+
+fn gemini_message(session: &mut Session, message: &Value) {
+    match message["type"].as_str() {
+        Some("user") if gemini_context(&said(&message["content"])).is_none() => {
+            session.talk.add(true, &message["content"]);
         }
         Some("gemini") => {
-            session.talk.add(false, &record["content"]);
-            session.model(&record["model"]);
+            session.talk.add(false, &message["content"]);
+            session.model(&message["model"]);
         }
         _ => {}
+    }
+}
+
+/// Gemini's log changes messages it already wrote. This gives the ones that are left, as the
+/// session store's import does, but goes on past a record it cannot use. A record of the
+/// `end` can name a message in the part of a big file that was not read.
+fn gemini_log(
+    session: &mut Session,
+    start: impl Iterator<Item = Value>,
+    end: impl Iterator<Item = Value>,
+) {
+    let mut messages: Vec<Value> = Vec::new();
+    for record in start {
+        gemini_record(session, &mut messages, 0, record);
+    }
+    let mut start = messages.len();
+    for record in end {
+        gemini_record(session, &mut messages, start, record);
+        start = start.min(messages.len());
+    }
+    for message in &messages {
+        gemini_message(session, message);
+    }
+}
+
+fn gemini_record(session: &mut Session, messages: &mut Vec<Value>, start: usize, record: Value) {
+    gemini_session(session, &record);
+    let find = |messages: &[Value], id: &Value| {
+        let id = text(id)?;
+        messages.iter().position(|message| message["id"] == id)
+    };
+    if record.get("$set").is_some() {
+        return;
+    }
+    if let Some(id) = record.get("$rewindTo") {
+        // An unknown one is before all that came after the start.
+        let at = find(messages, id).unwrap_or(start);
+        messages.truncate(at);
+    } else if let Some(patch) = record.get("$patch") {
+        for update in
+            std::iter::once(patch).chain(patch["updates"].as_array().into_iter().flatten())
+        {
+            if let Some(content) = update.get("content")
+                && let Some(at) = find(messages, &update["id"])
+            {
+                messages[at]["content"] = content.clone();
+            }
+        }
+        if let Some(removed) = patch["removeIds"].as_array() {
+            messages.retain(|message| !removed.contains(&message["id"]));
+        }
+        if let Some(order) = patch["orderIds"].as_array() {
+            messages.sort_by_key(|message| order.iter().position(|id| *id == message["id"]));
+        }
+    } else if record.get("type").is_some() || record.get("id").is_some() {
+        match find(messages, &record["id"]) {
+            Some(at) => messages[at] = record,
+            None => messages.push(record),
+        }
     }
 }
 

@@ -188,6 +188,54 @@ fn each_agent_s_files_give_their_conversations() {
 }
 
 #[test]
+fn a_gemini_log_shows_the_messages_its_changes_leave() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("gemini");
+    let log = root.join("p/chats/session-1.jsonl");
+    let turn =
+        |id: &str, kind: &str, text: &str| json!({"id":id,"type":kind,"content":[{"text":text}]});
+    let shown = || {
+        let rows = scan(&[("gemini", root.clone())]);
+        assert_eq!(rows.len(), 1);
+        let said: Vec<String> = rows[0]
+            .preview
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect();
+        (rows[0].title.clone(), rows[0].messages, said)
+    };
+    let mut lines = vec![
+        json!({"sessionId":A,"startTime":"2026-02-05T20:10:01.000Z"}),
+        turn("later", "user", "Later"),
+        turn("u", "user", "Draft"),
+        turn("a", "gemini", "old"),
+        turn("gone", "gemini", "removed"),
+        turn("u", "user", "Question"),
+        json!({"$patch":{"updates":[{"id":"a","content":[{"text":"answer"}]}],
+            "removeIds":["gone"],"orderIds":["u","a","later"]}}),
+        turn("back", "user", "rewound"),
+        turn("after", "gemini", "rewound too"),
+        json!({"$rewindTo":"back"}),
+    ];
+    write(&log, &lines);
+    let (title, messages, said) = shown();
+    assert_eq!((title.as_str(), messages), ("Question", 3));
+    assert_eq!(said, ["Question", "answer", "Later"]);
+
+    // Rewound to a message of the part that is not read: the start stays, the end goes.
+    let filler = "middle ".repeat(100);
+    lines.extend((0..1000).map(|n| turn(&format!("m{n}"), "gemini", &filler)));
+    lines.push(json!({"$rewindTo":"m500"}));
+    lines.push(turn("last", "user", "Last"));
+    write(&log, &lines);
+    let (title, messages, said) = shown();
+    // An end holds fewer than 200 of the long lines.
+    assert!(messages < 200, "{messages}");
+    assert_eq!(title, "Question");
+    assert_eq!(said.last().unwrap(), "Last");
+}
+
+#[test]
 fn only_the_ends_of_a_big_file_are_read() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("work");
