@@ -142,22 +142,10 @@ impl Message {
         };
         if let Target::File(raw) = &target
             && let Some(file) = files.and_then(|workspace| links::resolve(raw, workspace))
+            && preview_item(ui, &file.path)
         {
-            let preview = match crate::diff::preview_of(&file.path) {
-                Some(crate::diff::Preview::Page) if crate::browser::html(&file.path) => {
-                    Some((Icon::Globe, "Open in Ruca Browser"))
-                }
-                Some(crate::diff::Preview::Markdown) => {
-                    Some((Icon::named("Eye"), "Open Markdown Preview"))
-                }
-                _ => None,
-            };
-            if let Some((icon, label)) = preview
-                && controls::menu_item(ui, icon, label).clicked()
-            {
-                let _ = self.0.file.set(FileAction::Preview(raw.clone()));
-                ui.close();
-            }
+            let _ = self.0.file.set(FileAction::Preview(raw.clone()));
+            ui.close();
         }
         let label = match target {
             Target::Code(_) => "Copy code",
@@ -179,6 +167,18 @@ impl Message {
     pub fn clear_menu(&self, ui: &Ui, id: Id) {
         ui.data_mut(|data| data.remove::<Target>(id));
     }
+}
+
+/// The menu item that shows a workspace page or Markdown file as it reads. Reports a click.
+pub(super) fn preview_item(ui: &mut Ui, path: &Path) -> bool {
+    let (icon, label) = match crate::diff::preview_of(path) {
+        Some(crate::diff::Preview::Page) if crate::browser::html(path) => {
+            (Icon::Globe, "Open in Ruca Browser")
+        }
+        Some(crate::diff::Preview::Markdown) => (Icon::named("Eye"), "Open Markdown Preview"),
+        _ => return false,
+    };
+    controls::menu_item(ui, icon, label).clicked()
 }
 
 fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {

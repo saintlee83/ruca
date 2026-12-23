@@ -55,7 +55,7 @@ fn a_silent_owner_is_reported_and_its_lock_ends_with_it() -> io::Result<()> {
     let _other = owner(&two)?;
     // A launch that waits, as a restarted window does, takes over.
     let folder = root.path().join("folder");
-    let (profile, open) = (one.clone(), folder.clone());
+    let (profile, open) = (one.clone(), Open::Path(folder.clone()));
     let next = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
     while waiting(&one) == 0 {
         thread::sleep(Duration::from_millis(5));
@@ -141,6 +141,8 @@ fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
         "[]",
         r#"{"open":"relative"}"#,
         r#"{"open":null,"run":"x"}"#,
+        r#"{"open":{"bot":{"bot":"x","chat":null}}}"#,
+        r#"{"open":{"bot":{"bot":"67e55044-10b1-426f-9247-bb680e5fe0c8","chat":null,"send":"x"}}}"#,
         &huge,
     ] {
         fs::write(requests.join("bad.json"), bad)?;
@@ -156,7 +158,7 @@ fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
     assert!(!first.accept());
     assert!(!old.exists());
     assert!(first.opening.is_empty());
-    let long = root.path().join("x".repeat(REQUEST_LIMIT as usize));
+    let long = Open::Path(root.path().join("x".repeat(REQUEST_LIMIT as usize)));
     assert!(claim(&profile, Some(&long), SHORT, false).is_err());
     assert_eq!(waiting(&profile), 0);
     Ok(())
@@ -173,7 +175,7 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
     h.state_mut().page = Page::Settings;
     let folder = ruca_workspace::canonical_path(root.path())?.join("second");
     fs::create_dir(&folder)?;
-    let open = folder.clone();
+    let open = Open::Path(folder.clone());
     let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
     // Only the watch wakes an idle window: `accept` is not called directly here.
     let mut raised = false;
@@ -200,7 +202,8 @@ fn a_launch_opens_its_own_folder_also_without_a_guard() -> io::Result<()> {
     fs::create_dir(&folder)?;
     assert!(h.state().instance.is_none());
     let ctx = h.ctx.clone();
-    h.state_mut().open_launched(&ctx, folder.clone());
+    h.state_mut()
+        .open_launched(&ctx, Open::Path(folder.clone()));
     h.run_steps(3);
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     Ok(())
@@ -280,7 +283,7 @@ fn only_a_profile_that_cannot_be_locked_opens_unguarded() -> io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
         let profile = root.path().join("profile");
         let _first = owner(&profile)?;
-        let folder = root.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
+        let folder = Open::Path(root.path().join(std::ffi::OsStr::from_bytes(b"\xff")));
         assert!(claim(&profile, Some(&folder), SHORT, false).is_err());
         assert_eq!(waiting(&profile), 0);
     }
@@ -303,5 +306,41 @@ fn a_background_start_never_raises_the_window_that_won() -> io::Result<()> {
     assert!(owned(claim(&profile, None, ANSWER_LIMIT, true)?).is_none());
     assert!(start.elapsed() < ANSWER_LIMIT);
     assert_eq!(waiting(&profile), 0);
+    Ok(())
+}
+
+#[test]
+fn a_later_launch_hands_over_a_file_and_a_link() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    let mut instance = owner(&profile)?;
+    instance.listen(&h.ctx);
+    h.state_mut().instance = Some(instance);
+    let folder = h.state().workspace.clone().unwrap();
+    fs::write(folder.join("later.md"), "# Later")?;
+    for (open, shown) in [
+        (Open::Path(folder.join("later.md")), true),
+        (Open::argument("ruca://x\u{202e}<b>".as_ref()), false),
+    ] {
+        let profile = profile.clone();
+        let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
+        let until = Instant::now() + Duration::from_secs(60);
+        let done = |h: &egui_kittest::Harness<'_, Desktop>| match shown {
+            true => {
+                matches!(h.state().front_tab(), Some(crate::Tab::File(p)) if p == Path::new("later.md"))
+            }
+            false => h.state().error.is_some(),
+        };
+        while (!launch.is_finished() || !done(&h)) && Instant::now() < until {
+            h.run_steps(1);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(owned(launch.join().unwrap()?).is_none());
+        assert!(done(&h));
+    }
+    let error = h.state().error.clone().unwrap();
+    assert!(error.starts_with("Ruca can't open this link."), "{error}");
+    assert!(!error.contains("<b>"));
     Ok(())
 }
