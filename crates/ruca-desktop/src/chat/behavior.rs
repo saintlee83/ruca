@@ -104,7 +104,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
         (
             &mut behavior.continue_limits,
             CONTINUE_LIMITS,
-            "When the limit resets at a known time, Ruca asks the agent to resume with the same models, including for subagents. You can cancel it in each chat. Ruca has to be open.",
+            "When the limit resets at a known time, Ruca asks the agent to resume with the same models, including for subagents. You can cancel it in each chat. Chats whose limit reset in the last 24 hours resume too. Ruca has to be open.",
         ),
         (
             &mut behavior.compact_idle,
