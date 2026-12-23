@@ -349,7 +349,8 @@ fn opencode_tells_of_a_task_once_it_ended() {
                 "state": {"status": "completed", "input": {}, "output": ""}}}),
         ],
     );
-    assert_eq!(steps.len(), 2);
+    // Another tool has a line of its own.
+    assert_eq!((steps.len(), steps[2].action.as_str()), (3, "Ran"));
     let (done, failed) = (agent(&steps[0]), agent(&steps[1]));
     assert_eq!(
         (done.state, done.answer.text.as_str()),
@@ -360,6 +361,72 @@ fn opencode_tells_of_a_task_once_it_ended() {
         (State::Failed, "Denied")
     );
     assert_eq!((done.name.as_str(), done.calls), ("Look", None));
+}
+
+#[test]
+fn opencode_2_tells_of_a_subagent_and_one_in_the_background() {
+    let call = |id: &str, status: &str, output: &str| {
+        json!({"type": "tool_use", "part": {"type": "tool", "tool": "subagent", "id": id,
+            "state": {"status": "completed", "output": output,
+                "input": {"agent": "explore", "description": "Look", "prompt": "Look around"},
+                "metadata": {"metadata": {"sessionID": "ses_2", "status": status}},
+                "time": {"start": 1000, "end": 4000}}}})
+    };
+    let reply = "<subagent sessionID=\"ses_2\" state=\"completed\">\nFound > it\n</subagent>";
+    let steps = told(
+        Provider::OpenCode,
+        &[
+            call("1", "completed", reply),
+            call("2", "running", "The subagent is working in the background"),
+        ],
+    );
+    let (done, away) = (agent(&steps[0]), agent(&steps[1]));
+    assert_eq!(
+        (done.state, done.answer.text.as_str(), done.role.as_str()),
+        (State::Completed, "Found > it", "explore")
+    );
+    assert_eq!(
+        (steps[0].started_ms, steps[0].ended_ms),
+        (Some(1000), Some(4000))
+    );
+    // Its result never comes, so it neither ended nor has one.
+    assert_eq!(
+        (away.state, away.answer.text.as_str()),
+        (State::Working, "")
+    );
+    assert_eq!((steps[1].started_ms, steps[1].ended_ms), (Some(1000), None));
+}
+
+#[test]
+fn a_subagent_lasts_until_it_ended_and_says_what_it_used() {
+    let mut steps = vec![];
+    let mut read = |now: u64, event: Value| {
+        steps::observe(&mut steps, Provider::Claude, &event, now);
+        steps.clone()
+    };
+    read(100, spawn(None, "a", "Waits"));
+    read(150, spawn(None, "b", "Runs"));
+    let launched = json!({"status": "async_launched"});
+    let answered = result(None, "a", "Async agent launched", false, launched);
+    // Its call is answered at once, and it works on.
+    assert_eq!(read(200, answered)[0].ended_ms, None);
+    let mut end = notified("a", "completed", "Done");
+    end["usage"]["total_tokens"] = json!(41_200);
+    read(900, end);
+    let said = json!({"status": "completed", "totalToolUseCount": 1, "totalTokens": 12_345,
+        "content": [{"type": "text", "text": "Fine"}]});
+    let steps = read(950, result(None, "b", "", false, said));
+    let seen: Vec<_> = steps
+        .iter()
+        .map(|step| (step.started_ms, step.ended_ms, agent(step).tokens))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (Some(100), Some(900), Some(41_200)),
+            (Some(150), Some(950), Some(12_345))
+        ]
+    );
 }
 
 #[test]

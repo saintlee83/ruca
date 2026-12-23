@@ -150,6 +150,14 @@ with Path("image-records.jsonl").open("a") as record:
                       "sha":[hashlib.sha256(b).hexdigest() for b in inputs],
                       "paths":list(map(str,paths))}), file=record)
 if provider == "gemini":
+    # The frames of Gemini CLI around one of its tools, and one that says nothing.
+    tool = {"toolCallId":"read-1","title":"note.txt","kind":"read","locations":[{"path":"/w/note.txt"}]}
+    for frame in [{"sessionUpdate":"tool_call","status":"in_progress","content":[],**tool},
+                  {"sessionUpdate":"tool_call_update","toolCallId":7,"status":"completed","content":3},
+                  {"sessionUpdate":"tool_call_update","status":"completed",**tool,
+                   "content":[{"type":"content","content":{"type":"text","text":"Read 3 lines"}}]},
+                  {"sessionUpdate":"usage_update","used":1200,"size":1048576}]:
+        emit(method="session/update",params={"sessionId":native,"update":frame})
     update("different" if Path("gemini-wrong-session").exists() else native, "fixture reply")
     emit(id=request["id"], result={"stopReason":"end_turn"})
     sys.exit(0)

@@ -17,37 +17,9 @@ pub(super) fn command(
     if let Some(id) = previous {
         // OpenCode 2 creates a session when --session names an unknown ID. Check the local
         // session metadata before handing the CLI a prompt meant for an existing conversation.
-        let mut lookup = Command::new(exe)
-            .current_dir(cwd)
-            .args([
-                "api",
-                "--standalone",
-                "session.get",
-                "--param",
-                &format!("sessionID={id}"),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut bytes = Vec::new();
-        let read = lookup
-            .stdout
-            .take()
-            .unwrap()
-            .take(256 * 1024 + 1)
-            .read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() > 256 * 1024 {
-            let _ = lookup.kill();
-        }
-        let status = lookup.wait()?;
-        read?;
-        if !status.success()
-            || bytes.len() > 256 * 1024
-            || serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .is_none_or(|v| v["data"]["id"] != id)
-        {
+        let param = format!("sessionID={id}");
+        let session = api(exe, cwd, &["session.get", "--param", &param], 256 * 1024)?;
+        if session.is_none_or(|v| v["data"]["id"] != id) {
             return Err(invalid("saved OpenCode session is unavailable"));
         }
     }
@@ -56,6 +28,74 @@ pub(super) fn command(
         cmd.args(["--session", id]);
     }
     Ok(())
+}
+
+/// Asks OpenCode's own API; none when it refuses or says more than `limit` bytes.
+fn api(exe: &Path, cwd: &Path, request: &[&str], limit: usize) -> io::Result<Option<Value>> {
+    let mut lookup = Command::new(exe)
+        .current_dir(cwd)
+        .args(["api", "--standalone"])
+        .args(request)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let read = lookup
+        .stdout
+        .take()
+        .unwrap()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > limit {
+        let _ = lookup.kill();
+    }
+    let status = lookup.wait()?;
+    read?;
+    if !status.success() || bytes.len() > limit {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// A model with its provider, which may offer it with another window than others do.
+fn named(model: &Value) -> Option<String> {
+    let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);
+    (!provider.is_empty() && !id.is_empty()).then(|| format!("{provider}/{id}"))
+}
+
+/// The model that wrote a message, and its context window by OpenCode's own model list unless
+/// it is `known` already.
+pub(super) fn window(
+    exe: &Path,
+    session: &str,
+    message: &str,
+    known: Option<(String, u64)>,
+) -> Option<(String, u64)> {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let cwd = Path::new(".");
+    let (session, message) = (
+        format!("sessionID={session}"),
+        format!("messageID={message}"),
+    );
+    let request = [
+        "session.message.get",
+        "--param",
+        &session,
+        "--param",
+        &message,
+    ];
+    let model = named(&api(exe, cwd, &request, LIMIT).ok()??["data"]["model"])?;
+    if known.as_ref().is_some_and(|known| known.0 == model) {
+        return known;
+    }
+    let list = api(exe, cwd, &["model.list"], LIMIT).ok()??;
+    let mut models = list["data"].as_array()?.iter();
+    let found = models.find(|info| named(info).as_ref() == Some(&model))?;
+    let size = found["limit"]["context"]
+        .as_u64()
+        .filter(|size| *size > 0)?;
+    Some((model, size))
 }
 
 #[derive(Default)]

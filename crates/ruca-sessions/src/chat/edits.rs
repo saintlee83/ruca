@@ -94,7 +94,7 @@ impl Edit {
 }
 
 /// Whether a provider's path can name a file.
-fn named(path: &str) -> bool {
+pub(super) fn named(path: &str) -> bool {
     !path.is_empty() && path.len() <= 4096
 }
 
@@ -174,6 +174,32 @@ fn snippet(old: &str, new: &str) -> String {
         push(&mut patch, '-', gone.iter().copied());
         push(&mut patch, '+', come.iter().copied());
         push(&mut patch, ' ', old[old.len() - tail..].iter().copied());
+    }
+    patch
+}
+
+/// A file rewritten from one whole text to another, as one hunk from its first to its last
+/// changed line.
+pub(super) fn rewritten(old: &str, new: &str) -> String {
+    // shortcut: unchanged lines between two changes count as changed, use a diff if that misleads
+    const AROUND: usize = 3;
+    let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev());
+    let tail = tail.take_while(|(a, b)| a == b).count();
+    let from = head.saturating_sub(AROUND);
+    let (gone, come) = (old.len() - tail, new.len() - tail);
+    let after = tail.min(AROUND);
+    let mut patch = String::new();
+    if head < gone || head < come {
+        let (before, now) = (gone + after - from, come + after - from);
+        let place = |lines: usize| if lines == 0 { from } else { from + 1 };
+        let (left, right) = (place(before), place(now));
+        let _ = writeln!(patch, "@@ -{left},{before} +{right},{now} @@");
+        push(&mut patch, ' ', old[from..head].iter().copied());
+        push(&mut patch, '-', old[head..gone].iter().copied());
+        push(&mut patch, '+', new[head..come].iter().copied());
+        push(&mut patch, ' ', old[gone..gone + after].iter().copied());
     }
     patch
 }
