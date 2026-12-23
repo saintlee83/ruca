@@ -48,7 +48,7 @@ use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Form};
 use eframe::egui::{
-    self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
+    self, Align, Color32, Frame, Label, Layout, Margin, Rangef, Rect, RichText, Sense, Stroke, Ui,
     WidgetInfo, WidgetType, emath::easing, pos2, vec2,
 };
 use ruca_sessions::Uuid;
@@ -152,6 +152,9 @@ const TAB_COLORS: [(&str, Option<&str>); 10] = [
     ("Gray", Some("#9ca3af")),
 ];
 
+/// Orca hides the chevrons on a strip narrower than this.
+const CHEVRONS_FROM: f32 = 260.0;
+
 /// Orca's overflowing strip: chevrons at the ends with more tabs past them, a thumb along
 /// the bottom for the part in view, and a scroll toward an end a dragged tab nears.
 fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
@@ -182,9 +185,8 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
             step,
         ),
     ];
-    // Orca hides the chevrons on a strip narrower than 260.
     for (shown, x, icon, label, by) in ends {
-        if !shown || view.width() < 260.0 {
+        if !shown || view.width() < CHEVRONS_FROM {
             continue;
         }
         let at = Rect::from_center_size(pos2(x, view.center().y), vec2(22.0, 22.0));
@@ -310,8 +312,8 @@ struct TabButton<'a> {
     unseen: bool,
     /// A session rang the bell and waits to be used: Orca's Needs attention.
     rung: bool,
-    /// Scroll the strip to this tab: it just came to the front.
-    reveal: bool,
+    /// Its title is being typed.
+    editing: bool,
 }
 
 #[derive(PartialEq)]
@@ -320,6 +322,54 @@ enum TabEvent {
     Select,
     DoubleClickTitle,
     Close,
+}
+
+/// Where Orca's selected tab docks in an overflowing strip: against the end of `view` it would
+/// scroll past, beside that end's chevron. `None` where its own place, `slot`, is in sight, or
+/// where no other tab would fit beside it. `ends` is the whole strip, scrolled as it is.
+fn docked(slot: Rect, view: Rect, ends: Rangef) -> Option<Rect> {
+    let chevron = if view.width() < CHEVRONS_FROM {
+        0.0
+    } else {
+        24.0
+    };
+    let left = view.left() + (view.left() - ends.min).clamp(0.0, chevron);
+    let right = view.right() - (ends.max - view.right()).clamp(0.0, chevron);
+    if right - left < slot.width() * 2.0 + theme::PILL_GAP {
+        return None;
+    }
+    let by = slot.left().clamp(left, right - slot.width()) - slot.left();
+    (by.abs() > 0.5).then(|| slot.translate(vec2(by, 0.0)))
+}
+
+/// What a tab holds before its title and after it: 8 in, the icon and 4, the title, 4, then
+/// the color dot and the close button, 8 out.
+fn tab_sides(tab: &TabButton) -> (f32, f32) {
+    // Something to say before the tab's own icon: a bell for what waits, a ring for work.
+    let lead = tab.rung || tab.unseen || tab.working;
+    (
+        24.0 + if lead { 16.0 } else { 0.0 },
+        4.0 + if tab.color.is_some() { 14.0 } else { 0.0 } + 24.0,
+    )
+}
+
+/// The width a tab would like, and the one it gets.
+fn tab_width(ui: &Ui, tab: &TabButton) -> (f32, f32) {
+    let (before, after) = tab_sides(tab);
+    let wanted = controls::truncated(
+        ui,
+        tab.title,
+        theme::sans(12.0),
+        Color32::PLACEHOLDER,
+        f32::INFINITY,
+    );
+    let natural = (wanted.size().x + before + after).clamp(88.0, 220.0);
+    let mut width = natural.min(tab.cap.max(88.0));
+    if tab.editing {
+        // Preserve room for input when the strip shrinks and status icons appear.
+        width = width.max(142.0);
+    }
+    (natural, width)
 }
 
 /// One of Orca's E′ pill tabs: 26 points tall in the 36-point strip, as wide as its title
@@ -342,29 +392,14 @@ fn tab_cap(mut wanted: Vec<f32>, room: f32) -> f32 {
 fn tab_button(
     ui: &mut Ui,
     tab: &TabButton,
+    id: egui::Id,
+    rect: Rect,
     edit: Option<&mut TabRename>,
-) -> (TabEvent, egui::Response, f32) {
+) -> (TabEvent, egui::Response) {
     let p = theme::palette(ui.ctx());
-    // Something to say before the tab's own icon: a bell for what waits, a ring for work.
     let waiting = tab.rung || tab.unseen;
-    let lead = waiting || tab.working;
-    // 8 in, the icon and 4, the title, 4, then the color dot and the close button, 8 out.
-    let before = 24.0 + if lead { 16.0 } else { 0.0 };
-    let after = 4.0 + if tab.color.is_some() { 14.0 } else { 0.0 } + 24.0;
-    let wanted = controls::truncated(
-        ui,
-        tab.title,
-        theme::sans(12.0),
-        Color32::PLACEHOLDER,
-        f32::INFINITY,
-    );
-    let natural = (wanted.size().x + before + after).clamp(88.0, 220.0);
-    let editing = edit.is_some();
-    let mut width = natural.min(tab.cap.max(88.0));
-    if editing {
-        // Preserve room for input when the strip shrinks and status icons appear.
-        width = width.max(142.0);
-    }
+    let (before, after) = tab_sides(tab);
+    let (editing, width) = (tab.editing, rect.width());
     // Placeholder ink: the state color is chosen after the hit test.
     let mut job = egui::text::LayoutJob::single_section(
         tab.title.to_owned(),
@@ -393,7 +428,7 @@ fn tab_button(
     } else {
         Sense::click_and_drag()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), sense);
+    let response = ui.interact(rect, id, sense);
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
@@ -523,9 +558,6 @@ fn tab_button(
         c.clicked()
     }) || (tab.close.is_some() && response.middle_clicked());
     let selected = response.clicked();
-    if tab.reveal {
-        response.scroll_to_me(None);
-    }
     // Orca's tab hover card: the title, its state, then the program by its icon.
     let response = response.on_hover_ui(|ui| {
         if editing {
@@ -561,7 +593,7 @@ fn tab_button(
     } else {
         TabEvent::None
     };
-    (event, response, natural)
+    (event, response)
 }
 
 /// Drops keyboard focus, so the next widget that asks for it gets it.
@@ -1274,10 +1306,11 @@ impl Desktop {
                     .max_width(room)
                     .min_scrolled_width(0.0)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
+                    .show_viewport(ui, |ui, view| {
+                        let view = view.translate(ui.max_rect().min.to_vec2());
                         ui.set_height(HEADER_HEIGHT);
                         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-                            self.tab_buttons(ui, second, room)
+                            self.tab_buttons(ui, second, room, view)
                         });
                     });
                 // A pane dropped on the strip gets a tab of its own.
@@ -1318,7 +1351,8 @@ impl Desktop {
         commands.show(self, ui, workspace, second);
     }
 
-    fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32) {
+    /// `view` is the part of the strip in sight, on the screen.
+    fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32, view: Rect) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -1330,17 +1364,17 @@ impl Desktop {
         // A file opened from a sidebar may land on a tab scrolled out of the strip.
         let shown = (workspace.clone(), tabs.front);
         let reveal = self.revealed.as_ref() != Some(&shown);
-        let count = tabs.list.len();
         let mut select = None;
         let mut close = None;
         let mut menu_action = None;
         let strip = tabs.group_indices(second);
-        let mut rects = Vec::with_capacity(count);
+        let titles: Vec<_> = strip.iter().map(|&i| tabs.title(i)).collect();
+        let mut buttons = Vec::with_capacity(strip.len());
         // Selected or under the pointer: no divider stands beside such a tab.
-        let mut lit = Vec::with_capacity(count);
+        let mut lit = vec![false; strip.len()];
         // The tabs' widths as they would like them, for next frame's cap, and the room they
         // have beside the + and Command buttons of the first strip.
-        let mut naturals = Vec::with_capacity(count);
+        let mut naturals = Vec::with_capacity(strip.len());
         let cap_id = ui.id().with(("tab-cap", second));
         let cap: f32 = ui.data(|d| d.get_temp(cap_id)).unwrap_or(220.0);
         let mut dragged = None;
@@ -1352,7 +1386,6 @@ impl Desktop {
         let visible = &strip;
         for (place, &i) in strip.iter().enumerate() {
             let tab = &tabs.list[i];
-            let title = tabs.title(i);
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
                 Tab::Starting(_) => (Icon::Terminal, "Close tab"),
@@ -1409,7 +1442,6 @@ impl Desktop {
                 (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
-            let edit = editor.as_mut().filter(|edit| edit.key == tab.key());
             let missing = file.is_some_and(|path| !workspace.join(path).exists());
             let document = file.and_then(|path| {
                 self.explorer
@@ -1420,9 +1452,8 @@ impl Desktop {
             });
             let editable_file =
                 !missing && matches!(tab, Tab::File(_)) && document.is_some_and(|d| !d.read_only);
-            let (event, response, natural) = tab_button(
-                ui,
-                &TabButton {
+            buttons.push((
+                TabButton {
                     cap,
                     icon,
                     agent,
@@ -1438,7 +1469,7 @@ impl Desktop {
                         _ => None,
                     },
                     missing,
-                    title: &title,
+                    title: &titles[place],
                     tooltip: state,
                     program: match tab {
                         Tab::Terminal(split) => Some(split.focused().title.clone()),
@@ -1456,10 +1487,61 @@ impl Desktop {
                     unfocused: fronts.is_some() && tabs.in_group(tabs.front) != second,
                     close: Some(close_hint),
                     dirty: document.is_some_and(|d| d.dirty()),
-                    reveal: reveal && i == tabs.front,
+                    editing: editor.as_ref().is_some_and(|edit| edit.key == tab.key()),
                 },
-                edit,
-            );
+                editable_file,
+            ));
+        }
+        let slots: Vec<_> = buttons
+            .iter()
+            .map(|(button, _)| {
+                let (natural, width) = tab_width(ui, button);
+                naturals.push(natural);
+                let slot = ui.allocate_space(vec2(width, HEADER_HEIGHT));
+                ui.add_space(theme::PILL_GAP);
+                slot
+            })
+            .collect();
+        let rects: Vec<Rect> = slots.iter().map(|(_, rect)| *rect).collect();
+        // The selected tab is drawn last, over the tabs scrolling under it. While a tab is
+        // dragged each stays in its place, which is where a drop is measured.
+        let own = fronts.map_or(tabs.front, |(a, b)| if second { b } else { a });
+        let dragging = ui.ctx().dragged_id();
+        let docked = strip.iter().position(|i| *i == own).and_then(|place| {
+            let still = !slots.iter().any(|(id, _)| dragging == Some(*id));
+            let ends = Rangef::new(rects[0].left(), rects.last()?.right() + theme::PILL_GAP);
+            Some((place, docked(rects[place], view, ends).filter(|_| still)?))
+        });
+        let dock = docked.map(|(place, _)| place);
+        let lines = ui.painter().add(egui::Shape::Noop);
+        let order = (0..strip.len()).filter(|place| Some(*place) != dock);
+        for place in order.chain(dock) {
+            let i = strip[place];
+            let tab = &tabs.list[i];
+            let (button, editable_file) = &buttons[place];
+            let editable_file = *editable_file;
+            let file = match tab {
+                Tab::File(path) | Tab::Image(path) => Some(path),
+                _ => None,
+            };
+            let (id, mut rect) = slots[place];
+            if reveal && i == tabs.front {
+                ui.scroll_to_rect(rect, None);
+            }
+            if let Some((_, at)) = docked.filter(|_| Some(place) == dock) {
+                // Orca's backing in the strip's color hides the tabs beneath, out to the edge.
+                let edge = if at.left() > rect.left() {
+                    at.with_min_x(view.left())
+                        .with_max_x(at.right() + theme::PILL_GAP)
+                } else {
+                    at.with_min_x(at.left() - theme::PILL_GAP)
+                        .with_max_x(view.right())
+                };
+                ui.painter().rect_filled(edge, 0, p.frame());
+                rect = at;
+            }
+            let edit = editor.as_mut().filter(|edit| edit.key == tab.key());
+            let (event, response) = tab_button(ui, button, id, rect, edit);
             match event {
                 TabEvent::Select | TabEvent::DoubleClickTitle => select = Some(i),
                 TabEvent::Close => close = Some(i),
@@ -1478,16 +1560,7 @@ impl Desktop {
                     rename = Some(i);
                 }
             }
-            rects.push(response.rect);
-            naturals.push(natural);
-            lit.push(
-                response.contains_pointer()
-                    || match fronts {
-                        Some((first, other)) => i == first || i == other,
-                        None => i == tabs.front || tabs.beside() == Some(i),
-                    },
-            );
-            ui.add_space(theme::PILL_GAP);
+            lit[place] = button.active || response.contains_pointer();
             if response.dragged() || response.drag_stopped() {
                 dragged = Some(i);
                 dropped = response.drag_stopped();
@@ -1512,17 +1585,17 @@ impl Desktop {
             ui.ctx().request_repaint();
         }
         // Orca's E′ dividers: a short line in the gap between two tabs neither of which is lit.
-        for (at, pair) in rects.windows(2).enumerate() {
-            if !lit[at] && !lit[at + 1] {
-                let x = (pair[0].right() + pair[1].left()) / 2.0;
-                let y = pair[0].y_range();
-                ui.painter().vline(
-                    x,
-                    (y.min + 11.0)..=(y.max - 11.0),
-                    egui::Stroke::new(1.0_f32, p.border),
-                );
-            }
-        }
+        let apart = |&(at, _): &(usize, &[Rect])| !lit[at] && !lit[at + 1];
+        let between = rects.windows(2).enumerate().filter(apart).map(|(_, pair)| {
+            let x = (pair[0].right() + pair[1].left()) / 2.0;
+            let y = pair[0].y_range();
+            egui::Shape::vline(
+                x,
+                (y.min + 11.0)..=(y.max - 11.0),
+                egui::Stroke::new(1.0_f32, p.border),
+            )
+        });
+        ui.painter().set(lines, egui::Shape::Vec(between.collect()));
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
         // Places in this strip, then the tabs at them.
         let target = dragged.and_then(|from| {
@@ -1954,13 +2027,14 @@ impl Desktop {
         } else {
             Color32::TRANSPARENT
         };
-        controls::card(fill, edge)
+        let card = controls::card(fill, edge)
             .inner_margin(inset)
             .outer_margin(gap)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.tab_body(ui, path, index, groups);
             });
+        controls::round_card(ui, card.response.rect - gap, edge);
     }
 
     /// What Orca's row under a chat's composer says of the workspace at `path`, unless its
@@ -2455,6 +2529,13 @@ impl Desktop {
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                     egui::Key::V,
                 )
+            });
+        // A place in the source waits, so the rendered view gives way to it.
+        toggle |= focused
+            && preview
+            && ui.data(|d| {
+                d.get_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
+                    .is_some()
             });
         let full = self
             .workspace
