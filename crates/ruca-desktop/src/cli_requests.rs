@@ -360,7 +360,9 @@ impl Desktop {
         if tabs.preview.as_ref() == Some(&path) {
             tabs.preview = None;
         }
+        // Another page, such as Settings, covers the tabs.
         let shown = active
+            && self.page == Page::Workbench
             && (index == tabs.front
                 || tabs.beside() == Some(index)
                 || tabs

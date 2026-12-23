@@ -107,6 +107,17 @@ fn a_file_opens_behind_the_tab_in_use_and_with_focus_in_front() -> io::Result<()
     let done = request(&mut h, open(&workspace, "more", Some(1), false)).unwrap();
     assert!(done.message.contains("--focus"), "{}", done.message);
     assert!(position(&h, &workspace, "more").is_none());
+    // Behind another page it is not on screen, and the line waits until it is.
+    h.state_mut().page = Page::Settings;
+    h.run_steps(2);
+    let done = request(&mut h, open(&workspace, "more", Some(1), false)).unwrap();
+    assert_eq!(done.message, "Opened more.");
+    h.run_steps(3);
+    assert!(h.state().page == Page::Settings);
+    assert!(position(&h, &workspace, "more").is_some());
+    h.state_mut().page = Page::Workbench;
+    h.run_steps(3);
+    assert!(position(&h, &workspace, "more").is_none(), "it was shown");
     Ok(())
 }
 
