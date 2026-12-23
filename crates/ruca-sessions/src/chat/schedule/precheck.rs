@@ -172,9 +172,9 @@ fn shell(command: &str) -> Command {
     shell
 }
 
-/// Whether the shell ended. It stays unreaped, which keeps its process group ID from being reused.
+/// Whether the child ended. It stays unreaped, which keeps its process group ID from being reused.
 #[cfg(unix)]
-fn ended(child: &mut Child) -> io::Result<bool> {
+pub(in crate::chat) fn ended(child: &mut Child) -> io::Result<bool> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     // SAFETY: info is a valid siginfo_t, zeroed so that "still running" reads as pid 0.
@@ -192,7 +192,7 @@ fn ended(child: &mut Child) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn ended(child: &mut Child) -> io::Result<bool> {
+pub(in crate::chat) fn ended(child: &mut Child) -> io::Result<bool> {
     child.try_wait().map(|status| status.is_some())
 }
 

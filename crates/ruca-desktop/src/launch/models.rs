@@ -2,14 +2,32 @@
 //! Codex chat seed. A cancelled configuration never writes to the profile.
 use crate::chat::{
     model_choice::{effort_picker, unlisted},
-    models,
+    model_lists::Source,
 };
 use eframe::egui::{self, RichText};
 use ruca_sessions::{
     Store,
-    chat::{Provider, codex::Selection},
+    chat::{Provider, codex::Selection, model_list::Program, options::takes_model},
 };
 use std::io;
+
+/// The program a terminal with the agent runs, with the owner's path and variables for it.
+pub(super) fn program(
+    agent: &ruca_terminal::agents::Agent,
+    settings: &crate::state::Settings,
+) -> Program {
+    let own = settings.agent_paths.get(agent.id).map(|path| path.trim());
+    let env = settings.agent_env.get(agent.id).into_iter().flatten();
+    Program {
+        executable: own
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| agent.executable.clone(), Into::into),
+        env: env
+            .filter(|(name, _)| crate::env_name(name))
+            .cloned()
+            .collect(),
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Picker {
@@ -26,14 +44,21 @@ impl Picker {
         &mut self,
         ui: &mut egui::Ui,
         sessions: &Store,
-        id: &str,
-        provider: Provider,
-        as_chat: bool,
+        (id, provider): (&str, Provider),
+        // What a terminal would run; none opens a chat.
+        terminal: Option<Program>,
     ) -> io::Result<()> {
-        let models = models(provider);
-        if models.is_empty() {
+        if !takes_model(provider) {
             return Ok(());
         }
+        let as_chat = terminal.is_none();
+        let source = Source {
+            provider,
+            program: terminal,
+            bound: None,
+        };
+        source.ask(ui.ctx(), sessions);
+        let offer = source.offer(ui.ctx());
         let codex = as_chat && provider == Provider::Codex;
         if codex && self.chat.is_none() {
             let chats = sessions.chats()?;
@@ -57,24 +82,30 @@ impl Picker {
         };
         let mut pick = None;
         let mut found = false;
-        ui.horizontal_wrapped(|ui| {
+        let rows = |ui: &mut egui::Ui| {
             if ui.selectable_label(selected.is_none(), "Default").clicked() {
                 pick = Some(None);
             }
-            for &(name, label) in models {
+            for (name, label) in offer.models.iter() {
                 if name.contains(&wanted) || label.to_lowercase().contains(&wanted) {
                     found = true;
                     if ui.selectable_label(selected == Some(name), label).clicked() {
-                        pick = Some(Some(name.to_owned()));
+                        pick = Some(Some(name.clone()));
                     }
                 }
             }
-            if let Some(name) = unlisted(ui, provider, selected, &self.query) {
+            if let Some(name) = unlisted(ui, provider, &offer.models, selected, &self.query) {
                 pick = Some(Some(name));
             }
-        });
+        };
+        // An agent can list hundreds.
+        egui::ScrollArea::vertical()
+            .id_salt("agent-models")
+            .max_height(180.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| ui.horizontal_wrapped(rows));
         if !found {
-            ui.label(RichText::new("No models match your search.").weak());
+            ui.label(RichText::new(offer.nothing(&wanted)).weak());
         }
         if let Some(model) = pick {
             if codex {
@@ -275,6 +306,42 @@ mod tests {
                 .value()
                 .as_deref(),
             Some("gpt-next")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_and_a_chat_each_list_their_own_programs_models() -> io::Result<()> {
+        use crate::chat::model_lists::{
+            stand_in,
+            tests::{agent, wait},
+        };
+        let tmp = tempfile::tempdir()?;
+        let mut h = window(tmp.path())?;
+        let codex = |name: &str, model: &str| {
+            let script = r#"read -r l; echo '{"id":1,"result":{}}'; read -r l; read -r l
+echo '{"id":2,"result":{"data":[{"model":"MODEL'$ACCOUNT'","displayName":"MODEL'$ACCOUNT'"}]}}'"#;
+            agent(&tmp.path().join(name), &script.replace("MODEL", model))
+        };
+        let chat = codex("chat-codex", "gpt-chat")?;
+        h.ctx.data_mut(|d| d.insert_temp(stand_in(), chat));
+        let own = codex("own-codex", "gpt-terminal")?.executable;
+        let settings = &mut h.state_mut().settings;
+        let account = vec![("ACCOUNT".into(), "-work".into())];
+        settings.agent_env.insert("codex".into(), account);
+        settings
+            .agent_paths
+            .insert("codex".into(), own.to_str().unwrap().into());
+        wait(&mut h, |h| h.query_by_label("gpt-chat").is_some());
+        click(&mut h, "Open as terminal");
+        assert!(h.query_by_label("gpt-chat").is_none());
+        wait(&mut h, |h| h.query_by_label("gpt-terminal-work").is_some());
+        click(&mut h, "gpt-terminal-work");
+        let launch = h.state().agent_launch.as_ref().unwrap();
+        assert_eq!(
+            launch.model_picker.model.as_deref(),
+            Some("gpt-terminal-work")
         );
         Ok(())
     }

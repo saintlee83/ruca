@@ -59,7 +59,7 @@ fn api(exe: &Path, cwd: &Path, request: &[&str], limit: usize) -> io::Result<Opt
 }
 
 /// A model with its provider, which may offer it with another window than others do.
-fn named(model: &Value) -> Option<String> {
+pub(super) fn named(model: &Value) -> Option<String> {
     let (provider, id) = (model["providerID"].as_str()?, model["id"].as_str()?);
     (!provider.is_empty() && !id.is_empty()).then(|| format!("{provider}/{id}"))
 }

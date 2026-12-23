@@ -6,8 +6,12 @@ use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
     chat::{
-        Conversation, Provider, Turn, bots::Bot, context_usage::ContextUsage, options::permissions,
-        queued::Queued, steps,
+        Conversation, Provider, Turn,
+        bots::Bot,
+        context_usage::ContextUsage,
+        options::{permissions, takes_model},
+        queued::Queued,
+        steps,
     },
 };
 use std::{
@@ -36,6 +40,7 @@ pub(crate) mod hidden;
 mod message;
 pub(crate) use message::{FileAction, links::external as web_link, links::resolve as file_link};
 pub(crate) mod model_choice;
+pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod pictures;
 mod queue;
@@ -913,6 +918,7 @@ impl Chat {
             }
         }
         let agent = selected.map_or(self.provider, |c| c.provider);
+        let bound = selected.filter(|c| c.account.is_some()).map(|c| c.id);
         let modes = permissions(agent);
         // A mode chosen for another agent falls back to the strictest one.
         if self
@@ -1707,8 +1713,14 @@ impl Chat {
                                                 ui, self.model.as_deref(), self.reasoning.effort.as_deref(), false,
                                             );
                                         }
-                                        let models = models(agent);
-                                        if models.is_empty() {
+                                        let source = model_lists::Source {
+                                            provider: agent,
+                                            program: None,
+                                            bound,
+                                        };
+                                        let offer = source.offer(ui.ctx());
+                                        let models = &offer.models;
+                                        if !takes_model(agent) {
                                             ui.label(
                                                 RichText::new(format!("{agent:?}"))
                                                     .size(13.0)
@@ -1716,20 +1728,19 @@ impl Chat {
                                             );
                                         } else {
                                             // Orca's model picker; the agent's own default is none.
-                                            let shown = self
-                                                .model
-                                                .as_deref()
-                                                .and_then(|m| {
-                                                    models.iter().find(|(id, _)| *id == m)
-                                                })
-                                                .map_or(self.model.as_deref().unwrap_or("Default model"), |(_, label)| *label);
+                                            let shown = self.model.as_deref().map_or("Default model", |m| {
+                                                model_choice::label(agent, models, m)
+                                            });
                                             let picker = egui::ComboBox::from_id_salt("chat-model")
                                                 .selected_text(shown)
                                                 .width(ui.available_width().clamp(54.0, 140.0))
                                                 .truncate()
                                                 .show_ui(ui, |ui| {
+                                                    source.ask(ui.ctx(), sessions);
+                                                    let offer = source.offer(ui.ctx());
+                                                    let models = &offer.models;
                                                     // A menu a search made shorter does not grow back, and cuts off its last rows.
-                                                    ui.set_min_height(120.0);
+                                                    ui.set_min_height(if offer.asking { 200.0 } else { 120.0 });
                                                     if compact {
                                                         ui.set_min_width(220.0);
                                                         chosen_effort = model_choice::effort_picker(
@@ -1749,7 +1760,7 @@ impl Chat {
                                                     if !models.iter().any(|(id, label)| {
                                                         label.to_lowercase().contains(&wanted) || id.contains(&wanted)
                                                     }) {
-                                                        ui.label(RichText::new("No models match your search.").weak());
+                                                        ui.label(RichText::new(offer.nothing(&wanted)).weak());
                                                     }
                                                     if ui
                                                         .selectable_label(
@@ -1764,18 +1775,18 @@ impl Chat {
                                                             let wanted = self.model_query.to_lowercase();
                                                             label.to_lowercase().contains(&wanted) || id.contains(&wanted)
                                                         }) {
-                                                        let on = self.model.as_deref() == Some(*id);
-                                                        let row = ui.selectable_label(on, *label);
+                                                        let on = self.model.as_ref() == Some(id);
+                                                        let row = ui.selectable_label(on, label);
                                                         // Orca's line under each model, where it has one.
                                                         if let Some(about) = model_description(id) {
                                                             ui.label(RichText::new(about).size(11.5).weak());
                                                         }
                                                         if row.clicked() {
-                                                            chosen_model = Some(Some((*id).to_owned()));
+                                                            chosen_model = Some(Some(id.clone()));
                                                         }
                                                     }
                                                     if let Some(name) = model_choice::unlisted(
-                                                        ui, agent, self.model.as_deref(), &self.model_query,
+                                                        ui, agent, models, self.model.as_deref(), &self.model_query,
                                                     ) {
                                                         chosen_model = Some(Some(name));
                                                     }
@@ -2836,7 +2847,7 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
     }
 }
 
-/// The models Orca offers for an agent, by the name its command takes and the label shown.
+/// Orca's built-in models of an agent, by the name its command takes and the label shown.
 pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
     match provider {
         Provider::Claude => ruca_sessions::chat::CLAUDE_MODELS,
