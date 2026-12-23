@@ -1,6 +1,7 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
 mod discussion;
 mod management;
+mod view;
 use super::*;
 pub use discussion::Renamed;
 use rusqlite::Transaction;

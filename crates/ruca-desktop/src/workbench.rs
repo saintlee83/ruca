@@ -1357,6 +1357,7 @@ impl Desktop {
                 Tab::Starting(_) => (Icon::Terminal, "Close tab"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
+                Tab::Room(..) => (Icon::named("Users"), "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
                 Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
@@ -2174,6 +2175,25 @@ impl Desktop {
                 }
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
+            }
+            Some(Tab::Room(group, id, title)) => {
+                let room = self
+                    .bot_list
+                    .rooms
+                    .entry(*id)
+                    .or_insert_with(|| crate::chat::room::Room::new(*group, *id));
+                room.show(
+                    ui,
+                    &self.sessions,
+                    chat_workspace,
+                    &self.settings.chat_width,
+                    &self.settings.chat_appearance,
+                    &mut self.settings.bots.group_replies,
+                );
+                if let Some(now) = room.title().filter(|now| *now != title.as_str()) {
+                    *title = now.to_owned();
+                }
+                file_action = room.file_action.take();
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
                 let id = match front {
@@ -3609,7 +3629,7 @@ impl Desktop {
             return;
         }
         let input = match self.front_tab() {
-            Some(Tab::Draft(_) | Tab::Conversation(..)) => self.tab_content_input(),
+            Some(Tab::Draft(_) | Tab::Conversation(..) | Tab::Room(..)) => self.tab_content_input(),
             Some(Tab::Chat) => self
                 .workspace
                 .as_ref()

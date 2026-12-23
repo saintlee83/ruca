@@ -172,6 +172,7 @@ impl Desktop {
             Tab::Chat => self.chat_panes.get(path)?.composer_input,
             Tab::Draft(id) => tabs.chat_drafts.get(id)?.composer_input,
             Tab::Conversation(id, _) => self.conversations.get(id)?.composer_input,
+            Tab::Room(_, id, _) => self.bot_list.rooms.get(id)?.input,
             Tab::File(file) if !self.previews.contains(file) => {
                 Some(tabs.editor_id(path, file).with("source"))
             }
