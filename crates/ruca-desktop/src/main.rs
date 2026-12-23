@@ -2787,10 +2787,8 @@ impl Desktop {
                         let ask = setup.as_mut().is_some_and(|choice| {
                             !std::mem::replace(&mut choice.seen, true) && !choice.trust
                         });
-                        egui::CollapsingHeader::new("Advanced")
-                            .id_salt("new-worktree-advanced")
-                            .open(ask.then_some(true))
-                            .show(ui, |ui| {
+                        let header = egui::CollapsingHeader::new("Advanced").open(ask.then_some(true));
+                        controls::section(ui, header, "new-worktree-advanced", |ui| {
                                 // Orca's Branch for this worktree: a new one, or one there is.
                                 ui.label(egui::RichText::new("Branch for this worktree").size(12.5));
                                 let choices = [(false, "New branch"), (true, "Existing branch")];

@@ -3349,24 +3349,23 @@ impl Desktop {
         if !hidden.is_empty() {
             ui.add_space(6.0);
             let label = format!("Hidden projects  {}", hidden.len());
-            egui::CollapsingHeader::new(RichText::new(label).size(12.0).color(p.muted_foreground))
-                .id_salt("hidden-projects")
-                .default_open(false)
-                .show(ui, |ui| {
-                    for path in &hidden {
-                        let name = self
-                            .projects
-                            .iter()
-                            .find(|project| project.path.to_string_lossy() == *path)
-                            .map_or(path.as_str(), |project| project.name.as_str());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(name).size(13.0));
-                            if ui.small_button("Show in Sidebar").clicked() {
-                                unhide = Some(path.clone());
-                            }
-                        });
-                    }
-                });
+            let title = RichText::new(label).size(12.0).color(p.muted_foreground);
+            let header = egui::CollapsingHeader::new(title);
+            controls::section(ui, header, "hidden-projects", |ui| {
+                for path in &hidden {
+                    let name = self
+                        .projects
+                        .iter()
+                        .find(|project| project.path.to_string_lossy() == *path)
+                        .map_or(path.as_str(), |project| project.name.as_str());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).size(13.0));
+                        if ui.small_button("Show in Sidebar").clicked() {
+                            unhide = Some(path.clone());
+                        }
+                    });
+                }
+            });
         }
         if let Some(path) = unhide {
             self.settings.hidden_projects.retain(|h| *h != path);

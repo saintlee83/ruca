@@ -1,7 +1,8 @@
 //! Orca's app rail: icon-only navigation at the window's left edge, beside the sidebar. It
-//! leads to the workspaces, Activity, Tasks and Automations, and holds settings and help at its foot, under
-//! the workspace list's Reveal current and board. Auto-hidden, as the macOS Dock can be, it waits
-//! off the edge and floats back over the content when the edge is hovered or a key moves into it.
+//! leads to the workspaces, Activity, Tasks and Automations, and holds settings and help at its
+//! foot, under the workspace list's Reveal current and board. Auto-hidden, as the macOS Dock can
+//! be, it waits off the edge and floats back over the content when the edge is hovered or a key
+//! moves into it.
 
 use crate::controls;
 use crate::icons::{self, Icon};
