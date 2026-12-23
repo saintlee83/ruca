@@ -182,6 +182,8 @@ impl Pane {
             ],
             Self::General => general::ENTRIES,
             Self::Agents => &[
+                #[cfg(unix)]
+                crate::agent_hooks::LABEL,
                 "Open agents as",
                 "Installed",
                 "Refresh",
@@ -303,6 +305,8 @@ impl Pane {
                 "Enable notifications",
                 "Low disk space",
                 "Agent task complete",
+                #[cfg(unix)]
+                "Agent needs input",
                 "Terminal bell",
                 "Notify about hidden workspaces",
                 "Suppress while focused",
@@ -380,7 +384,9 @@ impl Pane {
             Self::General => {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
-            Self::Agents => "agent default arguments model claude codex installed",
+            Self::Agents => {
+                "agent default arguments model claude codex installed hooks status working waiting done"
+            }
             Self::Chat => {
                 "chat restore drafts unsent text local save private privacy file changes per turn changed files edits names title agent"
             }
@@ -402,7 +408,7 @@ impl Pane {
                 "editor autosave save wrap lines preview tabs delay format newline end of line eol"
             }
             Self::Notifications => {
-                "notify background quiet agent task complete bell test storage disk space"
+                "notify background quiet agent task complete needs input permission question bell test storage disk space"
             }
             Self::Integrations => {
                 "task sources github gitlab gh glab linear jira api rate limits budget cli accounts pr check frequency"
@@ -1446,6 +1452,8 @@ impl Desktop {
                 self.settings.agents_open_as = surface.to_owned();
             }
         });
+        #[cfg(unix)]
+        group(ui, "Agent status", |ui| self.agent_hook_settings(ui));
         // The default to set, or an agent to show or hide.
         let mut default = None;
         let mut shown = None;

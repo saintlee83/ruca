@@ -547,6 +547,13 @@ impl Desktop {
                         "Agent task complete",
                         "A coding agent finishes and becomes idle.",
                     ),
+                    #[cfg(unix)]
+                    (
+                        &mut s.notify_needs_input,
+                        "Agent needs input",
+                        "A coding agent in a terminal asks for permission or has a question. \
+                         This needs Agent status hooks.",
+                    ),
                     (
                         &mut s.notify_bell,
                         "Terminal bell",

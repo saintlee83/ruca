@@ -1,0 +1,94 @@
+//! What a pane's agent says it is doing, in place of a guess from what it prints.
+
+use super::Terminal;
+use ruca_sessions::agent_report::{Reports, State};
+use std::time::{Duration, Instant};
+
+/// A working agent draws its progress all the time. One quiet for this long has stopped
+/// without a word, unless it answers a single prompt without drawing.
+const LAPSE: Duration = Duration::from_secs(120);
+/// After a key it is soon plain whether that interrupted it, which no hook tells.
+const INTERRUPTED: Duration = Duration::from_secs(5);
+
+pub(super) struct Reported {
+    reports: Reports,
+    /// The setting is on: a report from before it was turned off says nothing.
+    pub on: bool,
+    at: Instant,
+    /// When the user last typed.
+    pub typed: Option<Instant>,
+    /// A question came up since the last ask.
+    asked: bool,
+}
+
+impl Default for Reported {
+    fn default() -> Self {
+        Self {
+            reports: Reports::default(),
+            on: true,
+            at: Instant::now(),
+            typed: None,
+            asked: false,
+        }
+    }
+}
+
+impl Reported {
+    /// The state that still holds.
+    fn state(&self, output: Option<Instant>) -> Option<State> {
+        let state = self.reports.current().filter(|_| self.on)?.state;
+        let typed = self.typed.is_some_and(|at| at > self.at);
+        let quiet = output.map_or(self.at, |at| at.max(self.at)).elapsed();
+        let over = match state {
+            // The answer is a key. What it prints next tells the rest.
+            State::Waiting => typed,
+            State::Working => quiet >= if typed { INTERRUPTED } else { LAPSE },
+            State::Idle | State::Done => false,
+        };
+        (!over).then_some(state)
+    }
+}
+
+impl Terminal {
+    /// Takes in a new report, and tells the state its agent is in and whether that is news.
+    pub(super) fn reported(&mut self) -> Option<(State, bool)> {
+        if self.ended {
+            return None;
+        }
+        let new = self.reported.reports.poll(&self.session.session);
+        if new.is_some() {
+            self.reported.at = Instant::now();
+        }
+        let state = self.reported.state(self.session.output_at)?;
+        Some((state, new == Some(true)))
+    }
+
+    /// Orca's Agent needs input: whether its agent asked the user something since the last ask.
+    pub fn asked(&mut self) -> bool {
+        std::mem::take(&mut self.reported.asked)
+    }
+
+    pub(super) fn ask(&mut self) {
+        self.reported.asked = true;
+    }
+
+    /// Whether the pane waits for the user: its program rang, or its agent asks something.
+    pub fn needs_you(&self) -> bool {
+        self.rung || self.waiting
+    }
+
+    /// The agent the pane was started with, or else one that was started by hand in its shell
+    /// and still runs.
+    pub fn running_agent(&self) -> Option<&'static str> {
+        let reported = self.reported.reports.current();
+        let reported = reported.filter(|_| self.reported.on && !self.ended);
+        self.agent().or(reported.map(|report| report.agent))
+    }
+
+    pub(crate) fn follow_agent(&mut self, on: bool) {
+        self.reported.on = on;
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests;

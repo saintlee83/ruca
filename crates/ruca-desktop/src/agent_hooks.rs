@@ -1,0 +1,242 @@
+//! Orca's Agent status hooks: entries in a terminal agent's own config that say when it works,
+//! waits for the user or is done. [`ruca_sessions::agent_report`] is what they run and how a
+//! terminal hears of it.
+// Another agent needs its events here, its config's place, and its name in `AGENTS` there.
+
+mod config;
+
+use crate::{Desktop, egui, job::Job, settings};
+use ruca_sessions::agent_report::{self, State};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub(crate) const LABEL: &str = "Agent status hooks";
+const CLAUDE: &str = "claude";
+
+type Version = (u32, u32, u32);
+
+struct Event {
+    agent: &'static str,
+    name: &'static str,
+    /// The first release that knows it. Older ones refuse the whole file over it.
+    since: Version,
+    matcher: Option<&'static str>,
+    state: State,
+}
+
+const fn claude(
+    name: &'static str,
+    since: Version,
+    matcher: Option<&'static str>,
+    state: State,
+) -> Event {
+    Event {
+        agent: CLAUDE,
+        name,
+        since,
+        matcher,
+        state,
+    }
+}
+
+const CLAUDE_EVENTS: &[Event] = &[
+    // Not after a compaction, which happens in the middle of a turn.
+    claude(
+        "SessionStart",
+        (1, 0, 62),
+        Some("startup|resume|clear"),
+        State::Idle,
+    ),
+    claude("UserPromptSubmit", (1, 0, 53), None, State::Working),
+    claude(
+        "PreToolUse",
+        (1, 0, 23),
+        Some("AskUserQuestion|ExitPlanMode"),
+        State::Waiting,
+    ),
+    claude("PermissionRequest", (2, 0, 45), Some("*"), State::Waiting),
+    claude("Elicitation", (2, 1, 63), Some("*"), State::Waiting),
+    claude("ElicitationResult", (2, 1, 63), Some("*"), State::Working),
+    // Asked again while nobody answers: a tool that ran beside the question hid it.
+    claude(
+        "Notification",
+        (2, 1, 0),
+        Some("permission_prompt|elicitation_dialog"),
+        State::Waiting,
+    ),
+    claude("PostToolUse", (1, 0, 23), Some("*"), State::Working),
+    // Also after a request Claude refused itself or a tool that failed.
+    claude("PostToolBatch", (2, 1, 118), None, State::Working),
+    claude("Stop", (1, 0, 31), None, State::Done),
+    claude("StopFailure", (2, 1, 78), None, State::Done),
+];
+
+/// Orca's floor for a release that does not say which it is.
+const UNKNOWN: Version = (1, 0, 64);
+
+/// Puts the hooks for this release into `root`'s config, or takes them all out.
+fn apply(root: &Path, on: bool, version: Option<Version>) -> io::Result<()> {
+    let path = root.join("settings.json");
+    config::update(&path, |text| {
+        config::edit(text, CLAUDE_EVENTS, |event| {
+            let known = event.since <= version.unwrap_or(UNKNOWN);
+            // What a release that did say got stays when it cannot be asked.
+            (!on || known || version.is_some()).then_some(on && known)
+        })
+    })
+    .map_err(|e| {
+        let path = path.display();
+        let kind = if on { "added to" } else { "taken out of" };
+        io::Error::other(format!(
+            "The hooks were not {kind} {path}, which was left as it is: {e}. Repair the file, \
+             then turn this off and on again."
+        ))
+    })
+}
+
+fn version(program: &Path) -> Option<Version> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // macOS checks a new program for many seconds before it first runs.
+    let until = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut said = String::new();
+    let out = child.stdout.take()?;
+    out.take(4096).read_to_string(&mut said).ok()?;
+    parse(&said)
+}
+
+/// Only from Claude's own line: a launcher in its place says its own version.
+fn parse(said: &str) -> Option<Version> {
+    let own = regex::Regex::new(r"(\d+)\.(\d+)\.(\d+)\S* \(Claude Code\)").unwrap();
+    let found = own.captures(said)?;
+    let part = |at: usize| found[at].parse().ok();
+    Some((part(1)?, part(2)?, part(3)?))
+}
+
+/// Tests must never reach the config of the machine they run on.
+#[cfg(test)]
+fn refuse_real(path: &Path) -> io::Result<()> {
+    let real = std::env::home_dir().map(|home| home.join(".claude"));
+    let moved = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    if real
+        .into_iter()
+        .chain(moved)
+        .any(|root| path.starts_with(root))
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct Hooks {
+    /// Claude's config folder. Nothing is written before the window opened, nor in a test
+    /// that names none.
+    root: Option<PathBuf>,
+    applied: Option<bool>,
+    job: Option<Job<()>>,
+    problem: Option<String>,
+}
+
+impl Hooks {
+    /// Off at the start leaves the config alone, as another profile may use the hooks, unless
+    /// this one was closed before it had taken them out.
+    pub(crate) fn start(&mut self, on: bool, profile: &Path) {
+        self.root = crate::terminal::home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude");
+        self.applied = (!on && !agent_report::has_script(profile)).then_some(false);
+    }
+
+    /// Lets a change that was just asked for end before the app does.
+    pub(crate) fn finish(&self) {
+        if let Some(job) = &self.job {
+            job.settle(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Desktop {
+    pub(crate) fn wants_agent_hooks(&self) -> bool {
+        self.settings.agent_status_hooks
+            && !self.agent_preferences.disabled_tui_agents.contains(CLAUDE)
+    }
+
+    /// Brings Claude's config in line with the setting, off the UI thread.
+    pub(crate) fn sync_agent_hooks(&mut self, ctx: &egui::Context) {
+        let on = self.wants_agent_hooks();
+        let hooks = &mut self.agent_hooks;
+        let Some(root) = hooks.root.clone() else {
+            return;
+        };
+        if let Some(job) = &hooks.job {
+            let Some(done) = job.poll() else { return };
+            hooks.job = None;
+            hooks.problem = done.err().map(|e| e.to_string());
+        }
+        if hooks.applied == Some(on) {
+            return;
+        }
+        let claude = self
+            .settings
+            .agent_paths
+            .get(CLAUDE)
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let found = self.installed_agents.iter().find(|a| a.id == CLAUDE)?;
+                Some(found.executable.clone())
+            });
+        hooks.applied = Some(on);
+        let profile = self.store.profile_dir().to_owned();
+        hooks.job = Some(Job::start(ctx, move || {
+            // First: without it the hooks do nothing, whatever becomes of the config.
+            agent_report::set_script(&profile, on)?;
+            match claude {
+                Some(claude) if on => apply(&root, true, version(&claude)),
+                // Orca adds no hooks for an agent that is not there.
+                None if on => Ok(()),
+                _ if fs::exists(&root)? => apply(&root, false, None),
+                _ => Ok(()),
+            }
+        }));
+    }
+
+    pub(crate) fn agent_hook_settings(&mut self, ui: &mut egui::Ui) {
+        crate::controls::switch_row(ui, &mut self.settings.agent_status_hooks, LABEL);
+        let folder = self.agent_hooks.root.as_ref();
+        let folder = folder.map_or("~/.claude".into(), |root| root.display().to_string());
+        settings::quiet(
+            ui,
+            &format!(
+                "Show when agents are working, waiting or done. For this Ruca adds its own \
+                 entries to the hooks in {folder}/settings.json. In Ruca’s terminals they tell \
+                 Ruca what Claude Code is doing, and never what you or it wrote. Elsewhere they \
+                 do nothing. Turning this off removes them for every Ruca profile."
+            ),
+        );
+        if let Some(problem) = &self.agent_hooks.problem {
+            ui.colored_label(ui.visuals().warn_fg_color, problem);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
