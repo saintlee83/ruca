@@ -15,7 +15,7 @@ pub(super) const COMMENT: usize = 2000;
 /// Characters of an element's text that Copy contents takes.
 const TEXT: usize = 20_000;
 /// A picture's longest side in pixels, and its size as a file, as a chat takes one.
-const SIDE: u32 = 2000;
+pub(super) const SIDE: u32 = 2000;
 const BYTES: usize = 8 << 20;
 
 /// An element of a page. All of it but the address's scheme is the page's word.

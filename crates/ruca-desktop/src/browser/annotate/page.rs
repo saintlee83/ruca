@@ -173,23 +173,13 @@ impl Overlay {
                 return;
             };
             let done = done.clone();
-            let taken = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
-                // SAFETY: WebKit owns the image for the duration of this callback.
-                let picture = unsafe { image.as_ref() }
-                    .and_then(NSImage::TIFFRepresentation)
-                    .map(|data| data.to_vec());
-                done(answer.clone(), picture);
-            });
-            // SAFETY: A rectangle within the view's bounds, on the main thread.
-            unsafe {
-                let config = WKSnapshotConfiguration::new(web.mtm());
-                config.setRect(rect);
-                if rect.size.width > WIDE {
-                    config.setSnapshotWidth(Some(&NSNumber::new_f64(WIDE)));
-                }
-                web.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
-            }
+            snapshot(&web, rect, move |picture| done(answer.clone(), picture));
         });
+    }
+
+    /// Takes the picture of all that is in view, as TIFF.
+    pub fn capture(&self, done: impl Fn(Option<Vec<u8>>) + 'static) {
+        snapshot(&self.web, self.web.bounds(), done);
     }
 
     /// Tells where the elements of `ids` are, once any has moved or gone.
@@ -243,6 +233,26 @@ impl Overlay {
                 ));
             }
         }
+    }
+}
+
+/// Gives the picture of `rect`, which lies within the view, as TIFF.
+fn snapshot(web: &WKWebView, rect: NSRect, done: impl Fn(Option<Vec<u8>>) + 'static) {
+    let taken = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+        // SAFETY: WebKit owns the image for the duration of this callback.
+        let picture = unsafe { image.as_ref() }
+            .and_then(NSImage::TIFFRepresentation)
+            .map(|data| data.to_vec());
+        done(picture);
+    });
+    // SAFETY: A rectangle within the view's bounds, on the main thread.
+    unsafe {
+        let config = WKSnapshotConfiguration::new(web.mtm());
+        config.setRect(rect);
+        if rect.size.width > WIDE {
+            config.setSnapshotWidth(Some(&NSNumber::new_f64(WIDE)));
+        }
+        web.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
     }
 }
 

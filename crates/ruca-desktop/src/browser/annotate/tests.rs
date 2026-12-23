@@ -130,7 +130,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
         |h, _| click(h, "Stop annotating"),
     ];
     for end in ends {
-        click(&mut h, "Annotate page element");
+        click(&mut h, "Annotate, grab or draw");
         assert!(annotate(&mut h, &path, id).picking());
         let place = h.state().benches[&path].browser_pages.open[&id].page.place;
         assert!(place.unwrap().bottom() < before.unwrap().bottom());
@@ -151,7 +151,7 @@ fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<
         h.run_steps(2);
     }
     // An answer that is not the script's leaves the picker on, and says so.
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     tx.send(Told::Pick(20.0, 30.0, false)).unwrap();
     h.run_steps(2);
     let request = annotate(&mut h, &path, id).request;
@@ -169,7 +169,7 @@ fn a_picked_element_is_copied_only_when_asked() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     pick(&mut h, &tx, &path, id, "Save");
     saved(&mut h, &path, id);
     assert!(h.output().platform_output.commands.is_empty());
@@ -195,7 +195,7 @@ fn notes_outlive_a_tab_switch_and_a_closed_tab_and_go_stale_with_the_page() -> i
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     note(&mut h, &tx, &path, id, "First");
     note(&mut h, &tx, &path, id, "Second");
     note(&mut h, &tx, &path, id, "Third");
@@ -254,7 +254,7 @@ fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     for text in ["One", "Two", "Three", "Four", "Five"] {
         note(&mut h, &tx, &path, id, text);
     }
@@ -292,7 +292,7 @@ fn markers_are_drawn_anew_when_a_number_changes_and_go_with_the_page() -> io::Re
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     // What the frame does for a page that is really there.
     let refresh = |h: &mut Window| annotate(h, &path, id).refresh();
     pick(&mut h, &tx, &path, id, "First");
@@ -348,7 +348,7 @@ fn elements_picked_together_are_copied_cut_and_let_go_with_the_picker() -> io::R
         h.step();
         h.output().platform_output.commands.clone()
     };
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     // With nothing selected the key is not the picker's.
     assert!(keys(&mut h, Event::Copy).is_empty());
     let first = add(&mut h, &tx, &path, id, "First", &[]);
@@ -398,7 +398,7 @@ fn one_comment_is_on_all_that_is_selected() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
     let (path, id, tx) = page(&mut h, "https://example.org/a");
-    click(&mut h, "Annotate page element");
+    click(&mut h, "Annotate, grab or draw");
     let first = add(&mut h, &tx, &path, id, "First", &[]);
     // A plain click ends the selection with its own element.
     pick(&mut h, &tx, &path, id, "Second");
@@ -442,10 +442,175 @@ fn one_comment_is_on_all_that_is_selected() -> io::Result<()> {
     // The answer that one of them is gone is about the note, and an element that was picked
     // since the page was asked is not.
     let turn = annotated.turn;
+    tx.send(Told::Pick(20.0, 30.0, true)).unwrap();
+    h.run_steps(2);
+    let request = annotate(&mut h, &path, id).request;
+    tx.send(Told::Picked(request, Some(answer("Third")), None))
+        .unwrap();
     tx.send(Told::Tracked(turn, Some("[[1,2,3,4],null]".into())))
         .unwrap();
-    add(&mut h, &tx, &path, id, "Third", &[]);
+    h.run_steps(3);
     let annotated = annotate(&mut h, &path, id);
     assert!(annotated.notes[0].stale && !annotated.selected[0].stale);
+    Ok(())
+}
+
+/// Starts a drawing on a green picture of 1000 by 500 pixels.
+fn start_drawing(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid) {
+    click(h, "Annotate, grab or draw");
+    click(h, "Draw on screenshot");
+    let request = annotate(h, path, id).request;
+    assert!(matches!(
+        annotate(h, path, id).capture,
+        Some(Capture::Asked(asked)) if asked == request
+    ));
+    let green = image::RgbaImage::from_pixel(1000, 500, image::Rgba([0, 200, 0, 255]));
+    let mut tiff = io::Cursor::new(Vec::new());
+    image::DynamicImage::from(green)
+        .write_to(&mut tiff, image::ImageFormat::Tiff)
+        .unwrap();
+    // An answer to another question is not this one's.
+    tx.send(Told::Captured(request + 7, Some(tiff.get_ref().clone())))
+        .unwrap();
+    h.run_steps(2);
+    assert!(matches!(
+        annotate(h, path, id).capture,
+        Some(Capture::Asked(_))
+    ));
+    tx.send(Told::Captured(request, Some(tiff.into_inner())))
+        .unwrap();
+    for _ in 0..400 {
+        h.run_steps(2);
+        if annotate(h, path, id).drawing() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the picture was never read");
+}
+
+/// Drags between two points of that picture, in fifths of its pixels.
+fn drag(h: &mut Window, from: (f32, f32), to: (f32, f32)) {
+    let board = h.get_by_label("Drawing").rect();
+    let zoom = (board.width() / 200.0).min(board.height() / 100.0);
+    let origin = board.center() - egui::vec2(100.0, 50.0) * zoom;
+    let at = |(x, y): (f32, f32)| origin + egui::vec2(x, y) * zoom;
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    for event in [
+        Event::PointerMoved(at(from)),
+        button(at(from), true),
+        Event::PointerMoved(at(middle)),
+        Event::PointerMoved(at(to)),
+        button(at(to), false),
+    ] {
+        h.input_mut().events.push(event);
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io::Result<()> {
+    use egui::OutputCommand::CopyImage;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    start_drawing(&mut h, &tx, &path, id);
+    drag(&mut h, (20.0, 20.0), (80.0, 20.0));
+    click(&mut h, "Rectangle");
+    click(&mut h, "Blue");
+    drag(&mut h, (120.0, 20.0), (180.0, 80.0));
+    click(&mut h, "Text");
+    click(&mut h, "White");
+    click(&mut h, "48 px");
+    drag(&mut h, (10.0, 40.0), (10.0, 40.0));
+    h.input_mut().events.push(Event::Text("HH".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    // The eraser takes what it goes over, and Undo brings it back.
+    click(&mut h, "Eraser");
+    drag(&mut h, (150.0, 5.0), (150.0, 30.0));
+    let marks = |h: &mut Window| {
+        let drawing = annotate(h, &path, id).drawing.as_ref();
+        drawing.map(|drawing| drawing.marks())
+    };
+    assert_eq!(marks(&mut h), Some(2));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(2);
+    assert_eq!(marks(&mut h), Some(3));
+
+    // The page going on, or another tab in front, leaves the drawing.
+    tx.send(Told::Started("https://example.org/b".into()))
+        .unwrap();
+    h.run_steps(2);
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let front = tabs.front;
+    tabs.reveal(Tab::Chat);
+    h.run_steps(3);
+    h.state_mut().benches.get_mut(&path).unwrap().focus(front);
+    h.run_steps(3);
+    assert_eq!(marks(&mut h), Some(3));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(marks(&mut h), None);
+    click(&mut h, "Undo");
+    assert_eq!(marks(&mut h), Some(3));
+
+    press(&mut h, "Copy drawing");
+    for _ in 0..400 {
+        if let [CopyImage(image)] = &h.output().platform_output.commands[..] {
+            assert_eq!(image.size, [1000, 500]);
+            let at = |x: usize, y: usize| image[(x * 5, y * 5)];
+            let green = egui::Color32::from_rgb(0, 200, 0);
+            assert_eq!(at(50, 20), egui::Color32::from_rgb(239, 68, 68));
+            assert_eq!(at(120, 50), egui::Color32::from_rgb(59, 130, 246));
+            assert_eq!([at(150, 50), at(50, 5)], [green; 2]);
+            let words = (10..60).flat_map(|x| (40..70).map(move |y| (x, y)));
+            let white = words.filter(|&(x, y)| at(x, y) == egui::Color32::WHITE);
+            assert!(white.count() > 5);
+            h.run_steps(3);
+            assert_eq!(marks(&mut h), None);
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    panic!("the drawing was never copied");
+}
+
+#[test]
+fn a_page_that_goes_on_or_gives_no_picture_starts_no_drawing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    for end in [
+        Told::Provisional(None),
+        Told::Captured(0, None),
+        Told::Shortcut(Action::StopPicking),
+    ] {
+        click(&mut h, "Annotate, grab or draw");
+        click(&mut h, "Draw on screenshot");
+        let request = annotate(&mut h, &path, id).request;
+        let end = match end {
+            Told::Captured(..) => Told::Captured(request, None),
+            end => end,
+        };
+        tx.send(end).unwrap();
+        tx.send(Told::Captured(request, Some(tiff()))).unwrap();
+        h.run_steps(3);
+        let annotated = annotate(&mut h, &path, id);
+        assert!(annotated.capture.is_none() && !annotated.drawing());
+        tx.send(Told::Finished("https://example.org/a".into()))
+            .unwrap();
+        h.run_steps(2);
+    }
     Ok(())
 }

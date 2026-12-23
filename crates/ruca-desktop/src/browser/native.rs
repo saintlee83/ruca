@@ -264,6 +264,13 @@ impl Native {
         }
     }
 
+    pub fn capture(&self, request: u64) {
+        if let Some(overlay) = &self.overlay {
+            let sink = self.sink.clone();
+            overlay.capture(move |picture| sink.tell(Told::Captured(request, picture)));
+        }
+    }
+
     pub fn track(&self, turn: u64, ids: &[u64], fresh: bool) {
         if let Some(overlay) = &self.overlay {
             let sink = self.sink.clone();

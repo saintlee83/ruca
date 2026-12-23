@@ -258,6 +258,7 @@ impl Browser {
                     self.annotate
                         .picked(ctx, &self.page, id, answer.as_deref(), picture);
                 }
+                Told::Captured(id, picture) => self.annotate.captured(ctx, id, picture),
                 Told::Tracked(turn, answer) => {
                     self.annotate.moved(&self.page, turn, answer.as_deref());
                 }

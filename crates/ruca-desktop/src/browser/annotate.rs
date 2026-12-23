@@ -1,11 +1,13 @@
 //! Orca's element picker for a page inside the window, and the notes made with it. The user
 //! starts it from the toolbar; a click then picks an element to copy or to comment on, and
 //! the notes wait below the page until the user hands them to an agent.
+mod draw;
 mod note;
 pub(super) mod page;
 
 use super::{Page, Uuid, egui};
 use crate::{Desktop, controls, icons::Icon, job::Job, tabs::Tab, theme, toast};
+use draw::{Drawing, End};
 use egui::{Event, Key, Modifiers, RichText, Ui};
 pub(super) use note::Note;
 use note::{COMMENT, Element, Picture, Shot, contents, message};
@@ -16,6 +18,9 @@ use wry::WebViewExtMacOS;
 /// Orca's limits for a page and for a selection.
 const MAX: usize = 20;
 const MOST: usize = 32;
+/// The toast that offers a discarded drawing again, and the seconds it stays.
+const DISCARDED: &str = "page-drawing-discarded";
+const AGAIN: f64 = 5.0;
 
 /// Where the user sends the notes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +38,14 @@ enum Shown {
     Selected(usize),
     /// The outline alone: the card is on no other element.
     Card,
+}
+
+/// The picture of the page to draw on, until it is there.
+enum Capture {
+    /// Asked for by the user. A page that a menu still covers would give none.
+    Wanted,
+    Asked(u64),
+    Reading(Job<Drawing>),
 }
 
 #[derive(Default)]
@@ -61,6 +74,10 @@ pub(super) struct Annotate {
     /// The terminals notes can go to.
     pub targets: Vec<(Uuid, String)>,
     ask: Option<Target>,
+    capture: Option<Capture>,
+    /// It stays when the page goes on, for only its picture is drawn on.
+    drawing: Option<Drawing>,
+    discarded: Option<Drawing>,
 }
 
 impl Annotate {
@@ -69,9 +86,91 @@ impl Annotate {
         self.on && self.card.is_none()
     }
 
+    /// Whether a drawing is shown in the page's place.
+    pub fn drawing(&self) -> bool {
+        self.drawing.is_some()
+    }
+
     fn start(&mut self) {
         self.on = true;
         self.problem = None;
+    }
+
+    fn draw(&mut self) {
+        self.stop();
+        self.capture = Some(Capture::Wanted);
+    }
+
+    pub fn captured(&mut self, ctx: &egui::Context, request: u64, picture: Option<Vec<u8>>) {
+        if !matches!(self.capture, Some(Capture::Asked(asked)) if asked == request) {
+            return;
+        }
+        let draw = ctx.clone();
+        self.capture = picture
+            .map(|tiff| Capture::Reading(Job::start(ctx, move || Drawing::read(&draw, &tiff))));
+        if self.capture.is_none() {
+            toast::info(ctx, "The page could not be captured to draw on. Try again.");
+        }
+    }
+
+    /// Ends the drawing, and offers one with marks again for a moment.
+    fn discard(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        if let Some(drawing) = self.drawing.take()
+            && !drawing.is_empty()
+        {
+            self.discarded = Some(drawing);
+            toast::action(ctx, "Drawing discarded", "", "Undo", DISCARDED, AGAIN);
+        }
+    }
+
+    /// Whether the drawing took all of the page's space.
+    fn draw_over(&mut self, ui: &mut Ui, page: &Page, focused: bool) -> bool {
+        let ctx = ui.ctx().clone();
+        if matches!(self.capture, Some(Capture::Wanted)) {
+            if page.shown.is_some() {
+                self.request += 1;
+                self.capture = Some(Capture::Asked(self.request));
+                if let Some(native) = &page.native {
+                    native.capture(self.request);
+                }
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+        if self.discarded.is_some() {
+            if toast::acted(&ctx, DISCARDED) {
+                self.stop();
+                self.drawing = self.discarded.take();
+            } else if !toast::showing(&ctx, DISCARDED) {
+                self.discarded = None;
+            }
+        }
+        if let Some(Capture::Reading(job)) = &self.capture
+            && let Some(read) = job.poll()
+        {
+            self.capture = None;
+            match read {
+                Ok(drawing) => self.drawing = Some(drawing),
+                Err(e) => toast::info(&ctx, format!("The page could not be drawn on. {e}")),
+            }
+        }
+        let Some(drawing) = &mut self.drawing else {
+            return false;
+        };
+        match drawing.show(ui, focused) {
+            None => (),
+            Some(End::Left) => self.discard(&ctx),
+            Some(End::Copied(image)) => {
+                self.drawing = None;
+                ctx.copy_image(image);
+                toast::info(&ctx, "Drawing copied. Paste it into your agent with ⌘V.");
+            }
+            Some(End::Failed(e)) => {
+                toast::info(&ctx, format!("The drawing was not copied. {e} Try again."));
+            }
+        }
+        true
     }
 
     /// Ends the picker. A comment being written is the user's, and stays.
@@ -79,6 +178,7 @@ impl Annotate {
         self.on = false;
         self.waiting = false;
         self.request += 1;
+        self.capture = None;
         self.selected.clear();
         self.card.take_if(|card| card.comment.trim().is_empty());
     }
@@ -275,10 +375,11 @@ impl Annotate {
             (_, Some(native)) => native.picks(),
             (view, None) => view.is_none(),
         };
-        let label = if self.on {
+        let active = self.on || self.capture.is_some() || self.drawing();
+        let label = if active {
             "Stop annotating"
         } else {
-            "Annotate page element"
+            "Annotate, grab or draw"
         };
         let button = ui
             .add_enabled_ui(ready && known, |ui| {
@@ -290,23 +391,42 @@ impl Annotate {
             } else {
                 "Annotating a page needs macOS 11 or later."
             });
-        if self.on {
+        if active {
             let edge = egui::Stroke::new(1.0_f32, theme::palette(ui.ctx()).link);
             let inside = egui::StrokeKind::Inside;
             ui.painter().rect_stroke(button.rect, 4, edge, inside);
         }
         if button.clicked() {
-            if self.on {
-                self.stop();
-            } else {
+            self.discard(ui.ctx());
+            self.stop();
+            if !active {
                 self.start();
             }
         }
+        button.context_menu(|ui| {
+            for (icon, label, draw) in [
+                ("SquareMousePointer", "Annotate page element", false),
+                ("PenTool", "Draw on screenshot", true),
+            ] {
+                let icon = Icon::named(icon);
+                if ui
+                    .add_enabled(!active, controls::menu_row(ui, icon, label))
+                    .clicked()
+                {
+                    if draw {
+                        self.draw();
+                    } else {
+                        self.start();
+                    }
+                    ui.close();
+                }
+            }
+        });
     }
 
     /// The card and the notes, in a strip of their own: the page is a native view, which
-    /// nothing drawn here can lie over.
-    pub fn show(&mut self, ui: &mut Ui, page: &Page, focused: bool, find_open: bool) {
+    /// nothing drawn here can lie over. A drawing takes the page's space too, and says so.
+    pub fn show(&mut self, ui: &mut Ui, page: &Page, focused: bool, find_open: bool) -> bool {
         let notes = self.notes.iter_mut().chain(&mut self.selected);
         for note in notes.chain(&mut self.card) {
             note.poll();
@@ -321,10 +441,14 @@ impl Annotate {
                 Err(e) => toast::info(ui.ctx(), format!("The screenshot was not copied. {e}")),
             }
         }
+        if self.draw_over(ui, page, focused) {
+            self.sync(page);
+            return true;
+        }
         let field = ui.id().with("page-note");
         let owns = ui.memory(|m| m.has_focus(field));
         let composed = controls::ime_navigation(ui, &mut self.composing, owns);
-        if self.on
+        if (self.on || self.capture.is_some())
             && focused
             && !find_open
             && !composed
@@ -337,7 +461,7 @@ impl Annotate {
                 self.keys(ui, page);
             }
         }
-        if self.on || self.card.is_some() || !self.notes.is_empty() {
+        if self.on || self.capture.is_some() || self.card.is_some() || !self.notes.is_empty() {
             let most = ui.available_height() * 0.5;
             egui::TopBottomPanel::bottom(ui.id().with("annotate"))
                 .frame(
@@ -356,6 +480,8 @@ impl Annotate {
                         .show(ui, |ui| {
                             if self.card.is_some() {
                                 self.card(ui, field, focused);
+                            } else if self.capture.is_some() {
+                                ui.weak("Capturing the page to draw on it…");
                             } else if self.on {
                                 self.hint(ui);
                                 if !self.selected.is_empty() {
@@ -369,6 +495,7 @@ impl Annotate {
                 });
         }
         self.sync(page);
+        false
     }
 
     /// The keys of the picker, while nothing in the window is typed in.
@@ -468,6 +595,9 @@ impl Annotate {
                 );
             }
         });
+        if controls::ghost_button(ui, !self.waiting, "Draw on screenshot").clicked() {
+            self.draw();
+        }
     }
 
     fn card(&mut self, ui: &mut Ui, field: egui::Id, focused: bool) {
