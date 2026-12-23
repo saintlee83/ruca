@@ -314,6 +314,8 @@ struct TabButton<'a> {
     unseen: bool,
     /// A session rang the bell and waits to be used: Orca's Needs attention.
     rung: bool,
+    /// A chat keeps room for its status mark, so its width stays the same without one.
+    chat: bool,
     /// Its title is being typed.
     editing: bool,
 }
@@ -364,7 +366,10 @@ fn tab_sides(tab: &TabButton) -> (f32, f32) {
 
 /// The width a tab would like, and the one it gets.
 fn tab_width(ui: &Ui, tab: &TabButton) -> (f32, f32) {
-    let (before, after) = tab_sides(tab);
+    let (mut before, after) = tab_sides(tab);
+    if tab.chat {
+        before = 40.0;
+    }
     let wanted = controls::truncated(
         ui,
         tab.title,
@@ -441,6 +446,10 @@ fn tab_button(
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
+    if let Some(state) = &tab.tooltip {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(state.clone()));
+    }
     let pill = Rect::from_center_size(rect.center(), vec2(width, theme::PILL_HEIGHT));
     let close_rect =
         Rect::from_center_size(pos2(pill.right() - 16.0, pill.center().y), vec2(16.0, 16.0));
@@ -1434,6 +1443,15 @@ impl Desktop {
                     .or_else(|| split.leaves().iter().find_map(|terminal| terminal.agent())),
                 _ => None,
             };
+            let chat = match tab {
+                Tab::Conversation(id, _) => Some(*id),
+                Tab::Chat => self
+                    .chat_panes
+                    .get(&workspace)
+                    .and_then(crate::chat::Chat::conversation),
+                _ => None,
+            }
+            .and_then(|id| self.inbox.chat(&workspace, id));
             let (working, unseen) = match tab {
                 Tab::Terminal(split) => (
                     split.leaves().iter().any(|terminal| terminal.working),
@@ -1442,11 +1460,13 @@ impl Desktop {
                         .iter()
                         .any(|terminal| self.inbox.unread(terminal)),
                 ),
-                _ => (false, false),
+                _ => chat.map_or((false, false), |(status, unread)| {
+                    (status == "Working", unread)
+                }),
             };
             let rung = match tab {
                 Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.rung),
-                _ => false,
+                _ => chat.is_some_and(|(status, _)| status == "Needs attention"),
             };
             let page = match tab {
                 Tab::Browser => Some(&self.browser),
@@ -1505,6 +1525,7 @@ impl Desktop {
                     working,
                     unseen,
                     rung,
+                    chat: matches!(tab, Tab::Chat | Tab::Conversation(..)),
                     active: match fronts {
                         Some((first, other)) => i == first || i == other,
                         None => i == tabs.front || tabs.beside() == Some(i),
