@@ -245,6 +245,8 @@ pub(super) struct Tasks {
     drafts: std::collections::HashMap<PathBuf, WorkspaceDrafts>,
     pulls: Option<Pulls>,
     projects: projects::Projects,
+    /// Searches of the last run that no list has taken over yet.
+    pub(crate) queries: search::Queries,
 }
 
 impl Tasks {
@@ -262,7 +264,19 @@ impl Tasks {
             drafts: Default::default(),
             pulls: None,
             projects: Default::default(),
+            queries: Default::default(),
         }
+    }
+
+    pub(crate) fn saved_queries(&self) -> search::Queries {
+        let mut queries = self.queries.clone();
+        if let Some(search) = self.pulls.as_ref().and_then(|pulls| pulls.search.as_ref()) {
+            queries.prs = search.saved();
+        }
+        if let Some(issues) = &self.issues {
+            queries.issues = issues.search.saved();
+        }
+        queries
     }
 
     fn select_workspace(&mut self, path: &Path) {
@@ -333,9 +347,10 @@ impl Tasks {
             match self.view {
                 View::Projects => self.projects.toolbar(ui),
                 View::PRs => {
-                    let pulls = self
-                        .pulls
-                        .get_or_insert_with(|| Pulls::tasks(path, ui.ctx()));
+                    let pulls = self.pulls.get_or_insert_with(|| {
+                        let search = Search::restore(Kind::PullRequest, &mut self.queries);
+                        Pulls::tasks(path, ui.ctx(), search)
+                    });
                     let ready = pulls.can_refresh();
                     let submit = pulls
                         .search()
@@ -345,9 +360,10 @@ impl Tasks {
                     }
                 }
                 View::Issues => {
-                    let issues = self
-                        .issues
-                        .get_or_insert_with(|| Issues::open(path, ui.ctx(), Remote::Origin));
+                    let issues = self.issues.get_or_insert_with(|| {
+                        let search = Search::restore(Kind::Issue, &mut self.queries);
+                        Issues::open(path, ui.ctx(), Remote::Origin, search)
+                    });
                     let ready = issues.can_refresh();
                     let submit = issues.open.is_none()
                         && ui
@@ -383,10 +399,9 @@ impl Tasks {
                 if let Some(remote) = choice {
                     // Drop the rest of this frame before accepting any row
                     // action for the old repository.
-                    let next = self
-                        .other_issues
-                        .take()
-                        .unwrap_or_else(|| Issues::open(path, ui.ctx(), remote));
+                    let next = self.other_issues.take().unwrap_or_else(|| {
+                        Issues::open(path, ui.ctx(), remote, Search::new(Kind::Issue))
+                    });
                     self.other_issues = self.issues.replace(next);
                     self.links.start = None;
                     self.links.open = None;
@@ -517,9 +532,10 @@ impl Issues {
         view
     }
 
-    fn open(path: &Path, ctx: &egui::Context, remote: Remote) -> Self {
+    fn open(path: &Path, ctx: &egui::Context, remote: Remote, search: Search) -> Self {
         let mut pane = Self {
             remote,
+            search,
             creation: create::Dialog::for_remote(remote),
             ..Default::default()
         };

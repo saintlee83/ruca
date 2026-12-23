@@ -35,8 +35,12 @@ pub struct Saved {
     /// Orca's active view: the page the window showed, opened again at launch.
     #[serde(deserialize_with = "known_page")]
     pub page: crate::Page,
-    /// The last GitHub list chosen in Tasks. Its rows stay in memory only.
+    /// The last GitHub list chosen in Tasks. Its rows and page stay in memory only.
     pub task_view: crate::issues::View,
+    pub task_queries: crate::issues::search::Queries,
+    /// The projects whose GitHub lists Tasks combines, by path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task_projects: Vec<String>,
     pub task_source: crate::issues::Source,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,

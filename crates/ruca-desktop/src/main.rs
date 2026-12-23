@@ -1368,6 +1368,13 @@ impl Desktop {
             error: None,
         };
         app.open_selected();
+        app.tasks.queries.clone_from(&app.saved.task_queries);
+        app.project_tasks.restore(
+            &app.projects,
+            &app.saved.task_projects,
+            app.tasks.view,
+            &mut app.tasks.queries,
+        );
         // Orca's active view comes back; the pages about a workspace need one to show.
         app.page = match app.saved.page {
             Page::Tasks | Page::Automations | Page::Artifacts if app.workspace.is_none() => {
@@ -2035,6 +2042,8 @@ impl Desktop {
         }
         let zoom = ctx.zoom_factor();
         let wayland = egui_winit::clipboard::uses_wayland(ctx);
+        let mut task_queries = self.tasks.saved_queries();
+        let task_projects = self.project_tasks.save(&mut task_queries);
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -2050,6 +2059,8 @@ impl Desktop {
             }),
             page: self.page,
             task_view: self.tasks.view,
+            task_queries,
+            task_projects,
             task_source: self.tasks.source,
             collapsed: self
                 .collapsed

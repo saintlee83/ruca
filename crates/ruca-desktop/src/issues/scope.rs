@@ -23,6 +23,8 @@ pub(crate) struct Scope {
 struct Batch {
     kind: Kind,
     search: Search,
+    /// The list not shown now, with its search.
+    other: Option<(Kind, Search)>,
     order: table::Order,
     todo: VecDeque<Project>,
     jobs: Vec<(Project, Job<Page>)>,
@@ -45,6 +47,41 @@ pub(crate) enum Action {
 impl Scope {
     pub(crate) fn active(&self) -> bool {
         self.batch.is_some()
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        projects: &[Project],
+        saved: &[String],
+        view: View,
+        queries: &mut super::search::Queries,
+    ) {
+        self.selected = projects
+            .iter()
+            .filter(|p| p.kind == ProjectKind::Git)
+            .filter(|p| saved.iter().any(|path| p.path.to_str() == Some(path)))
+            .cloned()
+            .collect();
+        if !self.selected.is_empty() {
+            let mut batch = Batch::new(&self.selected, list_kind(view));
+            batch.search = Search::restore(batch.kind, queries);
+            self.batch = Some(Box::new(batch));
+        }
+    }
+
+    /// The selected projects and their search, for the next launch.
+    pub(crate) fn save(&self, queries: &mut super::search::Queries) -> Vec<String> {
+        let Some(batch) = &self.batch else {
+            return vec![];
+        };
+        *queries.of(batch.kind) = batch.search.saved();
+        if let Some((kind, search)) = &batch.other {
+            *queries.of(*kind) = search.saved();
+        }
+        self.selected
+            .iter()
+            .filter_map(|p| p.path.to_str().map(str::to_owned))
+            .collect()
     }
 
     pub(crate) fn editing(&self) -> bool {
@@ -158,13 +195,16 @@ impl Scope {
         }
         if apply && let Some(draft) = self.draft.take() {
             self.selected = git().filter(|p| draft.contains(&p.path)).cloned().collect();
-            let kind = if view == View::PRs {
-                Kind::PullRequest
-            } else {
-                Kind::Issue
-            };
-            self.batch = Some(Box::new(Batch::new(&self.selected, kind)));
+            self.batch = Some(Box::new(Batch::new(&self.selected, list_kind(view))));
         }
+    }
+}
+
+fn list_kind(view: View) -> Kind {
+    if view == View::PRs {
+        Kind::PullRequest
+    } else {
+        Kind::Issue
     }
 }
 
@@ -173,6 +213,7 @@ impl Batch {
         Self {
             kind,
             search: Search::new(kind),
+            other: None,
             order: Default::default(),
             todo: selected.iter().cloned().collect(),
             jobs: vec![],
@@ -317,6 +358,7 @@ impl Batch {
         store: &crate::Store,
         markdown: &mut egui_commonmark::CommonMarkCache,
         links: &mut BTreeMap<PathBuf, Links>,
+        queries: &mut super::search::Queries,
     ) -> Option<Action> {
         if let Some((project, _)) = &self.detail {
             let owner = links.get_mut(&project.path)?;
@@ -339,7 +381,13 @@ impl Batch {
                 self.search.field(ui, &selected[0].path, !loading) || super::refresh(ui, !loading);
         });
         if kind != self.kind {
-            *self = Self::new(selected, kind);
+            let mut next = Self::new(selected, kind);
+            next.search = match self.other.take() {
+                Some((_, search)) => search,
+                None => Search::restore(kind, queries),
+            };
+            std::mem::swap(self, &mut next);
+            self.other = Some((next.kind, next.search));
             ui.ctx().request_repaint();
             return None;
         }
@@ -356,12 +404,18 @@ impl Batch {
             .iter()
             .filter_map(|p| Some((p, self.results.get(&p.path)?.as_ref().err()?)))
             .collect();
+        let failed = errors.len() == selected.len();
         if !errors.is_empty() {
-            ui.collapsing(format!("Projects with errors · {}", errors.len()), |ui| {
-                for (project, error) in errors {
-                    ui.colored_label(p.destructive, format!("{} · {error}", project.name));
-                }
-            });
+            egui::CollapsingHeader::new(format!("Projects with errors · {}", errors.len()))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (project, error) in errors {
+                        ui.colored_label(p.destructive, format!("{} · {error}", project.name));
+                    }
+                });
+        }
+        if failed {
+            return None;
         }
         let wide = self.order.header(ui, false, 12.);
         let rows = self.rows(selected);
@@ -552,7 +606,14 @@ impl Desktop {
             .map(|p| (p.path.clone(), self.task_links_for(p)))
             .collect();
         let batch = self.project_tasks.batch.as_mut()?;
-        let action = batch.show(ui, projects, &self.store, &mut self.markdown, &mut links);
+        let action = batch.show(
+            ui,
+            projects,
+            &self.store,
+            &mut self.markdown,
+            &mut links,
+            &mut self.tasks.queries,
+        );
         self.tasks.source = Source::GitHub;
         self.tasks.view = if batch.kind == Kind::Issue {
             View::Issues
@@ -729,6 +790,100 @@ mod tests {
         batch.reload(projects);
         assert!(batch.jobs.is_empty() && batch.results.is_empty());
         assert_eq!(batch.todo.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_that_fails_everywhere_shows_its_error_instead_of_an_empty_list() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        for result in app
+            .project_tasks
+            .batch
+            .as_mut()
+            .unwrap()
+            .results
+            .values_mut()
+        {
+            *result = Err(io::Error::other("refused"));
+        }
+        let mut h = Harness::builder()
+            .with_size(vec2(960., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+        h.get_by_label("api · refused");
+        h.get_by_label("web · refused");
+        assert!(
+            h.query_by_label("No matching tasks in these projects.")
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_restores_the_registered_selection_and_its_search() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let search = &mut app.project_tasks.batch.as_mut().unwrap().search;
+        assert!(search.apply("is:closed (crash OR hang)".into()));
+        app.tasks.queries.prs = "base:main".into();
+        let ctx = egui::Context::default();
+        app.save_state(&ctx);
+        let reopen = || Desktop::new(Store::new(tmp.path().join("profile")));
+        let again = reopen()?;
+        let scope = &again.project_tasks;
+        assert_eq!(scope.selected, app.projects);
+        let batch = scope.batch.as_ref().unwrap();
+        assert_eq!(batch.kind, Kind::Issue);
+        assert_eq!(batch.search.saved(), "is:closed (crash OR hang)");
+        assert_eq!(batch.todo.len(), 2);
+        assert!(batch.jobs.is_empty());
+        assert_eq!(again.tasks.queries.prs, "base:main");
+        assert!(again.tasks.queries.issues.is_empty());
+        // Opening and closing without a visit to Tasks keeps everything.
+        assert!(again.snapshot(&ctx).task_projects == app.saved.task_projects);
+        assert!(again.snapshot(&ctx).task_queries == app.saved.task_queries);
+
+        // The other list takes over its own search, and the first one keeps its own.
+        let mut h = Harness::builder()
+            .with_size(vec2(960., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                again,
+            );
+        h.run_steps(2);
+        h.get_by_label("PRs").click();
+        h.run_steps(4);
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        assert_eq!(batch.kind, Kind::PullRequest);
+        assert_eq!(batch.search.saved(), "base:main");
+        // The workspace's own list, with another search, does not replace the hidden one.
+        h.state_mut().tasks.issues = Some(super::super::Issues::default());
+        assert!(h.state().snapshot(&ctx).task_queries == app.saved.task_queries);
+        h.get_by_label("Issues").click();
+        h.run_steps(4);
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        assert_eq!(batch.search.saved(), "is:closed (crash OR hang)");
+        assert!(h.state().snapshot(&ctx).task_queries == app.saved.task_queries);
+
+        app.store.remove(&app.projects[1].path)?;
+        let again = reopen()?;
+        assert_eq!(again.project_tasks.selected, app.projects[..1]);
+        // A selection the user left stays closed, and its search with it.
+        app.project_tasks.leave();
+        app.save_state(&ctx);
+        let again = reopen()?;
+        assert!(!again.project_tasks.active());
+        assert!(again.tasks.queries.issues.is_empty());
         Ok(())
     }
 
