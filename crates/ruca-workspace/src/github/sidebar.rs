@@ -84,7 +84,7 @@ fn read(
             })
     };
     let open = api_pulls(base, token, "?state=open&per_page=100")?;
-    let seen = Seen {
+    let mut seen = Seen {
         open: open.iter().map(|pull| pull.number).collect(),
         all_open: open.len() < 100,
         closed: vec![],
@@ -105,6 +105,11 @@ fn read(
             && let Ok(header) = Header::read_at(api, *number, token)
             && let Ok(pull) = serde_json::from_value::<ApiPull>(header.item.clone())
         {
+            // The list can stop before it, or be older than this answer.
+            match header.standing() {
+                Standing::Open | Standing::Draft => seen.open.push(*number),
+                _ => seen.closed.push(*number),
+            }
             if requests.len() < 100 {
                 requests.push((pull.number, pull.head.sha.clone()));
             }
@@ -132,7 +137,10 @@ fn read(
             token,
             "?state=closed&sort=updated&direction=desc&per_page=100",
         ) {
-            result.seen.closed = rows.iter().map(|pull| pull.number).collect();
+            result
+                .seen
+                .closed
+                .extend(rows.iter().map(|pull| pull.number));
             for mut row in rows.into_iter().filter(matches) {
                 let Some(commit) = row.head.sha.take().filter(|sha| {
                     matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
@@ -245,5 +253,20 @@ mod tests {
         assert_eq!(rows.linked.len(), 1);
         assert_eq!(rows.linked[0].pull.number, 4);
         assert_eq!(rows.linked[0].standing, Standing::Merged);
+        assert_eq!((rows.seen.open, rows.seen.closed), (vec![1], vec![4]));
+
+        // One behind a full first page is open all the same.
+        let page: Vec<_> = (101..=200)
+            .map(|n| row(n, "acme/app", "acme/app"))
+            .collect();
+        let steps = vec![
+            (200, json!(page).to_string()),
+            (200, row(7, "fork/app", "acme/app").to_string()),
+        ];
+        let (rows, _) = serve(steps, |origin| {
+            let base = format!("{origin}/repos/acme/app/pulls");
+            read(&base, None, false, &[], &[7]).unwrap()
+        });
+        assert!(!rows.seen.all_open && rows.seen.open.contains(&7));
     }
 }
