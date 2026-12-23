@@ -139,8 +139,8 @@ pub fn handle_band(gutter: Rect, across: bool) -> (Rect, Rect) {
 }
 
 /// Orca's drag handle design D on the gutter between two cards: nothing at rest; under a
-/// pointer resting there 200ms, or at once while `handle` is dragged, the band with 4pt
-/// corners and its line, fading in and out over 120ms.
+/// pointer resting there 200ms, or at once while `handle` is dragged or has the keyboard, the
+/// band with 4pt corners and its line, fading in and out over 120ms.
 pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
     let ctx = ui.ctx();
     let id = handle.id.with("design-d");
@@ -157,7 +157,7 @@ pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
         };
         *since
     });
-    let rested = since.is_some_and(|since| now - since >= HANDLE_DELAY);
+    let rested = handle.has_focus() || since.is_some_and(|since| now - since >= HANDLE_DELAY);
     if let Some(since) = since
         && !rested
     {
@@ -177,6 +177,56 @@ pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
         ui.painter()
             .rect_filled(line, 0, line_fill.gamma_multiply(shown));
     }
+}
+
+/// Orca's keys on the resize handle that has the keyboard, where egui already gives every
+/// panel's handle a tab stop: `keys` make `value` smaller or larger by the first of `steps`,
+/// by the second with Shift, and Home and End take it to the ends of `range`. A press of the
+/// pointer gives the keyboard up.
+pub fn resize_key(
+    ctx: &egui::Context,
+    handle: &Response,
+    label: &str,
+    keys: [egui::Key; 2],
+    value: f32,
+    steps: [f32; 2],
+    range: std::ops::RangeInclusive<f32>,
+) -> Option<f32> {
+    ctx.accesskit_node_builder(handle.id, |node| {
+        node.set_role(egui::accesskit::Role::Splitter);
+        node.set_label(label);
+    });
+    if !handle.has_focus() {
+        return None;
+    }
+    if handle.dragged() {
+        handle.surrender_focus();
+        return None;
+    }
+    let arrows = egui::EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..Default::default()
+    };
+    ctx.memory_mut(|m| m.set_focus_lock_filter(handle.id, arrows));
+    let next = ctx.input_mut(|i| {
+        let held = i.modifiers;
+        // Modified arrows belong to the app's shortcuts.
+        if held.alt || held.ctrl || held.command {
+            return None;
+        }
+        let step = steps[usize::from(held.shift)];
+        [
+            (keys[0], value - step),
+            (keys[1], value + step),
+            (egui::Key::Home, *range.start()),
+            (egui::Key::End, *range.end()),
+        ]
+        .into_iter()
+        .find_map(|(key, next)| i.consume_key(held, key).then_some(next))
+    })?;
+    let next = next.clamp(*range.start(), *range.end());
+    (next != value).then_some(next)
 }
 
 /// How open one of Orca's animated disclosures is, 0 to 1: it opens over 200ms and closes
