@@ -66,6 +66,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
                     active: true,
                     drafts: None,
                     changed_files: false,
+                    behavior: Default::default(),
                     cwd: &view.cwd,
                     files: None,
                 };
