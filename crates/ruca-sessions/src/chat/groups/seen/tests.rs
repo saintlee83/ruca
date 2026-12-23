@@ -92,6 +92,7 @@ impl Fixture {
         Ok(unseen.into_iter().map(|answer| answer.turn).collect())
     }
 
+    #[cfg(unix)]
     fn count(&self, table: &str) -> i64 {
         self.chats
             .db

@@ -577,10 +577,19 @@ fn find_reaches_a_match_in_an_older_post_and_in_an_answer() -> io::Result<()> {
     let shown = f.h.get_by_label_contains("needle at the end").rect();
     assert!(view.contains(shown.center_bottom()), "{shown:?}");
 
-    // An answer that arrives while searching is counted, and the place is kept.
-    f.post("Again", &[(sage, "completed", "One more needle", None)])?;
+    // An answer under way is searched and shown whole, however long, and the place is kept.
+    let long = format!("{}needle", "word ".repeat(1200));
+    let live = f.post("Again", &[(sage, "running", &long, None)])?;
     f.refresh();
     wait(&mut f.h, settled("1/3"));
+    assert_eq!(f.h.state().room.posts[&live].replies[0].answer, long);
+    f.db.execute(
+        "UPDATE turns SET answer=answer||' and needle' WHERE state='running'",
+        [],
+    )
+    .map_err(other)?;
+    f.refresh();
+    wait(&mut f.h, settled("1/4"));
     f.h.key_press(egui::Key::Escape);
     f.h.run_steps(3);
     assert!(!f.h.state().room.find.open);

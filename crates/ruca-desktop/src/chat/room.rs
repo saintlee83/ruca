@@ -74,7 +74,7 @@ fn posts(
     }
     for reply in found.list.iter_mut().flat_map(|post| &mut post.replies) {
         // The room's history cuts a long answer and leaves out why one failed.
-        if active(reply) || (reply.state == "completed" && !reply.truncated) {
+        if !reply.truncated && (active(reply) || reply.state == "completed") {
             continue;
         }
         let chat = reply.chat.parse().map_err(io::Error::other)?;
