@@ -52,7 +52,6 @@ use eframe::egui::{
     WidgetInfo, WidgetType, emath::easing, pos2, vec2,
 };
 use ruca_sessions::Uuid;
-use ruca_terminal::agents::installed;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 pub(crate) use terminal_launch::LaunchTarget;
@@ -4351,8 +4350,7 @@ impl Desktop {
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {
-                self.installed_agents = installed();
-                self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
+                self.find_agents();
             }
         });
         if let Some(argv) = launch {

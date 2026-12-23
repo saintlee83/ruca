@@ -32,7 +32,10 @@ pub(super) fn command(
 
 /// Asks OpenCode's own API; none when it refuses or says more than `limit` bytes.
 fn api(exe: &Path, cwd: &Path, request: &[&str], limit: usize) -> io::Result<Option<Value>> {
-    let mut lookup = Command::new(exe)
+    let mut lookup = Command::new(exe);
+    // A variable of the user's can say where OpenCode keeps its sessions.
+    shell_env::apply(&mut lookup);
+    let mut lookup = lookup
         .current_dir(cwd)
         .args(["api", "--standalone"])
         .args(request)
