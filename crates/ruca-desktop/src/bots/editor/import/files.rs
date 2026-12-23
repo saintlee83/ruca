@@ -59,8 +59,14 @@ static SECRET_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// A secret's name with its value right after it, once lines and headings are joined.
 static SECRET_PAIR: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}\W{{0,3}}(:|=|\bis\b)\s*\S")));
-static SECRET_LABEL: LazyLock<Regex> =
-    LazyLock::new(|| pattern(&format!(r"^\W*(\w+\W+)?{SECRET_WORD}\W*$")));
+/// A line that only names a secret: "Mail password", "API key for the shop".
+static SECRET_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(
+        r"^\W*(\w+\W+)?{SECRET_WORD}(\W+(for|of|to|on|in|at|from)\b.*)?\W*$"
+    ))
+});
+static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(SECRET_WORD));
+static TAG: LazyLock<Regex> = LazyLock::new(|| pattern(r"</?[A-Za-z][^<>]*>"));
 static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"\b(sk-[\w-]{8,}|xox[abprse]-[\w-]{8,}|xapp-[\w-]{8,}|gh[opsu]_\w{8,}|github_pat_\w{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tvly-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})",
@@ -288,7 +294,7 @@ fn bounded(text: &str) -> String {
 
 fn words(text: &str) -> String {
     WORD_BREAK
-        .replace_all(text, "$1 $2")
+        .replace_all(&TAG.replace_all(text, ""), "$1 $2")
         .replace(['_', '-'], " ")
 }
 
@@ -404,12 +410,8 @@ struct Heads(Vec<(usize, String, bool)>);
 impl Heads {
     fn enter(&mut self, level: usize, text: &str, hidden: bool) {
         self.0.retain(|(above, ..)| *above < level);
-        // The part after a file's name is not shown with the lines, but it can name a secret.
-        let own = match text.split_once(' ') {
-            Some((_, rest)) if file_title(text) => rest,
-            _ => text,
-        };
-        let hidden = hidden || secret(text, &SECRET_LINE) || label(own);
+        // However it is worded, a heading that names a secret takes its lines along.
+        let hidden = hidden || secret(text, &SECRET_LINE) || SECRET_NAME.is_match(&words(text));
         let text = bounded(text.trim_end_matches([':', '#', ' ']));
         self.0.push((level, text, hidden));
     }

@@ -138,7 +138,7 @@ fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::R
     put(&export, "about.txt", &long)?;
     // A name is judged as it is shown.
     put(&export, "cook\u{200b}ie.txt", "opaque")?;
-    put(&export, "plan.md", &"word ".repeat(FACT))?;
+    put(&export, "plan.md", "word ".repeat(FACT))?;
     let files = read(&export, None)?;
     assert_eq!(files.purpose, "");
     assert!(files.left[0].ends_with("not read: cookie.txt"));
@@ -323,14 +323,14 @@ fn a_note_of_tiny_entries_under_long_headings_is_not_read_to_the_end() {
         let head = |level| format!("{} {}\n", "#".repeat(level), "한 ".repeat(62));
         (1..=count).map(head).collect()
     };
-    // Paragraphs and leads under six headings, sections under five, secrets told by a heading.
+    // Paragraphs and leads under six headings, sections under five, secrets told by a lead.
     for (text, facts, over, secrets) in [
         (heads(6) + &"a\n\n".repeat(40_000), 200, 39_800, 0),
         (heads(6) + &"a:\n\n".repeat(10_000), 0, 0, 0),
         ("a\n".repeat(100_000), 0, 1, 0),
         (heads(5) + &"###### b\na\n".repeat(10_000), 200, 9_800, 0),
         (
-            heads(5) + "###### my old password\n" + &": a\n\n".repeat(10_000),
+            heads(5) + "my old password:\n" + &"- a\n".repeat(10_000),
             0,
             9_000,
             SECRETS,
@@ -371,6 +371,9 @@ fn a_secret_s_name_alone_takes_what_follows_with_it() {
         "Passwords\n\n- hunter2\n- hunter3\n\nHi",
         "# MEMORY.md - Passwords\nhunter2\n# Rest\nHi",
         "## Tokens\n\n- hunter2\n## Rest\nHi",
+        "## Password for production\nhunter2\n## Rest\nHi",
+        "# MEMORY.md - <strong>Passwords</strong>\nhunter2\n# Rest\nHi",
+        "<b>API key</b> for the shop\n\nhunter2\n\nHi",
     ] {
         let parsed = parse(text);
         let said = parsed.facts.join(" ");
