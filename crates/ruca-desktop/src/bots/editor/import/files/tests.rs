@@ -1,0 +1,259 @@
+//! The apps' folder layouts, made in a temporary folder. No test looks into the real home folder.
+use super::*;
+
+fn put(root: &Path, file: &str, text: impl AsRef<[u8]>) -> io::Result<()> {
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(path, text)
+}
+
+fn facts(files: &Files) -> Vec<String> {
+    files.facts().0.into_iter().map(|(_, fact)| fact).collect()
+}
+
+#[test]
+fn each_app_s_bots_are_found_by_their_own_layout() -> io::Result<()> {
+    assert!(
+        roots().is_empty(),
+        "a test must not search the real home folder"
+    );
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    fs::create_dir_all(home.join(".openclaw/agents/main"))?;
+    fs::create_dir_all(home.join(".openclaw/agents/work"))?;
+    fs::create_dir_all(home.join(".openclaw/agents/no-files"))?;
+    // OpenClaw's own template, every field still blank.
+    put(
+        home,
+        ".openclaw/workspace/IDENTITY.md",
+        "# IDENTITY.md - Who Am I?\n\n- **Name:**\n- **Creature:**\n",
+    )?;
+    put(
+        home,
+        ".openclaw/workspace-work/IDENTITY.md",
+        "- **Name:** Molty\n",
+    )?;
+    put(home, ".moltbot/workspace/SOUL.md", "An earlier install.")?;
+    put(home, ".hermes/SOUL.md", "Kind.")?;
+    put(home, ".hermes/profiles/research-desk/config.yaml", "")?;
+    put(home, ".hermes/profiles/unrelated/notes.md", "")?;
+    fs::create_dir_all(home.join("OpenBot/Agents/agent-release-notes"))?;
+    fs::create_dir_all(home.join("OpenBot/Agents/0b5c9f3e-7a51-4c55-9d43-2f1f6f0f9a11"))?;
+    let roots = [
+        ("OpenClaw", home.join(".openclaw")),
+        ("OpenClaw", home.join(".moltbot")),
+        ("Hermes", home.join(".hermes")),
+        ("OpenBot", home.join("OpenBot/Agents")),
+    ];
+    let found = find(&roots);
+    let names: Vec<_> = found
+        .iter()
+        .map(|bot| (bot.app, bot.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("OpenClaw", "Main"),
+            ("OpenClaw", "Molty"),
+            ("Hermes", "Hermes"),
+            ("Hermes", "Research desk"),
+            ("OpenBot", "OpenBot agent"),
+            ("OpenBot", "Release notes"),
+        ]
+    );
+    assert_eq!(found[1].folder, home.join(".openclaw/workspace-work"));
+    let profile = [("Hermes", home.join(".hermes/profiles/research-desk"))];
+    assert_eq!(find(&profile).len(), 2, "HERMES_HOME can name a profile");
+    Ok(())
+}
+
+#[test]
+fn a_bot_s_notes_come_over_and_the_rest_is_named_without_being_opened() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let bot = root.path().join("workspace");
+    put(
+        &bot,
+        "IDENTITY.md",
+        "# IDENTITY.md\n- **Name:** Molty\n- **Vibe:** calm\n",
+    )?;
+    put(
+        &bot,
+        "SOUL.md",
+        "# SOUL.md - Who You Are\n\nYou keep the release notes.\n\n## Never\n- Send mail\n",
+    )?;
+    put(&bot, "memory/2026-01-01.md", "Older day")?;
+    put(&bot, "memory/2026-01-02.md", "Newer day")?;
+    put(&bot, "HEARTBEAT.md", "Check the mail every hour")?;
+    put(&bot, "README.md", "Not the bot's")?;
+    put(&bot, "skills/mail/SKILL.md", "Ability")?;
+    for private in [".env", "auth.json", "api-tokens.md", "credentials/slack.md"] {
+        put(&bot, private, "hidden-value")?;
+    }
+    let files = read(&bot, Some("Molty"))?;
+    assert_eq!(files.name, "Molty");
+    assert_eq!(files.purpose, "You keep the release notes.");
+    assert_eq!(
+        facts(&files),
+        [
+            "You keep the release notes.",
+            "Never: Send mail",
+            "Vibe: calm",
+            "Newer day",
+            "Older day"
+        ]
+    );
+    assert_eq!(
+        files.left,
+        [
+            "May hold logins or chat history, never opened: .env, api-tokens.md, auth.json, credentials",
+            "Not taken over: HEARTBEAT.md, README.md, skills",
+        ]
+    );
+    assert!(read(&bot.join("credentials"), None).is_err());
+    assert!(
+        read(&bot.join("skills"), None).is_err(),
+        "no notes of its own"
+    );
+
+    let export = root.path().join("sage-export");
+    put(&export, "about.txt", "Sage plans trips.")?;
+    put(
+        &export,
+        "memories/MEMORY.md",
+        "Likes trains\n§\nLives by the sea\n",
+    )?;
+    let files = read(&export, None)?;
+    assert_eq!(files.name, "Sage");
+    assert_eq!(files.purpose, "Sage plans trips.");
+    assert_eq!(
+        facts(&files),
+        ["Likes trains", "Lives by the sea", "Sage plans trips."]
+    );
+    Ok(())
+}
+
+#[test]
+fn secrets_and_hidden_characters_never_reach_the_review() {
+    let parsed = parse(concat!(
+        "Keep\u{202e} this\u{1b}[31m\u{200b}\n\n",
+        "The API key is abc123\n\n",
+        "accessToken = abc123\n\n",
+        "Password:\n\nabc123\n\n",
+        "## Database password\n- abc123\n\n## Work\n",
+        "- Login\n  password: abc123\n",
+        "- xapp-abc123abc123\n",
+        "-----BEGIN PRIVATE KEY-----\nabc123\n\nabc123\n-----END PRIVATE KEY-----\n",
+        "- See https://user:abc123@example.com/a?key=abc123 daily\n",
+        "- Last\n",
+    ));
+    let text = parsed.facts.join("\n");
+    assert!(!text.contains("abc123"), "{text}");
+    assert_eq!(
+        parsed.facts,
+        [
+            "Keep this[31m",
+            "Work: See https://example.com/a?… daily",
+            "Work: Last"
+        ]
+    );
+    assert_eq!(parsed.secrets, 7);
+    assert!(
+        parse("-----BEGIN RSA PRIVATE KEY-----\nabc123")
+            .facts
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_line_keeps_the_heading_and_lead_that_give_it_its_meaning() {
+    let parsed = parse(concat!(
+        "# Rules\nIntro\ngoes on.\n\nI never:\n- send mail\n- delete\n  any file\n\nI am brief.\n",
+        "1. Ask before:\n- a purchase\n- a trip\n2. Report\n",
+        "### Style\nShort\n```sh\n# not a heading\n- run\n```\n",
+        "# Later\n- **Empty:**\n- Rest\n",
+    ));
+    assert_eq!(
+        parsed.facts,
+        [
+            "Rules: Intro goes on.",
+            "Rules: I never: send mail",
+            "Rules: I never: delete any file",
+            "Rules: I am brief.",
+            "Rules: Ask before: a purchase",
+            "Rules: Ask before: a trip",
+            "Rules: Report",
+            "Rules: Style: Short # not a heading - run",
+            "Later: Rest",
+        ]
+    );
+    assert_eq!(parsed.opening.as_deref(), Some("Intro goes on."));
+    let long = parse(&format!("## Never\n{}", "send it ".repeat(300)));
+    assert!(long.facts.len() > 2);
+    for fact in &long.facts {
+        assert!(fact.starts_with("Never: send") || fact.starts_with("Never: it"));
+        assert!(fact.encode_utf16().count() <= FACT);
+    }
+}
+
+#[test]
+fn reading_is_bounded_and_unticked_files_make_room() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let bot = root.path();
+    let lines = |word: &str| {
+        (0..150)
+            .map(|n| format!("- {word} {n}\n"))
+            .collect::<String>()
+    };
+    put(bot, "SOUL.md", lines("soul"))?;
+    put(bot, "MEMORY.md", format!("{}- soul 1\n", lines("memory")))?;
+    put(bot, "huge.md", vec![b'a'; FILE_BYTES as usize + 1])?;
+    put(bot, "binary.md", [0xff, 0xfe])?;
+    for day in 0..70 {
+        put(bot, &format!("memory/{day:03}.md"), "- soul 1")?;
+    }
+    let mut files = read(bot, None)?;
+    let (kept, over) = files.facts();
+    assert_eq!((kept.len(), over), (memory::MAX_CONTEXT_FACTS, 100));
+    files.notes[0].take = false;
+    // The line both files hold now counts for the second.
+    let (kept, over) = files.facts();
+    assert_eq!((kept.len(), over), (151, 0));
+    assert_eq!(files.notes.len(), FILES);
+    assert!(
+        files.left.iter().any(|left| left.contains("10 more notes")),
+        "{:?}",
+        files.left
+    );
+
+    put(bot, "small/binary.md", [0xff, 0xfe])?;
+    put(bot, "small/huge.md", vec![b'a'; FILE_BYTES as usize + 1])?;
+    put(bot, "small/SOUL.md", "Kind")?;
+    assert_eq!(
+        read(&bot.join("small"), None)?.left,
+        ["Too large, not plain text or unreadable: binary.md, huge.md"]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_folder_are_not_followed() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let bot = root.path().join("bot");
+    put(&bot, "SOUL.md", "Kind")?;
+    put(root.path(), "outside/private.md", "Outside")?;
+    symlink(
+        root.path().join("outside/private.md"),
+        bot.join("MEMORY.md"),
+    )?;
+    symlink(root.path().join("outside"), bot.join("memory"))?;
+    let files = read(&bot, None)?;
+    assert_eq!(facts(&files), ["Kind"]);
+    assert_eq!(files.left, ["Links, not followed: MEMORY.md, memory"]);
+    let apps = root.path().join(".openclaw");
+    fs::create_dir(&apps)?;
+    symlink(root.path().join("outside"), apps.join("workspace"))?;
+    assert!(find(&[("OpenClaw", apps)]).is_empty());
+    Ok(())
+}

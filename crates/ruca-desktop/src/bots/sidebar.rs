@@ -57,6 +57,9 @@ impl Desktop {
                     if controls::menu_item(ui, Icon::Plus, "New bot").clicked() {
                         asked = Some(Ask::Create(None));
                     }
+                    if controls::menu_item(ui, Icon::Download, "Import bot…").clicked() {
+                        asked = Some(Ask::Import);
+                    }
                     let pair = self.bot_list.rows.len() > 1;
                     if ui
                         .add_enabled(
@@ -222,6 +225,9 @@ impl Desktop {
                             );
                             if ui.small_button(label).clicked() {
                                 *asked = Some(Ask::Create(preferred));
+                            }
+                            if ui.small_button("Import from another app").clicked() {
+                                *asked = Some(Ask::Import);
                             }
                             if ui.small_button("Skip").clicked() {
                                 self.settings.bots.skip_intro = true;

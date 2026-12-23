@@ -443,7 +443,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Render agent-to-agent message cards — `chat/bot_cards.rs`. Handoffs between bots, a run's questions and answers in its worker's chat, and where a group's message was posted.
 - [L] Add Look around suggestions — `bots.rs`
 - [M] Add Hand to bot on cards — `sidebar.rs`
-- [M] Import bots from another app or an export folder — `bots.rs`
+- ✓ [M] Import bots from another app or an export folder — `bots/editor/import.rs`. Notes from OpenClaw, Hermes, OpenBot or a folder become the bot's role and memory after a review. Logins, connectors, schedules, abilities, chats and pictures stay behind, and OpenBot's database is not read.
 
 ### 27. Plugins (local)
 

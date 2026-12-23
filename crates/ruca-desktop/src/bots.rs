@@ -77,6 +77,7 @@ const TEMPLATES: [(&str, &str, &str); 4] = [
 
 enum Ask {
     Create(Option<Provider>),
+    Import,
     Group(groups::Ask),
     Visit(Visit),
     Rename(Uuid, String),
@@ -128,6 +129,7 @@ impl Desktop {
         let result = (|| -> io::Result<()> {
             match action {
                 Ask::Create(provider) => self.create_bot(provider),
+                Ask::Import => self.bot_list.import = Some(editor::Find::open(ctx)),
                 Ask::Group(ask) => self.group_action(ctx, ask),
                 Ask::Visit(visit) => self.request_bot(visit),
                 Ask::Settings => self.open_settings(ctx, Some(crate::settings::Pane::Bots)),

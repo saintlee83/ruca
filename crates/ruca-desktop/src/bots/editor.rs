@@ -1,5 +1,8 @@
 //! One editor for owner-created bots and revision-checked role changes.
 //! Editing the role never rewrites the bot's workspace or provider.
+mod import;
+pub(super) use import::Find;
+
 use super::{AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, theme};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
@@ -20,6 +23,7 @@ pub(crate) struct NewBot {
     reports: String,
     provider: Provider,
     folder: PathBuf,
+    import: Option<import::Taken>,
     error: Option<String>,
 }
 
@@ -60,6 +64,7 @@ impl NewBot {
             reports: bot.role.reports.unwrap_or_default(),
             provider: bot.provider,
             folder: bot.cwd,
+            import: None,
             error: None,
         })
     }
@@ -162,16 +167,18 @@ impl NewBot {
     ) -> (bool, bool) {
         let p = theme::palette(ctx);
         let editing = self.edit.is_some();
+        let title = match (&self.import, editing) {
+            (Some(_), _) => "Import bot",
+            (_, true) => "Edit bot",
+            _ => "New bot",
+        };
+        let saving = self.import.as_ref().is_some_and(import::Taken::saving);
         let mut save = false;
         let modal = egui::Modal::new(egui::Id::new("new-bot"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 510.));
-                ui.label(
-                    RichText::new(if editing { "Edit bot" } else { "New bot" })
-                        .size(16.)
-                        .strong(),
-                );
+                ui.label(RichText::new(title).size(16.).strong());
                 let missing = !editing && !providers.contains(&self.provider);
                 let missing_place = !editing && !places.contains(&self.folder);
                 egui::ScrollArea::vertical()
@@ -179,7 +186,12 @@ impl NewBot {
                     .max_height((ctx.screen_rect().height() - 185.).clamp(140., 555.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if !editing {
+                        if saving {
+                            ui.disable();
+                        }
+                        if let Some(import) = &self.import {
+                            import.source(ui);
+                        } else if !editing {
                             self.templates(ui);
                         }
                         field(ui, "Name", &mut self.name, "Add a name", 64);
@@ -219,27 +231,31 @@ impl NewBot {
                             .num_columns(2)
                             .spacing([12., 8.])
                             .show(ui, |ui| self.location(ui, providers, places));
-                        if missing {
-                            ui.colored_label(
-                                p.status_warning,
-                                if providers.is_empty() {
-                                    "Install a supported chat agent and refresh Agents in Settings."
-                                } else {
-                                    "Choose an installed agent."
-                                },
-                            );
-                        }
-                        if missing_place {
-                            ui.weak("Choose an active workspace.");
-                        }
-                        if let Some(why) = problem(&self.name) {
-                            ui.colored_label(p.destructive, why);
-                        }
-                        if let Some(error) = &self.error {
-                            ui.colored_label(p.destructive, error);
+                        if let Some(import) = &mut self.import {
+                            import.review(ui, &self.name);
                         }
                     });
-                let ready = !missing
+                if missing {
+                    ui.colored_label(
+                        p.status_warning,
+                        if providers.is_empty() {
+                            "Install a supported chat agent and refresh Agents in Settings."
+                        } else {
+                            "Choose an installed agent."
+                        },
+                    );
+                }
+                if missing_place {
+                    ui.weak("Choose an active workspace.");
+                }
+                if let Some(why) = problem(&self.name) {
+                    ui.colored_label(p.destructive, why);
+                }
+                if let Some(error) = &self.error {
+                    ui.colored_label(p.destructive, error);
+                }
+                let ready = !saving
+                    && !missing
                     && !missing_place
                     && !self.name.trim().is_empty()
                     && problem(&self.name).is_none()
@@ -249,15 +265,19 @@ impl NewBot {
                     save = controls::primary_button(
                         ui,
                         ready,
-                        if editing { "Save" } else { "Create" },
+                        match title {
+                            "Edit bot" => "Save",
+                            "Import bot" => "Import",
+                            _ => "Create",
+                        },
                     )
                     .clicked();
-                    if controls::ghost_button(ui, true, "Cancel").clicked() {
+                    if controls::ghost_button(ui, !saving, "Cancel").clicked() {
                         ui.close();
                     }
                 });
             });
-        (save, modal.should_close())
+        (save, modal.should_close() && !saving)
     }
 }
 
@@ -318,6 +338,7 @@ impl Desktop {
             reports: String::new(),
             provider,
             folder,
+            import: None,
             error: None,
         });
     }
@@ -344,6 +365,7 @@ impl Desktop {
             }
             return;
         }
+        self.find_dialog(ctx);
         let Some(mut draft) = self.new_bot.take() else {
             return;
         };
@@ -351,11 +373,20 @@ impl Desktop {
         if close {
             return;
         }
-        if !save {
+        let imported = draft.import.as_mut().and_then(import::Taken::saved);
+        if !save && imported.is_none() {
             self.new_bot = Some(draft);
             return;
         }
         let result = (|| -> io::Result<Option<Visit>> {
+            if let Some(imported) = imported {
+                return imported.map(Some);
+            }
+            if draft.import.is_some() {
+                let (_, workspace) = self.bot_owner(&draft.folder)?;
+                draft.start_import(ctx, &self.sessions, workspace);
+                return Ok(None);
+            }
             let chats = self.sessions.chats()?;
             let role = draft.role();
             if let Some((id, revision)) = &draft.edit {
@@ -373,6 +404,7 @@ impl Desktop {
                 draft.error = Some(error.to_string());
                 self.new_bot = Some(draft);
             }
+            Ok(None) if draft.import.is_some() => self.new_bot = Some(draft),
             Ok(visit) => {
                 self.bot_list.invalidate();
                 if let Some(visit) = visit {

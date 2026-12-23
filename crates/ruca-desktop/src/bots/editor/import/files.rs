@@ -1,0 +1,638 @@
+//! Finds the bots other apps keep in the home folder and reads one bot's notes. Only Markdown and
+//! text files directly in the bot's folder and its memory folder are opened, never through a link.
+//! Their text is untrusted: it is bounded, stripped of hidden characters and checked for secrets.
+use crate::{chat::hidden, terminal::home_folder};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use regex::Regex;
+use ruca_sessions::chat::memory;
+use std::{
+    collections::HashSet,
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+const BOTS: usize = 24;
+const ENTRIES: usize = 2000;
+const FILES: usize = 64;
+const FILE_BYTES: u64 = 512 * 1024;
+const ALL_BYTES: u64 = 4 * 1024 * 1024;
+/// The longest fact Ruca stores, in UTF-16 units.
+const FACT: usize = 1000;
+
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).expect("a fixed pattern")
+}
+
+// The names Orca never opens: keys, logins, databases, settings and chat history.
+static PRIVATE_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential|password).*)$",
+    )
+});
+static PRIVATE_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)^(credentials|devices|identity|sessions|vault|mcp-tokens|logs|sandboxes|codex-home|\.git|node_modules)$",
+    )
+});
+const SECRET_WORD: &str = r"(?i)\b(passwords?|passwd|passcodes?|pins?|api ?keys?|secrets?|tokens?|private ?keys?|cookies?|credentials?|authorization)\b";
+/// A secret's name and, later on the same line, a value.
+static SECRET_LINE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}.*?(:|=|\bis\b)\s*\S|\bbearer\s+\S")));
+/// A secret's name with its value right after it, once lines and headings are joined.
+static SECRET_PAIR: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&format!(r"{SECRET_WORD}\W{{0,3}}(:|=|\bis\b)\s*\S")));
+static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"\b(sk-[\w-]{8,}|xox[abprse]-[\w-]{8,}|xapp-[\w-]{8,}|gh[opsu]_\w{8,}|github_pat_\w{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tvly-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})",
+    )
+});
+static WORD_BREAK: LazyLock<Regex> = LazyLock::new(|| pattern("([a-z0-9])([A-Z])"));
+/// An address's sign-in part and query often carry its key.
+static URL_QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/@"'`<>]+@)?([^\s?#"'`<>]*)\?[^\s#"'`<>]*"#)
+});
+static NAME_LINE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?im)^[ \t*-]*name\**[ \t]*:[ \t]*\**[ \t]*([^\s*].*?)[ \t*]*\r?$"));
+static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:([-*+])|\d{1,3}[.)])\s+(.*)$"));
+static HEADING: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(#{1,6})\s+(.*)$"));
+
+/// A bot another app keeps on this computer.
+pub(super) struct Found {
+    pub app: &'static str,
+    pub name: String,
+    pub folder: PathBuf,
+}
+
+/// Where the apps keep their bots, an app's current folder before its earlier ones.
+/// `home_folder` finds none in a test.
+pub(super) fn roots() -> Vec<(&'static str, PathBuf)> {
+    [
+        ("OpenClaw", Some("OPENCLAW_STATE_DIR"), ".openclaw"),
+        ("OpenClaw", None, ".clawdbot"),
+        ("OpenClaw", None, ".moltbot"),
+        ("Hermes", Some("HERMES_HOME"), ".hermes"),
+        ("OpenBot", None, "OpenBot/Agents"),
+    ]
+    .into_iter()
+    .filter_map(|(app, variable, folder)| Some((app, home_folder(variable, folder)?)))
+    .collect()
+}
+
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+fn folders(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .take(ENTRIES)
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// "research-desk" becomes "Research desk".
+fn name_from(id: &str) -> String {
+    let words = clean(&id.replace(['-', '_'], " "));
+    let mut letters = words.trim().chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+pub(super) fn find(roots: &[(&'static str, PathBuf)]) -> Vec<Found> {
+    let mut found = vec![];
+    let mut seen = HashSet::new();
+    for (app, root) in roots {
+        if !root.is_dir() || !seen.insert(*app) {
+            continue;
+        }
+        let bots: Vec<(String, PathBuf)> = match *app {
+            "OpenClaw" => openclaw(root),
+            "Hermes" => hermes(root),
+            _ => folders(root)
+                .into_iter()
+                .map(|agent| {
+                    let id = agent
+                        .strip_prefix("agent-")
+                        .or_else(|| agent.strip_prefix("bot-"))
+                        .unwrap_or(&agent);
+                    let random = id.parse::<ruca_sessions::Uuid>().is_ok();
+                    let name = if random {
+                        "OpenBot agent".into()
+                    } else {
+                        name_from(id)
+                    };
+                    (name, root.join(&agent))
+                })
+                .collect(),
+        };
+        found.extend(
+            bots.into_iter()
+                .take(BOTS)
+                .map(|(name, folder)| Found { app, name, folder }),
+        );
+    }
+    found
+}
+
+fn openclaw(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut agents = folders(&root.join("agents"));
+    if agents.is_empty() {
+        agents.push("main".into());
+    }
+    agents
+        .into_iter()
+        .take(BOTS)
+        .filter_map(|agent| {
+            let main = (agent == "main").then(|| root.join("workspace"));
+            let folder = [
+                main,
+                Some(root.join(format!("workspace-{agent}"))),
+                Some(root.join("workspace").join(&agent)),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|place| is_folder(place))?;
+            let name = Dir::open_ambient_dir(&folder, ambient_authority())
+                .and_then(|dir| text(&dir, "IDENTITY.md", FILE_BYTES))
+                .ok()
+                .and_then(|text| given_name(&text));
+            Some((name.unwrap_or_else(|| name_from(&agent)), folder))
+        })
+        .collect()
+}
+
+fn hermes(root: &Path) -> Vec<(String, PathBuf)> {
+    // HERMES_HOME can name a profile, two levels below the app's folder.
+    let root = match root.parent() {
+        Some(parent) if parent.file_name().is_some_and(|name| name == "profiles") => {
+            parent.parent().unwrap_or(root)
+        }
+        _ => root,
+    };
+    let profile = |folder: &Path| {
+        ["SOUL.md", "config.yaml"]
+            .iter()
+            .any(|file| folder.join(file).is_file())
+    };
+    let profiles = root.join("profiles");
+    [("Hermes".to_owned(), root.to_owned())]
+        .into_iter()
+        .chain(
+            folders(&profiles)
+                .into_iter()
+                .map(|name| (name_from(&name), profiles.join(name))),
+        )
+        .filter(|(_, folder)| profile(folder))
+        .collect()
+}
+
+pub(super) struct Note {
+    pub file: String,
+    pub take: bool,
+    facts: Vec<String>,
+}
+
+/// What a bot's folder holds for a Ruca bot, and what stays there.
+pub(super) struct Files {
+    pub name: String,
+    pub purpose: String,
+    pub notes: Vec<Note>,
+    pub left: Vec<String>,
+}
+
+impl Files {
+    /// The facts of the ticked files, each with the file it is from, and how many do not fit in
+    /// what a conversation is given.
+    pub fn facts(&self) -> (Vec<(usize, String)>, usize) {
+        let mut seen = HashSet::new();
+        let mut kept = vec![];
+        let (mut bytes, mut over) = (0, 0);
+        for (at, note) in self.notes.iter().enumerate().filter(|(_, note)| note.take) {
+            for fact in &note.facts {
+                if !seen.insert(fact) {
+                    continue;
+                }
+                bytes += fact.len() + 3;
+                if bytes > memory::MAX_CONTEXT_BYTES || kept.len() == memory::MAX_CONTEXT_FACTS {
+                    over += 1;
+                } else {
+                    kept.push((at, fact.clone()));
+                }
+            }
+        }
+        (kept, over)
+    }
+}
+
+/// Text without characters that hide, reorder or control what is shown.
+fn clean(text: &str) -> String {
+    hidden::strip(&text.replace('\t', " "), None, None)
+        .0
+        .replace(|c: char| c.is_control(), "")
+}
+
+/// `text` in parts of whole words, each up to `limit` UTF-16 units. A longer word is left out.
+fn parts(text: &str, limit: usize) -> Vec<String> {
+    let mut parts = vec![];
+    let mut part = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let units = word.encode_utf16().count();
+        if units > limit {
+            continue;
+        }
+        if used + 1 + units > limit && used > 0 {
+            parts.push(std::mem::take(&mut part));
+            used = 0;
+        }
+        if used > 0 {
+            part.push(' ');
+            used += 1;
+        }
+        part.push_str(word);
+        used += units;
+    }
+    if used > 0 {
+        parts.push(part);
+    }
+    parts
+}
+
+fn secret(text: &str, rule: &Regex) -> bool {
+    let words = WORD_BREAK
+        .replace_all(text, "$1 $2")
+        .replace(['_', '-'], " ");
+    memory::credential_like(text) || rule.is_match(&words) || SECRET_SHAPE.is_match(text)
+}
+
+fn given_name(identity: &str) -> Option<String> {
+    let line = NAME_LINE.captures(identity)?;
+    if secret(line[0].trim(), &SECRET_LINE) {
+        return None;
+    }
+    let name = clean(&line[1]);
+    let name = name.trim();
+    (!name.is_empty() && !name.starts_with('(') && name.encode_utf16().count() <= 64)
+        .then(|| name.to_owned())
+}
+
+#[derive(Default)]
+struct Parsed {
+    facts: Vec<String>,
+    /// The first paragraph, for what the bot is for.
+    opening: Option<String>,
+    secrets: usize,
+}
+
+struct Block {
+    /// The headings it is under. Without them, a line below "Never" would mean its opposite.
+    under: String,
+    section: usize,
+    /// 0 for a paragraph, 1 for a numbered item, 2 for a bullet.
+    kind: usize,
+    body: String,
+    secret: bool,
+}
+
+/// A note as single-line facts: one for each paragraph and list item, with what it is under.
+fn parse(text: &str) -> Parsed {
+    let mut parsed = Parsed::default();
+    let mut blocks: Vec<Block> = vec![];
+    let mut heads: Vec<(usize, String)> = vec![];
+    let (mut section, mut open, mut fenced, mut key) = (0, false, false, false);
+    for raw in text.lines() {
+        let line = clean(raw).replace("**", "");
+        let line = URL_QUERY.replace_all(&line, "${1}${2}?…");
+        let trimmed = line.trim();
+        if trimmed.contains("-----BEGIN ") {
+            key = true;
+            parsed.secrets += 1;
+        }
+        if key {
+            key = !trimmed.contains("-----END ");
+            continue;
+        }
+        if trimmed.starts_with("~~~")
+            || trimmed
+                .strip_prefix("```")
+                .is_some_and(|rest| !rest.contains("```"))
+        {
+            fenced = !fenced;
+            continue;
+        }
+        if !fenced && let Some(heading) = HEADING.captures(trimmed) {
+            let level = heading[1].len();
+            heads.retain(|(above, _)| *above < level);
+            heads.push((
+                level,
+                heading[2].trim_end_matches([':', '#', ' ']).to_owned(),
+            ));
+            section += 1;
+            open = false;
+            continue;
+        }
+        // Rules, and the sign Hermes puts between memories.
+        if trimmed.is_empty() || trimmed == "§" || trimmed.chars().all(|c| "-*_=".contains(c)) {
+            open &= fenced;
+            continue;
+        }
+        let item = LIST_ITEM.captures(trimmed).filter(|_| !fenced);
+        let hidden = secret(trimmed, &SECRET_LINE);
+        let last = blocks.last_mut().filter(|block| block.section == section);
+        match last {
+            Some(block) if fenced || line.starts_with(' ') || (open && item.is_none()) => {
+                block.body.push(' ');
+                block.body.push_str(trimmed);
+                block.secret |= hidden;
+            }
+            _ => {
+                let (kind, body) = item.map_or((0, trimmed.to_owned()), |item| {
+                    let kind = if item.get(1).is_some() { 2 } else { 1 };
+                    (kind, item[2].to_owned())
+                });
+                // A file's own title ("SOUL.md - Who You Are") says nothing about its lines.
+                let under: Vec<&str> = heads
+                    .iter()
+                    .map(|(_, head)| head.as_str())
+                    .filter(|head| !head.to_lowercase().contains(".md"))
+                    .collect();
+                blocks.push(Block {
+                    under: under.join(": "),
+                    section,
+                    kind,
+                    body,
+                    secret: hidden,
+                });
+            }
+        }
+        open = true;
+    }
+    // "I never:" belongs to each item of the list after it.
+    let mut leads = [String::new(), String::new()];
+    let (mut section, mut after_lead) = (0, false);
+    for block in blocks {
+        if block.section != section {
+            leads = Default::default();
+            section = block.section;
+            after_lead = false;
+        }
+        let kind = block.kind;
+        let before = match kind {
+            // The list has ended, unless the paragraph itself follows the colon.
+            0 if !after_lead => String::new(),
+            0 | 1 => leads[0].clone(),
+            _ => leads.join(" "),
+        };
+        match kind {
+            0 => leads = Default::default(),
+            1 => leads[1].clear(),
+            _ => {}
+        }
+        after_lead = kind < 2 && block.body.ends_with(':');
+        let body = format!("{before} {}", block.body).trim().to_owned();
+        if block.body.ends_with(':') {
+            // A bullet with nothing after its colon is a field nobody filled in.
+            if kind < 2 {
+                leads[kind] = if kind == 0 { body } else { block.body };
+            }
+            continue;
+        }
+        let under = if block.under.is_empty() {
+            String::new()
+        } else {
+            format!("{}: ", block.under)
+        };
+        let whole = format!("{under}{body}");
+        if block.secret || secret(&whole, &SECRET_PAIR) {
+            parsed.secrets += 1;
+            continue;
+        }
+        if kind == 0 && parsed.opening.is_none() {
+            parsed.opening = Some(body.clone());
+        }
+        let mut pieces = parts(&whole, FACT);
+        if pieces.len() > 1 {
+            // Every part says what it is under. An unusually long heading gives way to its text.
+            let under = parts(&format!("{under}{before}"), FACT / 4)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            let room = FACT - under.encode_utf16().count() - 1;
+            pieces = parts(&block.body, room)
+                .into_iter()
+                .map(|part| format!("{under} {part}").trim().to_owned())
+                .collect();
+        }
+        parsed.facts.extend(pieces);
+    }
+    parsed
+}
+
+fn text(dir: &Dir, name: &str, limit: u64) -> io::Result<String> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let unusable = || io::Error::from(io::ErrorKind::InvalidData);
+    if !dir.symlink_metadata(name)?.is_file() {
+        return Err(unusable());
+    }
+    let file = dir.open_with(name, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(unusable());
+    }
+    let mut bytes = vec![];
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(unusable());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| unusable())?;
+    Ok(text.trim_start_matches('\u{feff}').to_owned())
+}
+
+fn rank(name: &str) -> Option<usize> {
+    ["soul", "identity", "user", "memory", "agents", "claude"]
+        .iter()
+        .position(|known| {
+            name.to_ascii_lowercase()
+                .strip_suffix(".md")
+                .is_some_and(|stem| stem == *known)
+        })
+}
+
+/// The order notes are taken in: 4 is the memory folder's, before how it worked in its app.
+fn order(name: &str) -> usize {
+    rank(name).map_or(7, |rank| if rank < 4 { rank } else { rank + 1 })
+}
+
+#[derive(Default)]
+struct Left {
+    memory: Vec<String>,
+    private: Vec<String>,
+    links: Vec<String>,
+    unusable: Vec<String>,
+    other: Vec<String>,
+}
+
+/// The notes in `dir` worth reading, as (order, name). `known` keeps to the files the apps define.
+fn notes(dir: &Dir, known: bool, left: &mut Left) -> io::Result<Vec<(usize, String)>> {
+    let mut found = vec![];
+    for (at, entry) in dir.entries()?.enumerate() {
+        if at == ENTRIES {
+            left.other.push(format!("anything past {ENTRIES} entries"));
+            break;
+        }
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let shown = clean(&entry.file_name().to_string_lossy());
+        let name = entry.file_name().into_string().unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if PRIVATE_FILE.is_match(&name) || kind.is_dir() && PRIVATE_FOLDER.is_match(&name) {
+            left.private.push(shown);
+        } else if kind.is_symlink() {
+            left.links.push(shown);
+        } else if kind.is_dir() && ["memory", "memories"].contains(&lower.as_str()) {
+            left.memory.push(name);
+        } else if kind.is_file()
+            && !name.starts_with('.')
+            && (lower.ends_with(".md") || lower.ends_with(".txt"))
+            // What OpenClaw runs on a timer and at first start.
+            && !["heartbeat.md", "bootstrap.md"].contains(&lower.as_str())
+            && (!known || rank(&name).is_some())
+        {
+            found.push((order(&name), name));
+        } else {
+            left.other.push(shown);
+        }
+    }
+    Ok(found)
+}
+
+fn named(names: &mut [String]) -> String {
+    names.sort();
+    let shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(6) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Reads a bot's folder: one `find` returned, with its name, or one the user chose.
+pub(super) fn read(folder: &Path, found: Option<&str>) -> io::Result<Files> {
+    let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    if PRIVATE_FOLDER.is_match(&id) || PRIVATE_FILE.is_match(&id) {
+        return Err(io::Error::other(
+            "This folder may hold logins or chat history, so it is not read. Choose the bot's own folder.",
+        ));
+    }
+    let dir = Dir::open_ambient_dir(folder, ambient_authority())?;
+    let mut left = Left::default();
+    let mut files: Vec<(usize, String)> = notes(&dir, found.is_some(), &mut left)?;
+    for memory in std::mem::take(&mut left.memory) {
+        match dir
+            .open_dir_nofollow(&memory)
+            .and_then(|inner| notes(&inner, false, &mut left))
+        {
+            Ok(inner) => files.extend(
+                inner
+                    .into_iter()
+                    .map(|(order, name)| (order.min(4), format!("{memory}/{name}"))),
+            ),
+            Err(_) => left.unusable.push(clean(&memory)),
+        }
+    }
+    left.other.append(&mut left.memory);
+    files.sort_by(|(a, one), (b, two)| {
+        // Daily notes are named by date: the newest first.
+        a.cmp(b)
+            .then_with(|| if *a == 4 { two.cmp(one) } else { one.cmp(two) })
+    });
+    let mut read = Files {
+        name: String::new(),
+        purpose: String::new(),
+        notes: vec![],
+        left: vec![],
+    };
+    let mut secrets = 0;
+    let mut room = ALL_BYTES;
+    if files.len() > FILES {
+        left.other
+            .push(format!("{} more notes", files.len() - FILES));
+    }
+    for (order, file) in files.into_iter().take(FILES) {
+        let Ok(text) = text(&dir, &file, FILE_BYTES.min(room)) else {
+            left.unusable.push(clean(&file));
+            continue;
+        };
+        room -= text.len() as u64;
+        let mut parsed = parse(&text);
+        secrets += parsed.secrets;
+        if file.eq_ignore_ascii_case("IDENTITY.md") {
+            read.name = given_name(&text).unwrap_or_default();
+            // The new bot is told the name chosen for it.
+            parsed.facts.retain(|fact| !fact.starts_with("Name:"));
+        } else if read.purpose.is_empty() && matches!(order, 0 | 5..) {
+            read.purpose = parsed
+                .opening
+                .and_then(|opening| parts(&opening, 200).into_iter().next())
+                .unwrap_or_default();
+        }
+        if !parsed.facts.is_empty() {
+            read.notes.push(Note {
+                file: clean(&file),
+                take: true,
+                facts: parsed.facts,
+            });
+        }
+    }
+    if read.notes.is_empty() {
+        return Err(io::Error::other(
+            "No notes were found in this folder. Choose the folder that holds the bot's own files, such as SOUL.md or MEMORY.md.",
+        ));
+    }
+    if read.name.is_empty() {
+        let id = id
+            .strip_suffix("export")
+            .map_or(&*id, |id| id.trim_end_matches(['-', '_', ' ']));
+        let name = found.map_or_else(|| name_from(id), str::to_owned);
+        read.name = parts(&name, 64).into_iter().next().unwrap_or_default();
+    }
+    if secrets > 0 {
+        read.left.push(format!(
+            "Passages that look like they hold a password or key: {secrets}"
+        ));
+    }
+    for (why, names) in [
+        (
+            "May hold logins or chat history, never opened",
+            &mut left.private,
+        ),
+        ("Links, not followed", &mut left.links),
+        (
+            "Too large, not plain text or unreadable",
+            &mut left.unusable,
+        ),
+        ("Not taken over", &mut left.other),
+    ] {
+        if !names.is_empty() {
+            read.left.push(format!("{why}: {}", named(names)));
+        }
+    }
+    Ok(read)
+}
+
+#[cfg(test)]
+mod tests;
