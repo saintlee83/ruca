@@ -5,7 +5,11 @@ pub mod editor;
 pub mod file;
 pub mod history;
 
-use crate::{Changes, changes::bounded_output, git, invalid};
+use crate::{
+    Changes,
+    changes::{bounded_output, complete_patch},
+    git, invalid,
+};
 use std::{
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
@@ -340,5 +344,5 @@ pub fn review_patch(
         None
     };
     git.arg("--");
-    Ok((revision, bounded_output(git)?))
+    Ok((revision, complete_patch(git)?))
 }

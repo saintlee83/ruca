@@ -20,6 +20,7 @@ mod ranges;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
 mod sections;
 mod tree;
+mod unchanged;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Galley, Rect, Shape, TextFormat, Ui, text::LayoutJob};
 use sections::{File, files_of};
@@ -448,6 +449,9 @@ pub struct DiffView {
     /// text and its kinds.
     shown: Option<Shown>,
     projection: Projection,
+    /// Whether unchanged lines away from a change are folded, and those shown again.
+    collapse: bool,
+    opened: Vec<std::ops::Range<usize>>,
     initialized: bool,
     tree: tree::Tree,
     /// Orca's preview beside the diff, for a diff of the working tree in this folder: offered
@@ -468,6 +472,8 @@ impl DiffView {
             lines,
             text,
             projection,
+            collapse: false,
+            opened: vec![],
             initialized: false,
             tree: Default::default(),
             galley: None,
@@ -554,6 +560,10 @@ impl DiffView {
             let removed = view.files.iter().map(|(_, _, _, removed)| removed).sum();
             view.files = vec![(*header, path.to_owned(), added, removed)];
             view.reveal(path);
+            // Orca opens a file's diff at its first change.
+            if let Some((_, context)) = view.projection.step(view.at, true) {
+                view.reveal = Some(context);
+            }
         }
         view
     }
@@ -634,6 +644,7 @@ impl DiffView {
         let p = theme::palette(ui.ctx());
         let tree = self.combined_controls(ui);
         self.sync_whitespace(ui.ctx());
+        self.sync_unchanged(ui.ctx());
         // Read here, where a diff is in view, and only while nothing else has the keyboard:
         // a program in a terminal beside the diff has its own use for the key.
         let step = active
@@ -657,11 +668,13 @@ impl DiffView {
             self.at = Some(header);
         }
         if self.shown.is_none() {
-            self.shown =
-                Some(
-                    self.projection
-                        .visible(&self.text, &self.lines, &self.files, &self.folded),
-                );
+            self.shown = Some(self.projection.visible(
+                &self.text,
+                &self.lines,
+                &self.files,
+                &self.folded,
+                self.collapse.then_some(&self.opened),
+            ));
         }
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
@@ -678,12 +691,13 @@ impl DiffView {
         } else {
             f32::INFINITY
         };
+        let view = self.shown.as_ref().expect("built above");
         let Shown {
             raw: kept,
             text: shown,
             kinds,
             ..
-        } = self.shown.as_ref().expect("built above");
+        } = view;
         let galley = laid(&mut self.galley, ui, p, shown, kinds, width);
         let mut note = None;
         let mut action = None;
@@ -711,7 +725,17 @@ impl DiffView {
                         // The patch's own line, past the folded files.
                         let line = kept.get(index).copied().unwrap_or(index);
                         if let Some(surface) = &mut surface {
-                            surface.row(kept.get(index).copied(), first_row, top, bottom);
+                            let raw = kept.get(index).filter(|_| view.fold(index).is_none());
+                            surface.row(raw.copied(), first_row, top, bottom);
+                        }
+                        if first_row
+                            && let Some(fold) = view.fold(index)
+                            && bottom >= clip.top()
+                            && top <= clip.bottom()
+                        {
+                            let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
+                            shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));
+                            action = unchanged::draw(ui, band, fold).or(action.take());
                         }
                         // Orca's file header: fold and Viewed at its end.
                         if first_row
@@ -780,12 +804,14 @@ impl DiffView {
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
+        let view = self.shown.as_ref().expect("computed before either layout");
         let Shown {
             raw: kept,
             text: shown,
             kinds,
             originals,
-        } = self.shown.as_ref().expect("computed before either layout");
+            folds,
+        } = view;
         let (sides, left, right) = self
             .sides
             .get_or_insert_with(|| (sides(shown, kinds, originals), None, None));
@@ -835,7 +861,11 @@ impl DiffView {
         // Move the shared viewport directly. Neither horizontal scroll area
         // should consume a tree or F7 request before the other column is drawn.
         if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {
-            vertical = vertical.vertical_scroll_offset(target.pos.y);
+            // Past the end it would show for one frame and then jump back.
+            let height = columns[0].0.size().y.max(columns[1].0.size().y);
+            let content = 8.0 + height + ui.spacing().item_spacing.y + 8.0;
+            let end = (content - ui.available_height()).max(0.0);
+            vertical = vertical.vertical_scroll_offset(target.pos.y.min(end));
         }
         vertical.show(ui, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(content));
@@ -882,6 +912,7 @@ impl DiffView {
                                                     .get(row)
                                                     .copied()
                                                     .flatten()
+                                                    .filter(|at| view.fold(*at).is_none())
                                                     .and_then(|at| kept.get(at).copied());
                                                 surface.row(raw, true, top, *span.end());
                                             }
@@ -936,6 +967,13 @@ impl DiffView {
                     .or(action.take());
                 }
             }
+            for fold in folds {
+                if let Some(band) = sides.rows.get(fold.at).and_then(|row| band_for(*row))
+                    && band.intersects(clip)
+                {
+                    action = unchanged::draw(ui, band, fold).or(action.take());
+                }
+            }
             if let Some(surface) = modified.filter(|_| self.notes) {
                 note = self.comments.interact(
                     ui,
@@ -978,7 +1016,7 @@ mod tests {
         view.fold(0, true);
         let kept = view
             .projection
-            .visible(patch, &view.lines, &view.files, &view.folded)
+            .visible(patch, &view.lines, &view.files, &view.folded, None)
             .raw;
         assert_eq!(kept, [0]);
         for at in [5, 11, 5] {
@@ -1002,7 +1040,7 @@ mod tests {
             raw: kept,
             text: shown,
             ..
-        } = Projection::new(patch, &lines, false).visible(patch, &lines, &files, &folded);
+        } = Projection::new(patch, &lines, false).visible(patch, &lines, &files, &folded, None);
         assert_eq!(kept[..2], [0, 7]);
         assert!(shown.starts_with("diff --git a/one b/one\ndiff --git a/two b/two\n"));
     }

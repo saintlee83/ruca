@@ -43,7 +43,9 @@ pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
 mod provision;
-pub use provision::{CloneTargetCheck, CloneTargetNames, PreparedProject};
+pub use provision::{CloneTargetCheck, CloneTargetNames, PreparedProject, rename_new};
+#[cfg(unix)]
+pub use provision::{rename_into, rename_out};
 pub mod references;
 pub mod repo_hooks;
 pub mod repo_registration;

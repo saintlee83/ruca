@@ -994,15 +994,16 @@ struct Desktop {
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
-    /// scroll to, whether the tree takes its keys, and the last rename or move, to undo.
+    /// scroll to, and whether the tree takes its keys.
     tree_selection: Vec<PathBuf>,
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     file_copy: right_sidebar::file_copy::FileCopy,
-    /// The explorer's last rename or move, as where it is now and where it was, in the
-    /// workspace it was made in.
-    tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
+    /// The explorer's last rename, move or deletion, in the workspace it was made in.
+    tree_undo: Option<(PathBuf, right_sidebar::put_back::Undo)>,
+    bin: right_sidebar::put_back::Bin,
+    putting_back: Option<right_sidebar::put_back::Pending>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<navigation::FailedOpen>,
@@ -1294,6 +1295,8 @@ impl Desktop {
             tree_keys: false,
             file_copy: Default::default(),
             tree_undo: None,
+            bin: right_sidebar::put_back::system(),
+            putting_back: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -3624,6 +3627,7 @@ impl Desktop {
         self.finish_terminal_keys(ctx);
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
+        self.finish_put_back();
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -9725,7 +9729,7 @@ mod tests {
         assert!(folder.join("gamma").is_file());
         // A rename made in another workspace is not undone in this one.
         let made = harness.state().tree_undo.clone().unwrap();
-        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone(), made.2.clone()));
+        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
         harness.state_mut().tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);

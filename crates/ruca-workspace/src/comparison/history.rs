@@ -1,7 +1,11 @@
 //! Read-only Git Graph queries. Resolve choices from local refs and keep
 //! revision arguments separate from Git's path and option parsers.
 use super::{command, file::valid_path, root};
-use crate::{Changes, changes::bounded_output, invalid};
+use crate::{
+    Changes,
+    changes::{bounded_output, complete_patch},
+    invalid,
+};
 use std::{
     collections::BTreeSet,
     io,
@@ -311,7 +315,7 @@ pub fn details(worktree: &Path, id: &str) -> io::Result<Details> {
 
 pub fn patch(worktree: &Path, id: &str) -> io::Result<Changes> {
     let path = root(worktree)?;
-    bounded_output(diff(&path, &metadata(&path, id)?, &["--patch"]))
+    complete_patch(diff(&path, &metadata(&path, id)?, &["--patch"]))
         .map_err(|_| invalid("This commit's patch is unavailable locally."))
 }
 

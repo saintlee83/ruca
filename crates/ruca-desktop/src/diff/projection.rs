@@ -1,7 +1,10 @@
 //! Git owns the patch, paths, counts and note targets. Only the displayed
 //! row order can change when leading/trailing whitespace is ignored.
-use super::{File, Line, alignment, changes, hunk_counts, sections};
-use std::collections::{BTreeSet, HashMap};
+use super::{File, Line, alignment, changes, hunk_counts, sections, unchanged};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 #[derive(Clone, Copy)]
 struct Row {
@@ -39,6 +42,14 @@ pub(super) struct Shown {
     pub text: String,
     pub kinds: Vec<Line>,
     pub originals: HashMap<usize, String>,
+    pub folds: Vec<unchanged::Fold>,
+}
+
+impl Shown {
+    pub fn fold(&self, at: usize) -> Option<&unchanged::Fold> {
+        let found = self.folds.binary_search_by_key(&at, |fold| fold.at).ok()?;
+        Some(&self.folds[found])
+    }
 }
 
 // Never infer removed records from a combined conflict or the missing
@@ -227,29 +238,68 @@ impl Projection {
         Some((self.rows[*next].raw, self.rows[next.saturating_sub(2)].raw))
     }
 
+    /// `opened` holds the unchanged lines shown again; `None` folds none at all.
     pub fn visible(
         &self,
         text: &str,
         lines: &[Line],
         files: &[File],
         folded: &BTreeSet<usize>,
+        opened: Option<&[Range<usize>]>,
     ) -> Shown {
         let source: Vec<_> = text.split_inclusive('\n').collect();
+        let runs = opened.map_or_else(Vec::new, |opened| {
+            // A line changed only in its whitespace still says why the file is here.
+            let anchor = |at: usize| {
+                let row = self.rows[at];
+                row.old.is_some() || matches!(lines[row.raw], Line::Added | Line::Removed)
+            };
+            let quiet = |at: usize| !anchor(at) && lines[self.rows[at].raw] == Line::Context;
+            unchanged::runs(self.rows.len(), anchor, quiet, |at| {
+                opened.iter().any(|o| o.contains(&self.rows[at].raw))
+            })
+        });
+        let mut runs = runs.into_iter().peekable();
+        let mut folds = vec![];
+        let mut number = None;
         let mut kept = vec![];
         let mut shown = String::new();
         let mut kinds = vec![];
         let mut originals = HashMap::new();
         let mut skipping = false;
         let mut headers = files.iter().peekable();
-        for &row in &self.rows {
+        for (at, &row) in self.rows.iter().enumerate() {
+            let kind = row.kind(lines);
+            let new_line = number;
+            match kind {
+                Line::Hunk => number = unchanged::new_start(kind, source[row.raw]),
+                Line::Added | Line::Context => number = number.map(|n: u32| n.saturating_add(1)),
+                _ => {}
+            }
             if headers.peek().is_some_and(|file| file.0 == row.raw) {
                 headers.next();
                 skipping = folded.contains(&row.raw);
             } else if skipping {
                 continue;
             }
+            while runs.peek().is_some_and(|run| run.end <= at) {
+                runs.next();
+            }
+            if let Some(run) = runs.peek().filter(|run| run.contains(&at)) {
+                if run.start == at {
+                    let label = unchanged::label(run.len(), new_line);
+                    shown.push_str(&label);
+                    folds.push(unchanged::Fold {
+                        at: kept.len(),
+                        raw: row.raw..row.raw + run.len(),
+                        label,
+                    });
+                    kept.push(row.raw);
+                    kinds.push(Line::Meta);
+                }
+                continue;
+            }
             let line = source[row.raw];
-            let kind = row.kind(lines);
             if let Some(old) = row.old {
                 originals.insert(kept.len(), format!(" {}", &source[old][1..]));
                 shown.push(' ');
@@ -269,6 +319,7 @@ impl Projection {
             text: shown,
             kinds,
             originals,
+            folds,
         }
     }
 }
