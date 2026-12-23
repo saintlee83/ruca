@@ -436,6 +436,15 @@ impl Desktop {
                         }
                     });
                 }
+                if let Some(label) = item.new_suggestions() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(22.);
+                        let label = RichText::new(label).color(p.unread).size(12.);
+                        if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                            *asked = Some(Ask::Suggestions(bot.id));
+                        }
+                    });
+                }
                 recent_chats(ui, p, item, expanded, current_chat, now, asked);
             });
         }

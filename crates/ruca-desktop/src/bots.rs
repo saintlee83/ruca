@@ -91,6 +91,10 @@ enum Ask {
     OpenAutomation(Uuid),
     Needs(Uuid, egui::Pos2),
     Pause(Uuid, bool),
+    /// The bot's Home beside its chat, where its suggestions are listed.
+    Suggestions(Uuid),
+    /// Something a suggestion of this bot rests on.
+    Link(Uuid, String),
     Hide(Uuid),
     Show(Uuid),
     Settings,
@@ -204,6 +208,8 @@ impl Desktop {
                     }
                     self.bot_list.invalidate();
                 }
+                Ask::Suggestions(id) => self.show_suggestions(id)?,
+                Ask::Link(id, link) => self.open_suggestion_link(ctx, id, link)?,
                 Ask::Hide(id) => {
                     let id = id.to_string();
                     if !self.settings.hidden_bots.contains(&id) {
