@@ -24,7 +24,7 @@ pub(crate) struct DiskChange {
 }
 
 impl DiskChange {
-    pub(super) fn comparing(&self) -> bool {
+    pub(crate) fn comparing(&self) -> bool {
         self.comparison.is_some()
     }
 

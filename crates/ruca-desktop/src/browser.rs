@@ -2,6 +2,8 @@
 //! elsewhere.
 
 #[cfg(target_os = "macos")]
+mod annotate;
+#[cfg(target_os = "macos")]
 mod appearance;
 #[cfg(target_os = "macos")]
 mod commands;
@@ -64,6 +66,9 @@ fn address(input: &str) -> io::Result<Url> {
 /// a page gets less than a browser gives one opened from a file: only the kinds of file a page
 /// is made of, from the workspace it was opened in, and no way to the network.
 const LOCAL: &str = "ruca-file";
+/// Orca's 32-point address slot, 4 above and below it, and the line.
+#[cfg(target_os = "macos")]
+const TOOLBAR_HEIGHT: f32 = 41.0;
 
 /// Where Windows shows the local scheme's pages. It has no schemes of its own, so wry serves
 /// `ruca-file://workspace/a` there as `https://ruca-file.workspace/a`, which the webview hands
@@ -431,6 +436,11 @@ enum Told {
     /// An item the user chose from the page's menu.
     Chosen(page_menu::Choice),
     Focused,
+    /// A click in the page while its elements are picked, and the element it hit.
+    Pick(f64, f64),
+    Picked(u64, Option<String>, Option<Vec<u8>>),
+    /// Where the elements with notes are now.
+    Tracked(u64, Option<String>),
     Provisional(Option<String>),
     Started(String),
     Finished(String),
@@ -565,6 +575,9 @@ impl Page {
 pub(crate) struct Pages {
     open: HashMap<Uuid, Browser>,
     closed: HashMap<Uuid, String>,
+    /// The notes of closed pages, for when they are reopened.
+    #[cfg(target_os = "macos")]
+    notes: HashMap<Uuid, Vec<annotate::Note>>,
 }
 
 impl Pages {
@@ -575,6 +588,10 @@ impl Pages {
                 browser.restore(&url);
             } else {
                 browser.focus_address = true;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                browser.annotate.notes = self.notes.remove(&id).unwrap_or_default();
             }
             browser
         })
@@ -637,6 +654,8 @@ impl Pages {
 
     pub fn forget_closed(&mut self, id: Uuid) {
         self.closed.remove(&id);
+        #[cfg(target_os = "macos")]
+        self.notes.remove(&id);
     }
 
     pub fn close(&mut self, id: Uuid) {
@@ -644,6 +663,12 @@ impl Pages {
             && let Some(url) = browser.saved_address()
         {
             self.closed.insert(id, url.to_owned());
+            #[cfg(target_os = "macos")]
+            {
+                let mut annotate = browser.annotate;
+                annotate.left_page();
+                self.notes.insert(id, annotate.into_notes());
+            }
         }
     }
 
@@ -684,6 +709,8 @@ pub struct Browser {
     title: Option<String>,
     #[cfg(target_os = "macos")]
     find: find::Find,
+    #[cfg(target_os = "macos")]
+    annotate: annotate::Annotate,
     #[cfg(target_os = "macos")]
     idle: idle::Idle,
     #[cfg(target_os = "macos")]
@@ -851,6 +878,7 @@ impl Browser {
             self.loading = false;
             self.failure = None;
             self.find = Default::default();
+            self.annotate.left_page();
             self.title = None;
             self.pending = None;
             return;
@@ -864,6 +892,7 @@ impl Browser {
         if drawn.is_none() {
             // Do not replay new-window requests or keys on a future visit.
             self.receive(ctx, None);
+            self.annotate.stop();
         }
         if place.is_none() {
             self.page.hover.clear();
@@ -900,6 +929,7 @@ impl Browser {
             || self.failure.is_some()
             || self.page.wanted.is_some()
             || self.page.shown.is_none()
+            || self.annotate.picking()
             || !ui.input(|i| i.focused)
         {
             self.page.hover.clear();
@@ -935,7 +965,7 @@ impl Browser {
         let (canvas, line, field_fill) = p.strip_toolbar();
         let bar = egui::Rect::from_min_size(
             ui.cursor().min,
-            egui::vec2(ui.available_width(), crate::theme::TOOLBAR_HEIGHT),
+            egui::vec2(ui.available_width(), TOOLBAR_HEIGHT),
         );
         let corner = crate::theme::CARD_RADIUS - 1;
         let top = egui::CornerRadius {
@@ -949,7 +979,7 @@ impl Browser {
             bar.bottom() - 0.5,
             egui::Stroke::new(1.0_f32, line),
         );
-        controls::strip(ui, crate::theme::TOOLBAR_HEIGHT, 12.0, |ui| {
+        controls::strip(ui, TOOLBAR_HEIGHT, 12.0, |ui| {
             // Orca's arrows, and Reload that turns Stop while the page loads.
             for (icon, label, enabled, direction) in [
                 (Icon::ArrowLeft, "Back", back, Action::Back),
@@ -1072,6 +1102,7 @@ impl Browser {
                             ui.close();
                         }
                     });
+                self.annotate.button(ui, &self.page, has_page && !retry);
                 // Orca's zoom chip: the site's zoom, reset on a click.
                 if (zoom - 1.0).abs() > 0.01
                     && controls::ghost_button(ui, true, &format!("{:.0}%", zoom * 100.0))
@@ -1099,6 +1130,9 @@ impl Browser {
                             egui::TextEdit::singleline(&mut self.url)
                                 .hint_text("Search or enter address")
                                 .background_color(field_fill)
+                                .margin(egui::Margin::symmetric(10, 2))
+                                .min_size(egui::vec2(0.0, 32.0))
+                                .vertical_align(egui::Align::Center)
                                 .desired_width(f32::INFINITY),
                         )
                     })
@@ -1146,6 +1180,7 @@ impl Browser {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
         self.downloads.show(ui);
+        self.annotate.show(ui, &self.page, focused, self.find.open);
         if self.failure.is_some() {
             self.page.place = None;
             self.failure_panel(ui);

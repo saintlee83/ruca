@@ -632,6 +632,7 @@ fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io:
                 merged: true,
             },
         ],
+        linked: vec![],
     }
     .into();
     row.with_history = true;
@@ -951,5 +952,50 @@ fn detailed_cards_render_only_enabled_project_names_links_and_pr_titles() -> io:
     h.run_steps(3);
     assert_eq!(h.get_by_label("review").rect().height(), 32.);
     assert!(h.query_by_label("APP-12").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_linked_pull_request_decides_the_section_and_an_unlinked_one_does_not() -> io::Result<()> {
+    use ruca_workspace::github::{pull_details::lifecycle::Standing, sidebar::Linked};
+    use sections::ReviewGroup;
+    let root = tempfile::tempdir()?;
+    let app = fixture(root.path())?;
+    let mut row = listing(&app, app.project.as_ref().unwrap())?;
+    let pull = |number, head: &str| PullRequest {
+        number,
+        title: head.into(),
+        head_ref_name: head.into(),
+        base_ref_name: "trunk".into(),
+        is_draft: false,
+    };
+    let linked = |number, standing| Linked {
+        pull: pull(number, "elsewhere"),
+        standing,
+    };
+    row.pulls = ruca_workspace::github::sidebar::Reviews {
+        open: vec![pull(1, "review")],
+        linked: vec![linked(9, Standing::Merged), linked(10, Standing::Closed)],
+        ..Default::default()
+    }
+    .into();
+    let review = app
+        .workspaces
+        .iter()
+        .find(|w| w.branch.as_deref() == Some("review"));
+    let group = |number, hidden| {
+        let link = PullLink {
+            repo: "team/app".into(),
+            number,
+            hidden,
+        };
+        ReviewGroup::of(review.unwrap(), Some(&row), Some(&link))
+    };
+    assert_eq!(group(9, false), ReviewGroup::Done);
+    assert_eq!(group(10, false), ReviewGroup::Closed);
+    assert_eq!(group(1, false), ReviewGroup::InReview);
+    assert_eq!(group(11, false), ReviewGroup::InProgress);
+    assert_eq!(group(1, true), ReviewGroup::InProgress);
+    assert_eq!(group(9, true), ReviewGroup::InReview);
     Ok(())
 }

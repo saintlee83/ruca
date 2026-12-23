@@ -9,9 +9,9 @@ use crate::{
 use egui::{Event, ImeEvent, Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable};
 
-type Window = Harness<'static, Desktop>;
+pub(super) type Window = Harness<'static, Desktop>;
 
-fn page(h: &mut Window, url: &str) -> (PathBuf, Uuid, mpsc::Sender<Told>) {
+pub(super) fn page(h: &mut Window, url: &str) -> (PathBuf, Uuid, mpsc::Sender<Told>) {
     let path = h.state().workspace.clone().unwrap();
     let tabs = h.state_mut().benches.get_mut(&path).unwrap();
     let id = tabs.browser_pages.restore(Uuid::new_v4(), Some(url));

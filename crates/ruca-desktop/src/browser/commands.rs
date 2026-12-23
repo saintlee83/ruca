@@ -19,6 +19,7 @@ pub(super) enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    StopPicking,
 }
 
 impl Action {
@@ -146,6 +147,7 @@ impl Browser {
                 }
             }
             CloseFind => self.find.close(&self.page),
+            StopPicking => self.annotate.stop(),
             ZoomIn | ZoomOut | ZoomReset => {
                 if let Some(site) = self.site().map(str::to_owned) {
                     let next = match action {
@@ -245,12 +247,25 @@ impl Browser {
                     }
                     Choice::Go(action) => self.apply(ctx, action),
                 },
-                Told::Shortcut(_) | Told::Window(_) | Told::Chosen(_) | Told::Focused => (),
+                Told::Pick(x, y) if eligible => self.annotate.pick(&self.page, (x, y)),
+                Told::Shortcut(_)
+                | Told::Window(_)
+                | Told::Chosen(_)
+                | Told::Focused
+                | Told::Pick(..) => (),
+                Told::Picked(id, answer, picture) => {
+                    self.annotate
+                        .picked(ctx, &self.page, id, answer.as_deref(), picture);
+                }
+                Told::Tracked(turn, answer) => {
+                    self.annotate.moved(&self.page, turn, answer.as_deref());
+                }
                 Told::Provisional(url) => {
                     self.page.hover.clear();
                     self.loading = true;
                     self.failure = None;
                     self.find.changed_page();
+                    self.annotate.stop();
                     self.pending = url.and_then(|s| self.reported_url(&s));
                 }
                 Told::Started(url) | Told::Finished(url) => {
@@ -271,6 +286,7 @@ impl Browser {
                         self.title = None;
                         self.idle.committed();
                         self.find.changed_page();
+                        self.annotate.left_page();
                     }
                 }
                 Told::Title(value) => self.title = clean_title(&value),
@@ -278,6 +294,7 @@ impl Browser {
                 Told::Failed { url, domain, code } => self.failed(url, &domain, code, editing),
                 Told::Crashed => {
                     self.crashed();
+                    self.annotate.left_page();
                     popup = None;
                     break;
                 }

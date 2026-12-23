@@ -1,5 +1,7 @@
+mod pull_link;
 mod target;
 use crate::{Project, Store, Workspace, invalid, project_index, workspaces};
+pub use pull_link::PullLink;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 pub use target::Target;
@@ -19,6 +21,9 @@ pub struct Metadata {
     pub order: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_sort_order: Option<i64>,
+    /// The pull request the user linked or unlinked. Without one the branch decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull: Option<PullLink>,
     #[serde(default, skip_serializing_if = "crate::folders::Fields::is_empty")]
     pub(crate) folder: crate::folders::Fields,
 }

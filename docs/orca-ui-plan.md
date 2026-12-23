@@ -388,10 +388,10 @@ Further visible browser features; platform-specific via wry and page scripts —
 
 Visible browser toolbar feature, no accounts; heavy page-script work kept together — 5 tasks (S 1 · M 1 · L 3)
 
-- [S] Add the Annotate, grab or draw toolbar button — `browser.rs`
-- [L] Grab a page element and copy its contents or screenshot — `browser.rs`
-- [L] Comment on elements with numbered markers — `browser.rs`
-- [M] Add the notes tray and send feedback to an agent — `browser.rs, review.rs`
+- ◐ [S] Add the Annotate, grab or draw toolbar button — `browser/annotate.rs` — One button picks an element to copy or comment on. Drawing is pending below.
+- ✓ [L] Grab a page element and copy its contents or screenshot — `browser/annotate/page.rs`. In the macOS view only. A picture shows the part of the element that is in view.
+- ✓ [L] Comment on elements with numbered markers — `browser/annotate.rs`
+- ✓ [M] Add the notes tray and send feedback to an agent — `browser/annotate.rs`. Notes go to the Chat composer or an agent terminal for review, and last until the app closes.
 - [L] Draw on a page screenshot — `browser.rs`
 
 ### 24. Automations page
@@ -483,15 +483,15 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 
 - ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
 - ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs` — Claude, Codex and Gemini tools show their tense, output, duration and failure. OpenCode's tools other than subagents have no lines yet, nor do turns with pictures in Gemini.
-- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. File changes per turn in the settings hides the rollup. Gemini and OpenCode cards are pending.
+- ✓ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs, chat/edits/opencode.rs` — Edits by Claude, Gemini and OpenCode show their diff. Codex reports only paths, so its cards have none; neither has a file Gemini or OpenCode 2 overwrote whole. File changes per turn in the settings hides the rollup.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
 - ✓ [M] Name chats and tabs with an agent, with Regenerate name — `chat/naming.rs`, `ruca-sessions chat/titles.rs`. Automatic naming is a setting, off by default. The Source Control agent writes the name.
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
-- ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
+- ✓ [M] Add the / command and skills picker — `chat/commands.rs`, `ruca-sessions chat.rs` — Only commands that work in a chat are listed. Ruca answers `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume` itself. Claude also runs `/compact`, `/init`, `/review` and `/context`; the other providers' one-shot runs read commands as text.
 - ✓ [L] Offer resuming chats that stopped before finishing — `chat/stopped.rs`, `ruca-sessions chat/stopped.rs` — Quitting Ruca does not end a turn, since its worker keeps running. A restart, a logout, a crash or a kill does. The next start lists those chats to resume or dismiss.
-- [L] Add Chat UI behavior settings — `settings.rs, chat.rs`
+- ◐ [L] Add Chat UI behavior settings — `chat/behavior.rs`, `settings.rs` — Permissions for new chats, Scroll to latest when sending, Mark new messages, Format Markdown as you type and Show Continue in CLI button. The settings of features Ruca's chat does not have yet are pending: queue or steer, link previews, spellcheck, suggested prompts, idle stop, compaction, shell variables, opened pull requests, CI results and inline visuals.
 - ◐ [M] Parse usage limits and offer auto-continue at reset — `chat/usage_limit.rs`, `ruca-sessions chat/limits.rs` — Claude and Codex chats show when the limit resets. Continuing at the reset is chosen per chat and needs Ruca open. Gemini and OpenCode limits, and Orca's setting for every chat, are pending.
 
 ### 30. Skills and artifacts pages
@@ -499,11 +499,11 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace. Plugin and bundled sources are pending.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
-- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — Copy path and Reveal file are available in the details dialog.
-- [M] Add skills selection mode — `skills.rs`
-- [M] Add Manage installs with install targets — `skills.rs`
+- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
+- ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
+- ✓ [M] Add Manage installs with install targets — `skills/installs.rs`, `skill_copy.rs`
 - ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
 - ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
 - ✓ [M] Use the artifact row menu, select several rows and confirm deletion of the reviewed versions — `artifacts.rs`.
@@ -535,7 +535,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
 - ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
-- [S] Add reactions on PR comments — `pulls.rs`
+- ✓ [S] Add reactions on PR comments — `pulls/marks.rs` — Comments, reviews and thread replies show reactions and add or remove your own. Threads also show whether they are resolved, with Resolve and Unresolve.
 - ◐ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages have searchable pickers, and an issue can be closed as completed or not planned and reopened. Editing on list rows and closing as a duplicate remain.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
@@ -554,9 +554,9 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
-- [L] Show and act on PR comments in Checks — `checks_panel.rs`
-- [L] Add PR actions to the Checks panel — `checks_panel.rs`
-- ◐ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs` — Source Control pushes the branch when needed and creates the PR. Linking and unlinking an existing PR remain.
+- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
+- ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
+- ✓ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs`, `checks_panel/link.rs` — Source Control pushes the branch when needed and creates the PR. The Checks panel links the workspace to an existing PR of the origin repository by number or URL, or unlinks it, and the card and Source Control follow.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
@@ -622,7 +622,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
 - ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane or a chat input. Browser upload controls and the workspace creation note remain.
-- [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — The CLI cannot open tabs or act on panes in the desktop window.
+- ◐ [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — `cli_requests.rs, single_instance.rs, ruca-sessions/src/desktop.rs, ruca-cli/src/desktop.rs` — The commands work on the window of the same profile. `terminal close` refuses a working or pinned terminal. Starting and waking the real app without focus has not been verified, and panes of a workspace that was not opened in the window yet cannot be reached.
 - ◐ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs` — Every text field offers Cut, Copy, Paste and Select All. Spelling suggestions, Add to Dictionary and the rich Markdown Format and Insert submenus remain.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
 - ◐ [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — `terminal/session_title.rs` — Works for a conversation continued in the CLI and for a launch command that names a session ID. An agent started without one keeps the title its program sets until Ruca can learn its session ID.
@@ -636,20 +636,20 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 #### E′ tab and split-pane redesign (Orca #57460)
 
 - ✓ [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
-- ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — Pill tabs, dividers, and unfocused group styling are in place. Tabs shrink evenly and the chevron is hidden below 260 px. Pinning the selected tab is pending.
-- ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Each group owns its tab strip and creation menu. Cards have a 6 px gutter. Inner corner rounding still differs.
-- ◐ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — Cards have 6 px gaps and an active border. The focus flash is pending.
+- ✓ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — Pill tabs, dividers, and unfocused group styling are in place. Tabs shrink evenly and the chevron is hidden below 260 px. The selected tab stays at the edge of a scrolled strip, beside that end's chevron.
+- ✓ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Each group owns its tab strip and creation menu. Cards have a 6 px gutter. Every card has 8 px corners, at the seams too, and its toolbar or page no longer covers them.
+- ✓ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — Cards have 6 px gaps and an active border. A pane reached from an agent row, a notice or the pane shortcuts flashes at its edge. Orca flashes it for the first two only.
 - ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — Includes header and title rules for narrow panes and folder-based tab names with a · 2 suffix for duplicates. Titles derived from sessions or prompts are pending.
 - ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
-- ◐ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — As in the upstream revision, the sidebar sits directly on the frame and the selected tab uses a pill. The light-theme edge is pending.
-- ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — Editor insets, the browser toolbar tint and the address field are in place. The toolbar stays 32 pt tall.
-- ◐ [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs` — Group gutters show the handle band and line after a 200 ms delay. Sidebar and split-pane dividers have no line. The grab area is egui's own, and there is no keyboard focus band.
+- ✓ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — As in the upstream revision, the sidebar sits directly on the frame and the selected tab uses a pill. That revision's shell hides the light-only edge, so there is none here either.
+- ✓ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — Editor insets, the browser toolbar tint and the address field are in place. The toolbar is 41 pt tall, as Orca's.
+- ✓ [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs` — Group and split-pane gutters show the handle band and line after a 200 ms delay. As in Orca, a sidebar's edge has only the cursor. The arrows, Shift with them, Home and End move a focused divider or the right sidebar's edge, which then shows a line. The grab area is egui's own.
 
 #### Other UI changes
 
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
 - ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — A 'Keep main up to date?' suggestion toast is in place. It is not offered for a checked-out base.
-- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing. Diff files do not fold.
+- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing: egui takes theirs from the one animation time that hover and pop-ups share. Diff files do not fold.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
 - ◐ [S] Organize Advanced as a compact property list — `main.rs`. More options includes the sparse preset editor. Setup stays outside the list.
@@ -660,7 +660,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 - ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — New profiles already enable the rail, and auto-hide is complete. Activity Center depends on the Activity inbox.
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
-- ◐ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board shortcut and a notice about the move are pending.
+- ✓ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board has a shortcut command, unbound as in Orca. Orca's one-time notice says the board moved to the bottom bar and shows only without the rail, where Ruca's board has always been, so it is left out.
 - ◐ [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. The machine name and branch picker are pending.
 - ◐ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. Card onboarding remains open.
 
@@ -674,7 +674,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Chat: reply to a specific message — `chat/reply.rs` — Reply from a prompt or answer and review the quote in the composer.
 - ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
 - ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
-- [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
+- ✓ [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat/edit_cards.rs, diff/ink.rs`
 - ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex and idle compaction are pending.
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.

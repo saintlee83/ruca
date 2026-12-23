@@ -51,6 +51,19 @@ cargo run --locked -- exec --worktree ../ruca-demo -- git branch --show-current
 cargo run --locked -- agent installed
 ```
 
+The installed `ruca` command also drives the desktop window of the same profile (`RUCA_HOME`):
+
+```sh
+ruca open
+ruca file open src/main.rs --line 12 --column 3
+ruca file diff src/main.rs --staged --focus
+ruca terminal send --text "cargo test" --enter
+ruca terminal set-pane-title --title "Tests"
+ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
+```
+
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned.
+
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
 Register a plain directory with `repo add --kind folder --path <path>`. Run `worktree current` to find the innermost workspace that contains the current directory. The `repo remove --repo <path>` command unregisters a project and preserves its files and branches. Launch an installed agent in the terminal with a command such as `agent launch --agent codex --worktree <path>`. See `cargo run -- --help` for CLI options.
@@ -208,7 +221,7 @@ Double-click a terminal or standalone chat tab to edit its title. Press Enter or
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
-Drag a divider to resize panes or tab groups. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Drag a divider to resize panes or tab groups. With the keyboard on a divider or on the right sidebar's edge (Tab reaches them), the arrow keys move it, Shift moves it further, and Home and End take it to its ends. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 

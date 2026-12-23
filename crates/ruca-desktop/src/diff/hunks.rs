@@ -1,5 +1,5 @@
 //! The hunks of one edit in a small view of their own, as the chat's edit cards show them.
-use super::{Laid, Line, classify, laid, tint};
+use super::{Laid, Line, classify, ink, laid_as, tint};
 use crate::theme::Palette;
 use eframe::egui::{self, Rect, Shape, Ui, vec2};
 
@@ -8,6 +8,8 @@ const HEIGHT: f32 = 288.0;
 
 pub(crate) struct Hunks {
     patch: String,
+    /// Its extension says which language the lines are in.
+    path: String,
     text: String,
     lines: Vec<Line>,
     galley: Option<Laid>,
@@ -16,7 +18,7 @@ pub(crate) struct Hunks {
 impl Hunks {
     /// `patch` has no file headers. A hunk at line 0 on both sides has no known place, so it
     /// shows as a gap after the one before it rather than under a made-up line number.
-    pub(crate) fn new(patch: &str) -> Self {
+    pub(crate) fn new(patch: &str, path: &str) -> Self {
         let mut text = String::new();
         let mut lines = vec![];
         for (line, kind) in patch.split_inclusive('\n').zip(classify(patch)) {
@@ -36,6 +38,7 @@ impl Hunks {
         }
         Self {
             patch: patch.to_owned(),
+            path: path.to_owned(),
             text,
             lines,
             galley: None,
@@ -53,7 +56,10 @@ impl Hunks {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let width = (ui.available_width() - 16.0).max(80.0);
-                let galley = laid(&mut self.galley, ui, p, &self.text, &self.lines, width);
+                let (text, lines, path) = (&self.text, &self.lines, &self.path);
+                let galley = laid_as(&mut self.galley, ui, p, width, |font| {
+                    ink::job(ui, &p, text, lines, path, font)
+                });
                 let tints = ui.painter().add(Shape::Noop);
                 let origin = ui
                     .horizontal(|ui| {
@@ -90,13 +96,13 @@ mod tests {
 
     #[test]
     fn a_hunk_without_a_place_is_a_gap_and_others_keep_their_line_numbers() {
-        let hunks = Hunks::new("@@ -0,1 +0,1 @@\n-a\n+b\n@@ -0,1 +0,0 @@\n--- c\n");
+        let hunks = Hunks::new("@@ -0,1 +0,1 @@\n-a\n+b\n@@ -0,1 +0,0 @@\n--- c\n", "a.rs");
         assert_eq!(hunks.text, "-a\n+b\n⋯\n--- c");
         use Line::{Added, Hunk, Removed};
         assert_eq!(hunks.lines, [Removed, Added, Hunk, Removed]);
         let placed = "@@ -7,1 +7,1 @@\n-a\n+b";
-        assert_eq!(Hunks::new(placed).text, placed);
+        assert_eq!(Hunks::new(placed, "a.rs").text, placed);
         let new = "@@ -0,0 +1,1 @@\n+b";
-        assert_eq!(Hunks::new(new).text, new);
+        assert_eq!(Hunks::new(new, "a.rs").text, new);
     }
 }

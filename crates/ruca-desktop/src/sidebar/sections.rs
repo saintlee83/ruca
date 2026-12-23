@@ -1,6 +1,7 @@
 //! Group cards across projects without losing their workspace identities.
 //! Disclosure keys are independent across project, status and review views.
 use super::*;
+use ruca_workspace::github::pull_details::lifecycle::Standing;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -12,11 +13,34 @@ pub(super) enum ReviewGroup {
 }
 
 impl ReviewGroup {
-    fn of(workspace: &Workspace, listing: Option<&Listing>) -> Self {
+    pub(super) fn of(
+        workspace: &Workspace,
+        listing: Option<&Listing>,
+        link: Option<&PullLink>,
+    ) -> Self {
         let Some(listing) = listing else {
             return Self::InProgress;
         };
-        if let Some(pull) = pull_for(&listing.pulls.open, workspace.branch.as_deref()) {
+        let reviews = &listing.pulls;
+        let chosen = workspace_pull(Some(reviews), workspace.branch.as_deref(), link);
+        if let Some((number, pull)) = chosen {
+            let same = |pull: &PullRequest| pull.number == number;
+            // A linked pull request can be finished, whatever this checkout's commit is.
+            let standing = reviews.linked.iter().find(|row| same(&row.pull));
+            let finished = reviews.finished.iter().find(|row| same(&row.pull));
+            let merged = match standing.map(|row| row.standing) {
+                Some(Standing::Merged) => Some(true),
+                Some(Standing::Closed) => Some(false),
+                _ => finished.map(|row| row.merged),
+            };
+            match merged {
+                Some(true) => return Self::Done,
+                Some(false) => return Self::Closed,
+                None => {}
+            }
+            let Some(pull) = pull else {
+                return Self::InProgress;
+            };
             return if pull.is_draft {
                 Self::InProgress
             } else {
@@ -27,6 +51,7 @@ impl ReviewGroup {
             workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
                 && row.pull.head_ref_name != row.pull.base_ref_name
                 && workspace.head.as_ref() == Some(&row.commit)
+                && link.is_none_or(|link| !link.hides(reviews.repo.as_deref(), row.pull.number))
         }) {
             return if finished.merged {
                 Self::Done
@@ -129,6 +154,7 @@ impl Desktop {
             Group::PullRequest => Lane::Review(ReviewGroup::of(
                 workspace,
                 self.listings.get(&self.projects[index].path),
+                meta.and_then(|m| m.pull.as_ref()),
             )),
         }
     }

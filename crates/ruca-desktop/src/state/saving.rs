@@ -1,6 +1,6 @@
 //! Save the tab layout and desktop preferences as one file. Failed writes
 //! leave both the previous version and the live window available for Retry.
-use super::{FILE, Saved};
+use super::{FILE, Saved, SavedTab};
 mod recovery;
 pub(crate) use recovery::Repair;
 #[cfg(test)]
@@ -19,6 +19,8 @@ pub(crate) struct WindowWrites {
     // Exact input, including fields unknown to this build. A retry must
     // never replace another window's newer snapshot.
     last: Option<Vec<u8>>,
+    /// `Desktop::saved` holds a tab that the file does not.
+    ahead: bool,
     stopped: Option<&'static str>,
     exit_context: Option<egui::Context>,
     recovery: recovery::Recovery,
@@ -123,12 +125,13 @@ impl Desktop {
         // The keybindings file owns the active map. Keep only an unmigrated
         // legacy map in desktop.json, even if an external edit is invalid.
         now.settings.shortcuts.clone_from(&self.keybindings.legacy);
-        if !retry && now == self.saved {
+        if !retry && now == self.saved && !self.window_writes.ahead {
             return;
         }
         match self.window_writes.store(self.store.profile_dir(), &now) {
             Ok(()) => {
                 self.saved = now;
+                self.window_writes.ahead = false;
                 self.window_writes.stopped = None;
                 if retry {
                     crate::toast::info(ctx, "Desktop settings and tabs saved.");
@@ -153,6 +156,18 @@ impl Desktop {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// Add a tab to a workspace this window has not opened yet, for its first visit.
+    pub(crate) fn save_tab(&mut self, workspace: &Path, tab: SavedTab) -> io::Result<()> {
+        let key = self.saved.workspace_key(workspace).or(workspace.to_str());
+        let key = key.ok_or(io::ErrorKind::InvalidFilename)?.to_owned();
+        let strip = self.saved.workspaces.entry(key).or_default();
+        if !strip.tabs.contains(&tab) {
+            strip.tabs.push(tab);
+            self.window_writes.ahead = true;
+        }
+        Ok(())
     }
 
     pub(crate) fn saving_notice(&mut self, ctx: &egui::Context) {

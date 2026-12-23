@@ -448,11 +448,11 @@ impl Desktop {
         let Some(folder) = registration else { return };
         if self.activity == Activity::Checks {
             self.attached_checks(ui.ctx(), &item);
-            if let Some(help) = self.checks_panel(ui) {
+            if let Some(action) = self.checks_panel(ui) {
                 self.next = Some(Navigation::Attached(Box::new(Visit {
                     folder,
                     item,
-                    action: Some(Activation::ReviewHelp(Box::new(help))),
+                    action: Some(action),
                 })));
             }
             return;

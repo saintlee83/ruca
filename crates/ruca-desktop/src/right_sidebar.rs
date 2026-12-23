@@ -43,6 +43,39 @@ impl Activity {
     }
 }
 
+/// The narrowest and the widest the sidebar gets.
+const WIDTHS: std::ops::RangeInclusive<f32> = 220.0..=520.0;
+
+/// Orca's keys on the sidebar's edge while it has the keyboard: Left widens it. Only then a
+/// line marks the edge.
+fn resize_by_key(ctx: &egui::Context, panel: egui::Id) {
+    use egui::containers::panel::PanelState;
+    let (Some(handle), Some(mut state)) = (
+        controls::panel_handle(ctx, panel),
+        PanelState::load(ctx, panel),
+    ) else {
+        return;
+    };
+    if handle.has_focus() {
+        let line = (2.0, theme::palette(ctx).muted_foreground);
+        ctx.layer_painter(handle.layer_id).vline(
+            state.rect.left() + 1.0,
+            state.rect.y_range(),
+            line,
+        );
+    }
+    let keys = [egui::Key::ArrowRight, egui::Key::ArrowLeft];
+    let width = state.rect.width();
+    let label = "Resize sidebar";
+    if let Some(width) =
+        controls::resize_key(ctx, &handle, label, keys, width, [16.0, 64.0], WIDTHS)
+    {
+        state.rect.min.x = state.rect.max.x - width;
+        ctx.data_mut(|d| d.insert_persisted(panel, state));
+        ctx.request_repaint();
+    }
+}
+
 /// A tab of the activity bar: what it opens, its icon, its name, the command with its keys,
 /// and the key its place and visibility are kept under.
 type Item = (Activity, Icon, &'static str, Option<Command>, &'static str);
@@ -274,7 +307,7 @@ impl Desktop {
                 .frame(controls::surface(p.frame()))
                 .show_separator_line(false)
                 .default_width(self.saved.right_sidebar_width.unwrap_or(300.0))
-                .width_range(220.0..=520.0)
+                .width_range(WIDTHS)
                 .show(ctx, |ui| {
                     own(ui);
                     if self.activity == Activity::Explorer && self.explorer.is_some() {
@@ -329,11 +362,8 @@ impl Desktop {
                                     self.folder_panel(ui, &path)
                                 }
                                 Activity::Checks => {
-                                    if let Some(help) = self.checks_panel(ui)
-                                        && let Some(project) = self.project.clone()
-                                    {
-                                        self.offer_review_help(ui.ctx(), project, help);
-                                    }
+                                    let action = self.checks_panel(ui);
+                                    self.activate_review(ui.ctx(), &path, action);
                                 }
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::BotHome => self.bot_home(ui),
@@ -359,6 +389,7 @@ impl Desktop {
                         });
                 });
         });
+        resize_by_key(ctx, egui::Id::new("right-sidebar"));
     }
 
     fn activity_items(&self, git: bool, folder: bool) -> Vec<Item> {

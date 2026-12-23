@@ -61,6 +61,37 @@ impl Entry {
     }
 }
 
+/// The unstaged or staged change of the file at `path`, as Source Control lists it.
+pub(crate) fn changed(worktree: &Path, path: &str, staged: bool) -> io::Result<Target> {
+    let (_, list) = super::comparison::review_patch(
+        worktree,
+        ChangeView::Summary,
+        &Default::default(),
+        Default::default(),
+    )?;
+    // A capped read may end partway through a pathname.
+    let text = list.text.rsplit_once('\0').map_or("", |(text, _)| text);
+    let status = super::parse_status(text);
+    let (entries, view, name) = if staged {
+        (&status.staged, ChangeView::Staged, "staged")
+    } else {
+        (&status.unstaged, ChangeView::Unstaged, "unstaged")
+    };
+    let Some(entry) = entries.iter().find(|entry| entry.path == path) else {
+        return Err(io::Error::other(if list.truncated {
+            format!("{path} was not found among the first changes; there are too many to list.")
+        } else {
+            format!("{path} has no {name} changes.")
+        }));
+    };
+    match entry.open(view, Mode::Permanent) {
+        Activation::Diff(request) => Ok(request.target),
+        _ => Err(io::Error::other(format!(
+            "{path} has a merge conflict. Settle it in Ruca's Conflicts tab first."
+        ))),
+    }
+}
+
 pub(super) fn view_menu(ui: &mut Ui) -> Option<Mode> {
     let mode = if controls::menu_item(ui, Icon::Diff, "View").clicked() {
         Mode::Preview
