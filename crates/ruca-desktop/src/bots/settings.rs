@@ -96,9 +96,13 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         let (area, _) =
                             ui.allocate_exact_size(egui::vec2(30., 30.), egui::Sense::hover());
-                        self.bot_list
-                            .pictures
-                            .paint(ui, &self.sessions, bot, area, p.foreground);
+                        self.bot_list.pictures.get_mut().paint(
+                            ui,
+                            &self.sessions,
+                            bot,
+                            area,
+                            p.foreground,
+                        );
                         ui.vertical(|ui| {
                             ui.add(
                                 egui::Label::new(RichText::new(&bot.role.name).strong()).truncate(),

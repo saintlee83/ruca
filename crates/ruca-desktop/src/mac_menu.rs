@@ -375,7 +375,7 @@ impl Desktop {
             Action::Workspace => self.run_command(ctx, Command::JumpPalette),
             Action::Board => self.run_command(ctx, Command::ToggleBoard),
             Action::Left => self.sidebar_open = !self.sidebar_open,
-            Action::Right => self.right_sidebar_open = !self.right_sidebar_open,
+            Action::Right => self.toggle_right_sidebar(),
             Action::Status => self.settings.status_bar = !self.settings.status_bar,
             Action::Tasks => self.settings.rail_tasks = !self.settings.rail_tasks,
             Action::Automations => self.settings.rail_automations = !self.settings.rail_automations,
