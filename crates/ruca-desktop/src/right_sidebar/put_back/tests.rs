@@ -13,10 +13,13 @@ fn bin(folder: PathBuf) -> Bin {
         let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (at, to) = (folder.join(n.to_string()), path.to_owned());
         ruca_workspace::rename_new(path, &at)?;
-        Ok(Arc::new(move || {
+        Ok(Arc::new(move |_folder| {
             if !at.exists() {
                 return Err(gone());
             }
+            #[cfg(unix)]
+            return ruca_workspace::rename_into(&at, _folder, to.file_name().unwrap());
+            #[cfg(not(unix))]
             ruca_workspace::rename_new(&at, &to)
         }))
     })
@@ -146,11 +149,18 @@ fn undo_says_when_the_trash_was_emptied_or_the_folder_is_gone() -> io::Result<()
     undo(&mut h);
     let error = h.state().error.clone().unwrap();
     assert!(error.contains("folder it was in is gone"), "{error}");
-    // Nor does it follow a link that took the folder's place.
+    // One made again under its name takes the file.
+    fs::create_dir(dir.join("docs"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("docs/guide.md"))?, "guide");
+    // A link that took the folder's place is not followed.
     #[cfg(unix)]
     {
         let other = root.path().join("other");
         fs::create_dir(&other)?;
+        throw(&mut h, &["docs/guide.md"])?;
+        fs::remove_dir(dir.join("docs"))?;
         std::os::unix::fs::symlink(&other, dir.join("docs"))?;
         undo(&mut h);
         assert!(h.state().error.is_some());
@@ -166,18 +176,63 @@ fn only_the_same_item_leaves_the_trash_and_only_for_a_free_name() -> io::Result<
     let (at, to) = (root.path().join("in-trash"), root.path().join("notes"));
     fs::write(&at, "mine")?;
     let id = identity(&at)?;
+    let folder = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+    let take = || super::take(&at, id, &folder, std::ffi::OsStr::new("notes"));
     fs::write(&to, "new")?;
-    assert!(take(&at, id, &to).is_err());
+    assert!(take().is_err());
     assert_eq!(fs::read_to_string(&to)?, "new");
     fs::remove_file(&to)?;
     let kept = root.path().join("elsewhere");
     fs::rename(&at, &kept)?;
     fs::write(&at, "another")?;
-    let error = take(&at, id, &to).unwrap_err();
+    let error = take().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(!to.exists());
     fs::rename(&kept, &at)?;
-    take(&at, id, &to)?;
+    take()?;
     assert_eq!(fs::read_to_string(&to)?, "mine");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_the_folder_s_place_during_the_move_is_not_followed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, trash) = window(root.path())?;
+    let (docs, moved) = (dir.join("docs"), dir.join("moved"));
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside)?;
+    let (at, link) = (trash.join("guide"), outside.clone());
+    h.state_mut().bin = Arc::new(move |path| {
+        let id = identity(path)?;
+        ruca_workspace::rename_new(path, &at)?;
+        let (at, link, docs, moved) = (at.clone(), link.clone(), docs.clone(), moved.clone());
+        Ok(Arc::new(move |folder| {
+            // The checks are done; the move is next.
+            fs::rename(&docs, &moved)?;
+            std::os::unix::fs::symlink(&link, &docs)?;
+            take(&at, id, folder, std::ffi::OsStr::new("guide.md"))
+        }))
+    });
+    throw(&mut h, &["docs/guide.md"])?;
+    undo(&mut h);
+    assert_eq!(fs::read_dir(outside)?.count(), 0);
+    // It went to the folder that was checked, wherever that is now.
+    assert_eq!(fs::read_to_string(dir.join("moved/guide.md"))?, "guide");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_deleted_through_a_linked_folder_goes_back_to_the_real_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    std::os::unix::fs::symlink("docs", dir.join("alias"))?;
+    throw(&mut h, &["alias/guide.md"])?;
+    assert!(!dir.join("docs/guide.md").exists());
+    fs::remove_file(dir.join("alias"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("docs/guide.md"))?, "guide");
     Ok(())
 }

@@ -569,7 +569,7 @@ impl Desktop {
                 };
                 paths.iter().try_for_each(|path| {
                     explorer.removable(path)?;
-                    trashed.push(Trashed::throw(&self.bin, workspace, path)?);
+                    trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
                     explorer.removed(path)
                 })
             }

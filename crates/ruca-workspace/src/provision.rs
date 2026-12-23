@@ -268,6 +268,18 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
+/// The same into an open folder, whatever stands at that folder's path by now.
+#[cfg(unix)]
+pub fn rename_into(from: &Path, folder: &cap_std::fs::Dir, name: &OsStr) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(
+        CWD,
+        from,
+        folder,
+        name,
+        RenameFlags::NOREPLACE,
+    )?)
+}
 /// Renames an entry within one file system, and fails if `to` exists.
 #[cfg(windows)]
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
