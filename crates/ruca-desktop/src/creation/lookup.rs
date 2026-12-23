@@ -48,6 +48,17 @@ fn invalid() -> io::Error {
     io::Error::other("Enter a positive number or a GitHub.com issue or pull request URL.")
 }
 
+/// The repository, when a URL names one, and the number of a pull request.
+pub(crate) fn pull_number(input: &str) -> io::Result<(Option<String>, u64)> {
+    let query = Query::parse(input, Kind::Pull)?;
+    if query.kind != Kind::Pull {
+        return Err(io::Error::other(
+            "This is an issue. Enter the number or the URL of a pull request.",
+        ));
+    }
+    Ok((query.repo, query.number))
+}
+
 impl Query {
     fn parse(input: &str, kind: Kind) -> io::Result<Self> {
         let input = input.trim();

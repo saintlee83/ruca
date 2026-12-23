@@ -2,6 +2,7 @@
 //! and history navigation. No typed query or shortcut is sent to page scripts.
 use super::{
     Told,
+    annotate::page::{Overlay, Place},
     commands::{Action, Overrides},
     egui,
     page_menu::RucaBrowserMenus,
@@ -40,6 +41,12 @@ struct Input {
     gesture: Cell<Option<Instant>>,
     overrides: Cell<Overrides>,
     engine: RefCell<String>,
+    // While the user picks an element, clicks are Ruca's and the page gets none of them. A
+    // press that was taken takes its release along, and the rest of a double click.
+    annotating: Cell<bool>,
+    picking: Cell<bool>,
+    held: Cell<bool>,
+    taken: Cell<bool>,
 }
 
 impl Input {
@@ -163,6 +170,7 @@ pub(super) struct Native {
     menus: Option<Retained<RucaBrowserMenus>>,
     keys: Option<Monitor>,
     sink: Sink,
+    overlay: Option<Overlay>,
 }
 
 impl Native {
@@ -188,6 +196,7 @@ impl Native {
             _observer: observer,
             menus: RucaBrowserMenus::install(view, sink.clone(), local, starts, ends),
             keys: None,
+            overlay: Overlay::new(view.webview().into_super()),
             sink,
         })
     }
@@ -197,6 +206,8 @@ impl Native {
             self.keys = None;
             self.sink.input.gesture.set(None);
             self.sink.input.over_page.set(false);
+            self.sink.input.picking.set(false);
+            self.sink.input.held.set(false);
             self.sink.input.hover_changed.set(false);
         } else if let Some(keys) = &self.keys {
             keys.find_open.set(find_open);
@@ -205,6 +216,53 @@ impl Native {
             if self.keys.is_none() {
                 self.sink.input.interacted.set(true);
             }
+        }
+    }
+
+    /// Whether this system can pick elements.
+    pub fn picks(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    /// Gives the pointer to the picker or back to the page. The outline follows the pointer
+    /// unless it is `held` on the picked element.
+    pub fn picker(&self, on: bool, picking: bool, held: bool) {
+        self.sink.input.annotating.set(on);
+        self.sink.input.picking.set(picking);
+        let Some(overlay) = &self.overlay else {
+            return;
+        };
+        if picking && !held {
+            if self.take_motion() {
+                let input = self.sink.input.clone();
+                overlay.hover(move || input.picking.get());
+            }
+        } else if !held {
+            overlay.clear();
+        }
+    }
+
+    pub fn pick(&self, request: u64, at: (f64, f64)) {
+        if let Some(overlay) = &self.overlay {
+            let sink = self.sink.clone();
+            overlay.pick(request, at, move |answer, picture| {
+                sink.tell(Told::Picked(request, answer, picture));
+            });
+        }
+    }
+
+    pub fn track(&self, turn: u64, ids: &[u64], fresh: bool) {
+        if let Some(overlay) = &self.overlay {
+            let sink = self.sink.clone();
+            overlay.track(ids, fresh, move |answer| {
+                sink.tell(Told::Tracked(turn, answer));
+            });
+        }
+    }
+
+    pub fn mark(&self, marks: &[(usize, Place)], picked: Option<Option<Place>>) {
+        if let Some(overlay) = &self.overlay {
+            overlay.show(marks, picked);
         }
     }
 
@@ -285,6 +343,7 @@ impl Monitor {
             // SAFETY: AppKit invokes this block with its live input event.
             let event = unsafe { input.as_ref() };
             let untouched = input.as_ptr();
+            let null = std::ptr::null_mut();
             let Some(window) = event.window(web.mtm()) else {
                 return untouched;
             };
@@ -308,7 +367,36 @@ impl Monitor {
                     if (inside || previous) && !sink.input.hover_changed.replace(true) {
                         sink.ctx.request_repaint_after(Duration::from_millis(16));
                     }
-                    return untouched;
+                    let taken = inside
+                        && sink.input.picking.get()
+                        && event.r#type() == NSEventType::MouseMoved;
+                    return if taken { null } else { untouched };
+                }
+                let down = matches!(
+                    event.r#type(),
+                    NSEventType::LeftMouseDown
+                        | NSEventType::RightMouseDown
+                        | NSEventType::OtherMouseDown
+                );
+                if !down {
+                    // A release or a drag, which matter only after a press that was taken.
+                    let taken = sink.input.held.get();
+                    if event.r#type() != NSEventType::LeftMouseDragged {
+                        sink.input.held.set(false);
+                    }
+                    return if taken { null } else { untouched };
+                }
+                let again = event.clickCount() > 1 && sink.input.taken.get();
+                let taken = inside && (sink.input.picking.get() || again);
+                sink.input.held.set(taken);
+                sink.input.taken.set(taken);
+                if taken {
+                    sink.input.interacted.set(true);
+                    if event.r#type() == NSEventType::LeftMouseDown && !again {
+                        sink.tell(Told::Focused);
+                        sink.tell(Told::Pick(at.x, at.y));
+                    }
+                    return null;
                 }
                 if inside {
                     sink.input.interacted.set(true);
@@ -343,6 +431,8 @@ impl Monitor {
                     .and_then(|command| sink.input.overrides.get().resolve(command))
             } else if event.keyCode() == 53 && !shift && escape.get() {
                 Some(Action::CloseFind)
+            } else if event.keyCode() == 53 && !shift && sink.input.annotating.get() {
+                Some(Action::StopPicking)
             } else {
                 None
             };
@@ -350,7 +440,7 @@ impl Monitor {
                 if !event.isARepeat() || action.repeats() {
                     sink.tell(Told::Shortcut(action));
                 }
-                std::ptr::null_mut()
+                null
             } else {
                 untouched
             }
@@ -365,6 +455,10 @@ impl Monitor {
                     | NSEventMask::MouseExited
                     | NSEventMask::ScrollWheel
                     | NSEventMask::LeftMouseDown
+                    | NSEventMask::LeftMouseUp
+                    | NSEventMask::LeftMouseDragged
+                    | NSEventMask::RightMouseUp
+                    | NSEventMask::OtherMouseUp
                     | NSEventMask::RightMouseDown
                     | NSEventMask::OtherMouseDown,
                 &monitor,

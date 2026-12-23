@@ -1158,6 +1158,7 @@ impl Desktop {
         let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
         let escape = free
             && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
+            && !(self.page == Page::Skills && self.skills.owns_escape())
             && ui.input(|i| i.key_pressed(egui::Key::Escape));
         ui.horizontal_centered(|ui| {
             // The window buttons reach over the start of the bar when the list is hidden.
@@ -2201,7 +2202,7 @@ impl Desktop {
                     Some(Tab::BrowserPage(id)) => Some(*id),
                     _ => None,
                 };
-                self.browser_panel(ui, &path, id, focused);
+                self.browser_panel(ui, &path, id, focused, &running);
             }
             Some(Tab::Conflicts) => {
                 let review = self

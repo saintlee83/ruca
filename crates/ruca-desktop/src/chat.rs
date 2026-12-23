@@ -209,6 +209,18 @@ impl Chat {
         }
     }
 
+    /// The images the composer holds, and the most it takes.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pictures_held(&self) -> (usize, usize) {
+        (self.pictures.count(), pictures::MAX)
+    }
+
+    /// Images for the composer, waiting to be sent.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn add_pictures(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        self.attach_paths(ctx, None, paths);
+    }
+
     /// Text from outside the composer without its hidden characters, the composer then saying
     /// what went. `before` and `after` are the draft's characters either side of it.
     fn strip_added(&mut self, text: &str, before: Option<char>, after: Option<char>) -> String {

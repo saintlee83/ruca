@@ -13,21 +13,27 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
+
+/// Long enough for every view on screen to take in a posted reply.
+const SHARED: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Draft {
     editor: Editor,
-    focus: bool,
+    /// The view whose Reply opened this. The Checks panel can show the same thread.
+    focus: Option<egui::Id>,
     pending: Option<Job<Outcome>>,
     /// A send GitHub never confirmed. The next send looks for it first.
     attempt: Option<Attempt>,
     error: Option<String>,
 }
 
-/// The drafts of one pull request by the root comment of their thread.
+/// The drafts of one pull request by the root comment of their thread, and the replies
+/// just posted. The page and the Checks panel can both be showing the thread.
 #[derive(Default)]
-pub(super) struct Drafts(BTreeMap<u64, Draft>);
+pub(super) struct Drafts(BTreeMap<u64, Draft>, Vec<(Instant, Value)>);
 
 pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Drafts>> {
     let id = egui::Id::new(("pr-replies", path, &rev.repo, rev.number));
@@ -39,7 +45,11 @@ impl Drafts {
         self.0.keys().copied()
     }
 
-    /// Collects finished sends and returns the replies GitHub confirmed.
+    pub fn sending(&self) -> bool {
+        self.0.values().any(|draft| draft.pending.is_some())
+    }
+
+    /// Collects finished sends and returns the replies GitHub confirmed lately.
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Value> {
         let mut posted = vec![];
         self.0.retain(|_, draft| {
@@ -83,7 +93,10 @@ impl Drafts {
             }
             true
         });
-        posted
+        self.1.retain(|(at, _)| at.elapsed() < SHARED);
+        let now = Instant::now();
+        self.1.extend(posted.into_iter().map(|item| (now, item)));
+        self.1.iter().map(|(_, item)| item.clone()).collect()
     }
 
     /// The Reply action of one thread, or its composer once opened.
@@ -99,7 +112,7 @@ impl Drafts {
         let Some(draft) = self.0.get_mut(&root) else {
             if ui.small_button("Reply").clicked() {
                 let draft = Draft {
-                    focus: true,
+                    focus: Some(ui.id()),
                     ..Default::default()
                 };
                 self.0.insert(root, draft);
@@ -116,8 +129,9 @@ impl Drafts {
             })
             .inner;
         if let Some(field) = field
-            && std::mem::take(&mut draft.focus)
+            && draft.focus == Some(ui.id())
         {
+            draft.focus = None;
             field.request_focus();
         }
         if let Some(error) = &draft.error {

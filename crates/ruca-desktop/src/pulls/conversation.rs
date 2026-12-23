@@ -1,6 +1,6 @@
 //! Render the PR description, ordinary comments, reviews and inline discussions.
 
-use super::{detail::Pages, people, replies};
+use super::{detail::Pages, marks, people, replies};
 use crate::{controls, theme};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -17,7 +17,12 @@ pub(super) struct Conversation {
     reviews: Pages,
     threads: Pages,
     markdown: CommonMarkCache,
+    /// Resolved states and reactions were asked for since this page was read.
+    marked: bool,
 }
+
+/// The file of a review comment, and the line when it still exists in the head.
+pub(super) type Place = (String, Option<u64>);
 
 struct Entry<'a> {
     source: Collection,
@@ -137,10 +142,24 @@ impl Conversation {
 
     /// Shows a comment posted here. A read that returns it too keeps this one.
     pub(super) fn add_thread(&mut self, comment: Value) {
-        let rows = &mut self.threads.rows;
-        if !rows.iter().any(|row| row["id"] == comment["id"]) {
-            rows.push(comment);
+        self.threads.add(comment);
+    }
+
+    /// The same comments, until each of their pages has been read again.
+    pub(super) fn again(self) -> Self {
+        Self {
+            comments: self.comments.again(),
+            reviews: self.reviews.again(),
+            threads: self.threads.again(),
+            markdown: self.markdown,
+            marked: false,
         }
+    }
+
+    /// Whether a comment, reply or mark of this pull request is being sent from any view.
+    pub(super) fn sending(ctx: &egui::Context, path: &Path, rev: &Revision) -> bool {
+        replies::drafts(ctx, path, rev).lock().unwrap().sending()
+            || marks::marks(ctx, path, rev).lock().unwrap().sending()
     }
 
     pub(super) fn settled(&self) -> bool {
@@ -159,6 +178,7 @@ impl Conversation {
             reviews: page(vec![]),
             threads: page(threads),
             markdown: Default::default(),
+            marked: false,
         }
     }
 
@@ -167,23 +187,9 @@ impl Conversation {
         ui: &mut Ui,
         path: &Path,
         header: &Header,
-        mut links: Option<&mut crate::issues::workspaces::Links>,
-    ) -> Option<String> {
-        let rev = &header.revision;
-        for (page, kind) in [
-            (&mut self.comments, Collection::Comments),
-            (&mut self.reviews, Collection::Reviews),
-            (&mut self.threads, Collection::Threads),
-        ] {
-            page.poll(ui.ctx(), path, rev, kind);
-        }
-        let drafts = replies::drafts(ui.ctx(), path, rev);
-        let mut drafts = drafts.lock().unwrap();
-        for item in drafts.poll(ui.ctx()) {
-            self.add_thread(item);
-        }
-        let p = theme::palette(ui.ctx());
-        let mut file = None;
+        links: Option<&mut crate::issues::workspaces::Links>,
+    ) -> Option<Place> {
+        self.poll(ui.ctx(), path, header);
         egui::ScrollArea::vertical()
             .id_salt("pr-conversation")
             .auto_shrink([false, false])
@@ -201,120 +207,200 @@ impl Conversation {
                     ui.separator();
                     people::show(ui, path, header, &self.reviews);
                     ui.separator();
-                    let items =
-                        timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
-                    if items.is_empty()
-                        && self.comments.loaded
-                        && self.reviews.loaded
-                        && self.threads.loaded
-                    {
-                        ui.weak("No reviews or comments yet.");
-                    }
-                    let mut shown = HashSet::new();
-                    for entry in items {
-                        let item = entry.item;
-                        controls::card(p.card, p.border)
-                            .inner_margin(12)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let about = match entry.source {
-                                    Collection::Reviews => item["state"]
-                                        .as_str()
-                                        .unwrap_or("reviewed")
-                                        .to_lowercase()
-                                        .replace('_', " "),
-                                    Collection::Threads if item["in_reply_to_id"].is_number() => {
-                                        format!("replied to comment #{}", item["in_reply_to_id"])
-                                    }
-                                    Collection::Threads => "commented on a change".into(),
-                                    _ => "commented".into(),
-                                };
-                                who(ui, item, &about);
-                                if let Some(location) = location(item) {
-                                    ui.horizontal_wrapped(|ui| {
-                                        if outdated(item, rev) {
-                                            ui.monospace(&location);
-                                            ui.weak("Earlier revision");
-                                        } else if ui
-                                            .link(&location)
-                                            .on_hover_text("Show file in Files")
-                                            .clicked()
-                                        {
-                                            file = item["path"].as_str().map(str::to_owned);
-                                        }
-                                        if let Some(side) = item["side"].as_str() {
-                                            ui.weak(if side == "LEFT" { "Base" } else { "Head" });
-                                        }
-                                    });
-                                    if let Some(hunk) =
-                                        item["diff_hunk"].as_str().filter(|s| !s.is_empty())
-                                    {
-                                        egui::ScrollArea::both()
-                                            .id_salt(("context", item["id"].as_u64()))
-                                            .max_height(145.0)
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(hunk).monospace().size(12.0),
-                                                    )
-                                                    .extend()
-                                                    .selectable(true),
-                                                );
-                                            });
-                                    }
-                                }
-                                text(ui, &mut self.markdown, &item["body"]);
-                                if let Some(links) = links.as_deref_mut()
-                                    && !outdated(item, rev)
-                                    && item["body"].as_str().is_some_and(|s| !s.trim().is_empty())
-                                    && ui.small_button("Address with agent")
-                                        .on_hover_text("Review a prompt for this comment. No GitHub reply will be posted.")
-                                        .clicked()
-                                {
-                                    links.help = super::actions::Request::comment(header, item);
-                                }
-                                for reply in &entry.replies {
-                                    ui.separator();
-                                    ui.indent(("reply", reply["id"].as_u64()), |ui| {
-                                        who(ui, reply, "replied");
-                                        text(ui, &mut self.markdown, &reply["body"]);
-                                    });
-                                }
-                                if entry.source == Collection::Threads
-                                    && item["in_reply_to_id"].is_null()
-                                    && let Some(root) = item["id"].as_u64()
-                                {
-                                    shown.insert(root);
-                                    let users = std::iter::once(item)
-                                        .chain(entry.replies)
-                                        .filter_map(|c| c["user"]["login"].as_str());
-                                    drafts.show(ui, &mut self.markdown, path, rev, root, users);
-                                }
-                            });
-                    }
-                    if self.threads.pending.is_none() {
-                        for root in drafts.roots().filter(|id| !shown.contains(id)).collect::<Vec<_>>() {
-                            controls::card(p.card, p.border)
-                                .inner_margin(12)
+                    let place = self.items(ui, path, header, links, true);
+                    ui.add_space(12.0);
+                    place
+                })
+            })
+            .inner
+    }
+
+    /// The people and comments in the Checks panel, which scrolls them itself.
+    pub fn sidebar(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &Header,
+        links: &mut crate::issues::workspaces::Links,
+    ) -> Option<Place> {
+        self.poll(ui.ctx(), path, header);
+        people::show(ui, path, header, &self.reviews);
+        ui.separator();
+        ui.strong("Comments");
+        self.items(ui, path, header, Some(links), false)
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, path: &Path, header: &Header) {
+        let rev = &header.revision;
+        for (page, kind) in [
+            (&mut self.comments, Collection::Comments),
+            (&mut self.reviews, Collection::Reviews),
+            (&mut self.threads, Collection::Threads),
+        ] {
+            page.poll(ctx, path, rev, kind);
+        }
+        for item in replies::drafts(ctx, path, rev).lock().unwrap().poll(ctx) {
+            self.add_thread(item);
+        }
+        let mut nodes = [&self.comments, &self.reviews, &self.threads]
+            .into_iter()
+            .flat_map(|page| &page.rows)
+            .filter_map(|item| item["node_id"].as_str())
+            .peekable();
+        let fresh = !self.marked && nodes.peek().is_some();
+        self.marked |= fresh;
+        let marks = marks::marks(ctx, path, rev);
+        marks.lock().unwrap().poll(ctx, path, rev, fresh, nodes);
+    }
+
+    /// Every comment, review and thread in order, for the page or the Checks panel. Returns the location that was clicked.
+    fn items(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &Header,
+        mut links: Option<&mut crate::issues::workspaces::Links>,
+        page: bool,
+    ) -> Option<Place> {
+        let rev = &header.revision;
+        let p = theme::palette(ui.ctx());
+        let drafts = replies::drafts(ui.ctx(), path, rev);
+        let mut drafts = drafts.lock().unwrap();
+        let marks = marks::marks(ui.ctx(), path, rev);
+        let mut marks = marks.lock().unwrap();
+        let open = if page {
+            "Show file in Files"
+        } else {
+            "Open file"
+        };
+        let mut place = None;
+        marks.notice(ui);
+        let items = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
+        if items.is_empty() && self.comments.loaded && self.reviews.loaded && self.threads.loaded {
+            ui.weak("No reviews or comments yet.");
+        }
+        let mut shown = HashSet::new();
+        for entry in items {
+            let item = entry.item;
+            controls::card(p.card, p.border)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let about = match entry.source {
+                        Collection::Reviews => item["state"]
+                            .as_str()
+                            .unwrap_or("reviewed")
+                            .to_lowercase()
+                            .replace('_', " "),
+                        Collection::Threads if item["in_reply_to_id"].is_number() => {
+                            format!("replied to comment #{}", item["in_reply_to_id"])
+                        }
+                        Collection::Threads => "commented on a change".into(),
+                        _ => "commented".into(),
+                    };
+                    who(ui, item, &about);
+                    if let Some(location) = location(item) {
+                        ui.horizontal_wrapped(|ui| {
+                            let outdated = outdated(item, rev);
+                            if outdated && page {
+                                ui.monospace(&location);
+                            } else if ui.link(&location).on_hover_text(open).clicked() {
+                                // A line of the base or of an older commit is not a line of
+                                // the file as it is now.
+                                let line = item["line"]
+                                    .as_u64()
+                                    .filter(|_| !outdated && item["side"] != "LEFT");
+                                place = item["path"].as_str().map(|file| (file.to_owned(), line));
+                            }
+                            if outdated {
+                                ui.weak("Earlier revision");
+                            }
+                            if let Some(side) = item["side"].as_str() {
+                                ui.weak(if side == "LEFT" { "Base" } else { "Head" });
+                            }
+                        });
+                        if let Some(hunk) =
+                            item["diff_hunk"].as_str().filter(|s| page && !s.is_empty())
+                        {
+                            egui::ScrollArea::both()
+                                .id_salt(("context", item["id"].as_u64()))
+                                .max_height(145.0)
                                 .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.strong(format!("Unsent reply to comment #{root}"));
-                                    ui.weak("This review thread is not loaded.");
-                                    drafts.show(ui, &mut self.markdown, path, rev, root, std::iter::empty());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(hunk).monospace().size(12.0),
+                                        )
+                                        .extend()
+                                        .selectable(true),
+                                    );
                                 });
                         }
                     }
-                    for (pages, kind) in [
-                        (&mut self.comments, Collection::Comments),
-                        (&mut self.reviews, Collection::Reviews),
-                        (&mut self.threads, Collection::Threads),
-                    ] {
-                        pages.controls(ui, path, rev, kind);
+                    text(ui, &mut self.markdown, &item["body"]);
+                    if let Some(links) = links.as_deref_mut()
+                        && !outdated(item, rev)
+                        && item["body"].as_str().is_some_and(|s| !s.trim().is_empty())
+                        && ui
+                            .small_button("Address with agent")
+                            .on_hover_text(
+                                "Review a prompt for this comment. No GitHub reply will be posted.",
+                            )
+                            .clicked()
+                    {
+                        links.help = super::actions::Request::comment(header, item);
                     }
-                    ui.add_space(12.0);
+                    if let Some(node) = item["node_id"].as_str() {
+                        marks.reactions(ui, path, header, node);
+                    }
+                    for reply in &entry.replies {
+                        ui.separator();
+                        ui.indent(("reply", reply["id"].as_u64()), |ui| {
+                            who(ui, reply, "replied");
+                            text(ui, &mut self.markdown, &reply["body"]);
+                            if let Some(node) = reply["node_id"].as_str() {
+                                marks.reactions(ui, path, header, node);
+                            }
+                        });
+                    }
+                    if entry.source == Collection::Threads
+                        && item["in_reply_to_id"].is_null()
+                        && let Some(root) = item["id"].as_u64()
+                    {
+                        shown.insert(root);
+                        if let Some(node) = item["node_id"].as_str() {
+                            marks.thread(ui, path, header, node);
+                        }
+                        let users = std::iter::once(item)
+                            .chain(entry.replies)
+                            .filter_map(|c| c["user"]["login"].as_str());
+                        drafts.show(ui, &mut self.markdown, path, rev, root, users);
+                    }
                 });
-            });
-        file
+        }
+        if self.threads.pending.is_none() {
+            for root in drafts
+                .roots()
+                .filter(|id| !shown.contains(id))
+                .collect::<Vec<_>>()
+            {
+                controls::card(p.card, p.border)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.strong(format!("Unsent reply to comment #{root}"));
+                        ui.weak("This review thread is not loaded.");
+                        drafts.show(ui, &mut self.markdown, path, rev, root, std::iter::empty());
+                    });
+            }
+        }
+        for (pages, kind) in [
+            (&mut self.comments, Collection::Comments),
+            (&mut self.reviews, Collection::Reviews),
+            (&mut self.threads, Collection::Threads),
+        ] {
+            pages.controls(ui, path, rev, kind);
+        }
+        place
     }
 }
 
