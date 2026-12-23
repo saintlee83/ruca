@@ -91,7 +91,13 @@ printf '%s\n' '{"type":"turn.completed","usage":{}}'
     assert_eq!(last.state, "completed", "{:?}", last.error);
     assert_eq!(look.suggestions[0].title, "Fix the test");
     let args = fs::read_to_string(root.join("args"))?;
-    assert!(args.contains("--sandbox read-only"), "{args}");
+    for only in [
+        "--sandbox read-only",
+        "--ignore-user-config",
+        "--disable apps --disable plugins",
+    ] {
+        assert!(args.contains(only), "{args}");
+    }
     let prompt = fs::read_to_string(root.join("prompt"))?;
     assert!(prompt.contains("Watch this folder.") && prompt.contains("```json"));
     // Its time has passed: another pass starts nothing.

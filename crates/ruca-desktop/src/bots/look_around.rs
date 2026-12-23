@@ -125,7 +125,7 @@ impl Looking {
             });
         }
         ui.weak(
-            "Each look starts Codex in this bot’s workspace and uses your Codex plan, like a short chat. It only reads, and suggests next steps here.",
+            "Each look starts Codex in this bot’s workspace and uses your Codex plan, like a short chat. It only reads, without your Codex settings, MCP servers, apps or plugins, and suggests next steps here.",
         );
         if let Some(schedule) = &look.schedule {
             let mut every = look.every;

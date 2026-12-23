@@ -184,6 +184,19 @@ fn a_look_replaces_open_suggestions_and_never_repeats_an_answered_one() -> io::R
     let answer = reply(&["FIX the test", "Answer  Ann", "New"]);
     looked(&chats, bot, &answer);
     assert_eq!(titles(&chats, bot), ["New"]);
+    // Repeated as it was, a suggestion stays the same one. New contents replace what is shown.
+    let shown = chats.look_around(bot)?.suggestions;
+    looked(&chats, bot, &answer);
+    assert_eq!(chats.look_around(bot)?.suggestions, shown);
+    looked(&chats, bot, &answer.replace("It is due.", "It is late."));
+    let look = chats.look_around(bot)?;
+    assert_eq!(look.suggestions.len(), 1);
+    assert_eq!(look.suggestions[0].why, "It is late.");
+    assert!(
+        chats
+            .resolve_look_suggestion(bot, shown[0].id, true)
+            .is_err()
+    );
     // A look whose answer cannot be read keeps what is listed.
     looked(&chats, bot, "Nothing to report.");
     let look = chats.look_around(bot)?;
@@ -240,7 +253,8 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
             .unwrap()
     };
     let input = |turn, provider, mode| chats.look_around_input(turn, provider, mode, "Hi".into());
-    let asked = input(turn(run), Provider::Codex, Some("ask"))?;
+    let (asked, args) = input(turn(run), Provider::Codex, Some("ask"))?;
+    assert_eq!(args, NO_OUTSIDE_TOOLS);
     assert!(
         asked.contains(r#"otherwise it is removed): ["Tidy"]"#),
         "{asked}"
@@ -265,6 +279,8 @@ fn only_the_look_s_own_turn_gets_its_rules_and_never_without_the_read_only_mode(
             [run.to_string(), next.to_string()],
         )
         .unwrap();
-    assert_eq!(input(next, Provider::Codex, Some("full-access"))?, "Hi");
+    let (asked, args) = input(next, Provider::Codex, Some("full-access"))?;
+    assert_eq!(asked, "Hi");
+    assert!(args.is_empty());
     Ok(())
 }
