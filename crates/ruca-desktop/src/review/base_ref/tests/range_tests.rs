@@ -244,6 +244,8 @@ fn graph_file_ranges_keep_the_historical_revision_in_copies_and_the_agent_prompt
     wait(&mut h, "historical modified lines", |h| {
         h.query_by_label("Add note on file:3").is_some()
     });
+    // A read that ends during the drag can move the lines.
+    finish_reads(&mut h);
     select(&mut h, 1, 3);
     text(&mut h, "compare the snapshot");
     click(&mut h, "Add note");
