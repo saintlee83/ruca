@@ -30,6 +30,8 @@ pub(super) struct Looking {
     focus: Option<String>,
     sent: bool,
     keeping: Option<Job<()>>,
+    /// Look now was asked for. It starts once what was typed is saved.
+    look_next: bool,
     /// The suggestions that were new when the list came on show, and the pass that last drew it.
     fresh: HashSet<Uuid>,
     pass: u64,
@@ -225,19 +227,13 @@ impl Looking {
             });
         } else if on {
             if ui
-                .add_enabled(free, egui::Button::new("Look now"))
+                .add_enabled(free && !self.look_next, egui::Button::new("Look now"))
                 .clicked()
             {
-                // Typed and not saved yet: this look is meant to follow it.
-                let focus = self.focus.clone();
-                self.sent = true;
-                self.write(ui.ctx(), sessions, move |chats| {
-                    if let Some(focus) = focus {
-                        chats.set_look_focus(id, &focus)?;
-                    }
-                    chats.look_now(id, &std::env::current_exe()?)?;
-                    Ok(None)
-                });
+                self.look_next = true;
+                // A save that failed is tried again.
+                self.sent = false;
+                ui.ctx().request_repaint();
             }
             if let Some(run) = &look.last {
                 let ago = crate::chat::ago(run.created_ms, crate::sidebar::now_ms());
@@ -261,17 +257,21 @@ impl Looking {
     }
 
     /// Saves what the owner typed once they leave the field, also when its page went with it.
+    /// Every save goes through here, one after another, so that an older text never comes last.
     pub(super) fn keep_focus(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
         if let Some(result) = self.keeping.as_ref().and_then(Job::poll) {
             self.keeping = None;
             if let Err(error) = result {
                 self.error = Some(error.to_string());
+                self.look_next = false;
             }
+        }
+        if self.keeping.is_some() {
+            return;
         }
         if let Some(focus) = self.focus.clone()
             && !self.sent
-            && self.keeping.is_none()
-            && !ctx.memory(|memory| memory.has_focus(focus_id(bot)))
+            && (self.look_next || !ctx.memory(|memory| memory.has_focus(focus_id(bot))))
         {
             self.sent = true;
             self.error = None;
@@ -279,6 +279,12 @@ impl Looking {
             self.keeping = Some(Job::start(ctx, move || {
                 store.chats()?.set_look_focus(bot, &focus)
             }));
+        } else if self.look_next && self.writing.is_none() {
+            self.look_next = false;
+            self.write(ctx, sessions, move |chats| {
+                chats.look_now(bot, &std::env::current_exe()?)?;
+                Ok(None)
+            });
         }
     }
 
@@ -289,7 +295,6 @@ impl Looking {
                 // A write under way has an older text and must not come last.
                 let limit = std::time::Duration::from_secs(3);
                 self.keeping.iter().for_each(|job| job.settle(limit));
-                self.writing.iter().for_each(|job| job.settle(limit));
                 sessions.chats()?.set_look_focus(bot, focus)
             }
             _ => Ok(()),

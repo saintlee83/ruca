@@ -237,3 +237,34 @@ fn an_older_save_does_not_come_after_the_one_on_closing() -> io::Result<()> {
     assert_eq!(sessions.chats()?.look_around(bot)?.focus, "Newer");
     Ok(())
 }
+
+#[test]
+fn look_now_starts_after_every_save_of_what_to_look_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, _, _, bot, _) = setup(root.path())?;
+    let sessions = h.state().sessions.clone();
+    let store = sessions.clone();
+    let mut looking = super::Looking {
+        focus: Some("Newer".into()),
+        keeping: Some(crate::job::Job::start(&h.ctx, move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            store.chats()?.set_look_focus(bot, "Older")
+        })),
+        look_next: true,
+        ..Default::default()
+    };
+    // Look around is off, so the look itself is refused and no agent starts.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while looking.error.is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        looking.keep_focus(&h.ctx, &sessions, bot);
+        looking.poll(&h.ctx);
+        if looking.writing.is_some() {
+            assert_eq!(sessions.chats()?.look_around(bot)?.focus, "Newer");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(looking.error.unwrap().contains("Turn on Look around"));
+    assert_eq!(sessions.chats()?.look_around(bot)?.focus, "Newer");
+    Ok(())
+}
