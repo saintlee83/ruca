@@ -4,6 +4,7 @@ mod calendar;
 pub mod cancel;
 pub(super) mod extra_args;
 pub mod local;
+pub mod look_around;
 mod management;
 pub(super) mod new_run;
 pub mod options;
@@ -64,9 +65,9 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=6 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=7 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
-              'chat_prompt_cache','bot_memory_chats')",
+              'chat_prompt_cache','bot_look_suggestions','bot_memory_chats')",
             [],
             |r| r.get(0),
         )
@@ -83,6 +84,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::items::guard::schema(&tx)?;
     super::groups::seen::schema(&tx)?;
     super::idle_compaction::schema(&tx)?;
+    look_around::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
@@ -308,6 +310,7 @@ impl Chats {
         Ok(())
     }
 
+    /// The automations. A bot's Look around has its own place, `look_around`.
     pub fn schedules(&self, bot: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         self.schedule_rows(bot, None)
     }
@@ -321,7 +324,8 @@ impl Chats {
             (SELECT COALESCE(t.chat,sw.chat) FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
              LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
             EXISTS(SELECT 1 FROM schedule_reuse r WHERE r.schedule=s.id) AND NOT new_run AND extra_args IS NULL
-            FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
+            FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1)
+            AND (id=?2 OR ?2 IS NULL AND NOT EXISTS(SELECT 1 FROM bot_look_arounds l WHERE l.schedule=s.id)) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
             .map_err(db_err)?;

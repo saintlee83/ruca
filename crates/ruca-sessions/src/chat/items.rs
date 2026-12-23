@@ -496,7 +496,7 @@ impl Chats {
         Ok(result)
     }
 
-    fn apply_item(
+    pub(in crate::chat) fn apply_item(
         &self,
         tx: &Transaction<'_>,
         bot: Uuid,

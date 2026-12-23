@@ -1065,6 +1065,8 @@ impl Chats {
             prompt
         };
         let options = self.stored_options(info.id)?;
+        let (prompt, look) =
+            self.look_around_input(sid, info.provider, options.permission.as_deref(), prompt)?;
         self.check_queue_batch_target(sid, &info, previous.as_deref(), &options)?;
         self.check_coordinator_input(
             sid,
@@ -1155,6 +1157,7 @@ impl Chats {
                     provider,
                     options.permission.as_deref(),
                 ));
+                cmd.args(look);
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
