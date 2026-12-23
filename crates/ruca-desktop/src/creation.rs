@@ -6,7 +6,7 @@ pub(crate) use lookup::Lookup;
 pub(crate) use lookup::pull_number;
 mod setup;
 pub(crate) use composer::Composer;
-pub(crate) use setup::{Opening, Waiting, chat_by_default};
+pub(crate) use setup::{Opening, Waiting, chat_by_default, setup_rows};
 mod source;
 pub(crate) use source::{Source, jira_name};
 mod progress;

@@ -117,6 +117,19 @@ impl Feed {
     }
 }
 
+impl super::Inbox {
+    fn chat_unread(&self, id: Uuid, chat: &Cached) -> bool {
+        chat.snapshot.turn.is_some()
+            && (chat.unseen || self.marked_unread.contains(&ThreadKey::Chat(id)))
+    }
+
+    /// The status word of a workspace's open conversation, and whether it is unread.
+    pub(crate) fn chat(&self, workspace: &Path, id: Uuid) -> Option<(&'static str, bool)> {
+        let chat = self.native.rows.get(&id)?;
+        (chat.workspace == workspace).then(|| (chat.status(), self.chat_unread(id, chat)))
+    }
+}
+
 impl Desktop {
     fn current_chat_id(&self) -> Option<Uuid> {
         if self.page != Page::Workbench {
@@ -182,7 +195,12 @@ impl Desktop {
             .open_chats()
             .map(|(id, workspace, _)| (id, workspace.clone()))
             .collect();
-        let active = self.current_chat_id().filter(|_| ctx.input(|i| i.focused));
+        let front = self.current_chat_id();
+        let active = front.filter(|_| ctx.input(|i| i.focused));
+        // The chat in view knows of a new turn before the next slow poll would.
+        let answering = self
+            .open_chats()
+            .any(|(id, _, pane)| Some(id) == front && pane.is_some_and(Chat::answering));
         let feed = &mut self.inbox.native;
         if targets.is_empty() {
             feed.rows.clear();
@@ -211,7 +229,7 @@ impl Desktop {
                 feed.accept(rows, active);
             }
         }
-        let delay = if self.activity_view || feed.rows.values().any(Cached::working) {
+        let delay = if self.activity_view || answering || feed.rows.values().any(Cached::working) {
             Duration::from_secs(2)
         } else {
             Duration::from_secs(10)
@@ -263,18 +281,13 @@ impl Desktop {
             })
     }
 
-    fn chat_unread(&self, id: Uuid, chat: &Cached) -> bool {
-        chat.snapshot.turn.is_some()
-            && (chat.unseen || self.inbox.marked_unread.contains(&ThreadKey::Chat(id)))
-    }
-
     pub(crate) fn native_session_marks(&self, workspace: &Path) -> (bool, bool) {
         self.open_native_rows(Some(workspace)).fold(
             (false, false),
             |(working, unread), (id, _, chat)| {
                 (
                     working || chat.working(),
-                    unread || self.chat_unread(id, chat),
+                    unread || self.inbox.chat_unread(id, chat),
                 )
             },
         )
@@ -302,7 +315,7 @@ impl Desktop {
                 agent: chat.snapshot.provider,
                 title,
                 status: chat.status(),
-                unread: self.chat_unread(id, chat),
+                unread: self.inbox.chat_unread(id, chat),
                 quiet_since: Some(chat.changed),
             };
             (row, chat.snapshot.turn.is_some())

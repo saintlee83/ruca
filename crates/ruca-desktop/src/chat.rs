@@ -299,6 +299,11 @@ impl Chat {
         self.bot_cards.open.take()
     }
 
+    /// Whether the newest turn it shows is still being answered.
+    pub(crate) fn answering(&self) -> bool {
+        self.turns.last().is_some_and(is_active)
+    }
+
     /// The conversation shown, none for a new one.
     pub(crate) fn conversation(&self) -> Option<Uuid> {
         self.current
@@ -670,7 +675,7 @@ impl Chat {
         }
     }
 
-    fn go_latest(&mut self) {
+    pub(crate) fn go_latest(&mut self) {
         self.before = None;
         self.updated = None;
         self.transcript.reset();

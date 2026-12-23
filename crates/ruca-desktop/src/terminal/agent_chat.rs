@@ -183,6 +183,14 @@ impl Terminal {
         Ok(())
     }
 
+    /// Returns the terminal, and its chat view, to the newest output.
+    pub(crate) fn show_latest(&mut self) {
+        self.session.scroll(isize::MIN);
+        if let Some(view) = self.linked_chat.as_mut() {
+            view.scroll = Some(f32::MAX);
+        }
+    }
+
     pub(crate) fn hide_chat(&mut self) {
         if let Some(view) = self.linked_chat.as_mut() {
             view.visible = false;
