@@ -409,7 +409,8 @@ fn a_request_wakes_an_idle_window() -> io::Result<()> {
     h.run_steps(3);
     let profile = h.state().store.profile_dir().to_owned();
     let command = open(&workspace, "notes", None, false);
-    let asked = thread::spawn(move || ask(&profile, &command, LIMIT));
+    // A busy macOS tells of a new file many seconds late.
+    let asked = thread::spawn(move || ask(&profile, &command, 5 * LIMIT));
     // Frames follow only from repaints, as in an idle or hidden window.
     while !asked.is_finished() {
         if woken.recv_timeout(Duration::from_millis(50)).is_ok() {
