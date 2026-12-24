@@ -236,6 +236,18 @@ impl Grid {
         self.drawing_rows().nth(usize::from(row))
     }
 
+    /// A kept row, counted from the first one that was printed.
+    pub fn line(&self, line: usize) -> Option<&crate::row::Row> {
+        match line.checked_sub(self.scrolled_rows()) {
+            Some(row) => self.rows.get(row),
+            None => {
+                let rows = &self.scrollback.as_ref()?.rows;
+                let from_end = self.scrolled_rows() - line;
+                rows.get(rows.len().checked_sub(from_end)?)
+            }
+        }
+    }
+
     pub fn drawing_row_mut(
         &mut self,
         row: u16,

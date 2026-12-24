@@ -243,15 +243,7 @@ impl Screen {
             let row = rows.next()?;
             let mut text = String::new();
             row.write_contents(&mut text, 0, cols, false);
-            let gap = row.capture_wrap.and_then(|(edge, padded)| {
-                if padded
-                    && !rows
-                        .peek()
-                        .and_then(|next| next.get(0))
-                        .is_some_and(crate::Cell::is_wide)
-                {
-                    return None;
-                }
+            let gap = row.joins(rows.peek().copied()).map(|edge| {
                 // Narrow viewports clip text. Wider ones must not turn
                 // the new columns into spaces within an old command.
                 let limit = cols.min(edge);
@@ -263,7 +255,7 @@ impl Screen {
                 {
                     end -= 1;
                 }
-                Some(limit - end)
+                limit - end
             });
             Some((text, gap))
         })
@@ -317,50 +309,61 @@ impl Screen {
         end_row: u16,
         end_col: u16,
     ) -> String {
-        match start_row.cmp(&end_row) {
-            core::cmp::Ordering::Less => {
-                let (_, cols) = self.size();
-                let cols = cols.get();
-                let mut contents = String::new();
-                for (i, row) in self
-                    .grid()
-                    .visible_rows()
-                    .enumerate()
-                    .skip(usize::from(start_row))
-                    .take(usize::from(end_row) - usize::from(start_row) + 1)
-                {
-                    if i == usize::from(start_row) {
-                        row.write_contents(
-                            &mut contents,
-                            start_col,
-                            cols - start_col,
-                            false,
-                        );
-                        if !row.wrapped() {
-                            contents.push('\n');
-                        }
-                    } else if i == usize::from(end_row) {
-                        row.write_contents(&mut contents, 0, end_col, false);
-                    } else {
-                        row.write_contents(&mut contents, 0, cols, false);
-                        if !row.wrapped() {
-                            contents.push('\n');
-                        }
-                    }
-                }
-                contents
+        self.write_between(
+            self.grid()
+                .visible_rows()
+                .skip(usize::from(start_row))
+                .take(
+                    (usize::from(end_row) + 1)
+                        .saturating_sub(start_row.into()),
+                ),
+            start_col,
+            end_col,
+        )
+    }
+
+    /// Like [`Self::contents_between`], for rows counted from the first one
+    /// that was printed. The top of the screen is row
+    /// [`Self::scrolled_rows`], and rows no longer kept are left out.
+    #[must_use]
+    pub fn contents_between_lines(
+        &self,
+        (start_line, start_col): (usize, u16),
+        (end_line, end_col): (usize, u16),
+    ) -> String {
+        let grid = self.grid();
+        let oldest = grid.scrolled_rows() - grid.scrollback_len();
+        self.write_between(
+            (start_line.max(oldest)..=end_line)
+                .map_while(|line| grid.line(line)),
+            start_col,
+            end_col,
+        )
+    }
+
+    fn write_between<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a crate::row::Row>,
+        mut start_col: u16,
+        end_col: u16,
+    ) -> String {
+        let mut contents = String::new();
+        let mut rows = rows.peekable();
+        while let Some(row) = rows.next() {
+            let next = rows.peek().copied();
+            let end = if next.is_some() {
+                self.grid().size().cols()
+            } else {
+                end_col
+            };
+            let width = end.saturating_sub(start_col);
+            row.write_contents(&mut contents, start_col, width, false);
+            if next.is_some() && row.joins(next).is_none() {
+                contents.push('\n');
             }
-            core::cmp::Ordering::Equal => {
-                if start_col < end_col {
-                    self.rows(start_col, end_col - start_col)
-                        .nth(usize::from(start_row))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            }
-            core::cmp::Ordering::Greater => String::new(),
+            start_col = 0;
         }
+        contents
     }
 
     /// Return escape codes sufficient to reproduce the entire contents of the
@@ -756,6 +759,13 @@ impl Screen {
         self.grid().visible_cell(crate::grid::Pos { row, col })
     }
 
+    /// A cell of a row counted from the first one that was printed, as in
+    /// [`Self::contents_between_lines`].
+    #[must_use]
+    pub fn line_cell(&self, line: usize, col: u16) -> Option<&crate::Cell> {
+        self.grid().line(line)?.get(col)
+    }
+
     /// Return a cell on the active drawing grid without moving the user's
     /// scrollback viewport. Used for a read-only live terminal preview.
     #[must_use]
@@ -866,11 +876,11 @@ impl Screen {
         self.attrs.inverse()
     }
 
-    /// How many rows left the top of the normal screen since it was last
+    /// How many rows left the top of the active screen since it was last
     /// cleared, however few of them are kept.
     #[must_use]
     pub fn scrolled_rows(&self) -> usize {
-        self.grid.scrolled_rows()
+        self.grid().scrolled_rows()
     }
 
     pub(crate) fn grid(&self) -> &crate::grid::Grid {
