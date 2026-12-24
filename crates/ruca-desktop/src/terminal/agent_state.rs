@@ -1,7 +1,10 @@
 //! What a pane's agent says it is doing, in place of a guess from what it prints.
 
 use super::Terminal;
-use ruca_sessions::agent_report::{Reports, State, TERMINAL_AGENT};
+use ruca_sessions::{
+    Uuid,
+    agent_report::{Reports, State, TERMINAL_AGENT},
+};
 use std::time::{Duration, Instant};
 
 /// A working agent draws its progress all the time. One quiet for this long has stopped
@@ -102,6 +105,16 @@ impl Terminal {
         let reported = self.reported.reports.current();
         let reported = reported.filter(|_| self.reported.on && !self.ended);
         self.agent().or(reported.map(|report| report.agent))
+    }
+
+    /// The conversation Claude Code says it has open here. One that another agent runs is not
+    /// the pane's.
+    pub(super) fn told_conversation(&self) -> Option<Uuid> {
+        let report = self.reported.reports.current()?;
+        let own = self.agent().is_none_or(|agent| agent == report.agent);
+        report
+            .conversation
+            .filter(|_| own && self.reported.on && !self.ended)
     }
 
     pub(crate) fn follow_agent(&mut self, on: bool) {

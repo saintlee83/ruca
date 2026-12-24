@@ -250,12 +250,12 @@ impl Desktop {
         settings::quiet(
             ui,
             &format!(
-                "Show when agents are working, waiting or done. For this Ruca adds its own \
-                 entries to the hooks in {folder}/settings.json. In Ruca’s terminals they tell \
-                 Ruca what Claude Code is doing, and never what you or it wrote. Elsewhere they \
-                 do nothing. Turning this off removes them for every Ruca profile. OpenCode \
+                "Show when agents are working, waiting or done. Ruca adds its own entries to the \
+                 hooks in {folder}/settings.json. In Ruca’s terminals they tell Ruca what Claude \
+                 Code is doing and in which conversation, never what you or it wrote. Elsewhere \
+                 they do nothing. Turning this off removes them for every Ruca profile. OpenCode \
                  started in a new terminal gets a plugin of Ruca’s that does the same, without \
-                 a change to its config. Codex says it by itself, also with this off."
+                 a config change. Codex says it by itself, also with this off."
             ),
         );
         if let Some(problem) = &self.agent_hooks.problem {

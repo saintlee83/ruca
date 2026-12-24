@@ -16,7 +16,7 @@ const SEGMENTS: [(&str, &str); 4] = [
     ("awake", "Keep computer awake"),
 ];
 
-fn megabytes(bytes: u64) -> String {
+pub(crate) fn megabytes(bytes: u64) -> String {
     match bytes / (1024 * 1024) {
         mb if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.0),
         mb => format!("{mb} MB"),

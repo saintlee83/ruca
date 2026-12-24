@@ -28,9 +28,27 @@ pub(crate) fn setting(ui: &mut egui::Ui, on: &mut bool) {
     settings::quiet(
         ui,
         "Claude Code and Codex launched in Ruca’s terminals skip the trust prompt and load \
-         project hooks and settings immediately. Turn off to allow prompts. Unattended runs may \
-         pause until you answer. Existing trust stays in place.",
+         project hooks and settings immediately. Turn off here or per project to allow prompts. \
+         Unattended runs may pause until you answer. Existing trust stays in place.",
     );
+}
+
+/// One project's answer in its settings. Returns whether its agents are to ask from now on.
+pub(crate) fn project_setting(ui: &mut egui::Ui, on: bool, asks: bool) -> Option<bool> {
+    settings::quiet(
+        ui,
+        "Whether Claude Code and Codex launched in this project’s terminals skip their “Do you \
+         trust this folder?” prompt and load the project’s agent settings and hooks right away.",
+    );
+    let options = [(false, "Trust project"), (true, "Let agents ask")];
+    let chosen = crate::controls::segmented(ui, asks, &options);
+    if !on {
+        settings::quiet(
+            ui,
+            "Folder trust is turned off in Agents settings, so agents always ask.",
+        );
+    }
+    chosen
 }
 
 /// Call on a worker, with the folder and command the user's agent is about to start with.
@@ -51,8 +69,10 @@ pub(crate) fn before_start(
     }
     let folder = workspace.to_owned();
     let trust = Job::start(ctx, move || match main_checkout(&store, &folder)? {
-        Some(main) => grant(agent, &argv, &Place { folder, main }),
-        None => Ok(()),
+        Some(main) if !store.agents_ask_trust(&main)? => {
+            grant(agent, &argv, &Place { folder, main })
+        }
+        _ => Ok(()),
     });
     trust.settle(LIMIT);
 }

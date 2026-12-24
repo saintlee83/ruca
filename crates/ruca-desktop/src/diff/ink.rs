@@ -89,7 +89,7 @@ pub(super) fn append(
 }
 
 /// The colour, moved toward the text's own only as far as it takes to read it.
-fn readable(ink: Color32, on: Color32, foreground: Color32) -> Color32 {
+pub(crate) fn readable(ink: Color32, on: Color32, foreground: Color32) -> Color32 {
     (0..4)
         .map(|step| theme::mix(foreground, step as f32 * 0.25, ink))
         .find(|ink| contrast(*ink, on) >= CONTRAST)
