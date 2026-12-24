@@ -2,7 +2,7 @@
 //! leads to where that subagent stands among the steps.
 use super::{
     super::{Turn, controls, egui, steps::Step, theme, timing},
-    Folds, Key, Place, State,
+    Folds, Key, Place, State, Stop, refused, stop_button,
 };
 use egui::{Align2, FontId, Rect, RectAlign, RichText, Ui, vec2};
 
@@ -14,11 +14,18 @@ pub(in crate::chat) struct Running {
     key: Key,
     name: String,
     clock: Option<String>,
+    stop: Option<(String, Stop)>,
 }
 
 /// The subagents that run now, those inside others too.
-pub(in crate::chat) fn running(turns: &[Turn]) -> Vec<Running> {
-    fn visit(turn: u64, steps: &[Step], place: &mut Place, now: u64, found: &mut Vec<Running>) {
+pub(in crate::chat) fn running(turns: &[Turn], folds: &Folds) -> Vec<Running> {
+    fn visit(
+        (turn, folds): (&Turn, &Folds),
+        steps: &[Step],
+        place: &mut Place,
+        now: u64,
+        found: &mut Vec<Running>,
+    ) {
         for (index, step) in steps.iter().enumerate() {
             let Some(agent) = &step.agent else {
                 continue;
@@ -26,19 +33,20 @@ pub(in crate::chat) fn running(turns: &[Turn]) -> Vec<Running> {
             place.push(index);
             if agent.state == State::Working {
                 found.push(Running {
-                    key: (turn, place.clone()),
+                    key: (turn.number, place.clone()),
                     name: agent.name.clone(),
                     clock: timing::clock(step, true, now),
+                    stop: folds.stoppable(turn.session, step),
                 });
             }
-            visit(turn, &agent.steps, place, now, found);
+            visit((turn, folds), &agent.steps, place, now, found);
             place.pop();
         }
     }
     let mut found = vec![];
     for turn in turns.iter().filter(|turn| turn.state == "running") {
         let now = timing::now_ms();
-        visit(turn.number, &turn.steps, &mut vec![], now, &mut found);
+        visit((turn, folds), &turn.steps, &mut vec![], now, &mut found);
     }
     found
 }
@@ -74,7 +82,9 @@ fn line(ui: &mut Ui, agent: &Running) -> bool {
         hover: p.wash(0.06),
         current: p.wash(0.06),
     };
-    let clock = agent.clock.as_deref().unwrap_or("");
+    let stopping = matches!(agent.stop, Some((_, Stop::Asked)));
+    let clock = agent.clock.as_deref().filter(|_| !stopping);
+    let clock = clock.unwrap_or(if stopping { "Stopping…" } else { "" });
     let label = format!("Go to {}", agent.name);
     let (rect, response) = controls::row(ui, 26.0, false, true, fill, &label);
     let font = FontId::proportional(13.0);
@@ -100,7 +110,7 @@ pub(in crate::chat) fn show(ui: &Ui, running: Vec<Running>, viewport: Rect, fold
         return;
     }
     let p = theme::palette(ui.ctx());
-    let mut asked = None;
+    let (mut asked, mut pressed) = (None, None);
     egui::Area::new(ui.id().with("subagent-dock"))
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(viewport.center_bottom() - vec2(0.0, GAP))
@@ -121,18 +131,36 @@ pub(in crate::chat) fn show(ui: &Ui, running: Vec<Running>, viewport: Rect, fold
             let dot = chip.rect.left_center() + vec2(12.0, 0.0);
             ui.painter().circle_filled(dot, 3.0, p.primary);
             let menu = egui::Popup::menu(&chip).align(RectAlign::TOP).gap(GAP);
+            let menu = menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             menu.show(|ui| {
                 ui.set_width(300.0);
-                let rows = egui::ScrollArea::vertical().max_height(240.0);
+                // Without the least height the open list would not grow with its rows.
+                let rows = egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .min_scrolled_height(240.0);
                 rows.show(ui, |ui| {
+                    // The bar of a long list would lie over the buttons.
+                    ui.set_max_width(ui.available_width() - 10.0);
                     for agent in running {
-                        if line(ui, &agent) {
+                        let (led, stopped) = match &agent.stop {
+                            Some((_, stop)) => {
+                                stop_button(ui, &agent.name, stop, 26.0, |ui| line(ui, &agent))
+                            }
+                            None => (line(ui, &agent), false),
+                        };
+                        if let Some((call, stop)) = &agent.stop {
+                            refused(ui, stop);
+                            pressed = pressed.take().or(stopped.then(|| call.clone()));
+                        }
+                        if led {
                             asked = Some(agent.key);
+                            ui.close();
                         }
                     }
                 });
             });
         });
+    folds.pressed = folds.pressed.take().or(pressed);
     if let Some(key) = asked {
         folds.lead(key);
         ui.ctx().request_repaint();

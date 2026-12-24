@@ -7,6 +7,7 @@ use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
     invalid, now, params, plans,
     queued::{Steerable, steers},
+    subagents::stops,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -416,6 +417,10 @@ enum Said {
     Planning(bool, bool),
     /// A message written during the turn was read, or taken back unread.
     Steered(Value, bool),
+    /// Whether subagents run in the background.
+    Behind(bool),
+    /// What Claude answered to a request to stop a subagent.
+    Stopped(Value),
     Over,
 }
 
@@ -441,6 +446,7 @@ impl Asker {
                 input,
                 waiting: vec![],
                 steerable: false,
+                behind: false,
                 unread: vec![],
             };
             let sent = desk.input.write_all(prompt.as_bytes());
@@ -466,6 +472,12 @@ impl Asker {
                 let planning = frame["permissionMode"] == "plan";
                 (Said::Planning(planning, steers::told(frame)), false)
             }
+            Some("system") if frame["subtype"] == "background_tasks_changed" => {
+                (Said::Behind(stops::behind(frame)), false)
+            }
+            Some("control_response") if stops::answers(frame) => {
+                (Said::Stopped(frame["response"].clone()), true)
+            }
             Some("command_lifecycle") => {
                 let read = frame["state"] == "started";
                 if !read && frame["state"] != "cancelled" {
@@ -473,8 +485,8 @@ impl Asker {
                 }
                 (Said::Steered(frame["command_uuid"].clone(), read), false)
             }
-            // What still waits belongs to a subagent; without any, and without a message Claude
-            // has yet to read, its input ends here.
+            // What still waits belongs to a subagent; without any, without one in the background
+            // and without a message Claude has yet to read, its input ends here.
             Some("result") => (Said::Over, false),
             _ => return Ok(false),
         };
@@ -503,6 +515,8 @@ struct Desk {
     waiting: Vec<Waiting>,
     /// Claude says which messages it read, so the user can send some into the turn.
     steerable: bool,
+    /// Subagents run in the background. The user can stop them only while the input is open.
+    behind: bool,
     /// Those it has yet to read, and whether each was written in Plan mode.
     unread: Vec<(Uuid, bool)>,
 }
@@ -511,7 +525,11 @@ impl Desk {
     fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         let mut over = false;
-        while !(over && self.waiting.is_empty() && self.unread.is_empty()) {
+        while !(over
+            && self.waiting.is_empty()
+            && self.unread.is_empty()
+            && !(self.steerable && self.behind))
+        {
             let said = if self.waiting.is_empty() && !self.steerable {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
@@ -535,6 +553,12 @@ impl Desk {
                     self.unread.retain(|(unread, _)| id != unread.to_string());
                     // Read after a reply, it gets one of its own.
                     over &= !(read && self.unread.len() < known);
+                }
+                Ok(Said::Behind(behind)) => self.behind = behind,
+                Ok(Said::Stopped(response)) => {
+                    if let Some(chats) = &chats {
+                        let _ = chats.subagent_stop_answered(self.turn.1, &response);
+                    }
                 }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.at(&id) {
@@ -568,6 +592,9 @@ impl Desk {
             let Some(chats) = &chats else { continue };
             if self.steerable {
                 self.steer(chats);
+                if let Ok(Some(request)) = chats.take_subagent_stop(self.turn.1) {
+                    self.write(&request);
+                }
             }
             for asked in std::mem::take(&mut self.waiting) {
                 // A failed read is tried again: it is no answer.

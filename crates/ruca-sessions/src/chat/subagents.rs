@@ -11,6 +11,9 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(super) mod stops;
+pub use stops::Stops;
+
 /// The steps kept for one subagent, and for all of a turn's together, beside the turn's own.
 const LIMIT: usize = 100;
 const TURN_LIMIT: usize = 400;
@@ -54,7 +57,7 @@ pub struct Subagent {
     pub tokens: Option<u64>,
     /// Its final reply, or why it failed.
     pub answer: Text,
-    /// The id by which Codex's later events name it.
+    /// The id by which Codex's later events name it, and Claude's request to stop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
 }
@@ -307,6 +310,15 @@ pub(super) fn nest(steps: &mut [Step], parent: &str, event: &Value, found: Vec<S
 /// Takes what an event says about how a subagent stands.
 pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> bool {
     match provider {
+        Provider::Claude if event["type"] == "system" && event["subtype"] == "task_started" => {
+            let id = event["tool_use_id"].as_str().unwrap_or("");
+            let agent = find(steps, id, 0).and_then(|(step, _)| step.agent.as_mut());
+            let (Some(agent), Some(task)) = (agent, event["task_id"].as_str()) else {
+                return false;
+            };
+            agent.thread = Some(task.to_owned());
+            true
+        }
         // The end of a background subagent, and of any other before its call is answered.
         Provider::Claude
             if event["type"] == "system" && event["subtype"] == "task_notification" =>
@@ -322,7 +334,11 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             let Some(agent) = find(steps, id, 0).and_then(|(step, _)| step.agent.as_mut()) else {
                 return false;
             };
-            let answer = Text::of(event["summary"].as_str().unwrap_or(""));
+            let answer = match state {
+                // What it was started for, not a reply.
+                State::Stopped => Text::default(),
+                _ => Text::of(event["summary"].as_str().unwrap_or("")),
+            };
             agent.tokens = tokens(&event["usage"]["total_tokens"]).or(agent.tokens);
             agent.end(state, answer, count(&event["usage"]["tool_uses"]));
             true

@@ -3,7 +3,10 @@ use crate::chat::{
     Chat,
     edit_cards::tests::{PATCH, Window, click, drawn, edit, window},
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_sessions::chat::edits::Kind;
 use std::io;
 
@@ -283,5 +286,88 @@ fn the_dock_counts_what_runs_and_leads_to_it_without_moving_the_composer() -> io
     assert!(row.top() >= 0.0 && row.bottom() < chip.top(), "{row}");
     assert!(!drawn(&h, "Go to Inner"));
     assert_eq!(field(&h), composer);
+    Ok(())
+}
+
+#[test]
+fn a_running_subagent_is_stopped_from_its_row_and_from_the_dock() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let working = |id: &str| {
+        let mut step = started(id, State::Working, vec![], "");
+        step.id = Some(id.into());
+        step.agent.as_mut().unwrap().thread = Some(format!("task-{id}"));
+        step
+    };
+    let mut ended = started("Done", State::Completed, vec![], "Fine");
+    ended.id = Some("Done".into());
+    // Claude never gave its id, so nothing could name it.
+    let nameless = started("Nameless", State::Working, vec![], "");
+    let steps = vec![working("One"), working("Two"), ended, nameless];
+    let mut h = window(root.path(), &[steps])?;
+    let db =
+        rusqlite::Connection::open(root.path().join("profile/sessions/chats.sqlite3")).unwrap();
+    // Far in the future, so that the turn still counts as one whose worker is starting.
+    db.execute_batch("UPDATE turns SET state='running',finished=NULL,created=4102444800000")
+        .unwrap();
+    let read = |h: &mut Harness<'static, Window>| {
+        h.state_mut().chat.updated = None;
+        h.run_steps(4);
+    };
+    let stop = |h: &Harness<'static, Window>, name: &str| {
+        let label = format!("Stop {name}");
+        let found: Vec<_> = h.query_all_by_label(&label).collect();
+        found
+            .iter()
+            .map(|n| n.accesskit_node().is_disabled())
+            .collect::<Vec<_>>()
+    };
+    read(&mut h);
+    click(&mut h, "Kicked off 4 subagents, 3 working");
+    // Sent from elsewhere, or its input is closed.
+    assert!(stop(&h, "One").is_empty());
+    db.execute_batch("INSERT INTO chat_steer_turns SELECT session,0 FROM turns")
+        .unwrap();
+    read(&mut h);
+    assert_eq!(
+        (stop(&h, "One"), stop(&h, "Two")),
+        (vec![false], vec![false])
+    );
+    assert!(stop(&h, "Done").is_empty() && stop(&h, "Nameless").is_empty());
+
+    let asked = || -> String {
+        let sql = "SELECT coalesce(group_concat(call),'') FROM chat_subagent_stops";
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    click(&mut h, "Stop One");
+    assert_eq!(asked(), "One");
+    assert_eq!(
+        (stop(&h, "One"), stop(&h, "Two")),
+        (vec![true], vec![false])
+    );
+    assert!(drawn(&h, "One, General purpose · Stopping…"));
+    assert_eq!(folds(&h), 0);
+
+    click(&mut h, "3 subagents running");
+    // Its row and the dock's.
+    assert_eq!(
+        (stop(&h, "One"), stop(&h, "Two")),
+        (vec![true; 2], vec![false; 2])
+    );
+    let dock = h
+        .query_all_by_label("Stop Two")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    dock.unwrap().click();
+    h.run_steps(4);
+    assert_eq!(asked(), "One,Two");
+    assert_eq!(stop(&h, "Two"), [true, true]);
+
+    db.execute_batch(
+        "UPDATE chat_subagent_stops SET sent=1,refused='Claude did not stop it' WHERE call='One'",
+    )
+    .unwrap();
+    read(&mut h);
+    assert!(drawn(&h, "Claude did not stop it") && !drawn(&h, "One, General purpose · Stopping…"));
+    assert_eq!(stop(&h, "One"), [false, false]);
+    assert!(h.state().chat.error.is_none());
     Ok(())
 }

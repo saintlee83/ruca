@@ -20,6 +20,8 @@ use std::{
 
 #[path = "asks/steers.rs"]
 mod steers;
+#[path = "asks/stops.rs"]
+mod stops;
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
