@@ -43,7 +43,7 @@ pub(crate) struct Instance {
 }
 
 pub(crate) enum Claim {
-    Owner(Instance),
+    Owner(Box<Instance>),
     /// The running window accepted the request.
     HandedOver,
     /// No lock could be tried, so nothing says that another window has the profile.
@@ -79,14 +79,14 @@ pub(crate) fn claim(
                 }
                 #[cfg(windows)]
                 let _ = fs::remove_file(requests.join(WINDOW));
-                return Ok(Claim::Owner(Instance {
+                return Ok(Claim::Owner(Box::new(Instance {
                     _lock: lock,
                     requests,
                     waiting: Arc::new(AtomicBool::new(true)),
                     watch: None,
                     commands: Default::default(),
                     opening: VecDeque::new(),
-                }));
+                })));
             }
             Err(fs::TryLockError::WouldBlock) if background => {
                 // A command that only looks whether a window runs holds the lock for a moment.

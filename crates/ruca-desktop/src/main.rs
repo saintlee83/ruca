@@ -136,7 +136,7 @@ fn main() -> eframe::Result {
         Ok(store) => {
             let limit = ruca_sessions::desktop::ANSWER_LIMIT;
             match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
-                Ok(single_instance::Claim::Owner(instance)) => Some(instance),
+                Ok(single_instance::Claim::Owner(instance)) => Some(*instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
                 Ok(single_instance::Claim::Unguarded(e)) => {
                     eprintln!("ruca-desktop: one window per profile is not ensured: {e}");

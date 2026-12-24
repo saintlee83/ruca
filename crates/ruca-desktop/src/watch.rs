@@ -112,7 +112,7 @@ pub struct Watch {
     changed: Arc<AtomicBool>,
     /// None when the system refused, for example at its inotify limit. Watching stops when
     /// this is dropped.
-    watcher: Option<RecommendedWatcher>,
+    _watcher: Option<RecommendedWatcher>,
     front: bool,
     looking: Option<Job<Seen>>,
     seen: Option<Seen>,
@@ -131,7 +131,7 @@ impl Watch {
         let changed = Arc::new(AtomicBool::new(false));
         Self {
             root: root.to_owned(),
-            watcher: Self::listen(ctx, root, changed.clone()).ok(),
+            _watcher: Self::listen(ctx, root, changed.clone()).ok(),
             changed,
             front: false,
             looking: None,
@@ -273,7 +273,7 @@ mod tests {
         let ctx = egui::Context::default();
         std::fs::write(path.join("ignored"), "0")?;
         let mut watch = Watch::start(&ctx, &path);
-        watch.watcher = None;
+        watch._watcher = None;
         watch.take();
         let shown = [path.join("ignored")];
         assert!(looked(&ctx, &mut watch, &shown), "a write just before");

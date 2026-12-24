@@ -15,7 +15,7 @@ const LONG: Duration = Duration::from_secs(60);
 
 fn owned(claim: Claim) -> Option<Instance> {
     match claim {
-        Claim::Owner(instance) => Some(instance),
+        Claim::Owner(instance) => Some(*instance),
         Claim::HandedOver => None,
         Claim::Unguarded(e) => panic!("{e}"),
     }

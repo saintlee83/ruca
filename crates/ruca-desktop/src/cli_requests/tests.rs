@@ -21,7 +21,7 @@ fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
         panic!("the profile is free");
     };
     instance.listen(&h.ctx);
-    h.state_mut().instance = Some(instance);
+    h.state_mut().instance = Some(*instance);
     let workspace = h.state().workspace.clone().unwrap();
     Ok((h, workspace))
 }
