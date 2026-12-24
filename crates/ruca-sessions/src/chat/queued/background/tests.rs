@@ -173,6 +173,11 @@ fn send_now_reaches_the_agent_after_the_chat_was_left() -> io::Result<()> {
     assert_eq!(last.state, "canceled");
     f.set("UPDATE turns SET finished=NULL");
     assert!(f.goes()?);
+    // Turn and message may be older than this Ruca, but not the request.
+    f.set("UPDATE turns SET created=100,finished=2000; UPDATE chat_prompts SET created=150");
+    assert!(f.goes()?);
+    f.set("UPDATE chat_send_now SET asked=900");
+    assert!(!f.goes()?);
     // A later turn that the user stops keeps the queue.
     f.turn("interrupted", now(), now())?;
     assert!(!f.goes()?);

@@ -21,12 +21,11 @@ pub struct QueuePass {
 
 /// The first message of each queue that may go now, for a Ruca that runs since ?1.
 fn next(db: &Connection) -> io::Result<String> {
-    // Send now stopped the turn to have its message sent.
+    // Send now stopped the turn to have its message sent, however old both are.
     let send_now = if has_table(db, "chat_send_now")? {
-        "OR t.state IN ('interrupted','canceled')
-            AND EXISTS(SELECT 1 FROM chat_send_now WHERE session=t.session)"
+        "EXISTS(SELECT 1 FROM chat_send_now WHERE session=t.session AND asked>=?1)"
     } else {
-        ""
+        "0"
     };
     // CROSS keeps SQLite from starting at the turns: there are many, and few messages wait.
     Ok(format!(
@@ -34,8 +33,8 @@ fn next(db: &Connection) -> io::Result<String> {
             CROSS JOIN turns t ON t.chat=c.id LEFT JOIN chat_account_homes a ON a.chat=c.id
          WHERE t.number=(SELECT max(number) FROM turns WHERE chat=c.id)
             AND p.id=(SELECT id FROM chat_prompts WHERE chat=c.id ORDER BY created,id LIMIT 1)
-            AND (t.state='completed' {send_now})
-            AND coalesce(t.finished,t.created)>=?1 AND (p.created>=?1 OR t.created>=?1)
+            AND (t.state='completed' OR t.state IN ('interrupted','canceled') AND {send_now})
+            AND coalesce(t.finished,t.created)>=?1 AND (p.created>=?1 OR t.created>=?1 OR {send_now})
             AND coalesce(a.active,1)=1 AND {UNPAUSED}
             AND NOT EXISTS(SELECT 1 FROM chat_imports WHERE chat=c.id)
             AND NOT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=c.id)

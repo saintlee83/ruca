@@ -1,7 +1,7 @@
 //! Pause only delivery from the saved queue. The SQLite admission guard
 //! also covers an older desktop and readers that predate a concurrent pause.
 use super::{
-    Chats, Connection, EditHold, OptionalExtension, Queued, Uuid, db_err, invalid, io, params,
+    Chats, Connection, EditHold, OptionalExtension, Queued, Uuid, db_err, invalid, io, now, params,
 };
 use ring::digest::{SHA256, digest};
 use rusqlite::{Transaction, TransactionBehavior};
@@ -183,11 +183,13 @@ impl Chats {
         )
         .map_err(db_err)?;
         // The message goes next even if nobody looks at the chat by the time the turn has stopped.
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_send_now(session TEXT PRIMARY KEY)")
-            .map_err(db_err)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS chat_send_now(session TEXT PRIMARY KEY, asked INTEGER NOT NULL)",
+        )
+        .map_err(db_err)?;
         tx.execute(
-            "INSERT OR IGNORE INTO chat_send_now(session) VALUES(?)",
-            [active_session.to_string()],
+            "INSERT OR REPLACE INTO chat_send_now(session,asked) VALUES(?,?)",
+            params![active_session.to_string(), now()],
         )
         .map_err(db_err)?;
         if state == "queued" {
