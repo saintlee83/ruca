@@ -78,6 +78,13 @@ fn exercise() -> io::Result<()> {
         params![id.to_string(),Uuid::new_v4().to_string()]).unwrap();
     let source = chats.history(id, None, 1)?.pop().unwrap();
     let cut = InterruptedTurn::new(&chats.info(id)?, &source, thread_id).unwrap();
+    // A plan nobody is there to approve is not left out either.
+    let session = id.to_string();
+    db.execute("INSERT INTO chat_plans(id) VALUES(?)", [&session])
+        .unwrap();
+    let refused = chats.continue_interrupted(&cut, Path::new("missing-worker"));
+    assert!(refused.unwrap_err().to_string().contains("Plan mode"));
+    db.execute("DELETE FROM chat_plans", []).unwrap();
     // A rejected attempt must leave the original turn eligible for Retry.
     assert!(
         chats

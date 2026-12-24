@@ -61,6 +61,7 @@ fn only_what_the_chat_can_run_is_offered() {
     let mut chat = Chat::of(Uuid::new_v4());
     chat.pinned = false;
     chat.thread = Some("thread".into());
+    chat.plan.chat = Some(false);
     assert_eq!(
         names(&chat, Provider::Claude, false),
         [
@@ -73,15 +74,19 @@ fn only_what_the_chat_can_run_is_offered() {
             "review",
             "context",
             "goal",
+            "plan",
             "resume"
         ]
     );
     // Claude's own commands wait in the queue like a message.
     assert_eq!(
         names(&chat, Provider::Claude, true),
-        ["new", "compact", "init", "review", "context", "resume"]
+        [
+            "new", "compact", "init", "review", "context", "plan", "resume"
+        ]
     );
     chat.model = Some("gpt-5.6-sol".into());
+    chat.plan.chat = None;
     assert_eq!(
         names(&chat, Provider::Codex, false),
         [
@@ -102,7 +107,15 @@ fn only_what_the_chat_can_run_is_offered() {
     let chat = Chat::default();
     assert_eq!(
         names(&chat, Provider::Claude, false),
-        ["model", "permissions", "init", "review", "goal", "resume"]
+        [
+            "model",
+            "permissions",
+            "init",
+            "review",
+            "goal",
+            "plan",
+            "resume"
+        ]
     );
 }
 
@@ -297,6 +310,8 @@ fn a_command_of_the_agent_or_a_picked_skill_goes_to_the_agent() {
         ("/clearing", Provider::Claude, false),
         ("/new/path", Provider::Claude, false),
         ("clear", Provider::Claude, false),
+        ("/plan the move", Provider::Claude, true),
+        ("/plan", Provider::Codex, false),
     ] {
         chat.prompt = text.into();
         assert_eq!(chat.own_command(agent).is_some(), own, "{text}");

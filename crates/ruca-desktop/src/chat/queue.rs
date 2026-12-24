@@ -249,6 +249,10 @@ impl State {
                                 });
                                 let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    if queued.plan {
+                                        ui.label(RichText::new("Plan").size(12.).strong())
+                                            .on_hover_text("Sent in Plan mode");
+                                    }
                                     ui.add(
                                         egui::Label::new(RichText::new(line).size(13.).weak())
                                             .truncate(),

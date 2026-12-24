@@ -114,6 +114,7 @@ impl Chats {
         if !cut.current(&self.db)? {
             return Ok(None);
         }
+        self.check_can_go_on(cut.chat)?;
         self.admit_if_current(
             cut.chat,
             MESSAGE,
