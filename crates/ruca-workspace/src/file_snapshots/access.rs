@@ -1,7 +1,6 @@
-//! What other accounts may do, beyond a file's own permission bits. Git keeps no access rules, so
-//! a file could be read by others without them. And in a folder that another account can change,
-//! it can put something else in a file's place between two looks. So what is open like that is
-//! neither kept nor touched.
+//! What other accounts may do. Git keeps no access rules, so a file could be read by others
+//! without them. And what another account can change, a folder or a file, can be something else
+//! between two looks. So what is open like that is neither kept nor touched.
 use super::*;
 
 /// A file's or folder's permission bits, and the group that the middle three are for.
@@ -59,8 +58,8 @@ pub(super) fn open(dir: &Dir, name: &Path) -> io::Result<File> {
     Ok(dir.open_with(name, &options)?.into_std())
 }
 
-/// Whether another account could put something in the place of what is in a folder with this
-/// owner, group and mode.
+/// Whether another account could change a file, or what is in a folder, with this owner, group
+/// and mode.
 fn shared(owner: u32, group: u32, mode: u32, me: u32) -> bool {
     // Most Linux systems give each account a group of its own, with the same number.
     let own_group = cfg!(target_os = "linux") && group == me;
@@ -68,8 +67,8 @@ fn shared(owner: u32, group: u32, mode: u32, me: u32) -> bool {
     (owner != me && owner != 0) || mode & others != 0
 }
 
-/// Whether this file or folder has access rules, or is a folder that another account can change.
-/// Also if nobody can say.
+/// Whether this file or folder has access rules, or another account can change it. Also if
+/// nobody can say.
 pub(super) fn open_to_others(file: &File) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = file.metadata() else {
@@ -77,7 +76,7 @@ pub(super) fn open_to_others(file: &File) -> bool {
     };
     // SAFETY: only asks for a number.
     let me = unsafe { libc::geteuid() };
-    meta.is_dir() && shared(meta.uid(), meta.gid(), meta.mode(), me) || ruled(file)
+    shared(meta.uid(), meta.gid(), meta.mode(), me) || ruled(file)
 }
 
 /// Whether this file or folder has rules of its own. Also if nobody can say.

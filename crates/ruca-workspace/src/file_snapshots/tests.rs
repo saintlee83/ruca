@@ -414,7 +414,6 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
         ("tool", 0o700, None, 0o700, 0o700),
         ("plain", 0o644, None, 0o644, 0o600),
         ("script", 0o755, None, 0o755, 0o700),
-        ("shared", 0o664, None, 0o664, 0o600),
         ("owner-runs", 0o744, None, 0o744, 0o700),
         ("special", 0o6755, None, 0o755, 0o700),
         ("narrowed", 0o644, Some(0o600), 0o600, 0o600),
@@ -680,12 +679,19 @@ fn what_other_accounts_can_change_is_left_alone() {
     let set = |path: &str, mode| {
         fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
     };
-    for path in ["file", "shared/deep/file", "later/file"] {
+    for path in ["file", "shared/deep/file", "later/file", "open"] {
         f.write(path, "one");
     }
     set("shared", 0o777);
+    set("open", 0o666);
     let name = f.take();
-    for path in ["file", "shared/deep/file", "shared/new", "later/file"] {
+    for path in [
+        "file",
+        "shared/deep/file",
+        "shared/new",
+        "later/file",
+        "open",
+    ] {
         f.write(path, "two");
     }
     set("later", 0o777);
@@ -693,8 +699,15 @@ fn what_other_accounts_can_change_is_left_alone() {
     assert_eq!((plan.put_back(), plan.deleted(), plan.left), (1, 0, 1));
     f.restore(name);
     let read = |path: &str| fs::read_to_string(f.at(path)).unwrap();
-    let now = ["file", "shared/deep/file", "shared/new", "later/file"].map(read);
-    assert_eq!(now, ["one", "two", "two", "two"]);
+    let now = [
+        "file",
+        "shared/deep/file",
+        "shared/new",
+        "later/file",
+        "open",
+    ]
+    .map(read);
+    assert_eq!(now, ["one", "two", "two", "two", "two"]);
 
     f.write("file", "three");
     let plan = f.plan(name);
