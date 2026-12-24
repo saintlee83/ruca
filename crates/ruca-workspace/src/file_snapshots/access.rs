@@ -92,33 +92,35 @@ fn shared(owner: u32, mode: u32, me: u32, own_group: impl FnOnce() -> bool) -> b
 /// Most Linux systems give each account a group of its own, with the same name and number, and
 /// let it write to what the account makes. Whether this is such a group, with nobody else in it.
 /// A process that kept the group's number after its account was removed from it goes unseen, as
-/// it does for every program that reads those files.
+/// it does for every program that reads those files. Accounts can come from a slow server: if that
+/// has not answered by `until`, the group counts as shared.
 #[cfg(target_os = "linux")]
-fn has_own_group(me: u32) -> bool {
+fn has_own_group(me: u32, until: Instant) -> bool {
     use std::sync::{Mutex, PoisonError};
-    use std::time::{Duration, Instant};
     // Kept for a moment, as each file asks. Somebody can join the group later.
     static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((at, own)) = *known
+    let known = *KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, own)) = known
         && at.elapsed() < Duration::from_secs(10)
     {
         return own;
     }
     let ask = |args: &[&str]| {
-        let answer = Command::new("/usr/bin/getent").args(args).output().ok()?;
-        let told = answer.status.success().then_some(answer.stdout)?;
-        String::from_utf8(told).ok()
+        let told = run(Command::new("/usr/bin/getent").args(args), &[], until);
+        String::from_utf8(told.ok()?).ok()
     };
     let own = ask(&["group", &me.to_string()])
         .zip(ask(&["passwd"]))
         .is_some_and(|(group, accounts)| only_member(me, &group, &accounts));
-    *known = Some((Instant::now(), own));
+    // Without an answer in time nothing is known.
+    if Instant::now() < until {
+        *KNOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), own));
+    }
     own
 }
 
 #[cfg(not(target_os = "linux"))]
-fn has_own_group(_: u32) -> bool {
+fn has_own_group(_: u32, _: Instant) -> bool {
     false
 }
 
@@ -141,27 +143,56 @@ fn only_member(me: u32, group: &str, accounts: &str) -> bool {
 }
 
 /// Whether only this account and root could change what has this owner and group, if it had `mode`.
-fn only_mine(meta: &fs::Metadata, mode: u32) -> bool {
+fn only_mine(meta: &fs::Metadata, mode: u32, until: Instant) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: only asks for a number.
     let me = unsafe { libc::geteuid() };
-    let own_group = || meta.gid() == me && has_own_group(me);
+    let own_group = || meta.gid() == me && has_own_group(me, until);
     !shared(meta.uid(), mode, me, own_group)
 }
 
 /// Whether this file or folder has access rules, or another account can change it. Also if
 /// nobody can say.
-pub(super) fn open_to_others(file: &File) -> bool {
+pub(super) fn open_to_others(file: &File, until: Instant) -> bool {
     use std::os::unix::fs::MetadataExt;
     file.metadata()
-        .map_or(true, |meta| !only_mine(&meta, meta.mode()))
+        .map_or(true, |meta| !only_mine(&meta, meta.mode(), until))
         || ruled(file, false)
+}
+
+/// Whether only this account and root can put something else in the place of what this canonical
+/// path names.
+fn stays(path: &Path, until: Instant) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors().skip(1).all(|folder| {
+        let Ok(meta) = folder.metadata() else {
+            return false;
+        };
+        // With the sticky bit others cannot put something else in the place of a folder.
+        let writers = if meta.mode() & 0o1000 != 0 { 0o022 } else { 0 };
+        // On Linux the group's bits say what rules allow at most, and a folder that only lets the
+        // user through can't be asked for them.
+        let unruled = cfg!(target_os = "linux") && meta.mode() & 0o020 == 0;
+        only_mine(&meta, meta.mode() & !writers, until)
+            && (unruled || File::open(folder).is_ok_and(|folder| !ruled(&folder, true)))
+    })
+}
+
+/// Whether nobody but this account and root can read or change what is in this folder of Ruca's
+/// own, nor lead its path elsewhere, where Git would find other settings.
+pub(super) fn private(folder: &Path, until: Instant) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let file = File::open(folder)?;
+    Ok(crate::canonical_path(folder)? == folder
+        && file.metadata()?.mode() & 0o077 == 0
+        && !open_to_others(&file, until)
+        && stays(folder, until))
 }
 
 /// Whether only this account and root can change the objects of a repository. Git takes the name
 /// of an object for its content, so another account could give a snapshot other files.
 pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<bool> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
     fn inside(at: &Path, until: Instant) -> io::Result<bool> {
         if Instant::now() >= until {
             return Err(ErrorKind::TimedOut.into());
@@ -170,7 +201,7 @@ pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<boo
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(at)?;
-        if open_to_others(&file) {
+        if open_to_others(&file, until) {
             return Ok(false);
         }
         let kind = file.metadata()?.file_type();
@@ -184,17 +215,9 @@ pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<boo
         }
         Ok(true)
     }
-    let above = |folder: &Path| {
-        let Ok((file, meta)) = File::open(folder).and_then(|f| f.metadata().map(|m| (f, m))) else {
-            return false;
-        };
-        // With the sticky bit others cannot put something else in the place of a folder.
-        let writers = if meta.mode() & 0o1000 != 0 { 0o022 } else { 0 };
-        only_mine(&meta, meta.mode() & !writers) && !ruled(&file, true)
-    };
     // Git would also read the repositories that this file names.
     let borrows = objects.join("info/alternates").symlink_metadata().is_ok();
-    if borrows || !objects.ancestors().skip(1).all(above) {
+    if borrows || !stays(objects, until) {
         return Ok(false);
     }
     match inside(objects, until) {
