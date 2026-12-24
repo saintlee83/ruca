@@ -21,7 +21,7 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// Titles named to the agent as already answered by the owner.
 const HISTORY: u32 = 50;
 /// The start of the year 9999, for a bot that only looks when asked.
-const NEVER_MS: u64 = 253_370_764_800_000;
+pub(super) const NEVER_MS: u64 = 253_370_764_800_000;
 
 /// The read-only sandbox does not cover MCP servers, apps and plugins, which can send things.
 /// Without the owner's configuration Codex does not trust the workspace's own either.

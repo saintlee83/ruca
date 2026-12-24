@@ -470,10 +470,10 @@ impl Chats {
             .db
             .prepare(
                 "SELECT id,next_ms,interval_ms,expression,timezone
-                 FROM schedule_settings WHERE enabled=1 AND next_ms>?",
+                 FROM schedule_settings WHERE enabled=1 AND next_ms>?1 AND next_ms<>?2",
             )
             .map_err(db_err)?
-            .query_map([at + CLOCK_SLACK_MS], |r| {
+            .query_map([at + CLOCK_SLACK_MS, look_around::NEVER_MS], |r| {
                 let cadence = (r.get(2)?, r.get(3)?, r.get(4)?);
                 Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, cadence))
             })
