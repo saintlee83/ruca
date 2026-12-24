@@ -291,7 +291,9 @@ fn a_workspace_made_where_a_deleted_one_was_starts_empty() -> io::Result<()> {
     let load = |app: &Desktop| Saved::load(app.store.profile_dir()).0;
     assert!(load(app).workspaces.contains_key(&key));
     let plan = app.store.preview_removal(&project, &topic.path)?;
-    app.delete_worktree(plan)?;
+    app.delete_worktree(&ctx, plan, None)?;
+    until(&mut h, |h| h.state().deletion.is_none());
+    let app = h.state_mut();
     app.save_state(&ctx);
     let saved = load(app);
     assert!(!saved.workspaces.contains_key(&key));
