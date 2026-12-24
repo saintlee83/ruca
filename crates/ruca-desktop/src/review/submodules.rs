@@ -1,8 +1,8 @@
 //! The parent status identifies gitlinks. Only expanded rows read a child,
 //! and a child row can never join the parent's bulk operations.
 use super::{
-    Activation, ChangeView, Entry, Icon, Job, MAX_ROWS, Path, Rect, RowFill, Status, Ui, controls,
-    egui, file, icons, pos2, theme, vec2,
+    Activation, ChangeView, Entry, Icon, Job, MAX_ROWS, Path, PathBuf, Rect, RowFill, Status, Ui,
+    controls, egui, file, icons, pos2, theme, vec2,
 };
 use ruca_workspace::index::submodule;
 use std::{
@@ -133,6 +133,14 @@ impl Modules {
     pub(super) fn key(&self, entry: &Entry, view: ChangeView) -> Option<Key> {
         (candidate(entry) && self.roots.contains(&entry.path))
             .then(|| Key::new(&entry.path, view == ChangeView::Staged))
+    }
+
+    /// The paths of unstaged rows that a discard can take. A submodule's changes are its own
+    /// to discard, and one among the paths would refuse them all.
+    pub(super) fn discardable<'a>(&self, rows: impl Iterator<Item = &'a Entry>) -> Vec<PathBuf> {
+        rows.filter(|e| self.key(e, ChangeView::Unstaged).is_none())
+            .flat_map(Entry::paths)
+            .collect()
     }
 
     pub(super) fn disclosure(&mut self, ui: &mut Ui, key: &Key, row: Rect, x: f32) {

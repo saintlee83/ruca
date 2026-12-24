@@ -527,3 +527,63 @@ fn committed_numstat_handles_renames_literal_names_binary_and_cutoff_records() {
 }
 
 mod range_tests;
+
+#[test]
+fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(root.path())?;
+    // The filter hides `file`, so Stage all leaves it as it is.
+    h.state_mut().review.filter = "untracked".into();
+    h.run_steps(2);
+    h.get_by_label("Stage all").click();
+    label(&mut h, "Staged changes, 1 files");
+    assert_eq!(
+        git(&path, &["diff", "--cached", "--name-only"]),
+        "untracked.txt"
+    );
+    h.state_mut().review.filter.clear();
+    git(&path, &["reset", "-q", "--hard"]);
+
+    // The pinned branch moved on its remote and was not fetched since.
+    let (origin, writer) = (root.path().join("origin"), root.path().join("writer"));
+    let (origin_name, writer_name) = (origin.to_str().unwrap(), writer.to_str().unwrap());
+    git(&path, &["clone", "-q", "--bare", ".", origin_name]);
+    git(&path, &["remote", "add", "origin", origin_name]);
+    git(&path, &["fetch", "-q", "origin"]);
+    git(
+        &path,
+        &["clone", "-q", "-b", "release", origin_name, writer_name],
+    );
+    git(
+        &writer,
+        &["commit", "-q", "--allow-empty", "-m", "released"],
+    );
+    git(&writer, &["push", "-q", "origin", "release"]);
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+    ] {
+        git(&path, &["config", key, value]);
+    }
+    let pinned = Selection {
+        reference: Some("refs/remotes/origin/release".into()),
+        all_changes: false,
+    };
+    h.state_mut()
+        .review
+        .comparisons
+        .insert(path.clone(), pinned);
+    wait(&mut h, "the panel to be idle", |h| {
+        !h.state().review.actions.busy()
+    });
+    h.get_by_label("More remote actions").click();
+    h.run_steps(3);
+    h.get_by_label("Rebase from Base").click();
+    wait(&mut h, "the rebase", |h| {
+        h.query_by_label_contains("Rebased onto origin/release")
+            .is_some()
+    });
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "released");
+    finish_reads(&mut h);
+    Ok(())
+}

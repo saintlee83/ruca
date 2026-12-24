@@ -1,5 +1,8 @@
 //! What Source Control's actions do to a real repository, and leave alone in it.
-use ruca_workspace::{Store, canonical_path, index::local_files::discard};
+use ruca_workspace::{
+    BranchAction, Store, canonical_path, change_branch,
+    index::{local_files::discard, stage_worktree},
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -94,5 +97,48 @@ fn names_only_windows_reserves_can_be_discarded_here() -> io::Result<()> {
     discard(&store, &repo, &paths(&names))?;
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     assert!(discard(&store, &repo, &paths(&[".git/config"])).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_merge_stopped_by_a_conflict_says_so() -> io::Result<()> {
+    let (_dir, repo, _store) = repository()?;
+    git(&repo, &["switch", "-qc", "side"]);
+    fs::write(repo.join("file"), "side\n")?;
+    git(&repo, &["commit", "-qam", "side"]);
+    git(&repo, &["switch", "-q", "main"]);
+    fs::write(repo.join("file"), "main\n")?;
+    git(&repo, &["commit", "-qam", "main"]);
+    let side = git(&repo, &["rev-parse", "side"]);
+    let merge = BranchAction::Merge {
+        commit: side.trim(),
+    };
+    let stopped = change_branch(&repo, merge).unwrap_err().to_string();
+    assert!(
+        stopped.contains("Merge conflict in file") && stopped.contains("fix conflicts"),
+        "{stopped}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_everything_leaves_the_project_s_shared_links_out() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    let project = store.add(&repo)?;
+    store.set_shared_links(&project.path, &["deps".into()])?;
+    let side = repo.with_file_name("side");
+    git(
+        &repo,
+        &["worktree", "add", "-qb", "side", side.to_str().unwrap()],
+    );
+    std::os::unix::fs::symlink(repo.join("deps"), side.join("deps"))?;
+    fs::write(side.join("new"), "text\n")?;
+    fs::write(side.join("file"), "edited\n")?;
+    stage_worktree(&store, &side)?;
+    assert_eq!(
+        git(&side, &["diff", "--cached", "--name-only"]),
+        "file\nnew\n"
+    );
     Ok(())
 }

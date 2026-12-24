@@ -54,8 +54,7 @@ impl Review {
         }
         // A branch started from origin/main tracks that until it is published itself.
         let (upstream, ahead, behind) = tracking_of(&status.tracking);
-        let published = upstream.is_some_and(|name| name == format!("origin/{branch}"))
-            && !status.tracking.ends_with("[gone]");
+        let published = upstream.is_some_and(|name| name == format!("origin/{branch}"));
         let behind = published && behind > 0;
         let label = if published && ahead == 0 {
             "Create PR"

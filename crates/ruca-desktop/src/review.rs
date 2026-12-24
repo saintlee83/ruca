@@ -436,8 +436,9 @@ enum Op {
     CommitThen(Vec<Operation>),
     /// Orca's one remote action, which may take two operations, as Sync does.
     Remote(Vec<Operation>),
-    /// Orca's Rebase from Base: onto the remote's default branch.
-    RebaseFromBase,
+    /// Orca's Rebase from Base: onto the base chosen for the workspace, or without one the
+    /// remote's default branch.
+    RebaseFromBase(Option<String>),
     Switch(SwitchTo),
     /// Merges the named branch, given with its commit, into the checked-out one.
     Merge(String, String),
@@ -783,8 +784,8 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
     recovery::Outcome::Done(said.join(" "))
 }
 
-/// The remote's default branch, by name, and the commit it points at.
-fn base_commit(path: &Path) -> io::Result<(String, String)> {
+/// The branch to rebase onto, by name, and the commit it points at once its remote was fetched.
+fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -796,23 +797,42 @@ fn base_commit(path: &Path) -> io::Result<(String, String)> {
         let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
         (out.status.success() && !text.is_empty()).then_some(text)
     };
-    let name = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .filter(|n| n != "origin/HEAD")
+    let commit = |name: &str| git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
+    let name = pinned
+        .or_else(|| git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]))
         .or_else(|| {
-            ["origin/main", "origin/master", "main", "master"]
-                .into_iter()
-                .find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_some())
-                .map(str::to_owned)
+            [
+                "refs/remotes/origin/main",
+                "refs/remotes/origin/master",
+                "refs/heads/main",
+                "refs/heads/master",
+            ]
+            .into_iter()
+            .find(|name| commit(name).is_some())
+            .map(str::to_owned)
         })
         .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
-    let commit = git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
-        .ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
-    Ok((name, commit))
+    // A remote's name may itself hold a slash.
+    let remotes = git(&["remote"]).unwrap_or_default();
+    let remote = name.strip_prefix("refs/remotes/").and_then(|rest| {
+        let owns = |r: &&str| rest.strip_prefix(r).is_some_and(|b| b.starts_with('/'));
+        remotes.lines().filter(owns).max_by_key(|r| r.len())
+    });
+    if let Some(remote) = remote {
+        transfer(path, Operation::Fetch, Some(remote), None)?;
+    }
+    let commit =
+        commit(&name).ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
+    Ok((base_ref::short(&name).to_owned(), commit))
 }
 
 /// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
 fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
     let (upstream, counts) = tracking.split_once(" [").unwrap_or((tracking, ""));
+    // An upstream deleted on its remote leaves only its configuration behind.
+    if counts == "gone]" {
+        return (None, 0, 0);
+    }
     let count = |word: &str| {
         counts
             .trim_end_matches(']')
@@ -1256,7 +1276,7 @@ impl Review {
                 Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
                 Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
                 Op::StageAll => {
-                    ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+                    ruca_workspace::index::stage_worktree(&store, &path).map(|()| String::new())
                 }
                 Op::Resolve(file, resolution) => {
                     ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
@@ -1272,8 +1292,8 @@ impl Review {
                     return Ok(remote(&path, &then, Some(committed)));
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
-                Op::RebaseFromBase => {
-                    let base = base_commit(&path)?;
+                Op::RebaseFromBase(pinned) => {
+                    let base = base_commit(&path, pinned)?;
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
@@ -1693,7 +1713,7 @@ impl Review {
                             }
                             ui.separator();
                             if ui.button("Rebase from Base").clicked() {
-                                request = Some(Op::RebaseFromBase);
+                                request = Some(Op::RebaseFromBase(selection.reference.clone()));
                                 ui.close();
                             }
                         });
@@ -2187,14 +2207,20 @@ impl Review {
                                 if controls::small_icon_button(&mut actions, Icon::Plus, "Stage all")
                                     .clicked()
                                 {
-                                    request = Some(Op::StageAll);
+                                    // A filter hides files, and what is hidden stays as it is.
+                                    request = Some(if wanted.is_empty() {
+                                        Op::StageAll
+                                    } else {
+                                        Op::Stage(entries.iter().flat_map(Entry::paths).collect())
+                                    });
                                 }
                                 // Orca's Discard all, asked first.
-                                if controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
-                                    .clicked()
+                                let paths = self.submodules.discardable(entries.iter());
+                                if !paths.is_empty()
+                                    && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
+                                        .clicked()
                                 {
-                                    let paths = entries.iter().flat_map(Entry::paths);
-                                    self.discarding = Some(paths.collect());
+                                    self.discarding = Some(paths);
                                 }
                             }
                             if folded {
@@ -2208,11 +2234,9 @@ impl Review {
                                     last_folder = Some(folder);
                                     let rect = Self::folder_row(ui, folder, fill, &p);
                                     if ui.rect_contains_pointer(rect) && !working {
-                                        let inside: Vec<PathBuf> = entries
-                                            .iter()
-                                            .filter(|e| e.path.starts_with(&format!("{folder}/")))
-                                            .flat_map(Entry::paths)
-                                            .collect();
+                                        let within = format!("{folder}/");
+                                        let rows = || entries.iter().filter(|e| e.path.starts_with(&within));
+                                        let inside: Vec<PathBuf> = rows().flat_map(Entry::paths).collect();
                                         let mut actions = ui.new_child(
                                             egui::UiBuilder::new()
                                                 .max_rect(Rect::from_min_max(
@@ -2227,10 +2251,13 @@ impl Review {
                                             }
                                         } else if title != "Conflicts" {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
-                                                request = Some(Op::Stage(inside.clone()));
+                                                request = Some(Op::Stage(inside));
                                             }
-                                            if controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked() {
-                                                self.discarding = Some(inside);
+                                            let paths = self.submodules.discardable(rows());
+                                            if !paths.is_empty()
+                                                && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
+                                            {
+                                                self.discarding = Some(paths);
                                             }
                                         }
                                     }
@@ -3109,6 +3136,7 @@ mod tracking_tests {
         );
         assert_eq!(tracking_of("origin/main"), (Some("origin/main"), 0, 0));
         assert_eq!(tracking_of(""), (None, 0, 0));
+        assert_eq!(tracking_of("origin/topic [gone]"), (None, 0, 0));
     }
 }
 
