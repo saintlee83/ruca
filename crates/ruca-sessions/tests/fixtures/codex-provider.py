@@ -165,6 +165,33 @@ elif mode == "more":
         {"id": "one", "header": "H", "question": "Which?", "isOther": True, "isSecret": False, "options": choices},
         {"id": "two", "header": "H", "question": "Why?", "isOther": True, "isSecret": False, "options": None}])
     reply()
+elif mode.startswith("mcp"):
+    call = {"type": "mcpToolCall", "server": "docs", "tool": "wipe", "arguments": {"path": "/a"}}
+    schema = {"type": "object", "properties": {"token": {"type": "string", "minLength": 3},
+              "sure": {"type": "boolean", "default": True}}, "required": ["token"]}
+    asked = {"serverName": "docs", "environmentId": None, "mode": "form", "_meta": None, "message": "Name?"}
+    tell("item/started", item={**call, "id": "call_a", "status": "inProgress"})
+    if mode == "mcp":
+        about = {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"], "tool_name": "wipe",
+                 "tool_description": "Wipes a folder", "tool_params": call["arguments"]}
+        none = {"type": "object", "properties": {}}
+        # The last one claims to be Codex's, for a call that Codex did not announce.
+        for number, more in enumerate((
+                {"requestedSchema": schema},
+                {"mode": "url", "message": "Sign in", "url": "https://a.example/x", "elicitationId": "e"},
+                {"_meta": about, "requestedSchema": none},
+                {"_meta": about, "requestedSchema": none},
+                {"_meta": {**about, "tool_name": "read"}, "requestedSchema": none})):
+            ask(number, "mcpServer/elicitation/request", **{**asked, **more})
+            reply()
+    else:
+        # Codex says nothing when the server takes back what it asked.
+        ask(0, "mcpServer/elicitation/request", **asked, requestedSchema=schema)
+        while not Path("withdraw").exists():
+            time.sleep(0.01)
+    tell("item/completed", item={**call, "id": "call_a", "status": "completed"})
+    while mode != "mcp" and not Path("gone").exists():
+        time.sleep(0.01)
 elif mode == "refused":
     ask(1, FILES, reason=None, grantRoot=None)
     ask(2, "item/tool/requestUserInput", questions=[
