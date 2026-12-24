@@ -1854,27 +1854,37 @@ impl Chat {
                                             context_usage::ring(ui, usage);
                                         }
                                         let codex = agent == Provider::Codex && self.bot.is_none();
-                                        let compact = codex && ui.available_width() < 250.0;
+                                        let levels = codex
+                                            || agent == Provider::Copilot && self.bot.is_none() && self.model.is_some();
+                                        let compact = levels && ui.available_width() < 250.0;
                                         if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
                                         // The menus a command opens. A narrow composer holds the effort
                                         // in the model's.
-                                        let salt = if codex && !compact { model_choice::EFFORT } else { "chat-model" };
+                                        let salt = if levels && !compact { model_choice::EFFORT } else { "chat-model" };
                                         let effort = ui.make_persistent_id(egui::Id::new(salt)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Effort, effort);
                                         let model = ui.make_persistent_id(egui::Id::new("chat-model")).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Model, model);
-                                        if codex && !compact {
-                                            chosen_effort = model_choice::effort_picker(
-                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(), false,
+                                        let effort_picker = |ui: &mut egui::Ui, model: Option<&str>, effort: Option<&str>| {
+                                            if codex {
+                                                model_choice::effort_picker(ui, model, effort, compact)
+                                            } else {
+                                                model_choice::copilot_effort(ui, sessions, model, effort, compact)
+                                            }
+                                        };
+                                        if levels && !compact {
+                                            chosen_effort = effort_picker(
+                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
                                             );
                                         }
                                         let source = model_lists::Source {
                                             provider: agent,
                                             program: None,
                                             bound,
+                                            effort_of: None,
                                         };
                                         let offer = source.offer(ui.ctx());
                                         let models = &offer.models;
@@ -1901,8 +1911,8 @@ impl Chat {
                                                     ui.set_min_height(if offer.asking { 200.0 } else { 120.0 });
                                                     if compact {
                                                         ui.set_min_width(220.0);
-                                                        chosen_effort = model_choice::effort_picker(
-                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(), true,
+                                                        chosen_effort = effort_picker(
+                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
                                                         );
                                                     }
                                                     // Orca's Search models….
@@ -2727,7 +2737,7 @@ impl Chat {
             };
             let provider = self.provider;
             let model = self.model.clone();
-            let codex = self.reasoning.pick(&model);
+            let reasoning = self.reasoning.pick(&model);
             let permission = self.permission.clone();
             let plan = self.plan_mode(agent);
             let draft = self.recovery.scope().filter(|_| self.current.is_none());
@@ -2776,13 +2786,16 @@ impl Chat {
                         Some(id) => id,
                         None if provider == Provider::Codex => chats.create_interactive_codex(
                             &cwd,
-                            codex.as_ref(),
+                            reasoning.as_ref(),
                             permission.as_deref(),
                         )?,
                         None => {
                             let id = chats.create(&cwd, provider)?;
                             if model.is_some() {
                                 chats.options(id, Some(model), None)?;
+                            }
+                            if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
+                                chats.pick_effort(id, &pick)?;
                             }
                             if permission.is_some() {
                                 chats.set_permission(id, permission.as_deref())?;

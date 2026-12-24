@@ -1121,6 +1121,7 @@ impl Chats {
         // Claude runs a command only when it starts the message.
         let goal = options
             .goal
+            .as_ref()
             .filter(|_| !runs_command(info.provider, &prompt));
         let prompt = if let Some(goal) = goal {
             format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
@@ -1356,12 +1357,11 @@ impl Chats {
             plain_transcript(&tail)
         });
         if let Some(version) = copilot {
-            let full_access = options.permission.as_deref() == Some("full-access");
             let turn = self.copilot_turn(
                 &info,
                 sid,
                 previous.as_deref(),
-                (full_access, version, tools.acp()?),
+                (&options, version, tools.acp()?),
                 prompt,
                 (input, events),
             );
