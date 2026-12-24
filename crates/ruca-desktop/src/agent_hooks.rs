@@ -4,6 +4,7 @@
 // Another agent needs its events here, its config's place, and its name in `AGENTS` there.
 
 mod config;
+pub(crate) mod trust;
 
 use crate::{Desktop, egui, job::Job, settings};
 use ruca_sessions::agent_report::{self, State};
@@ -139,13 +140,13 @@ fn parse(said: &str) -> Option<Version> {
 /// Tests must never reach the config of the machine they run on.
 #[cfg(test)]
 fn refuse_real(path: &Path) -> io::Result<()> {
-    let real = std::env::home_dir().map(|home| home.join(".claude"));
-    let moved = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    if real
-        .into_iter()
-        .chain(moved)
-        .any(|root| path.starts_with(root))
-    {
+    let real = [".claude", ".claude.json", ".codex"]
+        .iter()
+        .filter_map(|name| Some(std::env::home_dir()?.join(name)));
+    let moved = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(PathBuf::from));
+    if real.chain(moved).any(|root| path.starts_with(root)) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())

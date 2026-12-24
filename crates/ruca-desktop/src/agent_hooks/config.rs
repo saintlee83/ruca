@@ -8,11 +8,12 @@ use serde_json::value::RawValue;
 use std::{
     fmt, fs,
     io::{self, Write},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
 /// An object whose members keep their order and their text.
-struct Object<'a>(Vec<(String, &'a str)>);
+pub(super) struct Object<'a>(pub(super) Vec<(String, &'a str)>);
 
 impl<'de: 'a, 'a> Deserialize<'de> for Object<'a> {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
@@ -180,8 +181,12 @@ fn target(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn read(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+    match path.metadata() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        Ok(meta) if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } => {
+            Err(io::Error::other("it is not a file of yours"))
+        }
+        Ok(_) => fs::read_to_string(path).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
