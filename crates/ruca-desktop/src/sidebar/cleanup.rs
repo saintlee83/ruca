@@ -209,10 +209,8 @@ impl Cleanup {
         item.is_some_and(|item| item.path == path)
     }
 
-    pub(crate) fn finish(&self) {
-        if let Some(run) = &self.run {
-            run.finish();
-        }
+    pub(super) fn finish(&self) -> Option<PathBuf> {
+        self.run.as_ref()?.finish()
     }
 
     /// The titles chosen in the list and how many it has, once all was read.

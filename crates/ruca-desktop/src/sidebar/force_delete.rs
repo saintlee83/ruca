@@ -200,11 +200,11 @@ impl ForceDelete {
         matches!(self.step, Step::Deleting(..))
     }
 
-    /// Lets a deletion that has begun end, when no frame will come any more.
-    pub(super) fn finish(&self) {
-        if let Step::Deleting(job, _) = &self.step {
-            job.settle(std::time::Duration::MAX);
-        }
+    /// Lets a deletion that has begun end, when no frame will come any more. Whether the
+    /// worktree is gone.
+    pub(super) fn finish(&self) -> bool {
+        matches!(&self.step, Step::Deleting(job, _)
+            if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
     }
 
     /// Whether the button has its place. It has from the start, or it would appear under a

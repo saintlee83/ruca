@@ -285,13 +285,22 @@ impl Desktop {
             || matches!(&self.prompt, Some(Prompt::Delete(_, Some(force))) if force.deleting())
     }
 
-    /// Lets it end when no frame will come any more.
-    pub(crate) fn finish_deletion(&self) {
-        if let Some(deletion) = &self.deletion {
-            deletion.job.settle(std::time::Duration::MAX);
+    /// Lets every kind of deletion end when no frame will come any more, and lets go of what
+    /// is gone, for the last save.
+    pub(crate) fn finish_deletion(&mut self) {
+        let mut gone = Vec::from_iter(self.cleanup.finish());
+        if let Some(deletion) = self.deletion.take()
+            && let Some(Ok((paths, _))) = deletion.job.settle(std::time::Duration::MAX)
+        {
+            gone.extend(paths);
         }
-        if let Some(Prompt::Delete(_, Some(force))) = &self.prompt {
-            force.finish();
+        if let Some(Prompt::Delete(plan, Some(force))) = &self.prompt
+            && force.finish()
+        {
+            gone.push(plan.workspace.path.clone());
+        }
+        for path in &gone {
+            self.let_go(path);
         }
     }
 }

@@ -65,6 +65,8 @@ fn a_window_asked_to_close_waits_for_the_deletion_and_then_closes() -> io::Resul
     let app = h.state_mut();
     let project = app.project.clone().unwrap();
     let plan = app.store.preview_removal(&project, &topic.path)?;
+    let key = topic.path.to_str().unwrap().to_owned();
+    app.saved.workspaces.insert(key.clone(), Default::default());
     app.delete_worktree(&ctx, plan, None)?;
     // Nothing goes there meanwhile.
     assert!(app.vanishes(&topic.path));
@@ -73,5 +75,7 @@ fn a_window_asked_to_close_waits_for_the_deletion_and_then_closes() -> io::Resul
     assert!(matches!(app.next, Some(Navigation::Close)));
     app.finish_deletion();
     assert!(!topic.path.exists());
+    // Nor does the last save keep its tabs.
+    assert!(!app.saved.workspaces.contains_key(&key));
     Ok(())
 }

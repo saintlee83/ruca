@@ -3809,7 +3809,6 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
-        self.cleanup.finish();
         self.finish_deletion();
         self.end_creation();
         self.finish_window_writes();
