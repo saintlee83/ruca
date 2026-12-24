@@ -6057,6 +6057,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
@@ -8355,6 +8357,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();

@@ -67,6 +67,9 @@ pub(crate) struct ProjectPage {
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
     pub shared: Vec<String>,
     pub adding: String,
+    /// Orca's Agent folder trust, saved as it is chosen.
+    #[cfg(unix)]
+    pub agents_ask_trust: bool,
 }
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
@@ -4483,6 +4486,11 @@ impl Desktop {
             base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
+            #[cfg(unix)]
+            agents_ask_trust: self
+                .store
+                .agents_ask_trust(&project.path)
+                .unwrap_or_default(),
             project,
         }
     }
