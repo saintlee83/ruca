@@ -62,6 +62,9 @@ impl Chats {
                 .parent()
                 .ok_or_else(|| invalid("The session store has no profile directory"))?;
             let mut command = Command::new(worker.canonicalize()?);
+            // An app started from the Finder lacks the folders the user's own commands are in.
+            shell_env::settle();
+            shell_env::lend(&mut command, false);
             command
                 .arg(WORKER)
                 .arg(chat.to_string())
