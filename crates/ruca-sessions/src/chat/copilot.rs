@@ -3,7 +3,6 @@
 //! store, so either can continue what the other began.
 use super::{
     Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid, db_err,
-    delegation::Agent,
     edits::{Edit, Kind, Outcome},
     images::Message,
     invalid, params, steps, subagents,
@@ -51,7 +50,7 @@ pub(super) fn ask_version(probe: &mut Command) -> io::Result<Option<Version>> {
 }
 
 /// Completes the command that starts Copilot, once it is a version that can hold the turn.
-pub(super) fn command(agent: &Agent, cmd: &mut Command) -> io::Result<Version> {
+pub(super) fn command(agent: &super::delegation::Agent, cmd: &mut Command) -> io::Result<Version> {
     let mut probe = agent.command();
     for name in PERMISSION_ENV {
         cmd.env_remove(name);
