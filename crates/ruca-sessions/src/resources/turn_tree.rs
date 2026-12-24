@@ -162,6 +162,11 @@ fn stands_alone(pid: u32) -> io::Result<bool> {
     })
 }
 
+/// Whether the process is a session's worker.
+pub(super) fn is_worker(pid: u32) -> io::Result<bool> {
+    Ok(start_of_argv(pid)?[1] == crate::WORKER.as_bytes())
+}
+
 #[cfg(target_os = "linux")]
 fn all() -> io::Result<Vec<u32>> {
     Ok(std::fs::read_dir("/proc")?
