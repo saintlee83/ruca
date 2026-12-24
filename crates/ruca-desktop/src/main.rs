@@ -430,7 +430,23 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
             slug.push('-');
         }
     }
-    let slug = slug.trim_end_matches('-');
+    // What Git refuses in a branch's name goes: an empty part, dots at an edge or in a row, and
+    // `.lock` at the end.
+    let slug = slug
+        .split('/')
+        .map(|part| {
+            let mut part = part.trim_matches(['.', '-']).to_owned();
+            while part.contains("..") {
+                part = part.replace("..", ".");
+            }
+            match part.strip_suffix(".lock") {
+                Some(rest) => format!("{rest}-lock"),
+                None => part,
+            }
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
     if slug.is_empty() {
         format!("{prefix}workspace-{:x}", stamp & 0xffff)
     } else {
@@ -1158,6 +1174,8 @@ struct Desktop {
     waiting_setups: Vec<creation::Waiting>,
     /// Orca's card for the local base branch a creation could not update.
     local_base: local_base::LocalBase,
+    /// A worktree being deleted, with its children when they go too.
+    deletion: Option<sidebar::Deletion>,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
     catalog_recovery: catalog_recovery::Recovery,
@@ -1412,6 +1430,7 @@ impl Desktop {
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
             local_base: Default::default(),
+            deletion: None,
             provision: None,
             catalog_recovery: Default::default(),
             error: None,
@@ -1468,7 +1487,7 @@ impl Desktop {
 
     /// A worktree whose files are going would vanish under the user.
     fn vanishes(&mut self, workspace: &Path) -> bool {
-        let deleted = self.cleanup.deletes(workspace);
+        let deleted = self.deletes(workspace);
         if deleted {
             self.error = Some("This workspace is being deleted.".into());
         }
@@ -1691,7 +1710,7 @@ impl Desktop {
                         let mut terminal = match attached {
                             Ok(terminal) => terminal,
                             Err(e) => {
-                                unread = Some(e);
+                                unread = Some((id, e));
                                 return None;
                             }
                         };
@@ -1777,18 +1796,27 @@ impl Desktop {
                 pinned = list.len();
             }
         }
-        if let Some(e) = unread.filter(|_| !visit) {
-            return Err(e);
-        }
         for id in running {
-            let session = self.sessions.open(id)?;
-            // A pane that was just closed does not come back while its program ends.
-            if session.stop_requested()? {
-                continue;
+            let rows = self.settings.scrollback_rows;
+            let attached = self.sessions.open(id).and_then(|session| {
+                // A pane that was just closed does not come back while its program ends.
+                (!session.stop_requested()?)
+                    .then(|| Terminal::attach_with_scrollback(session, rows))
+                    .transpose()
+            });
+            match attached {
+                Ok(pane) => list.extend(pane.map(|t| Tab::Terminal(split::Split::Leaf(t)))),
+                Err(e) => unread = Some((id, e)),
             }
-            list.push(Tab::Terminal(split::Split::Leaf(
-                Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)?,
-            )));
+        }
+        if let Some((id, e)) = unread {
+            if !visit {
+                return Err(e);
+            }
+            // The other panes come back without it.
+            self.error = Some(format!(
+                "Terminal session {id} could not be reopened: {e}. Nothing of it was changed. If it still runs, attach it from Session history in the + menu."
+            ));
         }
         // A pane comes back under the name it was given.
         for tab in &mut list {
@@ -2215,21 +2243,31 @@ impl Desktop {
         }
     }
 
-    /// Clones `url` under `parent`, or creates an empty repository at `parent` without one.
-    fn start_provision(&mut self, ctx: &egui::Context, parent: String, url: String) {
+    /// Clones `url` under `parent`, or creates an empty repository called `name` there without
+    /// one. The dialog stays, with why, while another is being set up: its result would be lost.
+    fn start_provision(&mut self, ctx: &egui::Context, parent: String, name: String, url: String) {
+        if self.provision.is_some() {
+            self.error = Some(
+                "Another repository is still being set up. Try again once it is there.".to_owned(),
+            );
+            return;
+        }
         let store = self.store.clone();
         self.provision = Some(job::Job::start(ctx, move || {
-            let (target, source) = match clone_name(&url) {
-                Some(name) if parent.is_empty() => {
-                    let parent = store.default_create_parent()?;
-                    std::fs::create_dir_all(&parent)?;
-                    (parent.join(name), Some(url.trim()))
-                }
-                Some(name) => (Path::new(&parent).join(name), Some(url.trim())),
-                None if url.trim().is_empty() => (PathBuf::from(&parent), None),
+            let (name, source) = match clone_name(&url) {
+                Some(name) => (name, Some(url.trim())),
+                None if url.trim().is_empty() => (name.trim(), None),
                 None => return Err(io::Error::other("The URL does not name a repository.")),
             };
-            store.provision(&target, ProjectKind::Git, source)
+            let parent = match parent.trim() {
+                "" => {
+                    let parent = store.default_create_parent()?;
+                    std::fs::create_dir_all(&parent)?;
+                    parent
+                }
+                parent => PathBuf::from(parent),
+            };
+            store.provision(&parent.join(name), ProjectKind::Git, source)
         }));
         self.error = None;
         self.form = None;
@@ -3236,12 +3274,12 @@ impl Desktop {
                                         add = Some(PathBuf::from(path.trim()));
                                     }
                                     AddStep::Clone => {
-                                        provision = Some((path.clone(), url.clone()));
+                                        provision =
+                                            Some((path.clone(), String::new(), url.clone()));
                                     }
                                     AddStep::Create => {
-                                        let target = Path::new(path.trim()).join(name.trim());
                                         provision =
-                                            Some((target.display().to_string(), String::new()));
+                                            Some((path.clone(), name.clone(), String::new()));
                                     }
                                 },
                                 Form::Worktree {
@@ -3370,8 +3408,8 @@ impl Desktop {
             self.form = None;
             self.next = Some(Navigation::AddProject(path));
         }
-        if let Some((parent, url)) = provision {
-            self.start_provision(ctx, parent, url);
+        if let Some((parent, name, url)) = provision {
+            self.start_provision(ctx, parent, name, url);
         }
         if let Some(asked) = create {
             // The draft is kept until the worktree is made, to reopen if it fails.
@@ -3812,7 +3850,8 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
-        self.cleanup.finish();
+        self.finish_deletion();
+        self.end_creation();
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -5621,12 +5660,12 @@ mod tests {
         let app = harness.state_mut();
         app.skills.home = Some(home);
         app.page = Page::Skills;
-        wait_for(&mut harness, "1 skills");
+        wait_for(&mut harness, "1 skill");
         harness.get_by_label("Global skills");
         harness.get_by_label("Read PDFs").click();
         harness.run_steps(3);
         harness.get_by_label("About this skill");
-        harness.get_by_label("Reading PDFs");
+        wait_for(&mut harness, "Reading PDFs");
         Ok(())
     }
 
@@ -7964,7 +8003,7 @@ mod tests {
 
         ask_to_delete(&mut harness, "feature/clean");
         harness.get_by_label("Delete worktree").click();
-        harness.run_steps(4);
+        deleted(&mut harness);
         let app = harness.state();
         assert_eq!(app.error, None);
         assert!(!clean.path.exists());
@@ -7975,6 +8014,18 @@ mod tests {
             .collect();
         assert_eq!(left, ["main", "feature/changed"]);
         Ok(())
+    }
+
+    /// Lets a deletion that was confirmed end.
+    fn deleted(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        harness.run_steps(2);
+        while harness.state().deletion.is_some() {
+            assert!(std::time::Instant::now() < deadline, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.step();
+        }
+        harness.run_steps(4);
     }
 
     #[test]
@@ -8041,7 +8092,7 @@ mod tests {
                 harness.get_by_label("Delete").click();
                 harness.run_steps(2);
                 press(harness, choice, egui::PointerButton::Primary);
-                harness.run_steps(4);
+                deleted(harness);
             };
         delete(
             &mut harness,
@@ -8071,7 +8122,7 @@ mod tests {
             "Detach and keep child workspaces",
             egui::PointerButton::Primary,
         );
-        harness.run_steps(4);
+        deleted(&mut harness);
         assert!(moved.path.exists());
         // Its child was not detached for a deletion that did not happen.
         let lineage = harness.state().store.lineage(&project)?;
@@ -8086,7 +8137,7 @@ mod tests {
         harness.run_steps(2);
         std::fs::write(busy.path.join("unsaved work"), "x")?;
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
-        harness.run_steps(4);
+        deleted(&mut harness);
         assert!(busy.path.exists() && busy_child.path.exists());
         std::fs::remove_file(busy.path.join("unsaved work"))?;
         press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
@@ -8097,7 +8148,7 @@ mod tests {
             .store
             .set_parent(&project, &busy_child.path, None)?;
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
-        harness.run_steps(4);
+        deleted(&mut harness);
         assert!(busy.path.exists() && busy_child.path.exists());
         // A parent on no branch is not offered the choices: the store would refuse it.
         let detached = made_after(&harness, "detached/parent", None)?;
@@ -8175,7 +8226,7 @@ mod tests {
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
-        harness.run_steps(4);
+        deleted(&mut harness);
         assert!(edit_top.path.exists() && edit_middle.path.exists() && edit_bottom.path.exists());
         Ok(())
     }
@@ -8430,6 +8481,32 @@ mod tests {
         harness.get_by_label("Create project").click();
         finished(&mut harness, 3);
         assert!(parent.join("fresh/.git").exists());
+
+        // Without a parent folder it goes where a clone would, not where the app was started.
+        let usual = base.join("usual");
+        harness
+            .state()
+            .store
+            .set_default_create_parent(Some(usual.clone()))?;
+        let app = harness.state_mut();
+        app.start_provision(
+            &egui::Context::default(),
+            String::new(),
+            "placed".into(),
+            String::new(),
+        );
+        // A second one waits for the first, which would otherwise never be opened.
+        app.open_project_form();
+        app.start_provision(
+            &egui::Context::default(),
+            parent.display().to_string(),
+            "second".into(),
+            String::new(),
+        );
+        assert!(app.form.is_some() && app.error.take().is_some());
+        app.form = None;
+        finished(&mut harness, 4);
+        assert!(usual.join("placed/.git").exists() && !parent.join("second").exists());
 
         // The cloned project takes another name and a base branch; a branch it lacks is refused.
         let project = harness.state().projects[1].clone();
@@ -10051,6 +10128,17 @@ mod tests {
         assert_eq!(branch_for("Fix login", "me/", "me/", 0), "me/fix-login");
         assert_eq!(branch_for("🚀 Ship it!", "", "", 0), "ship-it");
         assert_eq!(branch_for("", "", "me/", 0xabc), "me/workspace-abc");
+        // A sentence is a name too, whatever Git refuses in a branch.
+        for (name, branch) in [
+            ("Fix the login.", "fix-the-login"),
+            ("Wait... what?", "wait.-what"),
+            ("Update Cargo.lock", "update-cargo-lock"),
+            ("/tmp//files/", "tmp/files"),
+            ("docs/.github", "docs/github"),
+            ("...", "workspace-abc"),
+        ] {
+            assert_eq!(branch_for(name, "", "", 0xabc), branch);
+        }
     }
 
     #[test]
