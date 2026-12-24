@@ -211,6 +211,7 @@ impl Desktop {
     /// another update or a close_requested event.
     pub(crate) fn finish_window_writes(&mut self) {
         if let Some(ctx) = self.window_writes.exit_context.take() {
+            self.take_imported_themes(&ctx, std::time::Duration::from_secs(2));
             self.save_state(&ctx);
         }
     }

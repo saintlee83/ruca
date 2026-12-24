@@ -1769,6 +1769,27 @@ impl Desktop {
         }
     }
 
+    /// Keeps the themes once they are read, also when another page is open by then.
+    pub(crate) fn take_imported_themes(&mut self, ctx: &egui::Context, wait: std::time::Duration) {
+        let job = self.importing_themes.as_ref();
+        let Some(read) = job.and_then(|job| job.settle(wait)) else {
+            return;
+        };
+        self.importing_themes = None;
+        match read {
+            Ok(themes) => {
+                let count = themes.len();
+                let kept = &mut self.settings.custom_terminal_themes;
+                for theme in themes {
+                    kept.retain(|t| t.name != theme.name);
+                    kept.push(theme);
+                }
+                crate::toast::info(ctx, format!("Imported {count} themes"));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Orca's Terminal themes: a palette for a dark and a light app, imports from other
     /// terminals, and colors laid over the palette in use.
     fn terminal_theme_settings(&mut self, ui: &mut Ui) {
@@ -1804,21 +1825,6 @@ impl Desktop {
                             }
                         });
                 });
-            }
-            if let Some(read) = self.importing_themes.as_ref().and_then(Job::poll) {
-                self.importing_themes = None;
-                match read {
-                    Ok(themes) => {
-                        let count = themes.len();
-                        let kept = &mut self.settings.custom_terminal_themes;
-                        for theme in themes {
-                            kept.retain(|t| t.name != theme.name);
-                            kept.push(theme);
-                        }
-                        crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
             }
             row(ui, "Import themes", "", |ui| {
                 for (label, source) in [

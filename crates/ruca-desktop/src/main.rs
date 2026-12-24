@@ -2481,6 +2481,7 @@ impl Desktop {
 
     fn dialog(&mut self, ctx: &egui::Context) {
         self.poll_username(ctx);
+        self.take_imported_themes(ctx, std::time::Duration::ZERO);
         // Worked out before the form is borrowed.
         let prefix = match self.form {
             Some(Form::Worktree { .. }) => self.branch_prefix(),

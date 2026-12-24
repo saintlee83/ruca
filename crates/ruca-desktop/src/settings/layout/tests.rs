@@ -279,7 +279,8 @@ fn the_git_name_the_totals_and_imported_themes_are_read_off_the_ui_thread() -> i
     let job = Job::start(&h.ctx, move || Ok(vec![theme]));
     h.state_mut().importing_themes = Some(job);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    for pane in [Pane::Stats, Pane::Git, Pane::Terminal, Pane::Appearance] {
+    // The themes are taken although their page is not opened again.
+    for pane in [Pane::Stats, Pane::Git, Pane::Appearance] {
         h.state_mut().settings_pane = pane;
         while match pane {
             Pane::Stats => h.query_by_label("Agents spawned").is_none(),
@@ -294,5 +295,21 @@ fn the_git_name_the_totals_and_imported_themes_are_read_off_the_ui_thread() -> i
     }
     assert!(h.state().importing_themes.is_none());
     assert_eq!(h.state().settings.custom_terminal_themes[0].name, "Mine");
+
+    // And quitting waits for them.
+    let late = CustomTheme {
+        name: "Late".into(),
+        palette: crate::terminal_themes::BUILT_IN[0].palette(),
+    };
+    let job = Job::start(&h.ctx, move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Ok(vec![late])
+    });
+    h.state_mut().importing_themes = Some(job);
+    let ctx = h.ctx.clone();
+    h.state_mut().window_writes.remember_context(&ctx);
+    h.state_mut().finish_window_writes();
+    let (saved, _) = crate::state::Saved::load(h.state().store.profile_dir());
+    assert_eq!(saved.settings.custom_terminal_themes[1].name, "Late");
     Ok(())
 }
