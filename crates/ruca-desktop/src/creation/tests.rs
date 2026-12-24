@@ -714,3 +714,29 @@ fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<
     assert_eq!(drop(&mut h), "Read @notes @notes ");
     Ok(())
 }
+
+#[test]
+fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::Result<()> {
+    use crate::state::{SavedTab, SavedTabs};
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let request = asked(&app, "issue-7");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    let path = made.workspace.path.clone();
+    let strip = SavedTabs {
+        tabs: vec![SavedTab::File("notes".into())],
+        ..Default::default()
+    };
+    let key = path.to_str().unwrap().to_owned();
+    app.saved.workspaces.insert(key, strip);
+    app.open_created(&ctx, *made);
+    assert_eq!(app.workspace.as_ref(), Some(&path));
+    let old = |tab: &Tab| matches!(tab, Tab::File(_));
+    assert!(!app.benches[&path].list.iter().any(old));
+    Ok(())
+}

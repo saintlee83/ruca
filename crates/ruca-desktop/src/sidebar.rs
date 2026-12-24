@@ -4680,6 +4680,7 @@ impl Desktop {
 
     fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
+        self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

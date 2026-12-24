@@ -454,6 +454,10 @@ impl Desktop {
             self.recover_launch_draft(ctx);
             return;
         }
+        // An earlier workspace here may have been deleted outside of Ruca.
+        if !self.benches.contains_key(path) {
+            self.forget_workspace(path);
+        }
         self.select_project(Some(target.project.clone()), Some(path.clone()));
         if self.workspace.as_ref() != Some(path) || self.explorer.is_none() || self.error.is_some()
         {
