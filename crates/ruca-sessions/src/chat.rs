@@ -1042,6 +1042,8 @@ pub(super) fn run_turn_if_requested() -> bool {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let over = crate::resources::turn_tree::guard().ok();
         let scrub = bots::own_tools::launch::scrub;
+        // Without one the turn goes ahead, and Rewind says that there is none.
+        let _ = chats.snapshot_files(sid);
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
@@ -1082,6 +1084,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                 crate::outlast(end)?;
             }
         }
+        let _ = chats.tidy_snapshots(sid);
         result
     })();
     if let Err(e) = result {
