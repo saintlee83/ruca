@@ -131,3 +131,38 @@ fn a_page_opens_only_with_the_button_and_only_from_the_window_that_was_first() -
     assert!(!opened(&h));
     Ok(())
 }
+
+#[test]
+fn a_page_that_is_done_meanwhile_is_not_opened() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let mut request = json!({"subtype":"elicitation","mcp_server_name":"docs","message":"Sign in",
+        "mode":"url","url":"https://a.example/x","elicitation_id":"e"});
+    let item = f.codex(request.clone());
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| {
+        says(h, "The MCP server docs asks you to open a page")
+            && h.query_by_label("Open page").is_some()
+    });
+    request["completed"] = true.into();
+    let sql = "UPDATE chat_asks SET request=? WHERE item=?";
+    f.db.execute(sql, [&request.to_string(), &item]).unwrap();
+    until(&mut h, "the notice", |h| {
+        says(
+            h,
+            "The server says that this page is already done. You need not open it.",
+        ) && h.query_by_label("Open page").is_none()
+    });
+    press(&mut h, "Continue");
+    until(&mut h, "the answer", |h| {
+        let commands = &h.output().platform_output.commands;
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, OutputCommand::OpenUrl(_)))
+        );
+        f.answer(&item).is_some()
+    });
+    assert_eq!(f.answer(&item), Some(json!("once")));
+    Ok(())
+}

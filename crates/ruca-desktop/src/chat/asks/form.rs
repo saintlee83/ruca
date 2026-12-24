@@ -143,10 +143,19 @@ pub(super) fn page(ui: &mut Ui, page: &Page, subagent: bool, ready: bool) -> Opt
         ui.add(egui::Label::new(RichText::new(&page.host).strong()).wrap());
         ui.weak("Full address");
         ui.add(super::mono(&page.url));
-        ui.weak("Open it only if you know this site and expected this. It opens in your browser.");
+        ui.weak(if page.completed {
+            "The server says that this page is already done. You need not open it."
+        } else {
+            "Open it only if you know this site and expected this. It opens in your browser."
+        });
         message(ui, &page.message);
     });
-    buttons(ui, "Open page", ready)
+    let yes = if page.completed {
+        "Continue"
+    } else {
+        "Open page"
+    };
+    buttons(ui, yes, ready)
 }
 
 /// [`Page`] with its hidden characters written out. Its address has none.
