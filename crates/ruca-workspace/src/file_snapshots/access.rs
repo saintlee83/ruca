@@ -3,11 +3,17 @@
 //! between two looks. So what is open like that is neither kept nor touched.
 use super::*;
 
+/// macOS asks the user before it first opens what has this.
+#[cfg(target_os = "macos")]
+const QUARANTINE: &str = "com.apple.quarantine";
+
 /// A file's or folder's permission bits, and the group that the middle three are for.
 #[derive(Clone, Copy)]
 pub(super) struct Rights {
     pub mode: u32,
     pub group: u32,
+    /// macOS knows that it was downloaded.
+    pub downloaded: bool,
 }
 
 impl Rights {
@@ -15,14 +21,29 @@ impl Rights {
     pub const USUAL: Self = Self {
         mode: 0o755,
         group: 0,
+        downloaded: false,
     };
 
-    pub fn of(meta: &fs::Metadata) -> Self {
+    pub fn of(file: &File) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
-        Self {
+        let meta = file.metadata()?;
+        #[cfg(target_os = "macos")]
+        let downloaded = match xattr::FileExt::get_xattr(file, QUARANTINE) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => false,
+            mark => mark?.is_some(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let downloaded = false;
+        Ok(Self {
             mode: meta.mode() & 0o777,
             group: meta.gid(),
-        }
+            downloaded,
+        })
+    }
+
+    /// Whether Git's own modes and the usual owner say it all.
+    pub fn plain(self, mode: u32) -> bool {
+        self.mode == mode && !self.downloaded
     }
 
     /// The bits that are the same for the people of this group. In another group than its own,
@@ -40,6 +61,10 @@ impl Rights {
     /// where the user may not give it to the other one.
     pub fn give(self, file: &File) -> io::Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+        #[cfg(target_os = "macos")]
+        if self.downloaded {
+            xattr::FileExt::set_xattr(file, QUARANTINE, b"0081;00000000;Ruca;")?;
+        }
         let mut group = file.metadata()?.gid();
         if self.mode_in(group) != self.mode && fchown(file, None, Some(self.group)).is_ok() {
             group = self.group;
@@ -66,6 +91,8 @@ fn shared(owner: u32, mode: u32, me: u32, own_group: impl FnOnce() -> bool) -> b
 
 /// Most Linux systems give each account a group of its own, with the same name and number, and
 /// let it write to what the account makes. Whether this is such a group, with nobody else in it.
+/// A process that kept the group's number after its account was removed from it goes unseen, as
+/// it does for every program that reads those files.
 #[cfg(target_os = "linux")]
 fn has_own_group(me: u32) -> bool {
     use std::sync::{Mutex, PoisonError};

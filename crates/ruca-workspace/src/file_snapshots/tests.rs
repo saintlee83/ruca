@@ -729,8 +729,8 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     use std::os::unix::fs::{MetadataExt, chown};
     let f = Fixture::new();
     let rights = |path: &str| {
-        let Rights { mode, group } = Rights::of(&fs::metadata(f.at(path)).unwrap());
-        (mode, group)
+        let rights = Rights::of(&File::open(f.at(path)).unwrap()).unwrap();
+        (rights.mode, rights.group)
     };
     let set = |path: &str, mode| {
         fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
@@ -746,8 +746,12 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     ] {
         f.write("foreign", "one");
         let file = File::open(f.at("foreign")).unwrap();
-        let group = foreign;
-        Rights { mode, group }.give(&file).unwrap();
+        let given = Rights {
+            mode,
+            group: foreign,
+            downloaded: false,
+        };
+        given.give(&file).unwrap();
         assert_eq!(rights("foreign").0, left, "{mode:o}");
     }
     fs::remove_file(f.at("foreign")).unwrap();
@@ -790,6 +794,50 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     chown(f.at("folder"), None, Some(usual)).unwrap();
     f.restore(name);
     assert_eq!(rights("folder/gone").0, 0o600);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_download_that_comes_back_is_still_marked_as_one() {
+    const MARK: &str = "com.apple.quarantine";
+    let f = Fixture::new();
+    for path in ["own", "gone", "changed", "app/tool"] {
+        f.write(path, "one");
+    }
+    let marked = ["gone", "changed", "app", "app/tool"];
+    for path in marked {
+        xattr::set(f.at(path), MARK, b"0083;00000001;Safari;").unwrap();
+    }
+    let name = f.take();
+    for path in ["own", "gone", "changed"] {
+        fs::remove_file(f.at(path)).unwrap();
+    }
+    fs::remove_dir_all(f.at("app")).unwrap();
+    f.write("changed", "two");
+    f.restore(name);
+    let is_marked = |path: &str| xattr::get(f.at(path), MARK).unwrap().is_some();
+    assert!(marked.into_iter().all(is_marked) && !is_marked("own"));
+
+    // Also when the files go back to what they were before a restore.
+    fs::write(f.at("gone"), "two").unwrap();
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().undo().unwrap();
+    assert_eq!(fs::read_to_string(f.at("gone")).unwrap(), "two");
+    assert!(is_marked("gone"));
+}
+
+#[test]
+fn nothing_is_kept_where_the_profile_lets_another_account_in() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    fs::create_dir_all(f.root.path().join("profile")).unwrap();
+    access::tests::admit(&f.root.path().join("profile"));
+    assert!(
+        f.open()
+            .err()
+            .is_some_and(|e| e.to_string().contains("Ruca's own data"))
+    );
 }
 
 #[test]

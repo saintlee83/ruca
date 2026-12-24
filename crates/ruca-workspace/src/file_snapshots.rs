@@ -302,7 +302,7 @@ impl Walk<'_> {
         if repository || access::open_to_others(&dir) {
             return Ok(Found::Leave);
         }
-        let rights = Rights::of(&dir.metadata()?);
+        let rights = Rights::of(&dir)?;
         self.way.push((folder.to_vec(), Dir::from_std_file(dir)));
         Ok(Found::Take(0, rights))
     }
@@ -357,7 +357,7 @@ impl Walk<'_> {
             file => file?,
         };
         let meta = file.metadata()?;
-        let rights = Rights::of(&meta);
+        let rights = Rights::of(&file)?;
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
             if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
@@ -421,6 +421,12 @@ impl Snapshots {
 
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
+        // It can have got access rules from the profile's folder.
+        if access::open_to_others(&File::open(&place)?) {
+            return Err(invalid(
+                "Other accounts have access to the folder of Ruca's own data, so it keeps no snapshots of files there.",
+            ));
+        }
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
@@ -500,7 +506,8 @@ impl Snapshots {
 
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
-    /// say: three octal digits, the group's number, a space and the path for each such file or folder.
+    /// say: three octal digits, the group's number, `d` for a download, a space and the path for
+    /// each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
         if access::open_to_others(&root) {
@@ -528,11 +535,12 @@ impl Snapshots {
         let mut walk = Walk {
             dir: &self.dir,
             way: vec![],
-            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root.metadata()?)))]),
+            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root)?))]),
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
-        let mut note = |path: &[u8], Rights { mode, group }: Rights| {
-            modes.extend(format!("{mode:03o}{group} ").bytes());
+        let mut note = |path: &[u8], rights: Rights| {
+            let mark = if rights.downloaded { "d" } else { "" };
+            modes.extend(format!("{:03o}{}{mark} ", rights.mode, rights.group).bytes());
             modes.extend(path);
             modes.push(0);
         };
@@ -544,7 +552,7 @@ impl Snapshots {
             match walk.look(path)? {
                 Found::Take(size, rights) => {
                     let program = rights.mode & 0o100 != 0;
-                    if rights.mode != if program { 0o755 } else { 0o644 } {
+                    if !rights.plain(if program { 0o755 } else { 0o644 }) {
                         note(path, rights);
                     }
                     if had.remove(path) {
@@ -561,7 +569,7 @@ impl Snapshots {
         }
         for (path, found) in &walk.folders {
             if let Found::Take(_, rights) = found
-                && rights.mode != Rights::USUAL.mode
+                && !rights.plain(Rights::USUAL.mode)
             {
                 note(path, *rights);
             }
