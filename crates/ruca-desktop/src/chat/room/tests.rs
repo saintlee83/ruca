@@ -150,8 +150,9 @@ impl Fixture {
                     chat
                 }
             };
-            // Within the missing worker's grace for the whole test.
-            let at = crate::sidebar::now_ms() + 600_000;
+            // Within the missing worker's grace for the whole test. One that never started has less.
+            let ahead = if state == "queued" { 10_000 } else { 600_000 };
+            let at = crate::sidebar::now_ms() + ahead;
             self.db
                 .execute(
                     "INSERT INTO turns(chat,session,prompt,state,answer,error,created) VALUES(?,?,'x',?,?,?,?)",
