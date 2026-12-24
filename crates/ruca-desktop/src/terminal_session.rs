@@ -164,6 +164,16 @@ impl Attachment {
         Some((*state, std::mem::take(new)))
     }
 
+    /// Whether [`Self::take_said`] has something to tell.
+    pub fn has_said(&self) -> bool {
+        self.parser.callbacks().7.is_some()
+    }
+
+    /// Whoever said it is gone, or was not that agent.
+    pub fn forget_said(&mut self) {
+        self.parser.callbacks_mut().7 = None;
+    }
+
     /// Prefer the owner's current state over the limited replay horizon.
     pub fn kitty_flags(&self) -> u8 {
         self.owner_keyboard.unwrap_or_else(|| {
@@ -935,6 +945,64 @@ mod tests {
             }
             assert!(worker.screen().contents().starts_with("top\n"));
             assert!(worker.screen().contents().ends_with("\nstatus"));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_just_full_wraps_after_a_snapshot_too() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(4), n(5), 24, Titles::default());
+        // Whole screen or a region, then a letter, a wide one or nothing in the last column.
+        // The last one has a full line in the region too, and the cursor below it.
+        for (region, line) in [
+            "\x1b[?6h",
+            "\x1b[2;3r\x1b[?6h",
+            "\x1b[2;3r\x1b[2H",
+            "\x1b[2;3r\x1b[2Habcde\x1b[4H",
+        ]
+        .into_iter()
+        .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
+        {
+            let (mut worker, mut attached) = (make(), make());
+            // The program's own saved cursor stays what it was.
+            worker.process(format!("\x1b[1;2H\x1b7{region}{line}").as_bytes());
+            attached.process(worker.screen().state_formatted().as_bytes());
+            for after in ["", "X", "X", "\x1b8Y"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
+                assert_eq!(
+                    attached.screen().contents_formatted(),
+                    worker.screen().contents_formatted(),
+                    "{region:?} {line:?} {after:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_what_a_program_saved_with_the_cursor() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(4), n(12), 24, Titles::default());
+        let start = "\x1b(0q\x1b(Bq\x1b[2;3r";
+        for saved in [
+            "",
+            "\x1b[2;4H\x1b[31m\x1b(0\x1b7",
+            "\x1b)0\x0e\x1b[?6h\x1b[2;2H\x1b7",
+            "\x1b[2;1Habcdefghijkl\x1b7",
+        ] {
+            let (mut worker, mut attached) = (make(), make());
+            worker.process(format!("{start}{saved}\x1b[m\x1b(B\x0f\x1b[?6l\x1b[4;5Hq").as_bytes());
+            attached.process(b"\x1b[3;3H\x1b)0\x0e\x1b[32m\x1b7");
+            attached.process(worker.screen().state_formatted().as_bytes());
+            for after in ["q", "\x1b8q", "\x1b[2;1Hx"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
+                assert_eq!(
+                    attached.screen().contents_formatted(),
+                    worker.screen().contents_formatted(),
+                    "{saved:?} {after:?}"
+                );
+            }
         }
     }
 

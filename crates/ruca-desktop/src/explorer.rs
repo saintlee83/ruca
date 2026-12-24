@@ -1,7 +1,8 @@
 pub(crate) mod copy;
-mod sparse;
+pub(crate) mod sparse;
 
 use crate::document::{Document, FileIdentity};
+use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,6 +69,9 @@ pub struct Explorer {
     /// Git's mark of each changed, untracked or ignored path, read with the tree: `M`, `A`,
     /// `D`, `U` for untracked, `C` for a conflict, `I` for ignored.
     marks: BTreeMap<PathBuf, char>,
+    /// The tree was read since the marks were asked for, and the marks being read.
+    marks_due: bool,
+    marking: Option<Job<BTreeMap<PathBuf, char>>>,
     /// How many entries a folder lists, past the first page of a large one.
     limits: BTreeMap<PathBuf, usize>,
     /// The folders that could not be read, with why.
@@ -94,6 +98,49 @@ fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Orca's import of a file or folder dropped from the system: copied into `folder` of the
+/// workspace under its own name, never over something already there. Links inside a
+/// folder copied are left out. The copy shows only once it is whole.
+// shortcut: another program that moves `folder` meanwhile makes this fail and leaves the
+// part copied in it; copy through folder handles if that ever matters. Ruca itself waits.
+pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let plain = folder
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    let name = source.file_name().filter(|_| plain);
+    let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
+    let into = workspace.join(folder);
+    // A folder copied into itself would copy its own copy, over and over.
+    if let (Ok(from), Ok(into)) = (source.canonicalize(), into.canonicalize())
+        && into.starts_with(&from)
+    {
+        return Err(io::Error::other("A folder cannot be copied into itself."));
+    }
+    let shown = name.to_string_lossy();
+    let kind = source.symlink_metadata()?.file_type();
+    if !kind.is_file() && !kind.is_dir() {
+        return Err(io::Error::other(format!(
+            "{shown} is a link or a special file, which cannot be copied in."
+        )));
+    }
+    let taken = || io::Error::other(format!("{shown} is already there."));
+    let target = into.join(name);
+    if target.symlink_metadata().is_ok() {
+        return Err(taken());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".ruca-import-")
+        .tempdir_in(&into)?;
+    let copy = stage.path().join(name);
+    copy_in(source, &copy)
+        .map_err(|e| io::Error::new(e.kind(), format!("{shown} was not copied in: {e}")))?;
+    ruca_workspace::rename_new(&copy, &target).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => taken(),
+        _ => e,
+    })?;
+    Ok(folder.join(name))
 }
 
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
@@ -195,7 +242,9 @@ impl Explorer {
             hide_ignored: false,
             follow_symlinks: false,
             hide_dotfiles: false,
-            marks: git_marks(path),
+            marks: BTreeMap::new(),
+            marks_due: true,
+            marking: None,
             limits: BTreeMap::new(),
             failed: BTreeMap::new(),
             folders: BTreeMap::new(),
@@ -255,6 +304,21 @@ impl Explorer {
         Ok(Folder { entries, truncated })
     }
 
+    /// Reads Git's marks again after the tree was read, on a worker: in a large repository Git
+    /// takes a second, and the tree is read after every change on disk. The last marks stay
+    /// until the new ones come.
+    pub fn read_marks(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
+            self.marking = None;
+            self.marks = result.unwrap_or_default();
+        }
+        if self.marks_due && self.marking.is_none() {
+            self.marks_due = false;
+            let path = self.path.clone();
+            self.marking = Some(Job::start(ctx, move || Ok(git_marks(&path))));
+        }
+    }
+
     /// Closes every folder but the workspace's own, as Orca's Collapse All does.
     pub fn collapse_all(&mut self) {
         self.folders
@@ -277,34 +341,6 @@ impl Explorer {
             self.folders.insert(directory, folder);
         }
         Ok(())
-    }
-
-    /// Orca's import of a file or folder dropped from the system: copied into `folder` of the
-    /// workspace under its own name, never over something already there. Links inside a
-    /// folder copied are left out.
-    pub fn import(&mut self, source: &Path, folder: &Path) -> io::Result<PathBuf> {
-        let plain = folder
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-        let name = source.file_name().filter(|_| plain);
-        let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
-        let target = self.path.join(folder).join(name);
-        // A folder copied into itself would copy its own copy, over and over.
-        if let (Ok(from), Ok(into)) = (source.canonicalize(), self.path.join(folder).canonicalize())
-            && into.starts_with(&from)
-        {
-            return Err(io::Error::other("A folder cannot be copied into itself."));
-        }
-        if target.symlink_metadata().is_ok() {
-            return Err(io::Error::other(format!(
-                "{} is already there.",
-                name.to_string_lossy()
-            )));
-        }
-        copy_in(source, &target)?;
-        let listing = self.read(folder)?;
-        self.folders.insert(folder.to_owned(), listing);
-        Ok(folder.join(name))
     }
 
     /// Lists the next page of a large folder.
@@ -369,11 +405,19 @@ impl Explorer {
         }
     }
 
+    /// The open documents and folders, by their full path.
+    pub fn shown(&self) -> impl Iterator<Item = PathBuf> {
+        let documents = self.documents.iter().map(|doc| &doc.path);
+        documents
+            .chain(self.folders.keys())
+            .map(|path| self.path.join(path))
+    }
+
     /// Reads every open folder again. A folder that is gone closes. A document without
     /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {
         self.scope.invalidate();
-        self.marks = git_marks(&self.path);
+        self.marks_due = true;
         for doc in &mut self.documents {
             if !doc.dirty() {
                 // A watcher echo must not invalidate a pending Undo on a
@@ -442,10 +486,10 @@ impl Explorer {
     }
 
     fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
-        // shortcut: an entry created at `to` between this check and the move is replaced, and a
-        // change of letter case alone is refused; use a no-replace rename to lift both.
+        // shortcut: an entry created at `to` between this check and the move is replaced; use a
+        // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
-        if self.root.symlink_metadata(&to).is_ok()
+        if self.root.symlink_metadata(&to).is_ok() && !self.respelled(from, &to)?
             || self.documents.iter().any(|doc| doc.path.starts_with(&to))
         {
             return Err(io::Error::other("That name is taken in this folder."));
@@ -466,6 +510,26 @@ impl Explorer {
             }
         }
         Ok(to)
+    }
+
+    /// Whether `to` finds the entry at `from` itself: its name in other letter case, or composed
+    /// another way, where the file system takes both for one. An entry spelled as `to` is another.
+    fn respelled(&self, from: &Path, to: &Path) -> io::Result<bool> {
+        let (Some(old), Some(new)) = (from.file_name(), to.file_name()) else {
+            return Ok(false);
+        };
+        if from.parent() != to.parent() || copy::reserved_name(old) != copy::reserved_name(new) {
+            return Ok(false);
+        }
+        let mut entries = match from.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(parent) => self.root.read_dir(parent)?,
+            None => self.root.entries()?,
+        };
+        let taken = entries.try_fold(false, |taken, entry| {
+            io::Result::Ok(taken || entry?.file_name() == new)
+        })?;
+        // A disk can tell case apart and still take two ways to compose a letter for one.
+        Ok(!taken && copy::same_entry(&self.root, from, to)?)
     }
 
     /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
@@ -709,21 +773,107 @@ mod tests {
         fs::create_dir_all(outside.join("kit/inner"))?;
         fs::write(outside.join("kit/inner/a.txt"), "a")?;
         fs::write(outside.join("note.md"), "n")?;
-        let mut e = Explorer::open(&root)?;
         assert_eq!(
-            e.import(&outside.join("kit"), Path::new("docs"))?,
+            import(&root, &outside.join("kit"), Path::new("docs"))?,
             Path::new("docs/kit")
         );
         assert_eq!(fs::read_to_string(root.join("docs/kit/inner/a.txt"))?, "a");
-        e.import(&outside.join("note.md"), Path::new(""))?;
-        assert!(e.import(&outside.join("note.md"), Path::new("")).is_err());
-        assert!(
-            e.import(&outside.join("note.md"), Path::new("../x"))
-                .is_err()
-        );
+        import(&root, &outside.join("note.md"), Path::new(""))?;
+        assert!(import(&root, &outside.join("note.md"), Path::new("")).is_err());
+        assert!(import(&root, &outside.join("note.md"), Path::new("../x")).is_err());
         // A folder dropped into itself is refused before anything is made.
-        assert!(e.import(&root.join("docs"), Path::new("docs/kit")).is_err());
+        assert!(import(&root, &root.join("docs"), Path::new("docs/kit")).is_err());
         assert!(!root.join("docs/kit/docs").exists());
+        // A link says it was left, and a copy that fails half-way leaves nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::os::unix::fs::symlink("note.md", outside.join("link"))?;
+            assert!(import(&root, &outside.join("link"), Path::new("")).is_err());
+            let locked = outside.join("kit/locked");
+            fs::write(&locked, "")?;
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+            if fs::File::open(&locked).is_err() {
+                assert!(import(&root, &outside.join("kit"), Path::new("")).is_err());
+            }
+        }
+        let mut left: Vec<_> = fs::read_dir(&root)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<_>>()?;
+        left.sort();
+        assert_eq!(left, ["docs", "note.md"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_changes_in_letter_case_alone_but_never_takes_another_s_place() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::write(root.join("readme.md"), "one")?;
+        fs::write(root.join("Notes.md"), "two")?;
+        let mut e = Explorer::open(root)?;
+        e.preview("readme.md".into())?;
+        e.documents[0].text.push('!');
+        assert_eq!(
+            e.rename(Path::new("readme.md"), "README.md")?,
+            Path::new("README.md")
+        );
+        let names = |e: &Explorer| -> Vec<OsString> {
+            e.rows().iter().map(|row| row.entry.name.clone()).collect()
+        };
+        assert_eq!(names(&e), ["Notes.md", "README.md"]);
+        // The open file follows with its edits and still saves.
+        assert_eq!(e.documents[0].path, Path::new("README.md"));
+        e.save(false, None, None)?;
+        assert_eq!(fs::read_to_string(root.join("README.md"))?, "one!");
+        assert!(e.rename(Path::new("README.md"), "README.md").is_err());
+        // Where case does not tell names apart, this one finds another file.
+        if root.join("NOTES.md").exists() {
+            assert!(e.rename(Path::new("README.md"), "NOTES.md").is_err());
+        }
+        assert_eq!(fs::read_to_string(root.join("Notes.md"))?, "two");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", root.join("link"))?;
+            assert_eq!(e.rename(Path::new("link"), "Link")?, Path::new("Link"));
+        }
+        // Some disks tell case apart, yet take two ways to compose a letter for one.
+        assert!(copy::same_entry(
+            &e.root,
+            Path::new("README.md"),
+            Path::new("README.md")
+        )?);
+        assert!(!copy::same_entry(
+            &e.root,
+            Path::new("README.md"),
+            Path::new("Notes.md")
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn git_s_marks_are_read_off_the_ui_thread() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        fs::write(tmp.path().join("new"), "")?;
+        let mut e = Explorer::open(tmp.path())?;
+        assert_eq!(e.mark(Path::new("new"), false), None);
+        let ctx = eframe::egui::Context::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while e.mark(Path::new("new"), false) != Some('U') {
+            assert!(std::time::Instant::now() < until, "no marks came");
+            e.read_marks(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // They stay while the next ones are read.
+        e.refresh()?;
+        e.read_marks(&ctx);
+        assert_eq!(e.mark(Path::new("new"), false), Some('U'));
         Ok(())
     }
 

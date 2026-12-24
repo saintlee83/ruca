@@ -99,6 +99,8 @@ pub(super) enum Found {
     Project(Project, io::Result<Vec<Listed>>),
     /// What Git says of the worktree at a path, and a checkout inside it.
     Evidence(PathBuf, io::Result<Evidence>, Option<PathBuf>),
+    /// Comes last, one worktree after another.
+    Size(PathBuf, io::Result<Size>),
 }
 
 pub(super) fn start(
@@ -106,6 +108,7 @@ pub(super) fn start(
     store: crate::Store,
     sessions: ruca_sessions::Store,
     projects: Vec<Project>,
+    only: Option<Only>,
 ) -> Reads<Found> {
     Reads::start(ctx, move |out| {
         let known = sessions.list().ok();
@@ -122,23 +125,29 @@ pub(super) fn start(
             if out.stop.load(Ordering::Relaxed) {
                 return;
             }
-            let listed = store
-                .listed_workspace_metadata(&project, true)
-                .map(|rows| -> Vec<_> {
-                    rows.into_iter()
-                        .filter(|(workspace, ..)| !workspace.is_main)
-                        .map(|(workspace, metadata, _)| Listed {
-                            moved: cleanup::last_moved(&workspace.path).and_then(|at| {
-                                let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
-                                at.as_millis().try_into().ok()
-                            }),
-                            workspace,
-                            metadata,
-                        })
-                        .collect()
-                });
+            let mut listed =
+                store
+                    .listed_workspace_metadata(&project, true)
+                    .map(|rows| -> Vec<_> {
+                        rows.into_iter()
+                            .filter(|(workspace, ..)| !workspace.is_main)
+                            .map(|(workspace, metadata, _)| Listed {
+                                moved: cleanup::last_moved(&workspace.path).and_then(|at| {
+                                    let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+                                    at.as_millis().try_into().ok()
+                                }),
+                                workspace,
+                                metadata,
+                            })
+                            .collect()
+                    });
             for row in listed.iter().flatten() {
                 checkouts.push(row.workspace.path.clone());
+            }
+            if let (Some(only), Ok(rows)) = (&only, &mut listed) {
+                rows.retain(|row| only.contains_key(&row.workspace.path));
+            }
+            for row in listed.iter().flatten() {
                 todo.push((project.clone(), row.workspace.path.clone()));
             }
             out.send(Found::Project(project, listed));
@@ -158,5 +167,12 @@ pub(super) fn start(
                 inside.cloned(),
             )
         });
+        for (_, path) in todo {
+            let size = cleanup::size(&path, &out.stop);
+            if out.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            out.send(Found::Size(path, size));
+        }
     })
 }
