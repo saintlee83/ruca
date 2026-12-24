@@ -519,14 +519,15 @@ impl Desktop {
                     }
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
-                let moved = match &prompt {
+                let free = self.file_copy.allow_moving(workspace, path);
+                let moved = free.and_then(|()| match &prompt {
                     Prompt::Move { folder, .. } => {
                         let folder = folder.trim().trim_matches('/');
                         explorer.move_into(path, drop_folder.unwrap_or(Path::new(folder)))
                     }
                     Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
                     _ => unreachable!("matched above"),
-                };
+                });
                 moved.map(|to| {
                     undo = Some((to.clone(), path.clone()));
                     // A file's path is also its tab key. Keep the active
@@ -585,6 +586,7 @@ impl Desktop {
                     {
                         return Ok(());
                     }
+                    self.file_copy.allow_moving(workspace, path)?;
                     explorer.removable(path)?;
                     trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
                     explorer.removed(path)

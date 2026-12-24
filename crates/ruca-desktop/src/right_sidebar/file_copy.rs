@@ -17,6 +17,8 @@ struct Pending {
     workspace: PathBuf,
     selection: Vec<PathBuf>,
     anchor: Option<PathBuf>,
+    /// The folder files dropped from the system are copied into, by its path.
+    importing: Option<PathBuf>,
     worker: JoinHandle<io::Result<Vec<PathBuf>>>,
 }
 
@@ -39,6 +41,22 @@ impl FileCopy {
 
     pub(crate) fn pasting(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Refuses to take away a folder that dropped files are still being copied into.
+    pub(super) fn allow_moving(&self, workspace: &Path, path: &Path) -> io::Result<()> {
+        let below = |p: &Pending| {
+            let into = p.importing.as_ref();
+            !p.worker.is_finished()
+                && p.workspace == workspace
+                && into.is_some_and(|into| into.starts_with(path))
+        };
+        if self.pending.as_ref().is_some_and(below) {
+            return Err(io::Error::other(
+                "Files are still being copied into this folder. Try again when they are there.",
+            ));
+        }
+        Ok(())
     }
 
     /// Native Quit can bypass the close-request frame. The worker uses no UI
@@ -148,6 +166,7 @@ impl Desktop {
             workspace: workspace.clone(),
             selection: self.tree_selection.clone(),
             anchor: self.tree_anchor.clone(),
+            importing: None,
             worker,
         });
         ctx.request_repaint_after(POLL);
@@ -169,6 +188,7 @@ impl Desktop {
             ));
         }
         let root = workspace.to_owned();
+        let importing = Some(folder.clone());
         let worker = std::thread::Builder::new()
             .name("explorer-import".into())
             .spawn(move || {
@@ -185,6 +205,7 @@ impl Desktop {
             workspace: workspace.to_owned(),
             selection: self.tree_selection.clone(),
             anchor: self.tree_anchor.clone(),
+            importing,
             worker,
         });
         ctx.request_repaint_after(POLL);

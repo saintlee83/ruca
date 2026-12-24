@@ -103,6 +103,8 @@ fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
 /// Orca's import of a file or folder dropped from the system: copied into `folder` of the
 /// workspace under its own name, never over something already there. Links inside a
 /// folder copied are left out. The copy shows only once it is whole.
+// shortcut: another program that moves `folder` meanwhile makes this fail and leaves the
+// part copied in it; copy through folder handles if that ever matters. Ruca itself waits.
 pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<PathBuf> {
     let plain = folder
         .components()
@@ -518,7 +520,8 @@ impl Explorer {
         let taken = entries.try_fold(false, |taken, entry| {
             io::Result::Ok(taken || entry?.file_name() == new)
         })?;
-        Ok(!taken)
+        // A disk can tell case apart and still take two ways to compose a letter for one.
+        Ok(!taken && copy::same_entry(&self.root, from, to)?)
     }
 
     /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
@@ -821,6 +824,22 @@ mod tests {
             assert!(e.rename(Path::new("README.md"), "NOTES.md").is_err());
         }
         assert_eq!(fs::read_to_string(root.join("Notes.md"))?, "two");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", root.join("link"))?;
+            assert_eq!(e.rename(Path::new("link"), "Link")?, Path::new("Link"));
+        }
+        // Some disks tell case apart, yet take two ways to compose a letter for one.
+        assert!(copy::same_entry(
+            &e.root,
+            Path::new("README.md"),
+            Path::new("README.md")
+        )?);
+        assert!(!copy::same_entry(
+            &e.root,
+            Path::new("README.md"),
+            Path::new("Notes.md")
+        )?);
         Ok(())
     }
 

@@ -589,14 +589,15 @@ impl Search {
     }
 
     pub fn find_in(&mut self, folder: &Path) {
-        // The folder's own name, whatever it holds. A backslash is a slash on Windows, and
-        // escapes nothing there.
+        // The folder's own name, whatever it holds. In a class rather than after a backslash,
+        // which is a slash on Windows.
         let mut include = String::new();
         for c in crate::slash_path(folder).chars() {
-            if !cfg!(windows) && "\\*?[]{}!,".contains(c) {
-                include.push('\\');
+            match c {
+                '\\' => include.push_str(r"\\"),
+                '*' | '?' | '[' | '{' | '}' | ',' => include.extend(['[', c, ']']),
+                _ => include.push(c),
             }
-            include.push(c);
         }
         self.draft.options.include = format!("/{include}/**");
         self.find();
@@ -1913,10 +1914,17 @@ mod tests {
         let mut search = Search::default();
         search.find_in(Path::new("vendor"));
         assert_eq!(find(&search.draft.options.include, "")?, ["vendor/d.ts"]);
-        if !cfg!(windows) {
-            search.find_in(Path::new("src/a,b {c}"));
+        // The brackets would otherwise stand for the first folder.
+        let mut folders = vec!["s", "src/a,b {c}", "[src]", "[!a]"];
+        if cfg!(unix) {
+            folders.extend([r"a\b", "a*?"]);
+        }
+        for folder in folders {
+            fs::create_dir_all(root.path().join(folder))?;
+            fs::write(root.path().join(folder).join("c.rs"), "needle\n")?;
+            search.find_in(Path::new(folder));
             let include = &search.draft.options.include;
-            assert_eq!(find(include, "")?, ["src/a,b {c}/c.rs"]);
+            assert_eq!(find(include, "")?, [format!("{folder}/c.rs")], "{include}");
         }
         Ok(())
     }

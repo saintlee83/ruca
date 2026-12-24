@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Store, Tab, configure_style, tabs::Tabs};
+use crate::{Store, Tab, configure_style, sidebar::Prompt, tabs::Tabs};
 use egui::{PointerButton, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{
@@ -413,6 +413,7 @@ fn explorer_close_and_restart_are_deferred_during_an_active_paste() -> io::Resul
             workspace: dir,
             selection: vec![],
             anchor: None,
+            importing: None,
             worker,
         });
         if restart {
@@ -607,5 +608,37 @@ fn files_dropped_from_the_system_are_copied_in_off_the_ui_thread() -> io::Result
         Some("alpha.rs is already there.")
     );
     assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+    Ok(())
+}
+
+#[test]
+fn a_folder_stays_while_dropped_files_are_copied_into_it() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    h.state_mut().file_copy.pending = Some(Pending {
+        workspace: dir.clone(),
+        selection: Default::default(),
+        anchor: None,
+        importing: Some("target/deep".into()),
+        worker: std::thread::spawn(move || {
+            let _ = wait.recv();
+            Ok(vec![])
+        }),
+    });
+    let rename = |path: &str, name: &str| Prompt::Rename {
+        path: path.into(),
+        name: name.into(),
+    };
+    for prompt in [rename("target", "moved"), Prompt::Trash("target".into())] {
+        let refused = h.state_mut().change_entry(prompt).unwrap_err().to_string();
+        assert!(refused.contains("still being copied"), "{refused}");
+    }
+    assert!(dir.join("target").is_dir());
+    h.state_mut().change_entry(rename("alpha.rs", "gamma.rs"))?;
+    drop(done);
+    finish(&mut h);
+    h.state_mut().change_entry(rename("target", "moved"))?;
+    assert!(dir.join("moved").is_dir());
     Ok(())
 }
