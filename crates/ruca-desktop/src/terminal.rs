@@ -91,6 +91,8 @@ pub struct Terminal {
     pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
+    /// The last pass it was drawn in.
+    drawn: Option<u64>,
     /// As of the last frame it was shown.
     pub ended: bool,
     /// Its agent says it works, or else the session is printing: a program is at work in it.
@@ -316,6 +318,7 @@ impl Terminal {
             focus: true,
             flash: false,
             selection: None,
+            drawn: None,
             dragged: None,
             preedit: String::new(),
             keyboard: keyboard::Keyboard::default(),
@@ -600,6 +603,7 @@ impl Terminal {
             (s.size(), s.alternate_screen(), top)
         };
         let before = self.session.with_screen(place);
+        let text = self.selected_text();
         let status = self.session.status();
         let after = self.session.with_screen(place);
         if before != after
@@ -610,16 +614,31 @@ impl Terminal {
                 .zip(before.2)
                 .and_then(|(now, was)| now.checked_sub(was))
             && let Ok(up) = u16::try_from(up)
-            && let Some(from) = from.checked_sub(up)
         {
-            self.selection = Some(((from, a), (to - up, b)));
+            // Rows below a part of the screen that scrolls stand still.
+            let moved = [up, 0].into_iter().filter_map(|up| {
+                let from = from.checked_sub(up)?;
+                Some(((from, a), (to - up, b)))
+            });
+            for selection in moved {
+                self.selection = Some(selection);
+                if self.selected_text() == text {
+                    return status;
+                }
+            }
+            self.selection = None;
         }
         status
     }
 
-    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it.
-    pub(crate) fn copy_for_program(&mut self, ctx: &egui::Context) {
+    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it. What it
+    /// copied out of sight does not: the user may have copied something else since.
+    fn copy_for_program(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        let seen = self.drawn.is_some_and(|last| last + 1 >= pass);
+        self.drawn = Some(pass);
         if let Some(text) = self.session.take_clipboard()
+            && seen
             && theme::terminal_prefs(ctx).osc52
         {
             ctx.copy_text(text);

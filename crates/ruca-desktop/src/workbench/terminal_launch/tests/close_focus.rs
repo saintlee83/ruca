@@ -298,7 +298,7 @@ fn only_a_quiet_command_asks_before_its_pane_closes() -> io::Result<()> {
     let (mut app, path) = window(root.path())?;
     let mut started = Vec::new();
     let mut tabs = Tabs::default();
-    for script in ["echo ready; read -r _", "echo ready; sleep 600; :"] {
+    for script in ["read -r _", "sleep 600; :"] {
         let argv = ["/bin/sh", "-c", script].map(std::ffi::OsString::from);
         let session = app
             .sessions

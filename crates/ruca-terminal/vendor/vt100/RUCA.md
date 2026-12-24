@@ -16,7 +16,7 @@ Ruca carries these local changes to the parser.
 - Recognize raw and UTF-8 C1 string terminators inside OSC across reads. The live screen and plain history use the same normalization. Retained raw bytes stay unchanged.
 - Preserve the distinction between the [kitty keyboard query](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement) and a zero-flags reply. A child can echo the reply back to the terminal.
 - Draw the DEC line-drawing set (`ESC ( 0`, `ESC ) 0`, SO and SI), which ncurses programs use for boxes with this terminal type. Save and restore the cursor with CSI s and CSI u.
-- Name the active grid, its scroll region and the character sets in the formatted state, so a reader that missed the bytes that set them continues on the same screen.
+- Name the active grid, its scroll region and the character sets in the formatted state, so a reader that missed the bytes that set them continues on the same screen. `CSI ? C` takes the cursor past the last column there, so that the next character wraps without a character drawn for it.
 - Count the rows that left the normal screen, so a reader can tell how far its content moved.
 
 When updating, compare src/grid.rs, src/row.rs, src/cell.rs, src/screen.rs, src/parser.rs, src/osc.rs, src/perform.rs, src/lib.rs and src/callbacks.rs against upstream. Return to the registry when these features are available. The desktop and terminal tests cover both grids.

@@ -73,6 +73,19 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
+/// Repeats a write while the disk is full or another process holds the database: neither may end
+/// a running turn or lose what its agent said.
+fn outlast<T>(mut write: impl FnMut() -> rusqlite::Result<T>) -> io::Result<T> {
+    use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
+    loop {
+        match write() {
+            Err(e) if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy)) => {
+                thread::sleep(Duration::from_millis(250));
+            }
+            done => return done.map_err(db_err),
+        }
+    }
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -315,6 +328,15 @@ impl Store {
         private::directory(&directory)?;
         let db = connect(&directory.join("session.sqlite3"), false)?;
         Session::from_db(id, directory, db)
+    }
+    /// Every session, for who has to know all that run in a folder. It fails when one may run
+    /// and cannot tell where.
+    pub fn placed(&self) -> io::Result<Vec<Info>> {
+        let mut rows = self.list()?;
+        match rows.iter_mut().find(|row| row.unplaced()) {
+            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+            None => Ok(rows),
+        }
     }
     /// Every session, newest first. One whose record cannot be read is listed without a folder.
     pub fn list(&self) -> io::Result<Vec<Info>> {

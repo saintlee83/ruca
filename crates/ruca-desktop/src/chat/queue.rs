@@ -5,7 +5,9 @@ use super::{
 };
 use egui::{Align, Layout, RichText};
 pub(super) use ruca_sessions::chat::queued::Steerable;
-use ruca_sessions::chat::queued::{Delivery, EditAction, EditHold, QueueReview};
+use ruca_sessions::chat::queued::{
+    BatchItem, Delivery, EditAction, EditHold, QueueReview, Upcoming,
+};
 use std::time::{Duration, Instant};
 
 /// The same short-lived edit hold is honored by the paired client and
@@ -92,6 +94,7 @@ pub(super) struct State {
     delivery: Option<Delivery>,
     holds: Vec<EditHold>,
     active: Option<Uuid>,
+    pub upcoming: Upcoming,
     /// The running turn, if it takes messages, and those it has yet to read.
     pub steerable: Option<Steerable>,
     pub steers: Vec<Queued>,
@@ -124,6 +127,14 @@ impl State {
 
     pub fn can_dispatch(&self, entry: &Queued) -> bool {
         self.delivery.as_ref().is_some_and(|s| !s.paused) && !self.held(entry)
+    }
+
+    /// The message that goes next by itself.
+    pub fn next(&self, rows: &[Queued]) -> Option<BatchItem> {
+        let next = self.upcoming.next.clone()?;
+        rows.iter()
+            .any(|row| (row.id, row.revision) == (next.id, next.revision) && self.can_dispatch(row))
+            .then_some(next)
     }
 
     pub fn show(
@@ -159,26 +170,24 @@ impl State {
         if rows.is_empty() && !paused {
             return None;
         }
+        let held = self.upcoming.held;
+        let waits = paused || held.is_some();
         let mut action = None;
         let controls_enabled = enabled && self.delivery.is_some() && editing.is_none();
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("Queued ({})", rows.len()));
             ui.add_enabled_ui(controls_enabled, |ui| {
-                let label = if paused {
-                    "Resume queue"
-                } else {
-                    "Pause queue"
-                };
+                let label = if waits { "Resume queue" } else { "Pause queue" };
                 if ui
                     .small_button(label)
-                    .on_hover_text(if paused {
+                    .on_hover_text(if waits {
                         "Resume automatic delivery in all windows."
                     } else {
                         "Pause automatic delivery in all windows. The current turn continues."
                     })
                     .clicked()
                 {
-                    action = Some(Action::Pause(!paused));
+                    action = Some(Action::Pause(!waits));
                 }
                 if !rows.is_empty()
                     && ui
@@ -194,6 +203,8 @@ impl State {
         });
         if paused {
             ui.weak("Delivery paused. Messages stay in this queue until you resume.");
+        } else if let Some(why) = held {
+            ui.weak(format!("Paused because {why}."));
         }
         if self
             .holds
@@ -240,14 +251,18 @@ impl State {
                                     {
                                         action = Some(Action::Edit(index));
                                     }
-                                    if self.active.is_some()
+                                    if (self.active.is_some() || held.is_some())
                                         && !paused
                                         && self.holds.is_empty()
                                         && controls::small_icon_button_tip(
                                             ui,
                                             Icon::ArrowUp,
                                             "Send now",
-                                            "Stop the current turn and send this message next",
+                                            if self.active.is_some() {
+                                                "Stop the current turn and send this message next"
+                                            } else {
+                                                "Send this message now"
+                                            },
                                         )
                                         .clicked()
                                     {
@@ -324,15 +339,16 @@ impl Chat {
                 self.stalled = false;
             }
             Action::Pause(paused) => {
-                sessions.chats()?.set_queue_paused(
-                    chat,
-                    paused,
-                    &delivery.ok_or_else(changed)?.version,
-                )?;
+                let delivery = delivery.ok_or_else(changed)?;
+                if paused != delivery.paused {
+                    sessions
+                        .chats()?
+                        .set_queue_paused(chat, paused, &delivery.version)?;
+                }
                 if !paused {
                     self.stalled = false;
-                    self.held = false;
                     self.go_latest();
+                    self.resume_queue(ctx, sessions);
                 }
             }
             Action::Steer(id) => {
@@ -346,7 +362,15 @@ impl Chat {
                 }
             }
             Action::SendNext(id) => {
-                let active = self.queue_state.active.ok_or_else(changed)?;
+                let Some(active) = self.queue_state.active else {
+                    let row = self.queued.iter().find(|row| row.id == id);
+                    let revision = row.ok_or_else(changed)?.revision;
+                    self.go_latest();
+                    self.stalled = false;
+                    self.held = false;
+                    self.send_queued(ctx, sessions, BatchItem { id, revision }, true);
+                    return Ok(());
+                };
                 let expected = delivery.ok_or_else(changed)?.version.clone();
                 let store = sessions.clone();
                 self.go_latest();
@@ -365,6 +389,60 @@ impl Chat {
             }
         }
         Ok(())
+    }
+
+    /// Sends the first message of a queue that waits for the user. The others follow it.
+    pub(super) fn resume_queue(&mut self, ctx: &egui::Context, sessions: &Store) -> bool {
+        self.held = false;
+        let first = self.queued.first();
+        let Some(row) = first.filter(|_| self.queue_state.upcoming.held.is_some()) else {
+            return false;
+        };
+        let (id, revision) = (row.id, row.revision);
+        self.send_queued(ctx, sessions, BatchItem { id, revision }, true);
+        true
+    }
+
+    /// Sends a queued message once, because the user `asked` or because it is next.
+    pub(super) fn send_queued(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        item: BatchItem,
+        asked: bool,
+    ) {
+        let Some(chat) = self.current else { return };
+        // A test's worker would be the test binary, so a test only sees what would be sent.
+        if cfg!(test) {
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<Vec<(Uuid, bool)>>("sent-queued".into())
+                    .push((item.id, asked))
+            });
+            return;
+        }
+        let (sessions, since) = (sessions.clone(), self.behavior.since);
+        self.pending = Some(Pending {
+            conversation: Some(chat),
+            typed: None,
+            reply: None,
+            request: Job::start(ctx, move || {
+                let worker = std::env::current_exe()?;
+                let chats = sessions.chats()?.attended();
+                let sent = if asked {
+                    chats
+                        .queue_send(chat, item.id, item.revision, &worker)
+                        .map(Some)
+                } else {
+                    chats.queue_send_upcoming(chat, &item, since, &worker)
+                };
+                match sent {
+                    // Another sender was first, or somebody pauses or edits it: look again.
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    sent => _ = sent?,
+                }
+                Ok(chat)
+            }),
+        });
     }
 }
 
@@ -432,6 +510,106 @@ mod tests {
         assert!(chats.queue_list(id)?.is_empty());
         assert!(h.query_by_label("Clear all").is_none());
         assert!(sessions.list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_that_waits_says_why_and_goes_on_only_when_asked() -> io::Result<()> {
+        use crate::chat::{Workspace, behavior::Behavior};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("profile");
+        let sessions = Store::at(&path)?;
+        let chats = sessions.chats()?;
+        let id = chats.create(tmp.path(), Provider::Codex)?;
+        let db = rusqlite::Connection::open(path.join("sessions/chats.sqlite3")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let set = |sql: &str| db.execute_batch(sql).unwrap();
+        set(&format!(
+            "INSERT INTO turns(chat,session,state,prompt,created,finished)
+             VALUES('{id}','{}','failed','go',1500,2000)",
+            Uuid::new_v4()
+        ));
+        let first = chats.queue_add(id, "first".into())?.id;
+        let second = chats.queue_add(id, "second".into())?.id;
+        let mut chat = Chat::of(id);
+        chat.providers = Some(vec![Provider::Codex]);
+        let (store, cwd) = (sessions.clone(), tmp.path().to_owned());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900., 860.))
+            .build_ui_state(
+                move |ui, chat: &mut Chat| {
+                    let workspace = Workspace {
+                        active: true,
+                        cwd: &cwd,
+                        files: None,
+                        pictures: None,
+                        drafts: None,
+                        changed_files: true,
+                        behavior: Behavior {
+                            since: 1000,
+                            ..Default::default()
+                        },
+                    };
+                    let (mut width, mut look) = ("comfortable".to_owned(), Default::default());
+                    chat.show_styled(ui, &store, workspace, &mut width, &mut look, None);
+                },
+                chat,
+            );
+        // What was sent since the last look, and whether the user asked for it.
+        let look = |h: &mut Harness<'_, Chat>, click: Option<(&str, usize)>| {
+            h.state_mut().updated = None;
+            h.run_steps(4);
+            if let Some((label, at)) = click {
+                h.get_all_by_label(label).nth(at).unwrap().click();
+                h.run_steps(3);
+            }
+            let sent = h
+                .ctx
+                .data_mut(|d| d.remove_temp::<Vec<(Uuid, bool)>>("sent-queued".into()));
+            let mut sent = sent.unwrap_or_default();
+            sent.dedup();
+            sent
+        };
+        let says = |h: &Harness<'_, Chat>, text: &str| {
+            assert!(h.query_all_by_value(text).next().is_some(), "{text}");
+        };
+
+        assert!(look(&mut h, None).is_empty());
+        says(&h, "Paused because the last turn failed.");
+        assert!(h.query_by_label("Pause queue").is_none());
+        assert!(h.query_by_label("Send queued messages").is_none());
+        assert_eq!(look(&mut h, Some(("Resume queue", 0))), [(first, true)]);
+        assert_eq!(look(&mut h, Some(("Send now", 1))), [(second, true)]);
+        // Retry after a message could not be sent is a word to go on as well.
+        h.state_mut().stalled = true;
+        h.state_mut().error = Some("offline".into());
+        assert_eq!(look(&mut h, Some(("Retry", 0))), [(first, true)]);
+
+        // One Resume ends the user's own pause and this one.
+        let version = chats.queue_review(id)?.delivery.version;
+        chats.set_queue_paused(id, true, &version)?;
+        assert_eq!(look(&mut h, Some(("Resume queue", 0))), [(first, true)]);
+        assert!(!chats.queue_delivery_paused(id)?);
+
+        set("UPDATE turns SET state='interrupted'");
+        assert!(look(&mut h, None).is_empty());
+        says(&h, "Paused because the last turn was stopped.");
+        set(
+            "UPDATE turns SET state='completed',created=500,finished=600;
+             UPDATE chat_prompts SET created=550",
+        );
+        assert!(look(&mut h, None).is_empty());
+        says(
+            &h,
+            "Paused because Ruca was closed before these messages were sent.",
+        );
+
+        set("UPDATE turns SET created=1500,finished=2000");
+        let sent = look(&mut h, None);
+        assert!(!sent.is_empty() && sent.iter().all(|sent| !sent.1));
+        h.get_by_label("Pause queue");
+        assert!(h.query_by_label("Send now").is_none());
+        assert_eq!(chats.queue_list(id)?.len(), 2);
         Ok(())
     }
 

@@ -766,7 +766,10 @@ impl Chats {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match self.store.open(turn.session) {
-                Ok(session) => return session.stop(),
+                Ok(session) => {
+                    queued::upcoming::stop_asked(&self.db, turn.session)?;
+                    return session.stop();
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(20))
                 }
@@ -1036,21 +1039,24 @@ pub(super) fn run_turn_if_requested() -> bool {
         if changed != 1 {
             return Err(invalid("turn already started"));
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let over = crate::resources::turn_tree::guard().ok();
         let scrub = bots::own_tools::launch::scrub;
         // Without one the turn goes ahead, and Rewind says that there is none.
         let _ = chats.snapshot_files(sid);
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if over.is_some_and(|over| over.load(std::sync::atomic::Ordering::Acquire)) {
+            crate::resources::turn_tree::wait_for_end();
+        }
         match &result {
             Ok(()) => {
-                chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'",
-                        params![now(), sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                // A completion reader skips a time that is long past, so each try takes a new one.
+                let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
+                let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
+                crate::outlast(end)?;
             }
             Err(e) => {
                 // Stopping the PTY can close the provider pipe before
@@ -1070,13 +1076,12 @@ pub(super) fn run_turn_if_requested() -> bool {
                 } else {
                     ("failed", e.to_string())
                 };
-                chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET state=?,error=?,finished=? WHERE session=? AND state='running'",
-                        params![state,error,now(),sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                let sql = "UPDATE turns SET state=?,error=?,finished=? WHERE session=? AND state='running'";
+                let end = || {
+                    let values = params![state, error, now(), sid.to_string()];
+                    chats.db.execute(sql, values)
+                };
+                crate::outlast(end)?;
             }
         }
         let _ = chats.tidy_snapshots(sid);
@@ -1092,13 +1097,15 @@ pub(super) fn run_turn_if_requested() -> bool {
 impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
-        self.db
-            .execute(
-                "UPDATE turns SET steps=? WHERE session=?",
-                params![serde_json::to_string(taken)?, sid.to_string()],
-            )
-            .map_err(db_err)?;
-        Ok(())
+        let taken = serde_json::to_string(taken)?;
+        let store = "UPDATE turns SET steps=? WHERE session=?";
+        self.keep(store, params![taken, sid.to_string()])
+    }
+
+    /// A write of the turn that runs. Its agent waits at a full pipe meanwhile, and stopping the
+    /// session ends this process too.
+    fn keep(&self, sql: &str, values: &[&dyn rusqlite::ToSql]) -> io::Result<()> {
+        crate::outlast(|| self.db.execute(sql, values)).map(drop)
     }
 
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
@@ -1128,6 +1135,7 @@ impl Chats {
         // Claude runs a command only when it starts the message.
         let goal = options
             .goal
+            .as_ref()
             .filter(|_| !runs_command(info.provider, &prompt));
         let prompt = if let Some(goal) = goal {
             format!("Conversation goal:\n{goal}\n\nMessage:\n{prompt}")
@@ -1363,12 +1371,11 @@ impl Chats {
             plain_transcript(&tail)
         });
         if let Some(version) = copilot {
-            let full_access = options.permission.as_deref() == Some("full-access");
             let turn = self.copilot_turn(
                 &info,
                 sid,
                 previous.as_deref(),
-                (full_access, version, tools.acp()?),
+                (&options, version, tools.acp()?),
                 prompt,
                 (input, events),
             );
@@ -1484,12 +1491,8 @@ impl Chats {
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
-            self.db
-                .execute(
-                    "UPDATE turns SET answer=? WHERE session=?",
-                    params![answer, sid.to_string()],
-                )
-                .map_err(db_err)
+            let store = "UPDATE turns SET answer=? WHERE session=?";
+            self.keep(store, params![answer, sid.to_string()])
         };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
@@ -1625,9 +1628,7 @@ impl Chats {
                         return Err(invalid("provider resumed a different conversation"));
                     }
                     if thread_id.is_none() {
-                        self.db
-                            .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
-                            .map_err(db_err)?;
+                        self.keep("UPDATE chats SET thread=? WHERE id=?", params![t, id])?;
                         thread_id = Some(t.into());
                     }
                 }

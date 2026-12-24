@@ -195,7 +195,7 @@ pub(super) fn idle(profile: &Path) -> bool {
     if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return false;
     }
-    let Ok(sessions) = ruca_sessions::Store::at(profile).and_then(|s| s.list()) else {
+    let Ok(sessions) = ruca_sessions::Store::at(profile).and_then(|s| s.placed()) else {
         return false;
     };
     if sessions.iter().any(|s| {

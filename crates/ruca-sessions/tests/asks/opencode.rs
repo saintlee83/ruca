@@ -338,9 +338,10 @@ fn a_turn_ends_with_its_requests_and_its_server() -> io::Result<()> {
         gone(f, "shell")?;
         gone(f, "pid")?;
 
-        // The turn's own process dies.
+        // The turn's own process dies, once the worker has had time to see the command.
         f.send("stop")?;
         f.waiting(2)?;
+        thread::sleep(Duration::from_secs(2));
         let pid = fs::read_to_string(f.dir.join("pid"))?;
         let parent = Command::new("ps")
             .args(["-o", "ppid=", "-p", pid.trim()])
@@ -354,8 +355,7 @@ fn a_turn_ends_with_its_requests_and_its_server() -> io::Result<()> {
         );
         assert_eq!(f.settled()?.state, "interrupted");
         gone(f, "pid")?;
-        let shell = fs::read_to_string(f.dir.join("shell"))?;
-        Command::new("kill").args(["-9", shell.trim()]).status()?;
+        gone(f, "shell")?;
         assert!(f.lines("replies").is_empty());
         let (read, which) = (
             "Ended without an answer: this read",

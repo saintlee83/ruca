@@ -74,6 +74,9 @@ impl Detail {
         }
         let same_revision = self.header.revision == header.revision;
         let mut updated = Self::new(header, self.tab);
+        if same_revision {
+            updated.runs = self.runs.again();
+        }
         updated.files = if same_revision {
             self.files
         } else {
