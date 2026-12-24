@@ -79,3 +79,46 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
     assert!(chats.history(id, None, 1)?.is_empty());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_first_message_that_fails_leaves_no_empty_chat_behind() -> io::Result<()> {
+    // The store looks for the agent on PATH, which a test cannot set for its own process.
+    if std::env::var_os("RUCA_FIRST_SEND_TEST").is_none() {
+        let bin = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/usr/bin/false", bin.path().join("codex"))?;
+        let name = "chat::sending::tests::a_first_message_that_fails_leaves_no_empty_chat_behind";
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env("PATH", bin.path())
+            .env("RUCA_FIRST_SEND_TEST", "1")
+            .status()?;
+        assert!(child.success());
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let (sessions, db) = open(root.path())?;
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON chat_attachments
+         BEGIN SELECT RAISE(ABORT,'no room for it'); END",
+    )
+    .unwrap();
+    let picture = root.path().join("shot.png");
+    image::RgbImage::new(4, 4).save(&picture).unwrap();
+    let mut h = window(&sessions, root.path(), Chat::default());
+    let ctx = h.ctx.clone();
+    h.state_mut().pictures.pick(&ctx, [picture])?;
+    h.state_mut().add_to_composer("Look");
+    until(&mut h, "the picture", |h| h.state().pictures.ready());
+    for button in ["Send", "Retry"] {
+        h.get_by_label(button).click();
+        h.run_steps(2);
+        until(&mut h, button, |h| h.state().pending.is_none());
+        let error = h.state().error.clone().unwrap();
+        assert!(error.contains("no room for it"), "{error}");
+        assert!(sessions.chats()?.list()?.is_empty(), "{button}");
+        assert_eq!(h.state().composer(), "Look");
+        assert_eq!(h.state().pictures.count(), 1);
+    }
+    Ok(())
+}

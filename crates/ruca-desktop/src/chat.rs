@@ -2870,33 +2870,40 @@ impl Chat {
                     if current.is_none() {
                         provider.executable()?;
                     }
-                    let id = match current {
-                        Some(id) => id,
-                        None => made.chat(
+                    let sent = (|| -> io::Result<_> {
+                        let id = match current {
+                            Some(id) => id,
+                            None => made.chat(
+                                &chats,
+                                &cwd,
+                                provider,
+                                model,
+                                reasoning.as_ref(),
+                                permission.as_deref(),
+                            )?,
+                        };
+                        // As the composer shows it: another window may have changed it since.
+                        if let Some(plan) = plan {
+                            chats.set_plan_mode(id, plan)?;
+                        }
+                        // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                        if let Some(goal) = goal {
+                            chats.options(id, None, Some(Some(goal)))?;
+                        }
+                        let queued = pictures::deliver(
                             &chats,
-                            &cwd,
-                            provider,
-                            model,
-                            reasoning.as_ref(),
-                            permission.as_deref(),
-                        )?,
-                    };
-                    // As the composer shows it: another window may have changed it since.
-                    if let Some(plan) = plan {
-                        chats.set_plan_mode(id, plan)?;
+                            id,
+                            prompt,
+                            images,
+                            queues,
+                            &std::env::current_exe()?,
+                        )?;
+                        Ok((id, queued))
+                    })();
+                    if sent.is_err() && current.is_none() {
+                        made.discard_unsent(&chats);
                     }
-                    // Orca's Sent as goal: the message is kept as the conversation's goal too.
-                    if let Some(goal) = goal {
-                        chats.options(id, None, Some(Some(goal)))?;
-                    }
-                    let queued = pictures::deliver(
-                        &chats,
-                        id,
-                        prompt,
-                        images,
-                        queues,
-                        &std::env::current_exe()?,
-                    )?;
+                    let (id, queued) = sent?;
                     if let (Some(queued), Some(turn)) = (queued, steer) {
                         // It stays queued if the turn cannot take it any more.
                         let _ = chats.steer(id, queued.id, queued.revision, turn);
