@@ -259,7 +259,7 @@ impl Pulls {
         }
     }
     /// A new pull request being written, or a write that still has to report.
-    fn holds_work(&self) -> bool {
+    pub(crate) fn holds_work(&self) -> bool {
         self.draft.is_some() || self.submitting() || self.pending.is_some() && self.read.is_none()
     }
     /// Keeps only a page with unfinished work while another workspace is shown.
@@ -273,6 +273,20 @@ impl Pulls {
         pulls.draft = Some(Draft {
             title: title.into(),
             ..Default::default()
+        });
+        pulls
+    }
+    /// A page of owner/repo #7 with a merge that ends as `reply` says.
+    #[cfg(test)]
+    pub(crate) fn merging(
+        path: &Path,
+        ctx: &egui::Context,
+        reply: std::sync::mpsc::Receiver<std::io::Result<()>>,
+    ) -> Self {
+        let mut pulls = Self::unloaded_tasks(path);
+        pulls.detail = Some(detail::tests::sample('a'));
+        pulls.write("Merged".into(), "Not confirmed".into(), ctx, move |_| {
+            reply.recv().unwrap()
         });
         pulls
     }

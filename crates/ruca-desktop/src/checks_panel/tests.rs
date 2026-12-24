@@ -742,3 +742,45 @@ fn the_pane_never_shows_another_repository_than_the_checks_above_it() {
     h.run_steps(1);
     assert_eq!(shown(&h.state().checks), ("third/demo".to_owned(), 23));
 }
+
+#[test]
+fn a_merge_under_way_still_shows_its_failure_after_a_commit_and_a_visit_elsewhere() {
+    let mut h = fixture();
+    let ctx = h.ctx.clone();
+    let (reply, replies) = std::sync::mpsc::channel();
+    let pane = Pulls::merging(Path::new("demo"), &ctx, replies);
+    let checks = &mut h.state_mut().checks;
+    checks.pane = Some((("example/demo".into(), 23), Box::new(pane)));
+    let mut next = branch();
+    next.head = Some("f".repeat(40));
+    checks.update(&ctx, Some(next.clone()), false);
+    checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    let merging = |h: &Harness<'static, Fixture>| {
+        let pane = h.state().checks.pane.as_ref();
+        pane.is_some_and(|(_, pane)| pane.holds_work())
+    };
+    assert!(merging(&h) && h.state().checks.parked.is_empty());
+    // The same number in another checkout is another page.
+    let mut other = next.clone();
+    other.root = "elsewhere".into();
+    let checks = &mut h.state_mut().checks;
+    checks.update(&ctx, Some(other), false);
+    assert_eq!(checks.parked.len(), 1);
+    checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    assert_eq!(h.state().checks.parked.len(), 1);
+    // Nor does it get lost while the panel has no checkout to show.
+    let checks = &mut h.state_mut().checks;
+    checks.update(&ctx, None, false);
+    reply.send(Err(io::Error::other("It conflicts."))).unwrap();
+    checks.update(&ctx, Some(next), false);
+    checks.accept(failed_view(failure()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.query_by_label("It conflicts.").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    assert!(h.state().checks.parked.is_empty());
+}

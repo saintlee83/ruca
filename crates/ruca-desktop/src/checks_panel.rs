@@ -103,6 +103,8 @@ pub struct Checks {
     /// The pull request's actions and comments, once the panel has shown it.
     pane: Option<(Shown, Box<Pulls>)>,
     pane_stale: bool,
+    /// Those of other pull requests and checkouts with a write that still has to report.
+    parked: Vec<(Shown, Box<Pulls>)>,
     seen: Option<Seen>,
     /// A comment's file and line to open.
     place: Option<(String, Option<u64>)>,
@@ -409,6 +411,10 @@ fn headline(summary: &checks::Summary) -> String {
     }
 }
 
+fn park((shown, pane): (Shown, Box<Pulls>)) -> Option<(Shown, Box<Pulls>)> {
+    pane.park().map(|pane| (shown, Box::new(pane)))
+}
+
 impl Checks {
     fn start(&mut self, ctx: &egui::Context) {
         if self.job.is_none()
@@ -429,13 +435,22 @@ impl Checks {
     /// publish. Only a known open PR can trigger a read from another tab.
     fn update(&mut self, ctx: &egui::Context, branch: Option<Branch>, active: bool) {
         if self.branch != branch {
-            // A commit or a new card must not close a question about the same checkout.
+            // A commit or a new card must not close a question about the same checkout, nor
+            // hide what became of a merge that was sent before it.
             let same =
                 |old: &Branch, new: &Branch| (&old.root, &old.name) == (&new.root, &new.name);
             let kept = self.branch.as_ref().zip(branch.as_ref());
-            let linking = kept.is_some_and(|(old, new)| same(old, new));
+            let same = kept.is_some_and(|(old, new)| same(old, new));
+            let mut parked = std::mem::take(&mut self.parked);
+            let mut pane = self.pane.take();
+            if !same {
+                parked.extend(pane.take().and_then(park));
+            }
             *self = Self {
-                linking: self.linking.take().filter(|_| linking),
+                linking: self.linking.take().filter(|_| same),
+                pane_stale: pane.is_some(),
+                pane,
+                parked,
                 branch,
                 ..Self::default()
             };
@@ -553,7 +568,7 @@ impl Desktop {
                     .iter()
                     .any(|id| id == "checks"))
         {
-            self.checks = Checks::default();
+            self.checks.update(ctx, None, false);
             return None;
         }
         let workspace = self.workspace.as_ref()?;
@@ -689,9 +704,19 @@ impl Checks {
         if let Some((_, View::Pull(pull, _))) = &self.observed {
             let shown = (pull.repo.clone(), pull.number);
             if self.pane.as_ref().is_none_or(|(old, _)| *old != shown) {
-                let repo = Some(&*pull.repo);
-                let pane = Pulls::opened(&branch.root, repo, pull.number, ui.ctx());
-                self.pane = Some((shown, Box::new(pane)));
+                self.parked.extend(self.pane.take().and_then(park));
+                let kept = self
+                    .parked
+                    .iter()
+                    .position(|(old, pane)| *old == shown && pane.path == branch.root);
+                self.pane = Some(match kept {
+                    Some(at) => self.parked.swap_remove(at),
+                    None => {
+                        let repo = Some(&*pull.repo);
+                        let pane = Pulls::opened(&branch.root, repo, pull.number, ui.ctx());
+                        (shown, Box::new(pane))
+                    }
+                });
                 self.pane_stale = false;
             } else if self.pane_stale
                 && let Some((_, pane)) = &mut self.pane
