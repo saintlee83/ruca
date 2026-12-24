@@ -1,10 +1,11 @@
-//! What Claude asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or the questions of `AskUserQuestion`. The worker writes each request down and waits, however
-//! long it takes; any window of the profile can answer it, also one opened later. Without an
-//! answer nothing runs. [`super::questions`] is the narrower way for remote callers.
+//! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
+//! or its questions. Claude's are here, Codex's in `asks/codex.rs`. The worker writes each request
+//! down and waits, however long it takes; any window of the profile can answer it, also one opened
+//! later. Without an answer nothing runs. [`super::questions`] is the narrower way for remote
+//! callers.
 use super::{
-    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, db_err, invalid, now,
-    params, plans, queued::steers,
+    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
+    invalid, now, params, plans, queued::steers,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+pub(super) mod codex;
 
 const POLL: Duration = Duration::from_millis(200);
 /// A card has to show all of what would run.
@@ -74,6 +77,10 @@ pub struct Tool {
     pub input: Vec<(String, String)>,
     /// What [`Answer::Turn`] allows besides, if the provider offers it.
     pub turn: Vec<String>,
+    /// Whether [`Answer::Once`] is offered. Some permissions come only for the whole turn.
+    pub once: bool,
+    /// Whether the provider can be told what to do instead.
+    pub words: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,6 +169,9 @@ fn covers(rule: &Value) -> Option<Vec<String>> {
 impl Wants {
     /// Reads a `can_use_tool` request, or says why it cannot be shown.
     fn read(request: &Value) -> Result<Self, &'static str> {
+        if codex::asked(request) {
+            return codex::read(request);
+        }
         const UNREADABLE: &str = "Ruca could not read this permission request, so it was refused.";
         let name = text(&request["tool_name"]).ok_or(UNREADABLE)?;
         let input = request["input"].as_object().ok_or(UNREADABLE)?;
@@ -207,6 +217,8 @@ impl Wants {
                 .map(|key| (key.clone(), said(key)))
                 .collect(),
             turn,
+            once: true,
+            words: true,
             name,
         }))
     }
@@ -225,12 +237,14 @@ impl Wants {
     /// What `answer` says in the conversation. None if this request does not offer it.
     fn said(&self, answer: &Answer) -> Option<String> {
         Some(match (self, answer) {
-            (Self::Tool(tool), Answer::Once) => format!("You allowed {}", tool.name),
+            (Self::Tool(tool), Answer::Once) if tool.once => format!("You allowed {}", tool.name),
             (Self::Tool(tool), Answer::Turn) if !tool.turn.is_empty() => {
                 format!("You allowed {} for the rest of the turn", tool.name)
             }
             (Self::Tool(tool), Answer::Deny(None)) => format!("You denied {}", tool.name),
-            (Self::Tool(tool), Answer::Deny(Some(words))) if words.len() <= PROMPT_LIMIT => {
+            (Self::Tool(tool), Answer::Deny(Some(words)))
+                if tool.words && words.len() <= PROMPT_LIMIT =>
+            {
                 format!("You denied {}: {words}", tool.name)
             }
             (Self::Plan(_), Answer::Once) => "You approved the plan".to_owned(),
@@ -321,6 +335,9 @@ fn denial(message: &str) -> Value {
 
 /// What Claude is told. Only an answer this request offers lets the call run, and only as asked.
 fn decision(request: &Value, answer: &Answer) -> Value {
+    if codex::asked(request) {
+        return codex::decision(request, answer);
+    }
     let Some(wants) = Wants::read(request)
         .ok()
         .filter(|wants| wants.said(answer).is_some())
@@ -698,10 +715,17 @@ impl Chats {
         provider: Provider,
         admission: &Admission,
     ) -> io::Result<bool> {
-        Ok(self.attended
-            && provider == Provider::Claude
-            && matches!(admission, Admission::Manual | Admission::Queued(..))
-            && !self.managed(chat)?)
+        if !self.attended || !matches!(admission, Admission::Manual | Admission::Queued(..)) {
+            return Ok(false);
+        }
+        let able = match provider {
+            Provider::Claude => true,
+            Provider::Codex => {
+                codex_server::sandbox(self.stored_options(chat)?.permission.as_deref()).is_some()
+            }
+            _ => false,
+        };
+        Ok(able && !self.managed(chat)?)
     }
 
     /// Caller holds the transaction that admits the turn.
@@ -776,7 +800,11 @@ impl Chats {
             )
             .optional()
             .map_err(db_err)?;
-        let refused = denial("This request ended without an answer from the user.");
+        let refused = if codex::asked(request) {
+            codex::refusal(request)
+        } else {
+            denial("This request ended without an answer from the user.")
+        };
         let answer = match row {
             Some((state, _)) if state == "pending" => return Ok(None),
             Some((state, Some(answer))) if state == "answered" => answer,
@@ -867,7 +895,7 @@ impl Chats {
                 plan: row.get(7).map_err(db_err)?,
                 said: match said {
                     Some(said) if state == "closed" => {
-                        format!("{said} · The turn ended before Claude got this answer")
+                        format!("{said} · The turn ended before the agent got this answer")
                     }
                     Some(said) => said,
                     None => format!("Ended without an answer: {label}"),

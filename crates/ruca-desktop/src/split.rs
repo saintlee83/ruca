@@ -881,8 +881,9 @@ fn header(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let lead_ink = ink.gamma_multiply(0.78);
-                let waiting = terminal.rung || terminal.unseen;
-                let lead = split && (waiting || terminal.working || terminal.agent().is_some());
+                let waiting = terminal.needs_you() || terminal.unseen;
+                let lead =
+                    split && (waiting || terminal.working || terminal.running_agent().is_some());
                 if width > 64.0 {
                     drag_handle(ui, terminal);
                 }
@@ -903,7 +904,7 @@ fn header(
                         ui.ctx()
                             .request_repaint_after(std::time::Duration::from_millis(50));
                     }
-                    if let Some(agent) = terminal.agent() {
+                    if let Some(agent) = terminal.running_agent() {
                         let at = glyph(ui);
                         crate::icons::paint_agent(ui.painter(), at, agent, lead_ink);
                     }

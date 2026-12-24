@@ -1,0 +1,124 @@
+use super::*;
+use crate::settings::Pane;
+use egui_kittest::kittest::Queryable;
+use std::os::unix::fs::PermissionsExt;
+
+fn installed(root: &Path) -> io::Result<Vec<String>> {
+    let text = fs::read_to_string(root.join("settings.json"))?;
+    let read: serde_json::Value = serde_json::from_str(&text)?;
+    let hooks = read["hooks"].as_object();
+    Ok(hooks.map_or_else(Vec::new, |h| h.keys().cloned().collect()))
+}
+
+#[test]
+fn only_events_the_release_knows_are_written() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let count = |version| -> io::Result<usize> {
+        apply(root, true, version)?;
+        Ok(installed(root)?.len())
+    };
+    assert_eq!(count(None)?, 5);
+    assert_eq!(count(Some((2, 1, 300)))?, CLAUDE_EVENTS.len());
+    // Not asked successfully this time: they stay. An older release would refuse them.
+    assert_eq!(count(None)?, CLAUDE_EVENTS.len());
+    assert_eq!(count(Some((2, 0, 50)))?, 6);
+    apply(root, false, None)?;
+    assert_eq!(fs::read_to_string(root.join("settings.json"))?, "{}\n");
+    assert_eq!(parse("2.1.357 (Claude Code)\n"), Some((2, 1, 357)));
+    assert_eq!(parse("npm 11.2.0\n"), None);
+    Ok(())
+}
+
+#[test]
+fn a_test_cannot_reach_the_real_config() {
+    // The refusal comes before the file is looked at.
+    let real = std::env::home_dir().unwrap().join(".claude");
+    let path = real.join("settings.json");
+    let refused = config::update(&path, |_| panic!("it was read")).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    let mut hooks = Hooks::default();
+    hooks.start(true, Path::new("/nonexistent"));
+    assert_eq!(hooks.root, None);
+}
+
+type Window = egui_kittest::Harness<'static, Desktop>;
+
+fn settle(h: &mut Window) {
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        h.run_steps(2);
+        if h.state().agent_hooks.job.is_none() {
+            return;
+        }
+        assert!(Instant::now() < until, "it never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut h = crate::tests::window(&root)?;
+    // Its runtime is only where the login shell looks.
+    let claude = root.join("claude");
+    let runtime = root.join("claude-runtime");
+    fs::write(&claude, "#!/usr/bin/env claude-runtime\n")?;
+    fs::write(&runtime, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n")?;
+    for program in [&claude, &runtime] {
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
+    }
+    let mut path = std::ffi::OsString::from(&root);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    ruca_terminal::agents::set_search_path(path);
+    let config = root.join("config");
+    fs::create_dir(&config)?;
+    fs::write(config.join("settings.json"), "{ broken")?;
+    let app = h.state_mut();
+    let script = app.store.profile_dir().join("agent-hooks/status.sh");
+    let path = claude.to_str().unwrap().to_owned();
+    assert!(app.settings.agent_status_hooks, "on by default, as in Orca");
+    app.agent_hooks.root = Some(config.clone());
+    app.page = crate::Page::Settings;
+    app.settings_pane = Pane::Agents;
+    h.state_mut().installed_agents.clear();
+    settle(&mut h);
+    assert!(!script.exists(), "no Claude, no hooks");
+    let app = h.state_mut();
+    app.settings.agent_paths.insert(CLAUDE.into(), path);
+    settle(&mut h);
+    h.get_by_label_contains("which was left as it is");
+    assert_eq!(
+        fs::read_to_string(config.join("settings.json"))?,
+        "{ broken"
+    );
+    fs::write(config.join("settings.json"), "{}")?;
+    h.get_by_label(LABEL).click();
+    settle(&mut h);
+    assert!(!script.exists());
+    assert_eq!(fs::read_to_string(config.join("settings.json"))?, "{}");
+    assert!(
+        h.query_by_label_contains("which was left as it is")
+            .is_none()
+    );
+    h.get_by_label(LABEL).click();
+    settle(&mut h);
+    assert!(script.exists());
+    assert_eq!(installed(&config)?.len(), CLAUDE_EVENTS.len());
+    // Closed before the removal: the next start makes up for it, and only then.
+    let mut next = Hooks::default();
+    next.start(false, h.state().store.profile_dir());
+    assert_eq!(next.applied, None);
+    // An agent hidden from Ruca has none, as in Orca.
+    let app = h.state_mut();
+    app.agent_preferences
+        .disabled_tui_agents
+        .insert(CLAUDE.into());
+    settle(&mut h);
+    assert!(installed(&config)?.is_empty());
+    next.start(false, h.state().store.profile_dir());
+    assert_eq!(next.applied, Some(false));
+    Ok(())
+}
