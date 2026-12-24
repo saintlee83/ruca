@@ -1100,10 +1100,10 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
-    /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
-    git_present: Option<bool>,
-    /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
-    gh_present: Option<bool>,
+    /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
+    tools_run: Option<[bool; 2]>,
+    trying_tools: Option<job::Job<[bool; 2]>>,
+    git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
     jump_to_top: bool,
@@ -1115,7 +1115,6 @@ struct Desktop {
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
-    git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
     /// The query in the Agents panel. Results belong to the active list request.
@@ -1378,8 +1377,8 @@ impl Desktop {
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),
-            git_present: None,
-            gh_present: None,
+            tools_run: None,
+            trying_tools: None,
             gh_warning_dismissed: false,
             jump_to_top: false,
             revealed_at: None,

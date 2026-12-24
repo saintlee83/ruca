@@ -39,9 +39,8 @@ pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
 /// Checks this machine and the open workspace, as `ruca doctor` does.
 pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
     use ruca_workspace::diagnostics;
-    let search = diagnostics::search_path().unwrap_or_default();
     let line = |status: &str, message: String| (status.to_owned(), message);
-    let mut checks = vec![match diagnostics::locate("git", &search) {
+    let mut checks = vec![match tool("git") {
         Some(path) => line("pass", format!("git found at {}.", path.display())),
         None => line(
             "fail",
