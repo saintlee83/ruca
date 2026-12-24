@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/steers.rs"]
+mod steers;
+
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     if env::var_os("RUCA_ASKS_FIXTURE").is_some() {

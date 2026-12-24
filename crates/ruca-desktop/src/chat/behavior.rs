@@ -7,6 +7,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const PERMISSION: &str = "Permissions for new chats";
+pub(crate) const QUEUE: &str = "Queue follow-ups";
 pub(crate) const SCROLL: &str = "Scroll to latest when sending";
 pub(crate) const MARK_NEW: &str = "Mark new messages";
 pub(crate) const LINK_PREVIEWS: &str = "Link previews";
@@ -51,6 +52,8 @@ impl Permission {
 #[serde(default)]
 pub(crate) struct Behavior {
     pub permission: Permission,
+    /// Off, a message goes into the running turn when the agent can take one.
+    pub queue_follow_ups: bool,
     pub scroll_on_send: bool,
     pub mark_new: bool,
     /// Orca's switch is for its previews of web pages and leaves GitHub cards on. GitHub cards are
@@ -68,6 +71,7 @@ impl Default for Behavior {
     fn default() -> Self {
         Self {
             permission: Permission::default(),
+            queue_follow_ups: true,
             scroll_on_send: true,
             mark_new: true,
             link_previews: true,
@@ -84,6 +88,7 @@ impl Default for Behavior {
 pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
     let aliases = match setting {
         PERMISSION => "new chats only permission mode ask for approval accept edits full access",
+        QUEUE => "queue steer",
         SCROLL => "position follow the reply",
         MARK_NEW => "unread",
         LINK_PREVIEWS => "unfurl hover card github",
@@ -122,6 +127,11 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
             &mut behavior.compact_idle,
             COMPACT_IDLE,
             "When an open Claude chat over 200k tokens sits idle for most of an hour, compacts it before Claude’s prompt cache expires, so your next message costs far less of your usage. Compacting uses some of it too. Ruca has to be open.",
+        ),
+        (
+            &mut behavior.queue_follow_ups,
+            QUEUE,
+            "Hold messages and images until the turn ends. Cmd/Ctrl+Enter reverses this for one message. With an empty box, it sends the first queued message now. Only Claude takes messages while it works.",
         ),
         (
             &mut behavior.scroll_on_send,

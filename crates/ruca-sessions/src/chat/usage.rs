@@ -61,8 +61,16 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn observe(&mut self, provider: Provider, e: &Value) {
         match (provider, e["type"].as_str().unwrap_or("")) {
-            (Provider::Codex, "turn.completed") | (Provider::Claude, "result") => {
+            (Provider::Codex, "turn.completed") => {
                 self.result = Counters::parse(&e["usage"]);
+            }
+            // Claude ends once more for each message it reads after a reply, and counts anew.
+            (Provider::Claude, "result") => {
+                let part = Counters::parse(&e["usage"]);
+                self.result = match (self.result, part) {
+                    (Some(sum), Some(part)) => sum.add(part),
+                    (sum, part) => part.or(sum),
+                };
             }
             (Provider::Gemini, "result") => {
                 self.result = Counters::parse(&e["stats"]);
@@ -264,6 +272,17 @@ mod tests {
             invalid.observe(Provider::Gemini, &json!({"type":"result","stats":v}));
             assert!(invalid.finish().is_none());
         }
+    }
+
+    #[test]
+    fn a_claude_turn_with_two_results_counts_both() {
+        let mut capture = Capture::default();
+        for n in [1, 10] {
+            let usage = json!({"input_tokens":n,"output_tokens":n * 2});
+            capture.observe(Provider::Claude, &json!({"type":"result","usage":usage}));
+        }
+        let sum = capture.finish().unwrap();
+        assert_eq!((sum.input, sum.output), (11, 22));
     }
 
     #[test]

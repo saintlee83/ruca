@@ -192,14 +192,14 @@ fn legacy_and_explicit_views_share_a_conversation_and_rejection_keeps_its_text()
     let chat = app.conversations.get_mut(&id).unwrap();
     let wrong_profile =
         crate::Desktop::new(ruca_workspace::Store::new(root.path().join("unrelated")))?;
-    assert!(chat.enqueue(&wrong_profile.sessions).is_err());
+    assert!(chat.enqueue(&wrong_profile.sessions, None).is_err());
     assert_eq!(chat.composer(), "keep until accepted");
     assert_eq!(body(&h).as_deref(), Some("keep until accepted"));
     let app = h.state_mut();
     app.conversations
         .get_mut(&id)
         .unwrap()
-        .enqueue(&app.sessions)?;
+        .enqueue(&app.sessions, None)?;
     // Don't run another UI frame: it can dispatch the accepted queue to a real provider.
     app.chat_text.host(None).unwrap().client.flush();
     assert_eq!(

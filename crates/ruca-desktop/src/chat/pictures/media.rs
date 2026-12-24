@@ -58,22 +58,24 @@ fn mentioned(
     let Some(turn) = turns.iter().find(|t| t.session == message.0) else {
         return false;
     };
-    let body = if message.1 {
-        &turn.answer
-    } else {
-        &turn.prompt
+    let named = |body: &str| {
+        local::references(ui, body)
+            .iter()
+            .any(|name| local::relative(files.path, name).as_deref() == Some(path))
     };
-    local::references(ui, body)
-        .iter()
-        .any(|name| local::relative(files.path, name).as_deref() == Some(path))
+    if message.1 {
+        named(&turn.answer)
+    } else {
+        crate::chat::steers::said(turn).any(named)
+    }
 }
 
 impl Slide {
     pub fn present(&self, ui: &Ui, scope: Option<Scope<'_>>, turns: &[Turn]) -> bool {
         match &self.asset {
-            Asset::Stored { id, .. } => turns
-                .iter()
-                .any(|t| t.session == self.message.0 && t.image_attachments.contains(id)),
+            Asset::Stored { id, .. } => turns.iter().any(|t| {
+                t.session == self.message.0 && super::images(t).any(|ids| ids.contains(id))
+            }),
             Asset::Local { path, .. } => mentioned(ui, scope, turns, self.message, path),
         }
     }

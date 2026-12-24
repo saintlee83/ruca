@@ -60,6 +60,11 @@ pub struct IndexStatus {
     pub dirty_turns: u64,
 }
 
+/// A turn's prompt as it is searched, with the messages that went into the turn.
+const SAID: &str = r#"prompt||CASE WHEN instr(steps,'"steer"') THEN coalesce((
+    SELECT char(10,10)||group_concat(json_extract(value,'$.target'),char(10,10)) FROM json_each(steps)
+    WHERE json_extract(value,'$.steer') IS NOT NULL),'') ELSE '' END"#;
+
 fn index_exists(db: &Connection) -> io::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chat_search_fts' AND type='table')",
@@ -86,7 +91,7 @@ fn drop_index(tx: &Transaction<'_>) -> io::Result<()> {
 fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
     search_control::refresh_allowed(tx)?;
     if !index_exists(tx)? {
-        tx.execute_batch(
+        tx.execute_batch(&format!(
             "
             CREATE VIRTUAL TABLE chat_search_fts USING fts5(prompt,answer,tokenize='unicode61');
             CREATE TABLE chat_search_dirty(turn INTEGER PRIMARY KEY);
@@ -96,9 +101,9 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(new.number); END;
             CREATE TRIGGER chat_search_delete AFTER DELETE ON turns BEGIN
                 INSERT OR IGNORE INTO chat_search_dirty VALUES(old.number); END;
-            INSERT INTO chat_search_fts(rowid,prompt,answer) SELECT number,prompt,answer FROM turns;
-        ",
-        )
+            INSERT INTO chat_search_fts(rowid,prompt,answer) SELECT number,{SAID},answer FROM turns;
+        "
+        ))
         .map_err(db_err)?;
     } else {
         if !tx
@@ -112,14 +117,14 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
             return Ok(());
         }
         // Workers may stream the same answer repeatedly. Index its latest text once per search.
-        tx.execute_batch(
+        tx.execute_batch(&format!(
             "
             DELETE FROM chat_search_fts WHERE rowid IN (SELECT turn FROM chat_search_dirty);
             INSERT INTO chat_search_fts(rowid,prompt,answer)
-              SELECT number,prompt,answer FROM chat_search_dirty JOIN turns ON number=turn;
+              SELECT number,{SAID},answer FROM chat_search_dirty JOIN turns ON number=turn;
             DELETE FROM chat_search_dirty;
-        ",
-        )
+        "
+        ))
         .map_err(db_err)?;
     }
     search_control::changed(tx, Some(now()))
@@ -356,9 +361,9 @@ struct SnapshotTurns<'a> {
 impl Serialize for SnapshotTurns<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let sql = if self.full {
-            "SELECT number,state,prompt,answer FROM turns WHERE chat=?1 ORDER BY number LIMIT ?2"
+            "SELECT number,state,prompt,answer,steps FROM turns WHERE chat=?1 ORDER BY number LIMIT ?2"
         } else {
-            "SELECT number,state,prompt,answer FROM turns WHERE number IN
+            "SELECT number,state,prompt,answer,steps FROM turns WHERE number IN
                 (SELECT number FROM turns WHERE chat=?1 AND state IN ('completed','imported') ORDER BY number DESC LIMIT ?2) ORDER BY number"
         };
         let mut q = self.db.prepare(sql).map_err(S::Error::custom)?;
@@ -375,9 +380,14 @@ impl Serialize for SnapshotTurns<'_> {
         };
         let turns = q
             .query_map(params![self.chat.to_string(), self.included], |r| {
+                let steps: Vec<steps::Step> =
+                    serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                let mut messages = vec![message("user", r.get(2)?)];
+                let steered = steps.into_iter().filter(|step| step.steer.is_some());
+                messages.extend(steered.map(|step| message("user", step.target)));
+                messages.push(message("assistant", r.get(3)?));
                 Ok(serde_json::json!({
-                    "turn":r.get::<_,u64>(0)?,"state":r.get::<_,String>(1)?,
-                    "messages":[message("user",r.get(2)?),message("assistant",r.get(3)?)]
+                    "turn":r.get::<_,u64>(0)?,"state":r.get::<_,String>(1)?,"messages":messages
                 }))
             })
             .map_err(S::Error::custom)?;

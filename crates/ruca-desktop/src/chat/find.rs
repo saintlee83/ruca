@@ -1,7 +1,7 @@
 //! Find across one conversation or group room. Keep counts per matching turn and fetch just
 //! the ordinary history page containing the selected occurrence.
 
-use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, theme};
+use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, steers::pieces, steps::Step, theme};
 use crate::icons::Icon;
 use crate::markdown::search_text as reply_text;
 use eframe::egui::{self, Key, Modifiers, Ui};
@@ -38,9 +38,14 @@ pub(super) enum Body<'a> {
 }
 
 // The last answer may be streaming, including same-length OpenCode edits.
-fn stamp(turn: u64, reply: &str) -> (u64, u64) {
+fn stamp(turn: u64, steps: &[Step], reply: &str) -> (u64, u64) {
     let mut hash = DefaultHasher::new();
     reply.hash(&mut hash);
+    steps
+        .iter()
+        .filter(|s| s.steer.is_some())
+        .count()
+        .hash(&mut hash);
     (turn, hash.finish())
 }
 
@@ -68,8 +73,14 @@ struct Row {
     /// Cursor of this 25-turn page. Turn numbers are shared by all chats.
     before: Option<u64>,
     first: usize,
-    prompt: usize,
-    reply: usize,
+    /// The matches in each of its messages, in the order they are shown: see [`super::steers::answer_part`].
+    parts: Vec<usize>,
+}
+
+impl Row {
+    fn count(&self) -> usize {
+        self.parts.iter().sum()
+    }
 }
 
 struct Results {
@@ -91,14 +102,13 @@ impl Results {
             .build()
             .map_err(io::Error::other)?;
         let mut rows = Vec::new();
-        let mut keep = |turn, before, prompt, reply| {
-            if prompt + reply > 0 {
+        let mut keep = |turn, before, parts: Vec<usize>| {
+            if parts.iter().any(|count| *count > 0) {
                 rows.push(Row {
                     turn,
                     before,
                     first: 0,
-                    prompt,
-                    reply,
+                    parts,
                 });
             }
         };
@@ -112,24 +122,30 @@ impl Results {
                     if canceled() {
                         return false;
                     }
-                    keep(part(post, 0), None, pattern.find_iter(text).count(), 0);
+                    keep(part(post, 0), None, vec![pattern.find_iter(text).count()]);
                     for (index, answer) in answers.iter().enumerate() {
                         let count = reply_count(answer, &pattern);
-                        keep(part(post, index + 1), None, 0, count);
+                        keep(part(post, index + 1), None, vec![0, count]);
                     }
                     true
                 })?;
                 return Ok(Self::of(pattern, rows, None));
             }
         };
-        chats.visit_messages(id, |turn, prompt, reply| {
+        chats.visit_messages(id, |turn, prompt, steers, reply| {
             if canceled() {
                 return false;
             }
-            tail.get_or_insert_with(|| stamp(turn, reply));
-            let prompt = pattern.find_iter(prompt).count();
-            let reply = reply_count(reply, &pattern);
-            keep(turn, before, prompt, reply);
+            tail.get_or_insert_with(|| stamp(turn, steers, reply));
+            let mut parts = vec![pattern.find_iter(prompt).count()];
+            for piece in pieces(steers, reply) {
+                parts.push(reply_count(piece.answer, &pattern));
+                let steer = piece
+                    .steer
+                    .map(|step| pattern.find_iter(&step.target).count());
+                parts.extend(steer);
+            }
+            keep(turn, before, parts);
             page += 1;
             if page == HISTORY_PAGE {
                 before = Some(turn);
@@ -145,7 +161,7 @@ impl Results {
         let mut total = 0;
         for row in &mut rows {
             row.first = total;
-            total += row.prompt + row.reply;
+            total += row.count();
         }
         Self {
             pattern,
@@ -158,7 +174,7 @@ impl Results {
     fn at(&self, index: usize) -> Option<&Row> {
         self.rows.get(
             self.rows
-                .partition_point(|row| row.first + row.prompt + row.reply <= index),
+                .partition_point(|row| row.first + row.count() <= index),
         )
     }
 }
@@ -177,7 +193,7 @@ pub(super) struct Find {
     index: usize,
     reveal: bool,
     stale: bool,
-    layouts: HashMap<(u64, bool), Layout>,
+    layouts: HashMap<(u64, usize), Layout>,
 }
 
 impl Find {
@@ -234,11 +250,11 @@ impl Find {
             && self.pending.is_none()
             && self.due.is_none()
         {
-            let mut tail = latest.map(|t| stamp(t.number, &t.answer));
+            let mut tail = latest.map(|t| stamp(t.number, &t.steps, &t.answer));
             if tail.is_none() {
                 // The page in view may not include the conversation's tail.
-                chats.visit_messages(id, |turn, _, reply| {
-                    tail = Some(stamp(turn, reply));
+                chats.visit_messages(id, |turn, _, steers, reply| {
+                    tail = Some(stamp(turn, steers, reply));
                     false
                 })?;
             }
@@ -436,8 +452,9 @@ impl Find {
             .map(|i| &rows[i])
     }
 
-    pub(super) fn expand(&self, turn: u64) -> bool {
-        self.row(turn).is_some_and(|row| row.prompt > 0)
+    pub(super) fn expand(&self, turn: u64, part: usize) -> bool {
+        self.row(turn)
+            .is_some_and(|row| row.parts.get(part).is_some_and(|count| *count > 0))
     }
 
     /// Paint over the existing text, preserving Markdown, links and selection.
@@ -447,16 +464,15 @@ impl Find {
         &mut self,
         ui: &mut Ui,
         turn: u64,
+        part: usize,
         body: Body<'_>,
         mut draw: impl FnMut(&mut Ui) -> egui::Response,
     ) -> egui::Response {
         let Some(row) = self.row(turn) else {
             return draw(ui);
         };
-        let (first, count) = match body {
-            Body::Reply(..) => (row.first + row.prompt, row.reply),
-            Body::Prompt(_) => (row.first, row.prompt),
-        };
+        let count = row.parts.get(part).copied().unwrap_or(0);
+        let first = row.first + row.parts.iter().take(part).sum::<usize>();
         if count == 0 {
             return draw(ui);
         }
@@ -473,7 +489,7 @@ impl Find {
         // Measure the entire body on a discarded layer. In a long reply the
         // paint list for the visible slice alone loses the source positions
         // of repeated words. Use this one layout for fills, outlines and jumps.
-        let key = (turn, matches!(body, Body::Reply(..)));
+        let key = (turn, part);
         let size = response.rect.size();
         let width = bounds.width();
         let frame = ui.ctx().cumulative_frame_nr();
