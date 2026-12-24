@@ -45,7 +45,7 @@ pub mod plugin;
 #[cfg(feature = "ports")]
 pub mod ports;
 mod provision;
-pub use provision::{CloneTargetCheck, CloneTargetNames, PreparedProject, rename_new};
+pub use provision::{CloneTargetCheck, CloneTargetNames, INTERRUPTED, PreparedProject, rename_new};
 #[cfg(unix)]
 pub use provision::{rename_into, rename_out};
 pub mod references;
@@ -72,7 +72,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
-pub use git::{create_worktree, workspaces};
+pub use git::{checkouts, create_worktree, workspaces};
 pub use import::{ImportReport, ProfileReport};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -530,8 +530,18 @@ impl Store {
     }
 
     pub fn workspaces(&self, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
-        let (active, hidden) = self.partition_workspaces(project)?;
-        Ok(if archived { hidden } else { active })
+        self.checkouts(project, archived).map(|(rows, _)| rows)
+    }
+
+    /// The same, and apart from them the worktrees that [`checkouts`] cannot name.
+    pub fn checkouts(
+        &self,
+        project: &Project,
+        archived: bool,
+    ) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
+        let (rows, unnamed) = checkouts(project)?;
+        let (active, hidden) = Self::partition_rows(&self.catalog()?, project, rows);
+        Ok((if archived { hidden } else { active }, unnamed))
     }
 
     pub fn partition_workspaces(
@@ -591,8 +601,15 @@ impl Store {
         catalog: &Catalog,
         project: &Project,
     ) -> io::Result<(Vec<Workspace>, Vec<Workspace>)> {
+        Ok(Self::partition_rows(catalog, project, workspaces(project)?))
+    }
+
+    fn partition_rows(
+        catalog: &Catalog,
+        project: &Project,
+        mut rows: Vec<Workspace>,
+    ) -> (Vec<Workspace>, Vec<Workspace>) {
         let hidden = catalog.archived.get(&project.path);
-        let mut rows = workspaces(project)?;
         if !catalog.checkout_archives.is_empty() {
             lineage::archive::Record::adjust_rows(&catalog.checkout_archives, project, &mut rows);
         }
@@ -608,9 +625,8 @@ impl Store {
                     .unwrap_or(i128::MAX)
             });
         }
-        Ok(rows
-            .into_iter()
-            .partition(|w| !hidden.is_some_and(|paths| paths.contains(&w.path))))
+        rows.into_iter()
+            .partition(|w| !hidden.is_some_and(|paths| paths.contains(&w.path)))
     }
 
     fn catalog_lock(&self) -> io::Result<File> {

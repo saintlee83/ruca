@@ -1822,3 +1822,357 @@ fn git_failures_name_their_reason_in_the_json_error_alone() {
     let merge = message(&["git", "--worktree", "main", "merge", &topic]);
     assert!(merge.contains("CONFLICT"), "{merge}");
 }
+
+/// The tests' usual command, with its output and errors as text.
+fn text(root: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = run(root, args);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into(),
+        String::from_utf8_lossy(&out.stderr).into(),
+    )
+}
+
+#[test]
+fn a_reference_search_names_the_projects_it_could_not_search() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let url = "https://github.com/example/demo/pull/7";
+    for name in ["broken", "missing", "good"] {
+        ok(root, &["repo", "create", "--path", name]);
+        ok(root, &["reference", "add", url, "--worktree", name]);
+    }
+    fs::rename(root.join("broken/.git"), root.join("moved")).unwrap();
+    fs::rename(root.join("missing"), root.join("elsewhere")).unwrap();
+    let (success, found, warning) = text(root, &["reference", "find", url]);
+    assert!(success, "{warning}");
+    let found: Value = serde_json::from_str(&found).unwrap();
+    let matches = found["result"]["references"]["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["repo"]["name"], "good");
+    let named: Vec<_> = warning.lines().collect();
+    assert_eq!(named.len(), 2, "{warning}");
+    assert!(named[0].contains("broken"), "{warning}");
+    assert!(named[1].contains("missing"), "{warning}");
+    // The projects beside the chosen one do not matter, and the chosen one must be searched.
+    let (success, _, warning) = text(root, &["reference", "find", url, "--worktree", "good"]);
+    assert!(success && warning.is_empty(), "{warning}");
+    for name in ["broken", "missing"] {
+        let (success, _, error) = text(root, &["reference", "find", url, "--repo", name]);
+        assert!(!success && error.contains(name), "{error}");
+    }
+}
+
+#[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for args in [
+        &["repo", "list"][..],
+        &["repo", "list", "--json"],
+        &["worktree", "list"],
+        &["worktree", "lineage-list", "--repo", "main"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(root)
+            .env("RUCA_HOME", root.join("profile"))
+            .args(args)
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}");
+    }
+}
+
+#[test]
+fn a_worktree_order_with_a_duplicate_is_refused_and_names_it() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    ok(
+        root,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "fix", "--path", "fix",
+        ],
+    );
+    let reorder = |rows: &[&str]| {
+        let mut args = vec!["worktree", "reorder"];
+        args.extend(rows.iter().flat_map(|row| ["--worktree", row]));
+        text(root, &args)
+    };
+    let (success, _, error) = reorder(&["main", "fix", "./fix"]);
+    assert!(!success);
+    assert!(error.contains("fix is given more than once"), "{error}");
+    let (success, updated, error) = reorder(&["fix", "main"]);
+    assert!(success, "{error}");
+    let updated: Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(updated["result"]["updated"], 2, "the refusal saved nothing");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_clone_removes_only_its_own_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    fs::create_dir_all(root.join(".ruca-project-other/.git")).unwrap();
+    let staged = || -> Vec<_> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".ruca-project-") && name != ".ruca-project-other")
+            .collect()
+    };
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let child = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(root)
+            .env("RUCA_HOME", root.join("profile"))
+            // A server that never answers.
+            .env("GIT_SSH_COMMAND", "sleep 60 #")
+            .env("GIT_SSH_VARIANT", "simple")
+            .args(["repo", "clone", "--path", "copy"])
+            .args(["--url", "ssh://example.invalid/demo.git"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !staged()
+            .iter()
+            .any(|name| root.join(name).join(".git/config").exists())
+        {
+            assert!(std::time::Instant::now() < until, "the clone never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Only to Ruca, unlike Ctrl+C in a terminal: it has to stop Git itself.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let out = child.wait_with_output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains("Interrupted"), "{error}");
+        assert_eq!(staged(), Vec::<String>::new());
+        assert!(!root.join("copy").exists());
+        assert!(root.join(".ruca-project-other/.git").exists());
+    }
+
+    // Asked while it waits for the catalog, with the folder ready.
+    let catalog = fs::File::create(root.join("profile/projects.lock")).unwrap();
+    catalog.lock().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .args(["repo", "create", "--path", "copy", "--kind", "folder"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while staged().is_empty() {
+        assert!(std::time::Instant::now() < until, "nothing was prepared");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    catalog.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("Interrupted"), "{error}");
+    assert_eq!(staged(), Vec::<String>::new());
+    assert!(!root.join("copy").exists());
+}
+
+/// Linux lets a folder have such a name. macOS does not, but Git can still have it on record,
+/// for a worktree that is gone by now.
+#[cfg(unix)]
+#[test]
+fn a_worktree_with_an_undecodable_path_does_not_hide_the_others() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = &ruca_workspace::canonical_path(t.path()).unwrap();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for path in ["outer", "beside", "outer/odd"] {
+        let name = path.replace('/', "-");
+        ok(
+            root,
+            &[
+                "worktree", "create", "--repo", "main", "--name", &name, "--path", path,
+            ],
+        );
+    }
+    let odd = root
+        .join("outer")
+        .join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+    let moved = fs::rename(root.join("outer/odd"), &odd).is_ok();
+    let record = root.join("main/.git/worktrees/odd");
+    let mut line = odd.as_os_str().as_bytes().to_vec();
+    line.extend(b"/.git\n");
+    fs::write(record.join("gitdir"), line).unwrap();
+    // Git leaves a worktree that it cannot find in the list as long as it is locked.
+    fs::write(record.join("locked"), "").unwrap();
+
+    for args in [
+        &["worktree", "list"][..],
+        &["worktree", "list", "--repo", "main"],
+    ] {
+        let (success, listed, warning) = text(root, args);
+        assert!(success, "{warning}");
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let paths: Vec<_> = listed["result"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| Path::new(row["path"].as_str().unwrap()).to_owned())
+            .collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        for name in ["main", "outer", "beside"] {
+            assert!(paths.contains(&root.join(name)), "{paths:?}");
+        }
+        assert_eq!(
+            warning.contains("odd-\u{fffd}: its path"),
+            moved,
+            "{warning}"
+        );
+    }
+    ok(
+        root,
+        &["worktree", "preview-removal", "--worktree", "beside"],
+    );
+    if moved {
+        // A removal of the worktree around it would take it along.
+        let (success, _, error) = text(
+            root,
+            &["worktree", "preview-removal", "--worktree", "outer"],
+        );
+        assert!(!success && error.contains("odd-\u{fffd}"), "{error}");
+        // From inside it, "active" must not fall back to the worktree around it.
+        let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(&odd)
+            .env("RUCA_HOME", root.join("profile"))
+            .args(["worktree", "current"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(error.contains("not valid UTF-8"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_out_of_reach_does_not_hide_the_worktrees_of_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    fs::create_dir(root.join("shut")).unwrap();
+    ok(root, &["repo", "create", "--path", "shut/hidden"]);
+    ok(root, &["repo", "create", "--path", "good"]);
+    let mode = |mode| {
+        fs::set_permissions(root.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let listed = text(root, &["worktree", "list"]);
+    mode(0o700);
+    let (success, listed, warning) = listed;
+    assert!(success, "{warning}");
+    assert!(warning.contains("hidden"), "{warning}");
+    assert!(listed.contains("good"), "{listed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unstaging_an_undecodable_name_succeeds_in_json_too() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let work = root.join("main");
+    fs::write(work.join("value"), "x").unwrap();
+    let blob = git(&work, &["hash-object", "-w", "value"]);
+    let raw = std::ffi::OsStr::from_bytes(b"odd-\xff");
+    let mut entry = format!("100644,{blob},").into_bytes();
+    entry.extend(raw.as_bytes());
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&work)
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsStr::from_bytes(&entry))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .args(["--json", "git", "--worktree", "main", "unstage"])
+        .arg(raw)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["result"]["unstaged"][0], "odd-\u{fffd}");
+    assert_eq!(git(&work, &["ls-files"]), "");
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for args in [
+        &["repo", "import", "--file", "absent.json"][..],
+        &["profile", "import", "--file", "absent.json"],
+        &["cleanup", "rules", "--file", "absent.json"],
+        &["project", "group", "update-many", "absent.json"],
+        &["worktree", "show", "--worktree", "absent.json"],
+    ] {
+        let (success, _, error) = text(root, args);
+        assert!(!success && error.contains("absent.json"), "{error}");
+    }
+}
+
+#[test]
+fn one_session_that_cannot_be_stopped_does_not_keep_the_others_running() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let made = ok(
+        root,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "fix", "--path", "fix",
+        ],
+    );
+    let head = made["worktree"]["head"].as_str().unwrap();
+    let ids = [1, 2, 3].map(|n| format!("00000000-0000-4000-8000-00000000000{n}"));
+    let sessions = ids
+        .each_ref()
+        .map(|id| running_session(root, id, &root.join("fix")));
+    // The second in every order of the list.
+    sessions[1]
+        .1
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON session BEGIN SELECT RAISE(ABORT,'no'); END",
+        )
+        .unwrap();
+    let (success, _, error) = text(
+        root,
+        &[
+            "worktree",
+            "remove",
+            "--worktree",
+            "fix",
+            "--expect-head",
+            head,
+        ],
+    );
+    assert!(!success && error.contains("may still run"), "{error}");
+    let stopped = sessions.each_ref().map(|(_, db)| {
+        db.query_row("SELECT stop FROM session", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    });
+    assert_eq!(stopped, [true, false, true]);
+}

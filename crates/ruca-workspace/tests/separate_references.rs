@@ -106,7 +106,10 @@ fn primary_and_linked_references_survive_reopen_without_granting_archive() -> io
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].url, link);
         assert_eq!(saved[0].origins[0].session_id, session);
-        let (hits, more) = reopened.find_references(link, Some(&p.path), None, false, 10)?;
+        let (hits, more) =
+            reopened.find_references(link, Some(&p.path), None, false, 10, |_, error| {
+                error.map_or(Ok(()), Err)
+            })?;
         assert!(!more && hits.len() == 1);
         assert_eq!(hits[0].workspace.path, w.path);
         let details = reopened.workspace_details(p, std::slice::from_ref(w))?;
