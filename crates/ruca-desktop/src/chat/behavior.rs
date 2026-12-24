@@ -65,6 +65,9 @@ pub(crate) struct Behavior {
     /// Both spend usage while nobody watches, so unlike in Orca they start off.
     pub continue_limits: bool,
     pub compact_idle: bool,
+    /// Not a setting: when this Ruca started. What was queued before waits for the user.
+    #[serde(skip)]
+    pub since: u64,
 }
 
 impl Default for Behavior {
@@ -80,6 +83,7 @@ impl Default for Behavior {
             continue_button: true,
             continue_limits: false,
             compact_idle: false,
+            since: 0,
         }
     }
 }

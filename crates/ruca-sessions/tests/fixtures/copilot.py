@@ -12,6 +12,7 @@ if sys.argv[1:] == ["--version"]:
     sys.exit(0)
 assert sys.argv[1:] == ["--acp"]
 assert "COPILOT_ALLOW_ALL" not in os.environ
+assert "COPILOT_ASSISTED_APPROVAL" not in os.environ
 
 
 def receive():
@@ -34,11 +35,36 @@ def say(text):
 
 
 allow = "on"
+# Each start opens the session on this one, whatever an earlier turn ran on.
+model = "swift"
+effort = "low"
+MODELS = ["swift", "deep", "gone", "swap"]
+
+
+def named(values):
+    return [{"value": value, "name": value.capitalize()} for value in values]
 
 
 def options():
-    return [{"id": "allow_all", "category": "permissions", "type": "select",
-             "currentValue": allow, "options": []}]
+    found = [{"id": "allow_all", "category": "permissions", "type": "select",
+              "currentValue": allow, "options": []},
+             {"id": "model", "category": "model", "type": "select", "currentValue": model,
+              "options": [{"group": "all", "name": "All", "options": named(MODELS)}]}]
+    if model == "deep":
+        found.append({"id": "reasoning_effort", "category": "thought_level", "type": "select",
+                      "currentValue": effort, "options": named(["low", "high"])})
+    return found
+
+
+def keep_session(cwd):
+    """Leaves a session as Copilot does, where a test asks for it."""
+    if "KEEPS_SESSIONS" in os.environ:
+        home = os.environ["COPILOT_HOME"]
+        with (Path(home) / "opened").open("a") as log:
+            print(cwd, file=log)
+        folder = Path(home) / "session-state" / session
+        folder.mkdir(parents=True)
+        (folder / "workspace.yaml").write_text(f"id: {session}\ncwd: {cwd}\n")
 
 
 COMMAND = {"command": "rm -r build", "commands": ["rm -r build"]}
@@ -110,6 +136,7 @@ while True:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method == "session/new":
         opened = "new"
+        keep_session(params["cwd"])
         if params["mcpServers"]:
             Path("started").write_text(json.dumps(params) + "\n")
         result = {"sessionId": session, "configOptions": options()}
@@ -119,10 +146,21 @@ while True:
         say("an earlier answer")
         result = {"configOptions": options()}
     elif method == "session/set_config_option":
-        allow = params["value"]
+        value = params["value"]
+        if params["configId"] == "allow_all":
+            allow = value
+        elif params["configId"] == "reasoning_effort":
+            effort = value
+        elif value == "gone":
+            emit(id=request["id"], error={"code": -32602, "message": 'Model "gone" is not available.'})
+            continue
+        elif value != "swap":
+            model = value
         result = {"configOptions": options()}
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
+        with Path("ran").open("a") as log:
+            print(text, model, effort, file=log)
         if text == "sign in":
             emit(id=request["id"], error={"code": -32000, "message": "Authentication required"})
             continue

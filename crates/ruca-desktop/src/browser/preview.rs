@@ -95,7 +95,7 @@ impl Browser {
 impl Tabs {
     /// Reopening the same preview refreshes it in place. Never reuse a web
     /// tab, a preview from another split, or a tab navigated to another file.
-    fn reveal_page(&mut self, browser: Browser, source: usize, beside: bool) {
+    fn reveal_page(&mut self, mut browser: Browser, source: usize, beside: bool) {
         let second = self.in_group(source) ^ (beside && self.group.is_some());
         let id = self
             .group_indices(second)
@@ -108,6 +108,12 @@ impl Tabs {
                 (page.local_root.is_some() && page.address() == browser.address()).then_some(id)
             })
             .unwrap_or_else(super::Uuid::new_v4);
+        if let Some(before) = self.browser_pages.open.remove(&id) {
+            // The notes are the user's, not the page's.
+            browser.annotate = before.annotate;
+            browser.annotate.left_page();
+            browser.viewport = before.viewport;
+        }
         self.browser_pages.open.insert(id, browser);
         self.reveal_in_group(Tab::BrowserPage(id), second);
         if beside && self.group.is_none() {

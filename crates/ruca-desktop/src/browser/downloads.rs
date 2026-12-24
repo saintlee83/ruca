@@ -433,7 +433,9 @@ impl List {
                                                 .on_hover_text(crate::sidebar::REVEAL)
                                                 .clicked()
                                             {
-                                                present(ui, &row.path, crate::sidebar::reveal);
+                                                present(ui, &row.path, |path| {
+                                                    crate::sidebar::reveal(ui.ctx(), path)
+                                                });
                                             }
                                             if ui.button("Open").clicked() {
                                                 present(
@@ -512,7 +514,7 @@ fn take(rows: &mut Vec<Row>, page: usize, event: Event) {
 }
 
 /// Hands a saved file to the system on the user's click, if it is still where it was saved.
-fn present(ui: &egui::Ui, path: &Path, act: fn(&Path)) {
+fn present(ui: &egui::Ui, path: &Path, act: impl Fn(&Path)) {
     if path.is_file() {
         act(path);
     } else {
