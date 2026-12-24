@@ -85,7 +85,7 @@ pub fn run(action: Action, store: &Store, json_output: bool) -> io::Result<()> {
             use std::io::Read;
             if let Some(file) = file {
                 let mut bytes = Vec::new();
-                fs::File::open(file)?.take(16_385).read_to_end(&mut bytes)?;
+                super::open(&file)?.take(16_385).read_to_end(&mut bytes)?;
                 if bytes.len() > 16_384 {
                     return Err(io::Error::other("Choose a cleanup policy up to 16 KiB"));
                 }

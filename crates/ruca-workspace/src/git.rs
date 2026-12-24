@@ -130,14 +130,31 @@ fn verify_checkout(project: &Project) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn git_path(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    OsStr::from_bytes(bytes).into()
+}
+#[cfg(not(unix))]
+fn git_path(bytes: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
+}
+
 pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
+    checkouts(project).map(|(rows, _)| rows)
+}
+
+/// The workspaces, and apart from them the worktrees whose path is not UTF-8: the catalog and
+/// the clients cannot name those exactly.
+pub fn checkouts(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
     if project.kind == ProjectKind::Folder {
-        return Ok(vec![Workspace {
+        let row = Workspace {
             path: directory(&project.path)?,
             branch: None,
             head: None,
             is_main: true,
-        }]);
+        };
+        return Ok((vec![row], Vec::new()));
     }
     verify_checkout(project)?;
     let output = git(&project.path)
@@ -151,29 +168,31 @@ pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
                     .args(["worktree", "list", "--porcelain"])
                     .output()?,
             )?,
-            '\n',
+            b'\n',
         )
     } else {
-        (checked(output)?, '\0')
+        (checked(output)?, b'\0')
     };
     let mut result = Vec::new();
-    let mut fields = utf8(&bytes)?.split(separator);
+    let mut unnamed = Vec::new();
+    let mut fields = bytes.split(|byte| *byte == separator);
     let mut is_main = true;
     while let Some(first) = fields.next() {
         if first.is_empty() {
             continue;
         }
         let path = first
-            .strip_prefix("worktree ")
+            .strip_prefix(b"worktree ")
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Malformed Git worktree path"))?;
         let mut row = Workspace {
-            path: PathBuf::from(path),
+            path: git_path(path),
             branch: None,
             head: None,
             is_main,
         };
         let mut skip = false;
         for field in fields.by_ref().take_while(|field| !field.is_empty()) {
+            let field = &*String::from_utf8_lossy(field);
             if let Some(branch) = field.strip_prefix("branch refs/heads/") {
                 row.branch = Some(branch.to_owned());
             } else if let Some(head) = field.strip_prefix("HEAD ") {
@@ -205,10 +224,14 @@ pub fn workspaces(project: &Project) -> io::Result<Vec<Workspace>> {
                 }
             }
             row.path = canonical_path(&row.path)?;
-            result.push(row);
+            if row.path.to_str().is_some() {
+                result.push(row);
+            } else {
+                unnamed.push(row.path);
+            }
         }
     }
-    Ok(result)
+    Ok((result, unnamed))
 }
 
 pub(super) fn check_branch(path: &Path, branch: &str) -> io::Result<()> {
@@ -321,7 +344,9 @@ pub(super) fn add_worktree(
                 dest.display()
             ))
         })?;
+    let mut stray_branch = false;
     let result = (|| {
+        crate::Store::new(profile.to_owned()).forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
         let _one_add =
@@ -351,7 +376,17 @@ pub(super) fn add_worktree(
             add.args(["-b", branch, "--"])
                 .args([dest.as_os_str(), OsStr::new(head)]);
         }
-        add.output().and_then(checked)
+        let absent = !existing
+            && git(&project.path)
+                .args(["show-ref", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{branch}"))
+                .status()?
+                .code()
+                == Some(1);
+        let output = add.output()?;
+        // Git makes the branch first, and ends with 255 when that step is what failed.
+        stray_branch = absent && !output.status.success() && output.status.code() != Some(255);
+        checked(output)
     })();
     if let Err(error) = result {
         // A failing post-checkout hook can leave a fully populated checkout and branch.
@@ -362,6 +397,13 @@ pub(super) fn add_worktree(
                 "{error}. The destination {} remains on disk. Inspect it and branch {branch} before retrying.",
                 dest.display()
             )));
+        }
+        if stray_branch {
+            // Git took its checkout back but not the branch, which would refuse the next try.
+            // Only while the branch is still where it was made.
+            let _ = git(&project.path)
+                .args(["update-ref", "-d", &format!("refs/heads/{branch}"), head])
+                .output();
         }
         return Err(error);
     }
