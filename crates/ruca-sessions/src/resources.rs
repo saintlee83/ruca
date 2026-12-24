@@ -375,6 +375,21 @@ fn measure_with(
     if roots.is_empty() {
         return Ok(result);
     }
+    if unreadable > 0 {
+        // The worker of a session that cannot be read is still not its parent terminal's.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        for tree in collect(&roots, &boundaries)?.into_values() {
+            let workers = tree
+                .into_iter()
+                .filter(|(pid, _)| turn_tree::is_worker(*pid).unwrap_or(true));
+            boundaries.extend(workers.map(|(pid, row)| (pid, row.born)));
+        }
+        // shortcut: nothing tells such a worker here; read its arguments when Windows needs it.
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return Err(invalid(
+            "A session cannot be read, so what the others use is not known",
+        ));
+    }
     let before = collect(&roots, &boundaries)?;
     thread::sleep(Duration::from_millis(200));
     let mut after = collect(&roots, &boundaries)?;
