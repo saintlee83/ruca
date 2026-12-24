@@ -584,7 +584,10 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
     assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
-    assert!(pin(&f.at("")).is_err());
+    let root = crate::canonical_path(f.root.path()).unwrap();
+    symlink(&root, root.join("way")).unwrap();
+    assert!(pin(&root.join("moved")).is_ok());
+    assert!(pin(&root.join("work")).is_err() && pin(&root.join("way/moved")).is_err());
 
     // Nor does the snapshot take the permissions of what is there.
     let notes = moved.join("notes");

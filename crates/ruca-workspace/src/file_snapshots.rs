@@ -219,16 +219,15 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
 /// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
 #[cfg(target_os = "linux")]
 fn pin(folder: &Path) -> io::Result<Dir> {
-    use rustix::{
-        fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
-        io::Errno,
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
-        // An older kernel, or a container that does not know it.
-        Err(Errno::NOSYS | Errno::PERM) => open(folder, flags, Mode::empty()),
-        opened => opened,
-    }?;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let only = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    // Those above it may only let the user through. `openat2` does it in one step, but not on
+    // older kernels and not in every container.
+    let mut at = open("/", OFlags::PATH | only, Mode::empty())?;
+    for part in folder.components().skip(1) {
+        at = openat(&at, part.as_os_str(), OFlags::PATH | only, Mode::empty())?;
+    }
+    let opened = openat(&at, ".", OFlags::RDONLY | only, Mode::empty())?;
     Ok(Dir::from_std_file(opened.into()))
 }
 
