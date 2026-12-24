@@ -2772,11 +2772,13 @@ impl Desktop {
                 let first = ordered_paths.insert((index, w.path.as_path()));
                 if first {
                     order.push((project.clone(), w.path.clone()));
-                    shown.push(picked::Shown {
-                        project,
-                        workspace: w,
-                    });
                 }
+                let repeated = card.repeated;
+                shown.push(picked::Shown {
+                    project,
+                    workspace: w,
+                    repeated,
+                });
                 let selected = card.current;
                 let asleep = self.asleep(&w.path);
                 card.asleep = asleep;
@@ -2798,7 +2800,6 @@ impl Desktop {
                     .iter()
                     .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
-                let repeated = card.repeated;
                 if !preferences.activity {
                     card.agents.clear();
                 }
@@ -2846,12 +2847,13 @@ impl Desktop {
                 let this = picked::Shown {
                     project,
                     workspace: w,
+                    repeated,
                 };
                 let is_picked = self.picked.has(&this);
                 if card.clicked() && !control_clicked {
-                    pick = Some((this.pick(), gesture));
+                    pick = Some((this.place(), gesture));
                 } else if card.secondary_clicked() && !is_picked {
-                    pick = Some((this.pick(), picked::Gesture::Plain));
+                    pick = Some((this.place(), picked::Gesture::Plain));
                 }
                 return_to_input |= matches!(
                     hit,

@@ -164,6 +164,34 @@ fn every_worktree_says_what_holds_it_and_select_all_takes_only_the_clean_ones() 
 }
 
 #[test]
+fn a_worktree_that_changes_its_branch_during_the_checks_is_not_chosen_any_more() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["one", "two"])?;
+    let app = h.state();
+    let only = app.workspaces.iter().filter(|w| !w.is_main);
+    let only = only.map(|w| (w.path.clone(), w.branch.clone())).collect();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_cleanup_of(&ctx, only);
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(chosen(&h), ["one", "topic", "two"]);
+    // Git is asked again, as if the list had been read before the switch.
+    git(&at["one"], &["checkout", "-q", "-b", "elsewhere"])?;
+    let project = h.state().project.clone().unwrap();
+    let paths = [at["one"].clone(), at["two"].clone()];
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    pick.scan = Some(scan::Reads::start(&ctx, move |out| {
+        out.each(&paths, |path| {
+            let evidence = ruca_workspace::lineage::cleanup::read(&project, path, None, &out.stop);
+            Found::Evidence(path.clone(), evidence, None)
+        });
+    }));
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(row(&h, "one").branch.as_deref(), Some("elsewhere"));
+    assert_eq!(chosen(&h), ["topic", "two"]);
+    Ok(())
+}
+
+#[test]
 fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, at) = worktrees(root.path(), &["dirty", "late", "loose", "gone"])?;

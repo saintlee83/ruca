@@ -5,18 +5,21 @@ use std::collections::BTreeSet;
 
 /// Its project, its folder and its branch: another branch there is another workspace.
 pub(super) type Pick = (PathBuf, PathBuf, Option<String>);
+/// One of its cards: a pinned workspace can have a second one in its own lane.
+pub(super) type Place = (Pick, bool);
 
 #[derive(Clone, Default)]
 pub(crate) struct Picked {
     cards: BTreeSet<Pick>,
     /// Where a range starts: the card clicked last.
-    anchor: Option<Pick>,
+    anchor: Option<Place>,
 }
 
 /// A card in the order of the list.
 pub(super) struct Shown<'a> {
     pub project: &'a Project,
     pub workspace: &'a Workspace,
+    pub repeated: bool,
 }
 
 impl Shown<'_> {
@@ -32,6 +35,10 @@ impl Shown<'_> {
             self.workspace.path.clone(),
             self.workspace.branch.clone(),
         )
+    }
+
+    pub fn place(&self) -> Place {
+        (self.pick(), self.repeated)
     }
 }
 
@@ -73,18 +80,22 @@ impl Picked {
     }
 
     /// Follows a click on a card, and drops what is not shown now.
-    pub(super) fn follow(&mut self, shown: &[Shown], clicked: Option<(Pick, Gesture)>) {
+    pub(super) fn follow(&mut self, shown: &[Shown], clicked: Option<(Place, Gesture)>) {
         if self.cards.is_empty() && self.anchor.is_none() && clicked.is_none() {
             return;
         }
-        let there = |pick: &Pick| shown.iter().position(|card| card.is(pick));
-        self.cards.retain(|pick| there(pick).is_some());
+        let there = |(pick, repeated): &Place| {
+            let mut cards = shown.iter();
+            cards.position(|card| card.is(pick) && card.repeated == *repeated)
+        };
+        self.cards
+            .retain(|pick| shown.iter().any(|card| card.is(pick)));
         let anchor = self.anchor.as_ref().and_then(there);
         if anchor.is_none() {
             self.anchor = None;
         }
         let Some((at, gesture)) =
-            clicked.and_then(|(pick, gesture)| Some((there(&pick)?, gesture)))
+            clicked.and_then(|(place, gesture)| Some((there(&place)?, gesture)))
         else {
             return;
         };
@@ -108,7 +119,7 @@ impl Picked {
         }
         // As in Orca, the next range starts where this one did.
         if gesture != Gesture::Range || anchor.is_none() {
-            self.anchor = Some(shown[at].pick());
+            self.anchor = Some(shown[at].place());
         }
     }
 

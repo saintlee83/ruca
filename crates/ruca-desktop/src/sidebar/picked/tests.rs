@@ -21,8 +21,11 @@ fn list(root: &Path) -> io::Result<Window> {
     Ok(h)
 }
 
+/// In its own lane if it is pinned too.
 fn button(h: &mut Window, title: &str, button: PointerButton, modifiers: Modifiers) {
-    let card = h.get_by_role_and_label(Role::Button, title).rect();
+    let cards = h.query_all_by_role_and_label(Role::Button, title);
+    let card = cards.map(|card| card.rect());
+    let card = card.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let pos = card.left_center() + vec2(60., -4.);
     h.input_mut().modifiers = modifiers;
     h.input_mut().events.push(Event::PointerMoved(pos));
@@ -113,6 +116,33 @@ fn modifier_clicks_select_cards_and_only_a_plain_click_opens_one() -> io::Result
     press_at(&mut h, pos2(700., 400.));
     h.run_steps(1);
     assert!(picked(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_range_starts_and_ends_at_the_card_that_was_clicked_not_at_its_pinned_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = list(root.path())?;
+    let app = h.state_mut();
+    let project = app.project.clone().unwrap();
+    let b = app.workspaces.iter().find(|w| w.path.ends_with("b"));
+    let pin = Patch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    app.store.workspace_metadata(&project, b.unwrap(), pin)?;
+    app.settings.cards.repeat_pinned = true;
+    app.settings.view.group = Group::Project;
+    app.next = Some(Navigation::Refresh);
+    h.run_steps(3);
+    let copies = h.query_all_by_role_and_label(Role::Button, "b").count();
+    assert_eq!(copies, 2);
+    click(&mut h, "b", Modifiers::COMMAND);
+    click(&mut h, "c", Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["b", "c"]);
+    click(&mut h, "d", Modifiers::COMMAND);
+    click(&mut h, "b", Modifiers::SHIFT);
+    assert_eq!(picked(&h), ["b", "c", "d"]);
     Ok(())
 }
 

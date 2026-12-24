@@ -385,6 +385,8 @@ impl Desktop {
                         continue;
                     };
                     if let Ok(evidence) = &evidence {
+                        // Another branch there now is not what was chosen.
+                        row.chosen &= row.branch == evidence.branch;
                         row.branch.clone_from(&evidence.branch);
                         if evidence.locked {
                             row.blocked.get_or_insert("Locked".into());
