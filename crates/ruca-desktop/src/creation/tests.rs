@@ -331,6 +331,7 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
     progress.begin(Phase::CheckingOut, &ctx)?;
     request.opening.chat.as_mut().unwrap().text = "one".into();
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "kept".into(),
         progress,
@@ -624,6 +625,7 @@ fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<
     let (_held, wait) = std::sync::mpsc::channel::<()>();
     let file = request.project.path.join("notes");
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "waiting".into(),
         progress: Progress::default(),
@@ -681,6 +683,24 @@ fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::R
     app.open_created(&ctx, *made);
     assert_eq!(app.workspace.as_ref(), Some(&path));
     let old = |tab: &Tab| matches!(tab, Tab::File(_));
+    assert!(!app.benches[&path].list.iter().any(old));
+    // Nor those still open in this window.
+    let workspace = path.to_str().unwrap();
+    let repo = app.project.clone().unwrap().path;
+    app.benches
+        .get_mut(&path)
+        .unwrap()
+        .reveal(Tab::File("notes".into()));
+    git(&repo, &["worktree", "remove", "--force", workspace])?;
+    git(&repo, &["branch", "-D", "issue-7"])?;
+    let request = asked(&app, "issue-7");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    assert_eq!(made.workspace.path, path);
+    app.open_created(&ctx, *made);
     assert!(!app.benches[&path].list.iter().any(old));
     Ok(())
 }

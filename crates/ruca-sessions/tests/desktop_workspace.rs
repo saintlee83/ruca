@@ -42,7 +42,7 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     assert!(!text.contains("owner-only"));
     drop(session);
     let reopened = Store::at(&home)?;
-    let entries = reopened.list_for_desktop()?;
+    let entries = reopened.list_for_desktop(|_| true)?;
     assert_eq!(entries.len(), 1);
     let (desktop, owner) = &entries[0];
     assert_eq!(desktop.id, info.id);

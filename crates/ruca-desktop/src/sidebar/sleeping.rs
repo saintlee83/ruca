@@ -63,7 +63,7 @@ impl Desktop {
         let owners = self.terminal_owners();
         self.sleeping.pending = Some(Job::start(ctx, move || {
             let mut live = Live::default();
-            for (info, recorded) in sessions.list_for_desktop()? {
+            for (info, recorded) in sessions.list_for_desktop(|_| false)? {
                 if matches!(info.state, State::Running | State::Starting) {
                     let path = if let Some(owner) = owners.owner(&info, recorded.as_deref()) {
                         // A stale duplicate in a second saved strip must not

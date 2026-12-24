@@ -57,10 +57,75 @@ fn a_damaged_session_does_not_hide_the_others() -> io::Result<()> {
     fs::remove_file(place(2).join("session.sqlite3"))?;
     let listed: Vec<_> = store.list()?.iter().map(|info| info.id).collect();
     assert_eq!(listed, [ids[3]]);
-    assert_eq!(store.list_for_desktop()?.len(), 1);
+    assert_eq!(store.list_for_desktop(|_| true)?.len(), 1);
     // While its worker lives, what it runs must not be taken for ended.
     let owner = fs::File::open(place(0).join("owner.lock"))?;
     owner.lock()?;
     assert!(store.list().is_err());
+    Ok(())
+}
+
+/// Lets a session look as if it was made long ago.
+fn age(path: &Path) -> io::Result<()> {
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+    fs::File::open(path)?.set_modified(long_ago)
+}
+
+#[test]
+fn an_ended_session_is_not_read_again_and_one_nobody_asks_for_not_at_all() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let store = Store::at(&profile)?;
+    let session = shell(&store, temp.path(), "exit 0")?;
+    session.wait_stopped(Instant::now() + Duration::from_secs(60))?;
+    let id = session.id();
+    drop(session);
+    let place = profile.join("sessions").join(id.to_string());
+    assert_eq!(store.list()?.len(), 1);
+    // From here on a look into its database is an error.
+    let db = Connection::open(place.join("session.sqlite3")).unwrap();
+    db.execute("UPDATE session SET state='unread'", []).unwrap();
+    assert_eq!(store.list()?[0].id, id);
+    assert_eq!(store.clone().list_for_desktop(|_| true)?.len(), 1);
+    assert!(store.list_for_desktop(|_| false)?.is_empty());
+
+    let fresh = Store::at(&profile)?;
+    assert!(fresh.list().is_err());
+    // Its worker could still be about to take a young one.
+    assert!(fresh.list_for_desktop(|_| false).is_err());
+    age(&place.join("owner.lock"))?;
+    assert!(fresh.list_for_desktop(|_| false)?.is_empty());
+    assert!(fresh.list_for_desktop(|other| other == id).is_err());
+    let owner = fs::File::open(place.join("owner.lock"))?;
+    owner.lock()?;
+    assert!(fresh.list_for_desktop(|_| false).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_start_clears_away_only_old_folders_of_killed_starts() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::at(&temp.path().join("profile"))?;
+    let sessions = temp.path().join("profile/sessions");
+    let id = ruca_sessions::Uuid::new_v4();
+    let young = ruca_sessions::Uuid::new_v4();
+    let names = [
+        format!(".new-{id}"),
+        format!(".new-{young}"),
+        format!(".new-{}", id.simple()),
+        ".new-notes".to_owned(),
+        ruca_sessions::Uuid::new_v4().to_string(),
+    ];
+    for name in &names {
+        let folder = sessions.join(name);
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("session.sqlite3"), "half")?;
+        if !name.contains(&young.to_string()) {
+            age(&folder)?;
+        }
+    }
+    shell(&store, temp.path(), "exit 0")?;
+    let left = names.map(|name| sessions.join(name).exists());
+    assert_eq!(left, [false, true, true, true, true]);
     Ok(())
 }
