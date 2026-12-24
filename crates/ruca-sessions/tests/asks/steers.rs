@@ -106,6 +106,27 @@ fn what_claude_never_read_is_queued_again() -> io::Result<()> {
 }
 
 #[test]
+fn a_claude_that_ends_early_ends_the_turn_and_leaves_the_message_queued() -> io::Result<()> {
+    alone(
+        "steers::a_claude_that_ends_early_ends_the_turn_and_leaves_the_message_queued",
+        |f| {
+            // It took the message and said nothing more, or it ended with the message in its input.
+            let modes = ["steer-taken", "steer-untaken"];
+            for (index, mode) in modes.into_iter().enumerate() {
+                f.send(mode)?;
+                f.steer(mode)?;
+                let turn = f.settled()?;
+                assert_eq!(turn.state, "failed", "{:?}", turn.error);
+                assert!(placed(&turn).is_empty());
+                assert!(f.chats()?.steers(f.id)?.is_empty());
+                assert_eq!(f.queue()?, modes[..=index]);
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_message_nobody_can_tell_about_is_shown_and_not_sent_again() -> io::Result<()> {
     alone(
         "steers::a_message_nobody_can_tell_about_is_shown_and_not_sent_again",

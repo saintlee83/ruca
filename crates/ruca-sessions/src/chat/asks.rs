@@ -563,10 +563,11 @@ impl Desk {
         }
     }
 
-    /// Writes what the user sent into the turn. It answers no card, a plan's neither.
+    /// Writes the next message the user sent into the turn. It answers no card, a plan's neither.
+    /// One for each look, so that whatever the store says, the desk sees Claude's end.
     fn steer(&mut self, chats: &Chats) {
         let (chat, session) = self.turn;
-        while let Ok(Some(message)) = chats.take_steer(session) {
+        if let Ok(Some(message)) = chats.take_steer(session) {
             // The plan can have been approved since it was sent.
             let fits = steers::waits(&message.prompt, message.plan, self.planning).is_none();
             match chats.steer_line(chat, &message).ok().filter(|_| fits) {

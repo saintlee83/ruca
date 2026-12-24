@@ -3,8 +3,10 @@
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import sys
+import time
 
 thread = "dd3bb280-5219-42b7-a181-894a957114fd"
 
@@ -141,7 +143,7 @@ elif mode in ("steer-tool", "steer-old"):
         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "make"}}]})
     if mode == "steer-old":
         while not Path("queued").exists():
-            pass
+            time.sleep(0.01)
     else:
         first, second = steered(), steered()
         emit(type="user", parent_tool_use_id=None, message={"content": [
@@ -161,6 +163,12 @@ elif mode == "steer-unread":
     steered()
     finish("done")
     sys.exit(0)
+elif mode == "steer-taken":
+    steered()
+    sys.exit(2)
+elif mode == "steer-untaken":
+    select.select([sys.stdin], [], [])
+    sys.exit(2)
 elif mode == "steer-worker":
     steered()
     os.kill(os.getppid(), signal.SIGKILL)
