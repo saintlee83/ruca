@@ -1,9 +1,9 @@
-//! The queues of chats nobody looks at. A window sends the queue of a chat it shows, where the
-//! user sees what comes of it. Out of sight a message goes only after a turn that completed: a
-//! failure, a usage limit or a stop leaves the queue to the user, as do messages from before
-//! Ruca was closed.
-use super::{Chats, Connection, Uuid, db_err, is_delivery_paused, is_edit_held, params};
-use crate::chat::{codex::has_table, limits::UNPAUSED};
+//! The queues of chats nobody looks at. A window sends the queue of a chat it shows, by the same
+//! rules about what may go by itself.
+use super::{
+    Chats, Connection, Uuid, db_err, is_delivery_paused, is_edit_held, params, upcoming::read,
+};
+use crate::chat::limits::UNPAUSED;
 use std::{
     collections::{BTreeSet, HashSet},
     io,
@@ -19,27 +19,19 @@ pub struct QueuePass {
     pub refused: Vec<Uuid>,
 }
 
-/// The first message of each queue that may go now, for a Ruca that runs since ?1.
-fn next(db: &Connection) -> io::Result<String> {
-    // Send now stopped the turn to have its message sent, however old both are.
-    let send_now = if has_table(db, "chat_send_now")? {
-        "EXISTS(SELECT 1 FROM chat_send_now WHERE session=t.session AND asked>=?1)"
-    } else {
-        "0"
-    };
+/// The chats with a queue whose last turn ended while a Ruca runs that started at ?1.
+fn ended() -> String {
     // CROSS keeps SQLite from starting at the turns: there are many, and few messages wait.
-    Ok(format!(
-        "SELECT c.id,p.id,p.revision FROM chat_prompts p CROSS JOIN chats c ON c.id=p.chat
+    format!(
+        "SELECT DISTINCT c.id FROM chat_prompts p CROSS JOIN chats c ON c.id=p.chat
             CROSS JOIN turns t ON t.chat=c.id LEFT JOIN chat_account_homes a ON a.chat=c.id
          WHERE t.number=(SELECT max(number) FROM turns WHERE chat=c.id)
-            AND p.id=(SELECT id FROM chat_prompts WHERE chat=c.id ORDER BY created,id LIMIT 1)
-            AND (t.state='completed' OR t.state IN ('interrupted','canceled') AND {send_now})
-            AND coalesce(t.finished,t.created)>=?1 AND (p.created>=?1 OR t.created>=?1 OR {send_now})
+            AND t.state NOT IN ('queued','running') AND coalesce(t.finished,t.created)>=?1
             AND coalesce(a.active,1)=1 AND {UNPAUSED}
             AND NOT EXISTS(SELECT 1 FROM chat_imports WHERE chat=c.id)
             AND NOT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=c.id)
             AND NOT EXISTS(SELECT 1 FROM run_workers WHERE chat=c.id)"
-    ))
+    )
 }
 
 impl Chats {
@@ -64,36 +56,37 @@ impl Chats {
             waiting: !self.ids(WORKING)?.is_empty(),
             ..Default::default()
         };
-        let next = next(&self.db)?;
-        let ready: Vec<(String, String, u32)> = self
+        let ended = ended();
+        let ready: Vec<String> = self
             .db
-            .prepare(&next)
-            .and_then(|mut q| {
-                q.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect()
-            })
+            .prepare(&ended)
+            .and_then(|mut q| q.query_map([since], |r| r.get(0))?.collect())
             .map_err(db_err)?;
         let mut messages = Vec::new();
-        for (chat, id, revision) in ready {
-            let parse = |id: String| id.parse::<Uuid>().map_err(io::Error::other);
-            let (chat, id) = (parse(chat)?, parse(id)?);
-            if !skip.contains(&chat) && !skip.contains(&id) {
-                messages.push((chat, id, revision));
+        for chat in ready {
+            let chat = chat.parse::<Uuid>().map_err(io::Error::other)?;
+            if !skip.contains(&chat)
+                && let Some(next) = read(&self.db, chat, since)?.next
+                && !skip.contains(&next.id)
+            {
+                messages.push((chat, next));
             }
         }
         if messages.is_empty() {
             return Ok(pass);
         }
         let archived = archived()?;
-        for (chat, id, revision) in messages {
+        for (chat, next) in messages {
             // Asked again under the write lock: the user may have stopped or sent something since.
             let current = |db: &Connection| {
-                db.query_row(
-                    &format!("SELECT EXISTS({next} AND p.id=?2 AND p.revision=?3)"),
-                    params![since, id.to_string(), revision],
-                    |r| r.get(0),
-                )
-                .map_err(db_err)
+                let ended: bool = db
+                    .query_row(
+                        &format!("SELECT EXISTS({ended} AND c.id=?2)"),
+                        params![since, chat.to_string()],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                Ok(ended && read(db, chat, since)?.next.as_ref() == Some(&next))
             };
             let sent = self.info(chat).and_then(|info| {
                 if archived.contains(&info.cwd)
@@ -102,7 +95,7 @@ impl Chats {
                 {
                     return Ok(None);
                 }
-                self.queue_send_if(chat, id, revision, worker, Some(&current))
+                self.queue_send_if(chat, next.id, next.revision, worker, Some(&current))
             });
             match sent {
                 Ok(turn) => pass.waiting |= turn.is_some(),
@@ -115,7 +108,7 @@ impl Chats {
                 {
                     pass.waiting = true
                 }
-                Err(_) => pass.refused.push(id),
+                Err(_) => pass.refused.push(next.id),
             }
         }
         Ok(pass)

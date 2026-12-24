@@ -719,8 +719,11 @@ impl Pages {
             return Some(title.clone());
         }
         let url = browser.committed.as_ref()?;
-        (url.scheme() != LOCAL)
-            .then(|| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+        Some(if url.has_host() {
+            url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
+        } else {
+            url.to_string()
+        })
     }
 
     pub fn get(&self, id: Uuid) -> Option<&Browser> {
@@ -734,17 +737,18 @@ impl Pages {
     }
 
     pub fn close(&mut self, id: Uuid) {
-        if let Some(browser) = self.open.remove(&id) {
-            if let Some(url) = browser.saved_address() {
-                self.closed.insert(id, url.to_owned());
-            }
-            // A preview's address does not come back, but what the user wrote on it does.
-            #[cfg(target_os = "macos")]
-            {
-                let mut annotate = browser.annotate;
-                annotate.left_page();
-                self.notes.insert(id, annotate.into_notes());
-            }
+        let Some(browser) = self.open.remove(&id) else {
+            return;
+        };
+        if let Some(url) = browser.saved_address() {
+            self.closed.insert(id, url.to_owned());
+        }
+        // A preview's address does not come back, but what the user wrote on it does.
+        #[cfg(target_os = "macos")]
+        {
+            let mut annotate = browser.annotate;
+            annotate.left_page();
+            self.notes.insert(id, annotate.into_notes());
         }
     }
 

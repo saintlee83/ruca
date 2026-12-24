@@ -12,8 +12,10 @@ pub use delivery::{Change as DeliveryChange, Delivery, Review as QueueReview, is
 mod holds;
 pub use holds::{EditAction, EditHold, is_edit_held};
 pub(super) mod steers;
+pub(super) mod upcoming;
 use std::{io, path::Path};
 pub use steers::Steerable;
+pub use upcoming::Upcoming;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,6 +331,7 @@ impl Chats {
             return Ok(revision);
         }
         queue.insert(new, entry);
+        upcoming::keep_times(tx, chat)?;
         let moved = old.min(new)..=old.max(new);
         // created is the existing queue ordering key. Assign distinct values
         // even for older prompts saved in the same millisecond.
