@@ -53,6 +53,8 @@ impl Fixture {
         let tab = Tab::Terminal(Split::Leaf(Terminal::attach(session)?));
         let tabs = Tabs::new(vec![tab], 0);
         made.app.benches.insert(made.workspace.clone(), tabs);
+        // Linux can stamp a file a few milliseconds early, which makes a report older than the pane.
+        std::thread::sleep(Duration::from_millis(20));
         Ok(made)
     }
 
