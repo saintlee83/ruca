@@ -3055,7 +3055,7 @@ impl Desktop {
                                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
                             }))
                     {
-                        self.save_file();
+                        self.save_by_hand(ui.ctx());
                     }
                     return;
                 }
@@ -3586,7 +3586,7 @@ impl Desktop {
         });
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
-            self.save_file();
+            self.save_by_hand(ui.ctx());
         }
         if let Some((line, kind)) = gutter_copy {
             self.copy_line_reference(ui.ctx(), line, kind);

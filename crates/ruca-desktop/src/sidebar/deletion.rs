@@ -165,6 +165,39 @@ fn kept(path: &Path, why: &io::Error) -> io::Error {
 }
 
 impl Desktop {
+    /// Looks up what a worktree chosen for deletion holds. The dialog opens with the answer.
+    pub(super) fn look_before_deleting(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let store = self.store.clone();
+        // In place of the look at another worktree.
+        self.removal = Some((
+            project.clone(),
+            Job::start(ctx, move || store.preview_removal(&project, &path)),
+        ));
+    }
+
+    /// Asks about the worktree that was looked at.
+    pub(super) fn ask_deletion(&mut self, ctx: &egui::Context) {
+        let Some((project, job)) = &self.removal else {
+            return;
+        };
+        let Some(result) = job.poll() else {
+            ctx.set_cursor_icon(egui::CursorIcon::Progress);
+            return;
+        };
+        // The dialog deletes in the open project, and does not take the place of another one.
+        let asks =
+            self.project.as_ref() == Some(project) && self.prompt.is_none() && self.form.is_none();
+        self.removal = None;
+        match result {
+            Ok(plan) if asks => self.prompt = Some(Prompt::Delete(plan, None)),
+            Err(e) if asks => self.error = Some(e.to_string()),
+            _ => (),
+        }
+    }
+
     /// Deletes a worktree that was confirmed. `children` is for one that has some: whether
     /// they go too, or stay detached.
     pub(super) fn delete_worktree(

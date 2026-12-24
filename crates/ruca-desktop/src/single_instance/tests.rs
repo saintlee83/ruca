@@ -281,9 +281,17 @@ fn a_folder_in_a_linked_worktree_opens_that_worktree() -> io::Result<()> {
     git("main", &["worktree", "add", "-q", "../linked"]);
     fs::create_dir(base.join("linked/deep"))?;
     let mut app = Desktop::new(crate::Store::new(base.join("profile")))?;
-    app.add_project(&base.join("main"));
+    let ctx = eframe::egui::Context::default();
+    let add = |app: &mut Desktop, path: &str| {
+        app.add_project(&ctx, base.join(path));
+        while app.adding.is_some() {
+            thread::sleep(Duration::from_millis(5));
+            app.finish_adding();
+        }
+    };
+    add(&mut app, "main");
     assert_eq!(app.workspace, Some(base.join("main")));
-    app.add_project(&base.join("linked/deep"));
+    add(&mut app, "linked/deep");
     assert_eq!(app.error, None);
     assert_eq!(app.workspace, Some(base.join("linked")));
     assert_eq!(app.projects.len(), 1);

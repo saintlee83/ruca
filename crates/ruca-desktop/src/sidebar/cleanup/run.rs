@@ -327,13 +327,6 @@ impl Desktop {
     fn cleaned(&mut self, project: &Project, path: &Path) {
         self.let_go(path);
         self.card_notices.remove(path);
-        if self.project.as_ref() == Some(project) {
-            self.workspaces.retain(|w| w.path != path);
-            self.archived.retain(|w| w.path != path);
-        }
-        if let Some(listing) = self.listings.get_mut(&project.path) {
-            listing.workspaces.retain(|w| w.path != path);
-        }
         // Its children are on their own now.
         self.reload_metadata(project);
         self.listings_stale = true;

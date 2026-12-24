@@ -23,10 +23,12 @@ mod listings;
 pub(crate) mod marks;
 pub(crate) mod project_badges;
 mod recent_tabs;
+mod saves;
 pub(crate) mod sleeping;
 use lineage::nest;
 use project_badges::monogram;
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
+pub(crate) use saves::{AfterSave, Save};
 
 use crate::activity::ThreadKey;
 use crate::controls::{self, RowFill};
@@ -324,9 +326,14 @@ pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
 /// How long a project's open pull requests are taken as read.
 const PULLS_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// A project's active worktrees and its archived ones.
+pub(crate) type Rows = (Vec<Workspace>, Vec<Workspace>);
+
 /// The worktrees of a project other than the open one, read in the background.
+#[derive(Default)]
 pub(crate) struct Listing {
     pub(crate) workspaces: Vec<Workspace>,
+    pub(crate) archived: Vec<Workspace>,
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
@@ -3489,15 +3496,8 @@ impl Desktop {
         match request {
             Some(Request::Details(workspace)) => self.open_details(workspace),
             Some(Request::Delete(path)) => {
-                if let Some(project) = &self.project {
-                    match self.store.preview_removal(project, &path) {
-                        Ok(plan) => {
-                            self.error = None;
-                            self.prompt = Some(Prompt::Delete(plan, None));
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
+                self.error = None;
+                self.look_before_deleting(ui.ctx(), path);
             }
             Some(Request::RemoveProject(project)) => {
                 self.error = None;
@@ -3577,38 +3577,24 @@ impl Desktop {
             }
         }
         if let Some((child, parent)) = parent_change
-            && let Some(project) = &self.project
+            && let Some(project) = self.project.clone()
         {
-            let saved = self
-                .store
-                .set_parent(project, &child, parent.as_deref())
-                .and_then(|()| self.store.project_metadata(project));
-            match saved {
-                Ok(entries) => self.metadata = entries,
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.save_change(AfterSave::Notes(project.clone()), move |store| {
+                store.set_parent(&project, &child, parent.as_deref())
+            });
         }
         self.renaming = renaming.filter(|_| !stop_renaming);
         if let Some((workspace, patch)) = meta_change
-            && let Some(project) = &self.project
+            && let Some(project) = self.project.clone()
         {
-            // Only the card changes; a full refresh would reopen the workspace and its tabs.
-            let saved = self
-                .store
-                .workspace_metadata(project, &workspace, patch)
-                .and_then(|_| self.store.project_metadata(project));
-            match saved {
-                Ok(entries) => self.metadata = entries,
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.save_notes(project, workspace, patch);
         }
         if let Some((target, archived)) = archive_change
-            && let Some(project) = &self.project
+            && let Some(project) = self.project.clone()
         {
-            match self.store.set_archived(project, &target, archived) {
-                Ok(_) => self.next = Some(Navigation::Refresh),
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.save_change(AfterSave::Refresh, move |store| {
+                store.set_archived(&project, &target, archived).map(drop)
+            });
         }
         if let Some(path) = toggle
             && !self.collapsed.remove(&path)
@@ -4119,6 +4105,7 @@ impl Desktop {
         if self.deletion_dialog(ctx) {
             return;
         }
+        self.ask_deletion(ctx);
         // What removing a project leaves behind, counted before the dialog borrows the prompt.
         let removal = match &self.prompt {
             Some(Prompt::RemoveProject(project)) => {
@@ -4679,6 +4666,13 @@ impl Desktop {
     }
 
     fn let_go(&mut self, path: &Path) {
+        self.workspaces.retain(|w| w.path != path);
+        self.archived.retain(|w| w.path != path);
+        for listing in self.listings.values_mut() {
+            listing.workspaces.retain(|w| w.path != path);
+        }
+        // A read that began before still has it.
+        self.rows_stale = true;
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

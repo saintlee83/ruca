@@ -452,6 +452,7 @@ impl Desktop {
                     workspace.branch = Some(branch);
                 }
                 self.listings_stale = true;
+                self.rows_stale |= self.rows_job.is_some();
                 if let Some(explorer) = &mut self.explorer
                     && let Err(e) = explorer.refresh()
                 {

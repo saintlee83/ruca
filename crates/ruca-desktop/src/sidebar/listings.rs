@@ -53,7 +53,48 @@ impl Desktop {
         self.checks.restart(ctx);
     }
 
+    /// Reads the open project's worktrees again after a change, apart from the other
+    /// projects', which can be on a slow disk.
+    fn load_rows(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.rows_stale)
+            && let Some(project) = self.project.clone()
+        {
+            let store = self.store.clone();
+            // In place of one that began before the change.
+            self.rows_job = Some((
+                project.clone(),
+                Job::start(ctx, move || store.partition_workspaces(&project)),
+            ));
+        }
+        let Some((project, job)) = &self.rows_job else {
+            return;
+        };
+        let Some(result) = job.poll() else { return };
+        let same = self.project.as_ref() == Some(project);
+        self.rows_job = None;
+        if !same {
+            return;
+        }
+        match result {
+            Ok(rows) => (self.workspaces, self.archived) = rows,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        }
+        let gone = |open: &Path| self.workspaces.iter().all(|w| w.path != open);
+        if !self.workspaces.is_empty() && self.workspace.as_deref().is_none_or(gone) {
+            if self.has_edits() {
+                // Asks about them first.
+                self.next.get_or_insert(super::Navigation::Refresh);
+            } else {
+                self.select_project(self.project.clone(), None);
+            }
+        }
+    }
+
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
+        self.load_rows(ctx);
         if let Some(worktree) = self.review.pulls_changed.take() {
             self.refresh_after_pull(ctx, &worktree);
         }
@@ -84,10 +125,11 @@ impl Desktop {
                 Ok(projects
                     .into_iter()
                     .map(|project| {
-                        let (workspaces, failed) = match store.partition_workspaces(&project) {
-                            Ok((workspaces, _)) => (workspaces, None),
-                            Err(error) => (vec![], Some(error.to_string())),
-                        };
+                        let ((workspaces, archived), failed) =
+                            match store.partition_workspaces(&project) {
+                                Ok(rows) => (rows, None),
+                                Err(error) => (Default::default(), Some(error.to_string())),
+                            };
                         let metadata = store.project_metadata(&project).unwrap_or_default();
                         let details = store
                             .workspace_details(&project, &workspaces)
@@ -96,13 +138,11 @@ impl Desktop {
                             project.path,
                             Listing {
                                 workspaces,
+                                archived,
                                 metadata,
                                 details,
                                 failed,
-                                pulls: Default::default(),
-                                pulls_job: None,
-                                pulls_at: None,
-                                with_history: false,
+                                ..Default::default()
                             },
                         )
                     })
@@ -201,16 +241,12 @@ mod tests {
                         head: None,
                         is_main: false,
                     }],
-                    metadata: Default::default(),
-                    details: Default::default(),
-                    failed: None,
-                    pulls: Default::default(),
                     pulls_job: Some(Job::start(&ctx, move || {
                         let _ = read.recv();
                         Ok(Default::default())
                     })),
                     pulls_at: Some(Instant::now()),
-                    with_history: false,
+                    ..Default::default()
                 },
             );
         }
@@ -220,6 +256,98 @@ mod tests {
         let row = |name: &str| &app.listings[&PathBuf::from(name)];
         assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
         assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
+        Ok(())
+    }
+
+    fn row(path: &Path) -> Workspace {
+        Workspace {
+            path: path.to_owned(),
+            branch: None,
+            head: None,
+            is_main: false,
+        }
+    }
+
+    /// A window's state on the folder `open`, and the other project `other`.
+    fn app(root: &Path) -> io::Result<(Desktop, Project)> {
+        let store = ruca_workspace::Store::new(root.join("profile"));
+        for name in ["open", "other"] {
+            std::fs::create_dir(root.join(name))?;
+            std::fs::write(root.join(name).join("notes"), "saved")?;
+            store.add(&root.join(name))?;
+        }
+        let app = Desktop::new(store)?;
+        assert!(app.workspace.as_ref().unwrap().ends_with("open"));
+        let other = app.projects[1].clone();
+        Ok((app, other))
+    }
+
+    fn settle(app: &mut Desktop, ctx: &egui::Context) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            app.load_rows(ctx);
+            app.finish_adding();
+            if app.rows_job.is_none() && app.adding.is_none() && !app.rows_stale {
+                return;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_late_list_of_another_project_or_from_before_a_change_is_dropped() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, other) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let (open, workspaces) = (app.project.clone().unwrap(), app.workspaces.clone());
+        let late = || Job::start(&ctx, || Ok((vec![row(Path::new("late"))], vec![])));
+        app.rows_job = Some((other, late()));
+        settle(&mut app, &ctx);
+        assert_eq!(app.workspaces, workspaces);
+        app.rows_job = Some((open, late()));
+        app.rows_stale = true;
+        settle(&mut app, &ctx);
+        assert_eq!(app.workspaces, workspaces);
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_that_left_the_list_is_kept_until_its_edits_are_settled() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, _) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let (project, open) = (app.project.clone().unwrap(), app.workspace.clone());
+        let explorer = app.explorer.as_mut().unwrap();
+        explorer.preview("notes".into())?;
+        explorer.documents[0].text = "typed meanwhile".into();
+        let left = vec![row(&root.path().join("other"))];
+        app.rows_job = Some((project, Job::start(&ctx, move || Ok((left, vec![])))));
+        settle(&mut app, &ctx);
+        assert_eq!(app.workspace, open);
+        assert!(app.has_edits());
+        assert!(matches!(app.next, Some(super::super::Navigation::Refresh)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_was_added_is_not_opened_over_edits_made_meanwhile() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, _) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let open = app.workspace.clone();
+        let explorer = app.explorer.as_mut().unwrap();
+        explorer.preview("notes".into())?;
+        let third = root.path().join("third");
+        std::fs::create_dir(&third)?;
+        app.add_project(&ctx, third.clone());
+        app.explorer.as_mut().unwrap().documents[0].text = "typed meanwhile".into();
+        settle(&mut app, &ctx);
+        assert_eq!((app.projects.len(), &app.workspace), (3, &open));
+        app.explorer.as_mut().unwrap().documents[0].discard();
+        app.add_project(&ctx, third);
+        settle(&mut app, &ctx);
+        assert!(app.workspace.as_ref().unwrap().ends_with("third"));
         Ok(())
     }
 }

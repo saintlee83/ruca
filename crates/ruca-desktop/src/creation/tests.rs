@@ -740,3 +740,39 @@ fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::R
     assert!(!app.benches[&path].list.iter().any(old));
     Ok(())
 }
+
+#[test]
+fn a_late_branch_search_is_not_shown_for_the_text_typed_since() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    git(&project.path, &["branch", "topic-real"])?;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280., 800.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    h.state_mut().open_worktree_form();
+    h.run_steps(2);
+    let (answer, waits) = std::sync::mpsc::channel::<()>();
+    let late = crate::job::Job::start(&h.ctx, move || {
+        let _ = waits.recv();
+        Ok(vec!["other-late".to_owned()])
+    });
+    h.state_mut().base_search = Some((project.path, "other".into(), late));
+    let Some(crate::Form::Worktree { base, .. }) = &mut h.state_mut().form else {
+        panic!("no form")
+    };
+    *base = "topic".into();
+    // The form goes on while the search does.
+    h.run_steps(3);
+    assert!(h.query_by_label("topic-real").is_none());
+    answer.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while h.query_by_label("topic-real").is_none() {
+        assert!(h.query_by_label("other-late").is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    Ok(())
+}

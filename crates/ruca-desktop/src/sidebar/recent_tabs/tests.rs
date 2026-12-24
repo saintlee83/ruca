@@ -38,12 +38,8 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
             Listing {
                 workspaces: app.workspaces.clone(),
                 metadata: app.metadata.clone(),
-                pulls: Default::default(),
                 pulls_at: Some(Instant::now()),
-                pulls_job: None,
-                with_history: false,
-                details: Default::default(),
-                failed: None,
+                ..Default::default()
             },
         );
     }

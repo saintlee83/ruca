@@ -962,9 +962,9 @@ impl Desktop {
                 self.automations.error = Some(error.to_string());
             }
         }
-        if let Some(project) = self.project.as_ref().map(|p| p.path.clone()) {
-            self.list_run_worktrees(&project);
-        }
+        // A run may have made a worktree since the lists were read.
+        self.listings_stale = true;
+        self.rows_stale = true;
     }
 
     fn open_automation_run(&mut self, folder: PathBuf, chat: Uuid, bot: Uuid) {

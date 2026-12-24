@@ -1,4 +1,7 @@
 use super::{Desktop, Project, Tab, controls, egui};
+use crate::job::Job;
+use ruca_workspace::formatter::Formatter;
+use std::io;
 use std::path::PathBuf;
 
 #[derive(Clone)]
@@ -88,12 +91,64 @@ impl Desktop {
         self.save_file_now()
     }
 
-    pub(crate) fn save_file_now(&mut self) -> bool {
-        let formatted = if self.settings.format_on_save {
-            self.format_file()
-        } else {
-            Ok(None)
+    /// Saves the file in front on its key or button: the window goes on while its project's
+    /// formatter runs, and the file is saved after it.
+    pub(crate) fn save_by_hand(&mut self, ctx: &egui::Context) {
+        let Ok(Some((config, workspace, path, text))) = self.formats_file() else {
+            self.save_file();
+            return;
         };
+        if self.request_markdown_name() {
+            return;
+        }
+        let (root, file, typed) = (workspace.clone(), path.clone(), text.clone());
+        let job = Job::start(ctx, move || {
+            crate::format::format(&config, &root, &file, &typed)
+        });
+        self.formatting = Some((workspace, path, text, job));
+    }
+
+    pub(crate) fn finish_formatting(&mut self) {
+        let Some(formatted) = self.formatting.as_ref().and_then(|(.., job)| job.poll()) else {
+            return;
+        };
+        let Some((workspace, path, asked, _)) = self.formatting.take() else {
+            return;
+        };
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        let at = explorer.documents.iter().position(|d| d.path == path);
+        let Some(at) = at.filter(|_| self.workspace.as_ref() == Some(&workspace)) else {
+            return;
+        };
+        let doc = &mut explorer.documents[at];
+        // The answer is for the text the program was given. What was typed since is saved as
+        // it is; edits that were let go stay so.
+        let formatted = if doc.text == asked {
+            formatted
+        } else if doc.dirty() {
+            Ok(None)
+        } else {
+            return;
+        };
+        if let Err(error) = doc.check_save(&explorer.root) {
+            self.error = Some(error.to_string());
+            return;
+        }
+        let active = std::mem::replace(&mut explorer.active, at);
+        self.save_text(formatted);
+        if let Some(explorer) = &mut self.explorer {
+            explorer.active = active;
+        }
+    }
+
+    pub(crate) fn save_file_now(&mut self) -> bool {
+        let formatted = self.format_file();
+        self.save_text(formatted)
+    }
+
+    fn save_text(&mut self, formatted: io::Result<Option<String>>) -> bool {
         let (text, unformatted) = match formatted {
             Ok(text) => (text, None),
             Err(err) => (None, Some(err)),
@@ -124,7 +179,18 @@ impl Desktop {
     /// Runs the project's formatter, when it has one, over the file in front. Only a save
     /// by hand does this: text that changes under the cursor while typing is worse than
     /// text that waits for its formatting.
-    fn format_file(&self) -> std::io::Result<Option<String>> {
+    fn format_file(&self) -> io::Result<Option<String>> {
+        let Some((config, workspace, path, text)) = self.formats_file()? else {
+            return Ok(None);
+        };
+        crate::format::format(&config, &workspace, &path, &text)
+    }
+
+    /// The project's formatter with the workspace, the path and the text of the file in front.
+    fn formats_file(&self) -> io::Result<Option<(Formatter, PathBuf, PathBuf, String)>> {
+        if !self.settings.format_on_save {
+            return Ok(None);
+        }
         let (Some(project), Some(workspace), Some(explorer)) =
             (&self.project, &self.workspace, &self.explorer)
         else {
@@ -136,7 +202,12 @@ impl Desktop {
         let Some(config) = self.store.formatter(&project.path)? else {
             return Ok(None);
         };
-        crate::format::format(&config, workspace, &doc.path, &doc.text)
+        Ok(Some((
+            config,
+            workspace.clone(),
+            doc.path.clone(),
+            doc.text.clone(),
+        )))
     }
 
     /// A menu owns the keyboard until its frame ends. Return it to the
@@ -409,7 +480,7 @@ impl Desktop {
             return;
         }
         match self.next.take().unwrap() {
-            Navigation::AddProject(path) => self.add_project(&path),
+            Navigation::AddProject(path) => self.add_project(ctx, path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, thread) => self.visit_activity(path, thread),
             Navigation::ChatActivity(path, ChatTarget::Conversation(id)) => {
@@ -552,6 +623,8 @@ impl Desktop {
     /// Resolve unsaved documents before launching a replacement. Leave this
     /// process only after the replacement was successfully started.
     fn restart(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+        // The replacement reads the catalog when it opens.
+        self.end_saves();
         if !cfg!(test) {
             std::process::Command::new(std::env::current_exe()?).spawn()?;
         }
@@ -568,7 +641,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io};
+    use std::fs;
 
     #[test]
     fn saving_one_editor_leaves_its_dirty_sibling_and_line_endings_alone() -> io::Result<()> {
@@ -610,6 +683,40 @@ mod tests {
         assert_eq!(app.error, None);
         assert!(!app.has_edits());
         assert_eq!(fs::read(root.join("three"))?, b"three\nedited\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_formatter_never_replaces_what_was_typed_since_or_a_file_elsewhere() -> io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        fs::create_dir(&root)?;
+        fs::write(root.join("notes"), "saved")?;
+        let store = crate::Store::new(temp.path().join("profile"));
+        store.add(&root)?;
+        let mut app = Desktop::new(store)?;
+        let ctx = egui::Context::default();
+        let open = app.workspace.clone().unwrap();
+        app.explorer.as_mut().unwrap().preview("notes".into())?;
+        let mut answer = |workspace: PathBuf, text: &str, asked: &str| -> io::Result<String> {
+            app.explorer.as_mut().unwrap().documents[0].text = text.into();
+            let job = Job::start(&ctx, || Ok(Some("FORMATTED".into())));
+            app.formatting = Some((workspace, "notes".into(), asked.into(), job));
+            while app.formatting.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.finish_formatting();
+            }
+            assert_eq!(app.error, None);
+            fs::read_to_string(root.join("notes"))
+        };
+        let elsewhere = temp.path().join("elsewhere");
+        assert_eq!(answer(elsewhere, "asked", "asked")?, "saved");
+        assert_eq!(
+            answer(open.clone(), "asked, and more", "asked")?,
+            "asked, and more"
+        );
+        assert_eq!(answer(open, "asked", "asked")?, "FORMATTED");
         Ok(())
     }
 }

@@ -524,6 +524,7 @@ impl Desktop {
             };
             if self.project.as_ref().is_some_and(|p| p.path == project) {
                 apply(&mut self.workspaces, &mut self.metadata);
+                self.rows_stale |= self.rows_job.is_some();
             } else {
                 refresh = true;
             }
