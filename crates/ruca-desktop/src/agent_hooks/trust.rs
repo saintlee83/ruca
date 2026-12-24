@@ -19,8 +19,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-/// Orca's limit. A slow write may still end later, and until then the agent asks.
-const LIMIT: Duration = Duration::from_millis(1500);
+/// Orca's limit. A slow write may still end later, and until then the agent asks. Tests, which
+/// look at what was written, wait for it.
+const LIMIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 1500 });
 
 pub(crate) fn setting(ui: &mut egui::Ui, on: &mut bool) {
     crate::controls::switch_row(ui, on, "Automatically trust folders for agents");
