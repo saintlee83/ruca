@@ -10,6 +10,7 @@ mod git;
 mod gitlab;
 mod google;
 mod groups;
+mod interrupt;
 mod issue;
 mod jira;
 mod linear;
@@ -26,11 +27,12 @@ mod worktree_caller;
 use clap::{Parser, Subcommand, ValueEnum};
 use ruca_terminal::agents;
 use ruca_workspace::{
-    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, read_changes, workspaces,
+    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, checkouts, read_changes,
 };
 use serde::Serialize;
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     io,
@@ -682,6 +684,43 @@ impl From<Kind> for ProjectKind {
     }
 }
 
+/// The reader of standard output closed it, as `head` does.
+#[derive(Debug)]
+struct ReaderGone;
+impl std::fmt::Display for ReaderGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Standard output was closed")
+    }
+}
+impl std::error::Error for ReaderGone {}
+
+/// Standard output that tells `main` when its reader is gone. Every command writes through it.
+struct Stdout(io::StdoutLock<'static>);
+fn stdout() -> Stdout {
+    Stdout(io::stdout().lock())
+}
+fn reader_gone(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        io::Error::new(error.kind(), ReaderGone)
+    } else {
+        error
+    }
+}
+impl io::Write for Stdout {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).map_err(reader_gone)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(reader_gone)
+    }
+}
+
+/// Opens a file the user named, and names it if that fails.
+fn open(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
 fn print<T: Serialize>(
     json: bool,
     field: &str,
@@ -689,7 +728,7 @@ fn print<T: Serialize>(
     labels: impl IntoIterator<Item = impl std::fmt::Display>,
 ) -> io::Result<()> {
     use io::Write;
-    let mut out = io::stdout().lock();
+    let mut out = stdout();
     if json {
         // Serialize before emitting the envelope so a serialization error cannot leave partial JSON.
         let payload = serde_json::to_value(value)?;
@@ -707,12 +746,27 @@ fn repo_at(store: &Store, path: &Path) -> io::Result<Project> {
     store.get(path)
 }
 
-fn scan(project: &Project) -> io::Result<Vec<Workspace>> {
+fn unnamed(path: &Path) -> String {
+    format!(
+        "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
+        path.display()
+    )
+}
+
+fn scan(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
     if !project.path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
-    workspaces(project)
+    checkouts(project)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", project.path.display())))
+}
+
+fn listed(store: &Store, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
+    let (rows, left_out) = store.checkouts(project, archived)?;
+    for path in left_out {
+        eprintln!("ruca: left out {}", unnamed(&path));
+    }
+    Ok(rows)
 }
 
 fn catalog(
@@ -722,10 +776,12 @@ fn catalog(
 ) -> io::Result<Vec<(Project, Workspace)>> {
     let mut entries = Vec::new();
     for project in projects {
-        if !project.path.try_exists()? {
-            continue;
-        }
-        match store.workspaces(&project, archived) {
+        let rows = match project.path.try_exists() {
+            Ok(true) => listed(store, &project, archived),
+            Ok(false) => continue,
+            Err(e) => Err(e),
+        };
+        match rows {
             Ok(rows) => entries.extend(rows.into_iter().map(|w| (project.clone(), w))),
             Err(e) => eprintln!("ruca: left out {}: {e}", project.path.display()),
         }
@@ -765,23 +821,31 @@ fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Wor
             .and_then(|s| s.strip_prefix("path:"))
             .map(Path::new)
             .unwrap_or(selector);
-        canonical_path(path)?
+        canonical_path(path)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
     };
     let mut matches = Vec::new();
     let mut failed_owner = None;
+    let mut fail = |owner: &Path, error| {
+        let depth = owner.components().count();
+        if path.starts_with(owner)
+            && failed_owner
+                .as_ref()
+                .is_none_or(|(prior, _)| depth > *prior)
+        {
+            failed_owner = Some((depth, error));
+        }
+    };
     for project in store.list()? {
         let rows = match scan(&project) {
-            Ok(rows) => rows,
-            Err(error) => {
-                if path.starts_with(&project.path) {
-                    let depth = project.path.components().count();
-                    if failed_owner
-                        .as_ref()
-                        .is_none_or(|(prior, _)| depth > *prior)
-                    {
-                        failed_owner = Some((depth, error));
-                    }
+            Ok((rows, left_out)) => {
+                for path in left_out {
+                    fail(&path, io::Error::other(unnamed(&path)));
                 }
+                rows
+            }
+            Err(error) => {
+                fail(&project.path, error);
                 continue;
             }
         };
@@ -918,7 +982,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             )?;
         }
         Command::Profile(ProfileAction::Import { file }) => {
-            let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
+            let data = store.import_profile(io::BufReader::new(open(&file)?))?;
             let summary = format!(
                 "{} added, {} already present, {} remote, {} missing, {} worktrees archived, {} archived folders skipped",
                 data.projects.added,
@@ -1131,8 +1195,10 @@ fn run(cli: Cli) -> io::Result<i32> {
                         }
                     })
                     .map_err(io::Error::other)?;
-                serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
-                println!();
+                use io::Write;
+                let mut out = stdout();
+                serde_json::to_writer_pretty(&mut out, &reply)?;
+                writeln!(out)?;
                 return Ok(if reply["ok"] == true { 0 } else { 1 });
             }
         },
@@ -1398,7 +1464,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             )?;
         }
         Command::Repo(Repo::Import { file }) => {
-            let input = std::fs::File::open(file)?;
+            let input = open(&file)?;
             let report = store.import_repos(io::BufReader::new(input))?;
             let summary = format!(
                 "Added {}, already registered {}, remote entries skipped {}",
@@ -1448,6 +1514,9 @@ fn run(cli: Cli) -> io::Result<i32> {
             print(cli.json, "available", &path, [path.display()])?;
         }
         Command::Repo(action) => {
+            if matches!(action, Repo::Create { .. } | Repo::Clone { .. }) {
+                interrupt::watch();
+            }
             let project = match action {
                 Repo::Add { path, kind } => store.add_as(&path, kind.into())?,
                 Repo::Create { path, name, kind } => match (path, name) {
@@ -1488,10 +1557,20 @@ fn run(cli: Cli) -> io::Result<i32> {
                     "Choose at most 256 worktrees",
                 ));
             }
+            let mut seen = BTreeSet::new();
             let targets = worktree
                 .iter()
                 .map(|path| {
                     let (project, row) = resolve_workspace(&store, path)?;
+                    if !seen.insert(row.path.clone()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "{} is given more than once. Name each worktree once.",
+                                row.path.display()
+                            ),
+                        ));
+                    }
                     ruca_workspace::worktree_order::Target::capture(&store, &project, &row.path)
                 })
                 .collect::<io::Result<Vec<_>>>()?;
@@ -1706,7 +1785,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Worktree(Worktree::List { repo, archived }) => {
             let rows = match repo {
-                Some(path) => store.workspaces(&repo_at(&store, &path)?, archived)?,
+                Some(path) => listed(&store, &repo_at(&store, &path)?, archived)?,
                 None => catalog(&store, store.list()?, archived)?
                     .into_iter()
                     .map(|(_, w)| w)
@@ -1855,6 +1934,10 @@ fn main() {
     let cli = Cli::parse();
     let json = cli.json;
     let code = run(cli).unwrap_or_else(|error| {
+        if error.get_ref().is_some_and(|e| e.is::<ReaderGone>()) {
+            // What a shell reports for a tool that SIGPIPE ended.
+            return 141;
+        }
         if json {
             eprintln!(
                 "{}",
