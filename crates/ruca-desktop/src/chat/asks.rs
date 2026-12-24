@@ -1,4 +1,5 @@
-//! Orca's cards for what an agent asks in a running turn: leave to use a tool, and its questions.
+//! Orca's cards for what an agent asks in a running turn: leave to use a tool, its questions, and
+//! what its MCP servers ask for.
 //! The oldest one waits over the composer; what became of the others stands under their turn.
 use super::{Uuid, appearance, controls, egui, hidden, plan::Text};
 use crate::{
@@ -8,8 +9,10 @@ use crate::{
 use egui::{Frame, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use ruca_sessions::{
     Store,
-    chat::asks::{Answer, Ask, Picked, Plan, Question, Tool, Wants},
+    chat::asks::{Answer, Ask, Picked, Plan, Question, Tool, Wants, form::Page},
 };
+
+mod form;
 
 /// A second click meant for the last card must not answer the next one, in seconds.
 const SETTLE: f64 = 0.5;
@@ -20,6 +23,8 @@ pub(super) struct Asks {
     card: Option<Card>,
     /// The answer on its way, and to what.
     work: Option<(Uuid, Job<bool>)>,
+    /// The page to open once that answer counts.
+    page: Option<String>,
     error: Option<String>,
     /// The answered plans unfolded under their turn.
     read: std::collections::HashSet<Uuid>,
@@ -41,6 +46,8 @@ enum Shown {
     Tool(Tool),
     Questions(Vec<Question>),
     Plan(Plan),
+    Form(form::Filling),
+    Page(Page),
 }
 
 #[derive(Clone, Default)]
@@ -103,6 +110,8 @@ fn shown(wants: &Wants) -> Shown {
             text: clean(&plan.text),
             file: some(&plan.file),
         }),
+        Wants::Form(asked) => Shown::Form(form::Filling::new(asked)),
+        Wants::Page(page) => Shown::Page(form::clean(page)),
     }
 }
 
@@ -118,8 +127,8 @@ impl Asks {
             self.card = first.and_then(|ask| {
                 let shown = shown(ask.waiting.as_ref()?);
                 let pages = match &shown {
-                    Shown::Tool(_) | Shown::Plan(_) => 0,
                     Shown::Questions(asked) => asked.len(),
+                    _ => 0,
                 };
                 Some(Card {
                     item: ask.item,
@@ -152,6 +161,10 @@ impl Asks {
         if let Some((item, job)) = &self.work
             && let Some(done) = job.poll()
         {
+            let page = self.page.take();
+            if let (Ok(true), Some(page)) = (&done, page) {
+                crate::browser::open_external(ui.ctx(), &page);
+            }
             // False: another window was first, or the turn ended. Its row says which.
             self.error = done.err().map(|e| e.to_string());
             sent = self.error.is_none();
@@ -183,7 +196,7 @@ impl Asks {
                 // The composer's ink would hide a primary button's words.
                 ui.visuals_mut().override_text_color = None;
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                answer = match &card.shown {
+                answer = match &mut card.shown {
                     Shown::Tool(tool) => {
                         about_tool(ui, tool, card.subagent);
                         tool_answer(ui, tool, &mut card.instead, ready)
@@ -195,6 +208,8 @@ impl Asks {
                     Shown::Questions(asked) => {
                         questions(ui, asked, &mut card.page, &mut card.drafts, ready)
                     }
+                    Shown::Form(form) => form.show(ui, card.subagent, ready),
+                    Shown::Page(page) => form::page(ui, page, card.subagent, ready),
                 };
                 if more > 1 {
                     ui.weak(format!("{} more waiting", more - 1));
@@ -209,6 +224,10 @@ impl Asks {
         if let Some(answer) = answer {
             let (sessions, item) = (sessions.clone(), card.item);
             self.error = None;
+            self.page = match &card.shown {
+                Shown::Page(page) if answer == Answer::Once => Some(page.url.clone()),
+                _ => None,
+            };
             let job = Job::start(ui.ctx(), move || {
                 sessions.chats()?.answer_ask(chat, item, &answer)
             });
