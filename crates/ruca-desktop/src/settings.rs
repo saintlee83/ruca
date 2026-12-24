@@ -1462,6 +1462,10 @@ impl Desktop {
         });
         #[cfg(unix)]
         group(ui, "Agent status", |ui| self.agent_hook_settings(ui));
+        #[cfg(unix)]
+        group(ui, "Folder trust", |ui| {
+            crate::agent_hooks::trust::setting(ui, &mut self.settings.agent_workspace_trust);
+        });
         // The default to set, or an agent to show or hide.
         let mut default = None;
         let mut shown = None;

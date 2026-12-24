@@ -22,6 +22,8 @@ ruca-remote = { path = "../ruca-remote" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 jiff = "0.2"
+# The parser ruca-workspace uses, to check an addition to Codex's config.
+toml_edit = { version = "0.20.2", features = ["serde"] }
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
 ruca-workspace = { workspace = true, features = ["ports"] }
 ruca-terminal = { workspace = true, features = ["pty"] }
