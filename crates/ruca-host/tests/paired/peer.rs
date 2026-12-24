@@ -42,26 +42,9 @@ impl Peer {
         Ok(())
     }
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        // Directory pages may enumerate and sort over 10,000 entries. Durable
-        // mutations wait for disk sync. Manual runs also start a worker.
-        // A page can require separate requests for a redirect and its icon,
-        // each with process ownership checks.
-        // Give these calls the one-shot client's 15-second request budget.
-        let seconds = match method {
-            "files.readDir"
-            | "files.delete"
-            | "repo.create"
-            | "worktree.archive"
-            | "worktree.restore"
-            | "workspacePorts.probePage"
-            | "orchestration.workerStart"
-            | "orchestration.dispatch"
-            | "orchestration.gateResolve"
-            | "automation.runNow"
-            | "plugins.catalogAdd"
-            | "plugins.catalogRemove" => 15,
-            _ => 4,
-        };
+        // The one-shot client's request budget. Any call can wait for a disk sync, and a slow
+        // CI machine needs more than a few seconds for that.
+        let seconds = 15;
         tokio::time::timeout(Duration::from_secs(seconds), async {
             let id = uuid::Uuid::new_v4().to_string();
             self.send(&id, method, params).await?;

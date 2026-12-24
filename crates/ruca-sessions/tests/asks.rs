@@ -329,3 +329,167 @@ fn a_subagent_s_request_outlives_the_reply_and_queued_messages_ask_too() -> io::
         },
     )
 }
+
+/// The next plan shown, with its request.
+fn plan(f: &Chat) -> io::Result<(Uuid, String)> {
+    let ask = f.waiting()?;
+    let Some(Wants::Plan(plan)) = ask.waiting else {
+        panic!("{ask:?}")
+    };
+    assert_eq!(plan.file.as_deref(), Some("/plans/a.md"));
+    assert_eq!(ask.plan.as_ref(), Some(&plan.text));
+    Ok((ask.item, plan.text))
+}
+
+fn answer(f: &Chat, item: Uuid, answer: Answer) -> io::Result<()> {
+    assert!(f.chats()?.answer_ask(f.id, item, &answer)?);
+    // The worker takes it before the next request comes.
+    f.until(|chats| {
+        let still = chats.asks(f.id, None)?.iter().any(|ask| ask.item == item);
+        Ok((!still).then_some(()))
+    })
+}
+
+#[test]
+fn a_plan_is_revised_then_approved_and_only_then_the_chat_s_mode_applies() -> io::Result<()> {
+    alone(
+        "a_plan_is_revised_then_approved_and_only_then_the_chat_s_mode_applies",
+        |f| {
+            f.chats()?.set_permission(f.id, Some("full-access"))?;
+            f.chats()?.set_plan_mode(f.id, true)?;
+            f.send("plan")?;
+            // The edit was refused without a card. A command can be allowed, but only once: leave
+            // for the rest of the turn would end Plan mode.
+            let ask = f.waiting()?;
+            let Some(Wants::Tool(tool)) = &ask.waiting else {
+                panic!("{ask:?}")
+            };
+            assert!(tool.name == "Bash" && tool.turn.is_empty());
+            assert!(
+                f.chats()?
+                    .answer_ask(f.id, ask.item, &Answer::Turn)
+                    .is_err()
+            );
+            answer(f, ask.item, Answer::Deny(None))?;
+            let (first, text) = plan(f)?;
+            assert_eq!(text, "# Plan 5\n\n1. Write it");
+            assert!(f.chats()?.answer_ask(f.id, first, &Answer::Turn).is_err());
+            answer(f, first, Answer::Deny(Some("Test it too".into())))?;
+            let (second, _) = plan(f)?;
+            assert_eq!(f.chats()?.plan_mode(f.id)?, Some(true));
+            answer(f, second, Answer::Once)?;
+            assert_eq!(f.settled()?.state, "completed");
+            assert_eq!(f.chats()?.plan_mode(f.id)?, Some(false));
+
+            let lines = fs::read_to_string(f.dir.join("replies.jsonl"))?;
+            let lines: Vec<Value> = lines
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let given = |line: &Value| line["response"]["response"]["behavior"].clone();
+            assert_eq!(
+                lines[4]["response"]["response"]["message"],
+                "The user asked you to keep planning and said:\nTest it too"
+            );
+            // Claude itself never gets more than leave to ask.
+            assert_eq!(
+                lines[5]["request"],
+                json!({"subtype":"set_permission_mode","mode":"default"})
+            );
+            assert_eq!(given(&lines[6]), "allow");
+            assert_eq!(
+                lines[6]["response"]["response"]["updatedInput"]["plan"],
+                "# Plan 6\n\n1. Write it"
+            );
+            // Full access from here on, and what the user's own rules ask for is still refused.
+            assert_eq!(given(&lines[7]), "allow");
+            assert_eq!(given(&lines[8]), "deny");
+            let asks = f.chats()?.asks(f.id, Some(1..=9))?;
+            assert_eq!(
+                asks[1..]
+                    .iter()
+                    .map(|ask| (ask.said.as_str(), ask.plan.as_deref()))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        "You asked Claude to keep planning: Test it too",
+                        Some("# Plan 5\n\n1. Write it")
+                    ),
+                    ("You approved the plan", Some("# Plan 6\n\n1. Write it")),
+                ]
+            );
+            f.send("tool")?;
+            f.settled()?;
+            let modes = fs::read_to_string(f.dir.join("modes"))?;
+            assert_eq!(modes, "plan\nbypassPermissions\n");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn an_approved_plan_goes_on_with_what_the_chat_permits_by_then() -> io::Result<()> {
+    alone(
+        "an_approved_plan_goes_on_with_what_the_chat_permits_by_then",
+        |f| {
+            f.chats()?.set_permission(f.id, Some("full-access"))?;
+            f.chats()?.set_plan_mode(f.id, true)?;
+            for (permission, mode) in [("accept-edits", "acceptEdits"), ("ask", "default")] {
+                f.chats()?.set_plan_mode(f.id, true)?;
+                let _ = fs::remove_file(f.dir.join("replies.jsonl"));
+                f.send("plan")?;
+                answer(f, f.waiting()?.item, Answer::Once)?;
+                let (item, _) = plan(f)?;
+                f.chats()?.set_permission(f.id, Some(permission))?;
+                answer(f, item, Answer::Once)?;
+                // Both of the last calls are the user's to allow.
+                for tool in ["Write", "Bash"] {
+                    let ask = f.waiting()?;
+                    assert!(matches!(&ask.waiting, Some(Wants::Tool(t)) if t.name == tool));
+                    answer(f, ask.item, Answer::Once)?;
+                }
+                f.settled()?;
+                let sent = fs::read_to_string(f.dir.join("replies.jsonl"))?;
+                assert!(sent.contains(&format!(r#""mode":"{mode}""#)), "{sent}");
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_plan_nobody_approved_leaves_the_chat_planning_and_no_card() -> io::Result<()> {
+    alone(
+        "a_plan_nobody_approved_leaves_the_chat_planning_and_no_card",
+        |f| {
+            let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+            f.chats()?.set_permission(f.id, Some("full-access"))?;
+            f.chats()?.set_plan_mode(f.id, true)?;
+            let queued = f.chats()?.attended().queue_add(f.id, "plan".into())?;
+            f.chats()?.set_plan_mode(f.id, false)?;
+            // Without somebody at the desktop it is not sent at all, rather than unplanned.
+            let send = |chats: Chats| chats.queue_send(f.id, queued.id, queued.revision, worker);
+            assert!(send(f.chats()?).is_err());
+            assert_eq!(f.chats()?.queue_list(f.id)?.len(), 1);
+            send(f.chats()?.attended())?;
+            answer(f, f.waiting()?.item, Answer::Deny(None))?;
+            let (item, text) = plan(f)?;
+            f.chats()?.cancel(f.id)?;
+            assert_eq!(f.settled()?.state, "interrupted");
+            assert!(!f.chats()?.answer_ask(f.id, item, &Answer::Once)?);
+            let last = f.chats()?.asks(f.id, Some(1..=9))?.pop().unwrap();
+            assert_eq!(last.said, "Ended without an answer: Claude's plan");
+            assert_eq!((last.waiting, last.plan), (None, Some(text)));
+            assert_eq!(f.chats()?.plan_mode(f.id)?, Some(true));
+            // The next message is planned as well, but not one from afar.
+            f.send("tool")?;
+            answer(f, f.waiting()?.item, Answer::Once)?;
+            f.settled()?;
+            f.chats()?.send(f.id, "tool", worker)?;
+            assert_eq!(f.settled()?.answer, "nobody to ask");
+            let modes = fs::read_to_string(f.dir.join("modes"))?;
+            assert_eq!(modes, "plan\nplan\n");
+            Ok(())
+        },
+    )
+}

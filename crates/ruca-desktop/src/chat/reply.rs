@@ -635,6 +635,7 @@ mod tests {
         let mut edit = Edit::new(&Queued {
             id: Uuid::new_v4(),
             image_attachments: vec![],
+            plan: false,
             revision: 3,
             prompt: "> Replying to the earlier message from Claude:\n> previous\n\n  body\r\n"
                 .into(),

@@ -61,6 +61,12 @@ impl Fixture {
                 ],
             )
             .unwrap();
+        if tool == "ExitPlanMode" {
+            let plan = input_plan(&request);
+            self.db
+                .execute("INSERT INTO chat_plans VALUES(?,?)", [&item, plan])
+                .unwrap();
+        }
         item
     }
 
@@ -86,6 +92,13 @@ impl Fixture {
                 chat,
             )
     }
+}
+
+fn input_plan(request: &Value) -> &String {
+    let Value::String(plan) = &request["input"]["plan"] else {
+        panic!("{request}")
+    };
+    plan
 }
 
 fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
@@ -230,5 +243,50 @@ fn questions_are_stepped_through_and_sent_together() -> io::Result<()> {
             "You answered: Which color? → Red — Warm\nWhich parts? → Code, Tests, Docs",
         )
     });
+    Ok(())
+}
+
+#[test]
+fn a_plan_is_read_in_full_answered_from_any_window_and_kept() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let show = |last: &str| {
+        let plan = format!("# Move the parser\n\n1. Write it\u{202e}\n2. {last}");
+        f.ask(
+            "ExitPlanMode",
+            json!({"plan":plan,"planFilePath":"/plans/a.md"}),
+        )
+    };
+    let first = show("Ship it");
+    let (mut h, mut other) = (f.window(root.path()), f.window(root.path()));
+    until(&mut h, "the card", |h| says(h, "Review proposed plan"));
+    assert!(says(&h, "Plan file: /plans/a.md"));
+    // Markdown, not its marks, and nothing hidden.
+    assert!(says(&h, "Move the parser") && !says(&h, "# Move the parser"));
+    assert!(says(&h, "Write it⟨U+202E⟩"));
+    assert!(
+        h.query_by_label("Allow for the rest of this turn")
+            .is_none()
+    );
+    write(&mut h, "Or tell Claude what to change…", "Test it");
+    press(&mut h, "Send and keep planning");
+    until(&mut h, "the answer", |_| f.answer(&first).is_some());
+    assert_eq!(f.answer(&first), Some(json!({"deny":"Test it"})));
+
+    let second = show("Test it");
+    until(&mut other, "the next plan", |h| {
+        says(h, "You asked Claude to keep planning: Test it")
+    });
+    press(&mut other, "Approve plan");
+    until(&mut other, "the answer", |_| f.answer(&second).is_some());
+    assert_eq!(f.answer(&second), Some(json!("once")));
+    until(&mut h, "the answer", |h| {
+        says(h, "You approved the plan") && h.query_by_label("Approve plan").is_none()
+    });
+    assert!(!says(&h, "Move the parser"));
+    h.run_steps(4);
+    h.query_all_by_label("Show plan").last().unwrap().click();
+    h.run_steps(4);
+    assert!(says(&h, "Move the parser") && says(&h, "Test it"));
     Ok(())
 }

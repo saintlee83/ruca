@@ -23,6 +23,8 @@ pub(crate) enum Target {
         title: String,
     },
     Automation(Uuid),
+    /// Ends a bot's pause.
+    Resume(Uuid),
     Room {
         group: Uuid,
         room: Uuid,

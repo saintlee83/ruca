@@ -208,7 +208,7 @@ impl Looking {
                 });
             }
             self.focus_field(ui, id, look);
-            if look.every != Some(Every::WhenAsked) {
+            if look.every != Some(Every::WhenAsked) && !bot.paused {
                 let next = crate::automations::next_run_of(schedule, crate::sidebar::now_ms());
                 ui.weak(format!("Next look: {next}, while Ruca runs."));
             }

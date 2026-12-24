@@ -1,6 +1,6 @@
 //! Orca's cards for what Claude asks in a running turn: leave to use a tool, and its questions.
 //! The oldest one waits over the composer; what became of the others stands under their turn.
-use super::{Uuid, appearance, controls, egui, hidden};
+use super::{Uuid, appearance, controls, egui, hidden, plan::Text};
 use crate::{
     icons::{self, Icon},
     job::Job,
@@ -8,7 +8,7 @@ use crate::{
 use egui::{Frame, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 use ruca_sessions::{
     Store,
-    chat::asks::{Answer, Ask, Picked, Question, Tool, Wants},
+    chat::asks::{Answer, Ask, Picked, Plan, Question, Tool, Wants},
 };
 
 /// A second click meant for the last card must not answer the next one, in seconds.
@@ -21,6 +21,8 @@ pub(super) struct Asks {
     /// The answer on its way, and to what.
     work: Option<(Uuid, Job<bool>)>,
     error: Option<String>,
+    /// The answered plans unfolded under their turn.
+    read: std::collections::HashSet<Uuid>,
 }
 
 struct Card {
@@ -38,6 +40,7 @@ struct Card {
 enum Shown {
     Tool(Tool),
     Questions(Vec<Question>),
+    Plan(Plan),
 }
 
 #[derive(Clone, Default)]
@@ -94,6 +97,10 @@ fn shown(wants: &Wants) -> Shown {
             }
             Shown::Questions(asked)
         }
+        Wants::Plan(plan) => Shown::Plan(Plan {
+            text: clean(&plan.text),
+            file: some(&plan.file),
+        }),
     }
 }
 
@@ -109,7 +116,7 @@ impl Asks {
             self.card = first.and_then(|ask| {
                 let shown = shown(ask.waiting.as_ref()?);
                 let pages = match &shown {
-                    Shown::Tool(_) => 0,
+                    Shown::Tool(_) | Shown::Plan(_) => 0,
                     Shown::Questions(asked) => asked.len(),
                 };
                 Some(Card {
@@ -132,7 +139,13 @@ impl Asks {
     }
 
     /// The card that waits. True once an answer was sent and the chat is to be read again.
-    pub fn card(&mut self, ui: &mut Ui, sessions: &Store, chat: Option<Uuid>) -> bool {
+    pub fn card(
+        &mut self,
+        ui: &mut Ui,
+        sessions: &Store,
+        chat: Option<Uuid>,
+        text: &mut Text<'_>,
+    ) -> bool {
         let mut sent = false;
         if let Some((item, job)) = &self.work
             && let Some(done) = job.poll()
@@ -173,6 +186,10 @@ impl Asks {
                         about_tool(ui, tool, card.subagent);
                         tool_answer(ui, tool, &mut card.instead, ready)
                     }
+                    Shown::Plan(plan) => {
+                        about_plan(ui, plan, card.item, card.subagent, text);
+                        plan_answer(ui, &mut card.instead, ready)
+                    }
                     Shown::Questions(asked) => {
                         questions(ui, asked, &mut card.page, &mut card.drafts, ready)
                     }
@@ -199,7 +216,7 @@ impl Asks {
     }
 
     /// What became of the turn's requests.
-    pub fn after(&self, ui: &mut Ui, turn: u64) {
+    pub fn after(&mut self, ui: &mut Ui, turn: u64, text: &mut Text<'_>) {
         for ask in &self.all {
             if ask.turn != turn || ask.waiting.is_some() {
                 continue;
@@ -214,6 +231,18 @@ impl Asks {
                 let font = appearance::activity_font(ui);
                 ui.add(egui::Label::new(RichText::new(said).font(font).color(ink)).wrap());
             });
+            if let Some(plan) = &ask.plan {
+                ui.push_id(ask.item, |ui| {
+                    let open = self.read.contains(&ask.item);
+                    let label = if open { "Hide plan" } else { "Show plan" };
+                    if ui.link(label).clicked() && !self.read.remove(&ask.item) {
+                        self.read.insert(ask.item);
+                    }
+                    if open {
+                        text.show(ui, ask.item, &hidden::reveal(plan));
+                    }
+                });
+            }
         }
     }
 }
@@ -267,7 +296,6 @@ fn about_tool(ui: &mut Ui, tool: &Tool, subagent: bool) {
 
 fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> Option<Answer> {
     const TURN: &str = "Allow for the rest of this turn";
-    let mut answer = None;
     if !tool.turn.is_empty() {
         scroll(ui, "covers", 72.0, |ui| {
             ui.weak(format!(
@@ -276,27 +304,69 @@ fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> O
             ));
         });
     }
+    let turn = (!tool.turn.is_empty()).then_some(TURN);
+    let hint = "Or tell Claude what to do instead…";
+    let words = ["Allow", "Deny", hint, "Deny and send"];
+    choice(ui, words, turn, instead, ready)
+}
+
+fn about_plan(ui: &mut Ui, plan: &Plan, item: Uuid, subagent: bool, text: &mut Text<'_>) {
+    ui.label(RichText::new("Review proposed plan").strong());
+    if subagent {
+        ui.weak("Asked by a subagent");
+    }
+    let most = tall(ui);
+    scroll(ui, "plan", most, |ui| {
+        text.show(ui, item, &plan.text);
+        if let Some(file) = &plan.file {
+            ui.add(egui::Label::new(RichText::new(format!("Plan file: {file}")).weak()).wrap());
+        }
+    });
+}
+
+fn plan_answer(ui: &mut Ui, change: &mut String, ready: bool) -> Option<Answer> {
+    let hint = "Or tell Claude what to change…";
+    let words = [
+        "Approve plan",
+        "Keep planning",
+        hint,
+        "Send and keep planning",
+    ];
+    choice(ui, words, None, change, ready)
+}
+
+/// The buttons of a yes or no, in `words`: yes, no, the hint for what to say with a no, and the
+/// button that sends it. `turn` is the button that also allows more.
+fn choice(
+    ui: &mut Ui,
+    [yes, no, hint, send]: [&str; 4],
+    turn: Option<&str>,
+    instead: &mut String,
+    ready: bool,
+) -> Option<Answer> {
+    let mut answer = None;
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        if controls::primary_button(ui, ready, "Allow").clicked() {
+        if controls::primary_button(ui, ready, yes).clicked() {
             answer = Some(Answer::Once);
         }
-        if !tool.turn.is_empty() && ui.add_enabled(ready, egui::Button::new(TURN)).clicked() {
+        if let Some(turn) = turn
+            && ui.add_enabled(ready, egui::Button::new(turn)).clicked()
+        {
             answer = Some(Answer::Turn);
         }
-        if ui.add_enabled(ready, egui::Button::new("Deny")).clicked() {
+        if ui.add_enabled(ready, egui::Button::new(no)).clicked() {
             answer = Some(Answer::Deny(None));
         }
     });
     ui.horizontal(|ui| {
-        let hint = "Or tell Claude what to do instead…";
-        let room = (ui.available_width() - 130.0).max(80.0);
+        let room = (ui.available_width() - 180.0).max(80.0);
         let field = TextEdit::singleline(instead)
             .hint_text(hint)
             .desired_width(room);
         named(ui.add(field), hint);
         let said = ready && !instead.trim().is_empty();
-        let button = egui::Button::new("Deny and send");
+        let button = egui::Button::new(send);
         if ui.add_enabled(said, button).clicked() {
             answer = Some(Answer::Deny(Some(instead.trim().to_owned())));
         }
