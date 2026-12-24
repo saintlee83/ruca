@@ -79,7 +79,8 @@ impl Chats {
         self.db
             .query_row(
                 "SELECT s.session,s.plan FROM turns t JOIN chat_steer_turns s ON s.session=t.session
-                 WHERE t.chat=? AND t.state='running'",
+                    JOIN chats c ON c.id=t.chat
+                 WHERE t.chat=? AND t.state='running' AND c.provider='claude'",
                 [chat.to_string()],
                 |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
             )

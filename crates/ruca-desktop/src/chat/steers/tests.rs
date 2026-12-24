@@ -240,8 +240,15 @@ fn a_turn_that_takes_no_messages_offers_no_steer() -> io::Result<()> {
     for provider in [Provider::Codex, Provider::Claude] {
         let root = tempfile::tempdir()?;
         let f = Fixture::new(root.path(), provider)?;
-        // Of Claude's, one sent from elsewhere or one whose input is closed.
-        f.db.execute("DELETE FROM chat_steer_turns", []).unwrap();
+        let rows = if provider == Provider::Claude {
+            // Sent from elsewhere, or its input is closed.
+            "DELETE FROM chat_steer_turns"
+        } else {
+            // It can ask the user, as Claude's can, and still takes no messages.
+            "INSERT INTO chat_ask_turns SELECT session FROM turns;
+             INSERT INTO chat_steer_turns SELECT session,0 FROM turns;"
+        };
+        f.db.execute_batch(rows).unwrap();
         let mut h = f.window(root.path(), provider, Behavior::default());
         send(&mut h, "hello", Modifiers::COMMAND);
         send(&mut h, "", Modifiers::COMMAND);
