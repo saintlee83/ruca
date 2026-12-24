@@ -145,7 +145,7 @@ impl Desktop {
                 .iter_mut()
                 .filter_map(|(&id, chat)| {
                     chat.documents.release_hidden(frame);
-                    chat.poll_send();
+                    chat.poll_send(ctx);
                     Some((id, chat.current?))
                 })
                 .collect();

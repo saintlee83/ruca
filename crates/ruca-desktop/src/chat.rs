@@ -165,6 +165,8 @@ pub(super) struct Chat {
     transcript: transcript::Transcript,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
+    /// Why a send failed, until its conversation is on screen.
+    failed: std::collections::HashMap<Option<Uuid>, String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
@@ -538,6 +540,7 @@ impl Default for Chat {
             transcript: Default::default(),
             appearance: None,
             error: None,
+            failed: Default::default(),
             markdown: Default::default(),
             file_action: None,
             automation_runs: Default::default(),
@@ -879,7 +882,7 @@ impl Chat {
         }
     }
 
-    fn poll_send(&mut self) {
+    fn poll_send(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
             self.settle_workspace_queue(result.is_ok());
@@ -933,10 +936,14 @@ impl Chat {
                 }
                 Err(e) => {
                     // A rejected send keeps its draft and its current reply selection.
-                    self.stalled = sent.conversation == self.current;
-                    self.error = Some(e.to_string());
+                    self.send_failed(ctx, sent.conversation, e.to_string());
                 }
             }
+        }
+        // Also of a send that failed while another chat was on screen.
+        if let Some(error) = self.failed.remove(&self.current) {
+            self.stalled = true;
+            self.error = Some(error);
         }
     }
 
@@ -986,7 +993,7 @@ impl Chat {
             self.appearance = Some(style.clone());
         }
         self.behavior = workspace.behavior;
-        self.poll_send();
+        self.poll_send(ui.ctx());
         if self.current.is_none() && self.default_permission {
             self.permission = Some(self.behavior.permission.mode().to_owned());
         }

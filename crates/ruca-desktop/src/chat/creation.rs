@@ -188,7 +188,7 @@ mod tests {
             while chat.pending.is_some() {
                 assert!(Instant::now() < until);
                 std::thread::sleep(Duration::from_millis(5));
-                chat.poll_send();
+                chat.poll_send(&ctx);
             }
         };
         *chat.made.0.lock().unwrap() = Some(id);

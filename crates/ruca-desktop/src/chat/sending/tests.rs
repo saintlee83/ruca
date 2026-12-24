@@ -1,4 +1,4 @@
-use crate::chat::{Chat, Provider};
+use crate::chat::{Chat, Job, Pending, Provider};
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::{Store, TerminalChat, Uuid};
@@ -120,5 +120,44 @@ fn a_first_message_that_fails_leaves_no_empty_chat_behind() -> io::Result<()> {
         assert_eq!(h.state().composer(), "Look");
         assert_eq!(h.state().pictures.count(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn a_send_that_failed_says_so_in_its_own_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (sessions, _) = open(root.path())?;
+    let chats = sessions.chats()?;
+    let first = chats.create(root.path(), Provider::Codex)?;
+    let second = chats.create(root.path(), Provider::Codex)?;
+    let mut h = window(&sessions, root.path(), Chat::of(first));
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let request = Job::start(&h.ctx, move || {
+        rx.recv().map_err(io::Error::other)?;
+        Err(io::Error::other("refused"))
+    });
+    let chat = h.state_mut();
+    chat.add_to_composer("mine");
+    chat.pending = Some(Pending {
+        conversation: Some(first),
+        typed: Some("mine".into()),
+        reply: None,
+        request,
+    });
+    chat.open(second);
+    // The queue there waits for the user, which the other chat has no say in.
+    chat.stalled = true;
+    tx.send(()).unwrap();
+    until(&mut h, "the answer", |h| h.state().pending.is_none());
+    assert_eq!(h.state().error, None);
+    assert!(h.state().stalled);
+    h.state_mut().open(first);
+    h.run_steps(3);
+    assert_eq!(h.state().error.as_deref(), Some("refused"));
+    assert_eq!(h.state().composer(), "mine");
+    h.get_by_label("Retry");
+    h.state_mut().open(second);
+    h.run_steps(3);
+    assert_eq!(h.state().error, None);
     Ok(())
 }
