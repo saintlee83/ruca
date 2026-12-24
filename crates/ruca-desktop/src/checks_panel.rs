@@ -480,6 +480,9 @@ impl Checks {
     }
 
     fn accept(&mut self, view: View) {
+        let same = |old: &Pull, new: &Pull| {
+            (&old.repo, old.number, &old.sha) == (&new.repo, new.number, &new.sha)
+        };
         // A read that failed takes nothing off the screen.
         let since = self.unread.take().map(|(at, _)| at);
         let mut view = match (self.observed.take(), view) {
@@ -488,7 +491,7 @@ impl Checks {
                 View::Pull(old, Ok(report))
             }
             (Some((at, View::Pull(old, Ok(report)))), View::Pull(pull, Err(error)))
-                if (old.number, &old.sha) == (pull.number, &pull.sha) =>
+                if same(&old, &pull) =>
             {
                 self.unread = Some((since.unwrap_or(at), error));
                 View::Pull(pull, Ok(report))
@@ -502,7 +505,7 @@ impl Checks {
         // Steps can change while an entire run still says "in progress".
         if let Some((_, View::Pull(old, Ok(previous)))) = &mut self.observed
             && let View::Pull(pull, Ok(current)) = &mut view
-            && (old.number, &old.sha) == (pull.number, &pull.sha)
+            && same(old, pull)
         {
             for row in previous.rows.iter_mut().filter(|r| r.details.is_some()) {
                 if let Some(next) = current.rows.iter_mut().find(|next| {

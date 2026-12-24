@@ -815,12 +815,16 @@ fn checks_that_could_not_be_refreshed_stay_and_say_when_they_were_read() {
             .is_some()
     };
     assert!(!note(&h));
-    // The checks of an older commit say nothing about a newer one.
-    let mut next = pull();
-    next.sha = "f".repeat(40);
-    let gone = View::Pull(next, Err(io::Error::other("offline")));
-    h.state_mut().checks.accept(gone);
-    h.run_steps(2);
-    assert!(!note(&h) && h.query_by_label("Build, failure").is_none());
-    h.get_by_label("Could not load checks");
+    // The checks of an older commit, or of a fork, say nothing about another pull request.
+    let (mut newer, mut fork) = (pull(), pull());
+    newer.sha = "f".repeat(40);
+    fork.repo = "other/demo".into();
+    for next in [newer, fork] {
+        h.state_mut().checks.accept(failed_view(failure()));
+        let gone = View::Pull(next, Err(io::Error::other("offline")));
+        h.state_mut().checks.accept(gone);
+        h.run_steps(2);
+        assert!(!note(&h) && h.query_by_label("Build, failure").is_none());
+        h.get_by_label("Could not load checks");
+    }
 }
