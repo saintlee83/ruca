@@ -231,6 +231,7 @@ pub struct Chats {
     observe_pressure: bool,
     attended: bool,
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
+    before_terminal: Option<schedule::Prepare>,
 }
 
 const DATABASE: &str = "chats.sqlite3";
@@ -251,6 +252,7 @@ impl Store {
             db,
             store: self.clone(),
             scheduler_run: Default::default(),
+            before_terminal: None,
             observe_pressure: false,
             attended: false,
         })

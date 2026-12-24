@@ -38,6 +38,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("scheduled_work", "chat", CHATS),
     ("schedule_run_options", "chat", CHATS),
     ("schedule_run_turns", "run", CHATS),
+    ("schedule_terminal_runs", "run", CHATS),
     ("manual_schedule_runs", "chat", CHATS),
     ("schedule_plans", "schedule", SCHEDULES),
     ("schedule_run_cancellations", "bot", "(?1)"),

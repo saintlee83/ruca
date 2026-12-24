@@ -2,6 +2,7 @@
 pub mod activity;
 pub mod agent_launch;
 pub mod agent_report;
+mod agent_run;
 pub mod capacity;
 pub mod chat;
 pub mod control;
@@ -154,6 +155,8 @@ enum Purpose<'a> {
     Turn(&'a str, &'a [(OsString, OsString)]),
     Continue(TerminalChat),
     Desktop(&'a Path),
+    /// A terminal run of an automation in this workspace, whose worker follows the agent.
+    Automation(&'a Path),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,6 +167,8 @@ struct Bootstrap {
     argv: Vec<OsString>,
     #[serde(default)]
     interactive_workspace: bool,
+    #[serde(default)]
+    automation: bool,
     #[serde(default)]
     approval: Option<LaunchApproval>,
 }
@@ -407,7 +412,7 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            Some(Purpose::Desktop(_)) | None => None,
+            Some(Purpose::Desktop(_) | Purpose::Automation(_)) | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -477,7 +482,9 @@ impl Store {
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             let workspace = match purpose {
-                Some(Purpose::Desktop(root)) => Some(serde_json::to_vec(root.as_os_str())?),
+                Some(Purpose::Desktop(root) | Purpose::Automation(root)) => {
+                    Some(serde_json::to_vec(root.as_os_str())?)
+                }
                 _ => None,
             };
             db.execute(
@@ -513,6 +520,7 @@ impl Store {
             id,
             argv: argv.to_vec(),
             interactive_workspace,
+            automation: matches!(purpose, Some(Purpose::Automation(_))),
             approval: approval.cloned(),
         };
         let started = (|| {
@@ -915,6 +923,12 @@ impl Session {
             thread::sleep(Duration::from_millis(40));
         }
         Ok(())
+    }
+    /// Whether a window ever showed this terminal: only one gives it a size.
+    fn viewed(&self) -> io::Result<bool> {
+        self.db
+            .query_row("SELECT EXISTS(SELECT 1 FROM size)", [], |r| r.get(0))
+            .map_err(db_err)
     }
     pub fn stop(&self) -> io::Result<()> {
         self.db

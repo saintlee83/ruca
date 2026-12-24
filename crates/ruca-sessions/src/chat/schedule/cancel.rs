@@ -89,7 +89,7 @@ pub(super) fn card(
         state
     };
     let status = match state {
-        "running" => "dispatched",
+        "running" | "starting" | "waiting" => "dispatched",
         "queued" => "dispatching",
         "completed" => "completed",
         "skipped_precheck" => "skipped_precheck",
@@ -157,6 +157,12 @@ impl Chats {
             return Err(denied());
         }
         let key = chat.to_string();
+        if self.runs_in_terminal(&key)? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This run works in a terminal. Stop it there.",
+            ));
+        }
         let bot = self.bot(job.bot).map_err(|_| denied())?;
         let info = self.info(chat).map_err(|_| denied())?;
         // A New run works in the worktree its own slot recorded, checked below.

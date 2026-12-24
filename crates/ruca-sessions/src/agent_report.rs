@@ -5,7 +5,7 @@
 //! OpenCode writes the same line from a plugin, which it is told of in the session's
 //! environment. Codex says it to its terminal: see [`from_terminal`].
 
-use crate::{Session, owner_directory, private, resources};
+use crate::{Session, chat::Provider, owner_directory, private, resources};
 use std::{
     ffi::OsString,
     fs,
@@ -31,14 +31,14 @@ const LIMIT: u64 = 128;
 /// Run as `status.sh AGENT STATE PID`, with the hook's JSON on its input. Of that it only
 /// looks whether the event is a subagent's: those say nothing about the agent itself, except
 /// that the user has to answer one, and that the user did. And whether a subagent still runs
-/// when the turn ends: its end starts the next turn, so that the agent is not done. Quotes in
-/// a text are escaped there, so that no text looks like either.
+/// when the turn ends: its end starts the next turn, so that the agent is not done. And whether
+/// an error ended the turn. Quotes in a text are escaped there, so that no text looks like it.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done. It keeps nothing else, prints nothing and always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"agent_id":|"type":"subagent","status":"running"')
+found=$(LC_ALL=C command -p grep -oE '"agent_id":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
@@ -53,6 +53,7 @@ case $found in
       [ "$before" = child-waiting ] || exit 0
     fi
     ;;
+  *StopFailure*) [ "$state" = done ] && state=failed ;;
   ?*) [ "$state" = done ] && state=working ;;
 esac
 printf '%s %s %s\n' "$state" "$3" "$1" >"$file"
@@ -105,6 +106,35 @@ pub fn is_command(text: &str) -> bool {
 /// Whether the hooks have a script to run in this profile.
 pub fn has_script(profile: &Path) -> bool {
     profile.join(SCRIPTS).join(SCRIPT).exists()
+}
+
+/// Why Ruca cannot follow this agent in a terminal.
+pub(crate) const UNTOLD: &str = "Ruca cannot tell when this agent is done in a terminal. Only Claude Code, Codex and OpenCode say it.";
+
+/// Whether this agent ever says its state in a terminal.
+pub(crate) fn tells(agent: &str) -> bool {
+    agent == TERMINAL_AGENT || AGENTS.contains(&agent)
+}
+
+/// Why nobody would hear in this profile that the agent is done in a terminal, if so.
+pub fn unavailable(profile: &Path, provider: Provider) -> Option<&'static str> {
+    let agent = provider.name();
+    let silent = match agent {
+        "claude" => !has_script(profile),
+        "opencode" => !profile.join(SCRIPTS).join(PLUGIN_CONFIG).exists(),
+        _ => false,
+    };
+    if !tells(agent) {
+        Some(UNTOLD)
+    } else if cfg!(windows) {
+        Some("On Windows, Ruca cannot tell when an agent is done in a terminal.")
+    } else if silent {
+        Some(
+            "Turn on Agent status hooks in Settings: they tell Ruca when this agent is done in a terminal.",
+        )
+    } else {
+        None
+    }
 }
 
 /// Puts the script the hooks run into the profile, or takes it away, which silences them.
@@ -162,6 +192,11 @@ pub const TERMINAL_AGENT: &str = "codex";
 /// like: its state, or nothing any more when it leaves. `None` when this says nothing of it.
 /// Any program can print one, so no text of it is passed on.
 pub fn from_terminal(body: &[u8]) -> Option<Option<State>> {
+    said_in_terminal(body).map(|said| said.map(|(state, _)| state))
+}
+
+/// The same, and whether it is done because of an error.
+pub(crate) fn said_in_terminal(body: &[u8]) -> Option<Option<(State, bool)>> {
     let pairs = || {
         body.split(|b| *b == b':').filter_map(|pair| {
             let at = pair.iter().position(|b| *b == b'=')?;
@@ -177,7 +212,8 @@ pub fn from_terminal(body: &[u8]) -> Option<Option<State>> {
     if find(b"id").is_some() {
         return None;
     }
-    let state = match find(b"state")? {
+    let word = find(b"state")?;
+    let state = match word {
         b"clear" => return Some(None),
         b"idle" => State::Idle,
         b"working" => State::Working,
@@ -185,33 +221,39 @@ pub fn from_terminal(body: &[u8]) -> Option<Option<State>> {
         b"done" | b"error" => State::Done,
         _ => return None,
     };
-    (find(b"app")? == TERMINAL_AGENT.as_bytes()).then_some(Some(state))
+    (find(b"app")? == TERMINAL_AGENT.as_bytes()).then_some(Some((state, word == b"error")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
     pub agent: &'static str,
     pub state: State,
+    /// It is done because of an error.
+    pub failed: bool,
     pid: u32,
 }
 
 fn parse(text: &str) -> Option<Report> {
     // Two hooks can write at once and leave more behind the line.
     let mut words = text.split_once('\n')?.0.split(' ');
-    let state = match words.next()? {
+    let word = words.next()?;
+    let state = match word {
         "idle" => State::Idle,
         "working" => State::Working,
         "waiting" | "child-waiting" => State::Waiting,
-        "done" => State::Done,
+        "done" | "failed" => State::Done,
         _ => return None,
     };
+    let failed = word == "failed";
     let pid = words.next()?.parse().ok()?;
     let name = words.next()?;
     let agent = AGENTS.iter().find(|agent| **agent == name)?;
-    words
-        .next()
-        .is_none()
-        .then_some(Report { agent, state, pid })
+    words.next().is_none().then_some(Report {
+        agent,
+        state,
+        failed,
+        pid,
+    })
 }
 
 /// Follows the reports of one session.

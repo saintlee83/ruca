@@ -92,6 +92,8 @@ const STAYS: &[(&str, &str)] = &[
     ("schedule_run_turns", "turn"),
     ("schedule_run_cancellations", "turn"),
     ("schedule_run_cancellations", "session"),
+    // A terminal, not a turn of the chat.
+    ("schedule_terminal_runs", "session"),
     // Empty once no turn runs, and kept up to date by its own triggers.
     ("chat_search_dirty", "turn"),
     // Removed by hand, by its number.

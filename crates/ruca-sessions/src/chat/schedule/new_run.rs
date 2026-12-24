@@ -142,6 +142,9 @@ impl Chats {
             planned.as_ref().map(|p| p.branch.as_str()),
             scheduled,
         )?;
+        if job.options.terminal {
+            self.reserve_terminal(chat)?;
+        }
         Ok((chat, planned))
     }
 
