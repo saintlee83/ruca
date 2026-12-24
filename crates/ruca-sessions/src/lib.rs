@@ -546,6 +546,9 @@ impl Store {
                     .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
                     .env_remove("NO_COLOR")
                     .env_remove("CODEX_CI");
+                let profile = Path::new(&boot.profile);
+                let named = env::var_os(agent_report::PLUGIN_VARIABLE);
+                agent_report::offer_plugin(&mut command, profile, named);
                 for key in ["FORCE_COLOR", "CLICOLOR"] {
                     if env::var_os(key).is_some_and(|value| value == "0") {
                         command.env_remove(key);

@@ -1,7 +1,7 @@
 //! What a pane's agent says it is doing, in place of a guess from what it prints.
 
 use super::Terminal;
-use ruca_sessions::agent_report::{Reports, State};
+use ruca_sessions::agent_report::{Reports, State, TERMINAL_AGENT};
 use std::time::{Duration, Instant};
 
 /// A working agent draws its progress all the time. One quiet for this long has stopped
@@ -39,7 +39,12 @@ impl Default for Reported {
 impl Reported {
     /// The state that still holds.
     fn state(&mut self, output: Option<Instant>) -> Option<State> {
-        let state = self.reports.current().filter(|_| self.on)?.state;
+        let report = self.reports.current().filter(|_| self.on)?;
+        let state = report.state;
+        if report.agent != "claude" {
+            // Its plugin tells of every answer and interruption.
+            return Some(state);
+        }
         let typed = self.typed.is_some_and(|at| at > self.at);
         let quiet = output.map_or(self.at, |at| at.max(self.at)).elapsed();
         self.over |= match state {
@@ -57,6 +62,13 @@ impl Terminal {
     pub(super) fn reported(&mut self) -> Option<(State, bool)> {
         if self.ended {
             return None;
+        }
+        // It leaves with the session, and says when it was answered or interrupted. Any program
+        // can print this, so it counts only where that agent was started.
+        if self.agent() == Some(TERMINAL_AGENT)
+            && let Some(said) = self.session.take_said()
+        {
+            return Some(said);
         }
         let new = self.reported.reports.poll(&self.session.session);
         if new.is_some() {

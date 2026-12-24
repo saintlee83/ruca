@@ -1,7 +1,7 @@
 mod directory;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
-use ruca_sessions::{Info, Session, State, Store, Uuid};
+use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
 use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen};
 use std::{
     io,
@@ -45,6 +45,8 @@ struct Titles(
     Vec<u8>,
     /// OSC 9;4 progress: its state, 1 at work, 2 failing, 3 unknown, 4 paused, and percent.
     Option<(u8, u8)>,
+    /// OSC 7501: what an agent says it is doing, and whether that is news.
+    Option<(agent_report::State, bool)>,
 );
 
 impl Callbacks for Titles {
@@ -74,6 +76,11 @@ impl Callbacks for Titles {
                     Some(state @ 1..=4) => Some((state, percent)),
                     _ => None,
                 };
+            }
+            [b"7501", body] => {
+                if let Some(state) = agent_report::from_terminal(body) {
+                    self.7 = state.map(|state| (state, true));
+                }
             }
             _ => {}
         }
@@ -146,6 +153,13 @@ impl Attachment {
     /// The progress the program last reported with OSC 9;4: state and percent.
     pub fn progress(&self) -> Option<(u8, u8)> {
         self.parser.callbacks().6
+    }
+
+    /// What the session's agent last said with OSC 7501, and whether that is news since the
+    /// last ask.
+    pub fn take_said(&mut self) -> Option<(agent_report::State, bool)> {
+        let (state, new) = self.parser.callbacks_mut().7.as_mut()?;
+        Some((*state, std::mem::take(new)))
     }
 
     /// Prefer the owner's current state over the limited replay horizon.
@@ -225,7 +239,17 @@ impl Attachment {
         if changed {
             self.parser.set_size(size.0, size.1);
         }
+        if first != self.position {
+            // Output is missing, and with it perhaps the answer.
+            self.parser.callbacks_mut().7 = None;
+        }
         replay(&mut self.parser, first, &bytes, &resets);
+        if self.revision == u64::MAX
+            && let Some((_, new)) = &mut self.parser.callbacks_mut().7
+        {
+            // Said before this window followed the session.
+            *new = false;
+        }
         self.reset_at = s.reset_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
         if self.revision == u64::MAX
