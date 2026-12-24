@@ -229,11 +229,8 @@ impl Restored<'_> {
 
 impl Snapshots {
     /// The new content of every file, ready to be moved into its place.
-    fn stage(&self, name: Uuid, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
-        let modes = self
-            .ask(&["cat-file", "blob", &format!("{REFS}{name}:modes")], &[])
-            .ok();
-        let modes: Option<BTreeMap<&[u8], Rights>> = modes.as_deref().map(|list| {
+    fn stage(&self, dir: &Dir, plan: &Plan, to: &Path) -> io::Result<()> {
+        let modes: Option<BTreeMap<&[u8], Rights>> = plan.modes.as_deref().map(|list| {
             paths(list)
                 .filter_map(|entry| {
                     let end = entry.iter().position(|byte| *byte == b' ')?;
@@ -259,7 +256,8 @@ impl Snapshots {
         };
         let staged = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
         let mut ids = String::new();
-        let puts: Vec<_> = changes
+        let puts: Vec<_> = plan
+            .changes
             .iter()
             .filter_map(|c| Some((&c.path, c.then.as_ref()?)))
             .collect();
@@ -274,26 +272,17 @@ impl Snapshots {
         )?;
         let mut contents = BufReader::new(contents);
         for (path, (kind, id)) in &puts {
-            let mut head = String::new();
-            contents.read_line(&mut head)?;
-            let size = head
-                .trim_end()
-                .strip_prefix(&format!("{id} blob "))
-                .and_then(|size| size.parse::<u64>().ok())
-                .ok_or_else(|| invalid(GONE))?;
+            let mut content = Object::next(&mut contents, id, "blob")?;
             let at = local(path);
             let new = to.join(at);
             directory(new.parent().unwrap())?;
-            let mut content = contents.by_ref().take(size);
             if kind == LINK {
-                let mut target = vec![];
-                content.read_to_end(&mut target)?;
+                let target = content.all()?;
                 std::os::unix::fs::symlink(local(&target), &new)?;
             } else {
                 let mut file = create(&staged, at)?;
-                if io::copy(&mut content, &mut file)? != size {
-                    return Err(ErrorKind::UnexpectedEof.into());
-                }
+                io::copy(&mut content, &mut file)?;
+                content.end()?;
                 let mut rights = then(path);
                 let mut now = 0o777;
                 // Nobody gets to read or write it who could not both then and now.
@@ -313,7 +302,6 @@ impl Snapshots {
                 rights.mode &= now & 0o666 | runs;
                 rights.give(&file)?;
             }
-            contents.read_exact(&mut [0])?;
         }
         for folder in puts
             .iter()
@@ -370,7 +358,7 @@ impl Snapshots {
             .join(format!("{folder}-{}{UNFINISHED}", Uuid::new_v4()));
         directory(&before)?;
         let ready = (|| {
-            self.stage(name, dir, &shown.changes, &staged)?;
+            self.stage(dir, shown, &staged)?;
             self.copy(dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.
