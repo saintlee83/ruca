@@ -240,9 +240,9 @@ fn find_address_and_page_zoom_are_scoped_to_one_browser_and_keep_unicode_drafts(
     h.get_by_label("Next match");
     press(&mut h, Modifiers::COMMAND, Key::Equals);
     assert_eq!(h.ctx.zoom_factor(), scale);
-    assert_eq!(browser(&h, &path, id).zoom(), 1.1);
+    assert_eq!(browser(&h, &path, id).zoom(&h.ctx), 1.1);
     press(&mut h, Modifiers::COMMAND, Key::Num0);
-    assert_eq!(browser(&h, &path, id).zoom(), 1.);
+    assert_eq!(browser(&h, &path, id).zoom(&h.ctx), 1.);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.query_by_label("Close Find").is_none());
     assert_eq!(browser(&h, &path, id).url, "미제출");
