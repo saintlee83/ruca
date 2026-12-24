@@ -178,6 +178,7 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
             f.sql(&sql, params![item, session]);
         }
         f.sql("INSERT INTO stopped_turns VALUES(?)", [&session]);
+        f.sql("INSERT INTO chat_dock_cleared VALUES(?,'call')", [&session]);
         f.sql(
             "INSERT INTO chat_usage_limits(session) VALUES(?)",
             [&session],

@@ -620,3 +620,56 @@ fn a_command_in_the_background_ends_when_claude_says_so() {
         Some(0)
     );
 }
+
+/// The frames of Claude 2.1.358.
+#[test]
+fn a_workflow_is_background_work_with_its_error() {
+    let begun = |id: &str| {
+        json!({"type": "system", "subtype": "task_started", "task_id": format!("w-{id}"),
+            "tool_use_id": id, "description": "Check everything", "task_type": "local_workflow",
+            "workflow_name": "check-all", "prompt": "export const meta={}"})
+    };
+    let started = |id: &str| {
+        result(
+            None,
+            id,
+            "Workflow launched in background. Task ID: w",
+            false,
+            json!({"status": "async_launched", "taskId": format!("w-{id}"),
+                "taskType": "local_workflow"}),
+        )
+    };
+    let run = |id: &str| {
+        call(
+            None,
+            id,
+            "Workflow",
+            json!({"script": "export const meta={}"}),
+        )
+    };
+    let mut events = vec![
+        run("a"),
+        begun("a"),
+        started("a"),
+        run("b"),
+        begun("b"),
+        started("b"),
+    ];
+    let steps = told(Provider::Claude, &events);
+    assert_eq!(targets(&steps), ["Check everything"; 2]);
+    assert_eq!((steps[0].task(), steps[0].ended_ms), (Some("w-a"), None));
+    let error = "Dynamic workflow \"Check everything\" failed: Error: Nothing to check\n    at x";
+    events.push(notified("a", "failed", error));
+    events.push(notified("b", "stopped", "Check everything"));
+    let steps = told(Provider::Claude, &events);
+    let end = |step: &Step| {
+        let work = step.background.clone().unwrap();
+        (work.state, work.why, step.failed)
+    };
+    let why = Some("Error: Nothing to check".to_owned());
+    assert_eq!(end(&steps[0]), (State::Failed, why, true));
+    assert_eq!(end(&steps[1]), (State::Stopped, None, false));
+    let listed = json!({"tasks": [{"task_id": "w-a", "task_type": "local_workflow"},
+        {"task_id": "x", "task_type": "remote"}]});
+    assert_eq!(stops::behind(&listed), ["w-a"]);
+}

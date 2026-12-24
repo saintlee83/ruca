@@ -45,12 +45,12 @@ pub(in crate::chat) fn answers(frame: &Value) -> bool {
     id.is_some_and(|id| id.starts_with(REQUEST))
 }
 
-/// The subagents and commands Claude lists among what runs in the background.
+/// The subagents, commands and workflows Claude lists among what runs in the background.
 pub(in crate::chat) fn behind(frame: &Value) -> Vec<String> {
     let tasks = frame["tasks"].as_array().into_iter().flatten();
     tasks
         .filter(|task| {
-            ["local_agent", "local_bash"]
+            ["local_agent", "local_bash", "local_workflow"]
                 .iter()
                 .any(|kind| task["task_type"] == *kind)
         })
