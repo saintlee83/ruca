@@ -92,6 +92,16 @@ pub(crate) fn root(path: &Path) -> io::Result<Option<PathBuf>> {
     {
         return Ok(None);
     }
+    if output
+        .stderr
+        .trim_ascii_end()
+        .ends_with(b"must be run in a work tree")
+    {
+        return Err(invalid(format!(
+            "{} is a bare repository, or inside a .git folder, and has no files to work on. Clone it and add the clone.",
+            path.display()
+        )));
+    }
     Ok(Some(canonical_path(Path::new(git_line(&checked(
         output,
     )?)?))?))

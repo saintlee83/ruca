@@ -430,6 +430,20 @@ fn one_clone_is_cancelled_without_the_others() -> io::Result<()> {
 }
 
 #[test]
+fn a_bare_repository_is_refused_plainly() -> io::Result<()> {
+    let temp = tempdir()?;
+    git(temp.path(), &["init", "-q", "--bare", "store.git"]);
+    let store = Store::new(temp.path().join("profile"));
+    let error = store.add(&temp.path().join("store.git")).unwrap_err();
+    assert!(
+        error.to_string().contains("is a bare repository"),
+        "{error}"
+    );
+    assert!(store.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_base_git_does_not_know_and_a_repository_without_a_commit_are_said_plainly() -> io::Result<()> {
     let temp = tempdir()?;
     let (store, project) = project_with_a_file(temp.path())?;
