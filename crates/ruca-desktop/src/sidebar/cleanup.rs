@@ -3,8 +3,9 @@
 //! go on when the dialog is closed.
 use super::force_delete::{self, Held};
 use super::*;
+use crate::status_bar::megabytes;
 use ruca_sessions::Uuid;
-use ruca_workspace::lineage::cleanup::{Evidence, Landed};
+use ruca_workspace::lineage::cleanup::{Evidence, Landed, Size};
 use std::sync::Arc;
 
 mod run;
@@ -26,6 +27,22 @@ enum Preset {
     Clean,
     Changed,
 }
+
+/// The workspaces picked in the sidebar, each with its branch at that time.
+type Only = BTreeMap<PathBuf, Option<String>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    Oldest,
+    Newest,
+    Largest,
+}
+
+const ORDERS: [(Order, &str); 3] = [
+    (Order::Oldest, "Oldest first"),
+    (Order::Newest, "Newest first"),
+    (Order::Largest, "Largest first"),
+];
 
 const PRESETS: [(Preset, &str); 5] = [
     (Preset::All, "All"),
@@ -51,6 +68,8 @@ struct Row {
     /// Why it cannot be chosen.
     blocked: Option<String>,
     evidence: Option<Result<Evidence, String>>,
+    /// None until it is measured.
+    size: Option<Result<Size, String>>,
     /// All of it in one line.
     facts: String,
     chosen: bool,
@@ -160,8 +179,12 @@ struct Pick {
     unread: Vec<String>,
     preset: Preset,
     query: String,
-    newest: bool,
+    order: Order,
     now: u64,
+    /// Lists only these.
+    only: Option<Only>,
+    /// Whether they are chosen as they are found.
+    choose: bool,
 }
 
 #[derive(Default)]
@@ -192,6 +215,16 @@ impl Cleanup {
         }
     }
 
+    /// The titles chosen in the list and how many it has, once all was read.
+    #[cfg(test)]
+    pub(super) fn reviewed(&self) -> Option<(Vec<String>, usize)> {
+        let pick = self.pick.as_ref().filter(|pick| pick.scan.is_none())?;
+        let chosen = pick.rows.iter().filter(|row| row.chosen);
+        let mut titles: Vec<_> = chosen.map(|row| row.title.clone()).collect();
+        titles.sort();
+        Some((titles, pick.rows.len()))
+    }
+
     fn close(&mut self) {
         *self = Self {
             run: self.run.take(),
@@ -214,19 +247,29 @@ enum Asked {
 impl Desktop {
     /// Opens the review, or the run that is going on or was not looked at yet.
     pub(crate) fn open_cleanup(&mut self, ctx: &egui::Context) {
+        self.review_cleanup(ctx, None);
+    }
+
+    /// The same for the workspaces picked in the sidebar, which are chosen in it.
+    pub(super) fn open_cleanup_of(&mut self, ctx: &egui::Context, only: Only) {
+        self.review_cleanup(ctx, Some(only));
+    }
+
+    fn review_cleanup(&mut self, ctx: &egui::Context, only: Option<Only>) {
         crate::toast::dismiss(ctx, NOTICE);
         self.cleanup.close();
         self.cleanup.open = true;
         if self.cleanup.run.is_none() {
-            self.scan_cleanup(ctx);
+            self.scan_cleanup(ctx, only);
         }
     }
 
-    fn scan_cleanup(&mut self, ctx: &egui::Context) {
-        let before = self.cleanup.pick.take();
-        let (preset, query, newest) = before.map_or((Preset::All, String::new(), false), |p| {
-            (p.preset, p.query, p.newest)
-        });
+    fn scan_cleanup(&mut self, ctx: &egui::Context, only: Option<Only>) {
+        let choose = only.is_some();
+        let (preset, query, order, only) = match self.cleanup.pick.take() {
+            Some(before) => (before.preset, before.query, before.order, before.only),
+            None => (Preset::All, String::new(), Order::Oldest, only),
+        };
         self.cleanup.pick = Some(Pick {
             rows: vec![],
             scan: Some(scan::start(
@@ -234,13 +277,16 @@ impl Desktop {
                 self.store.clone(),
                 self.sessions.clone(),
                 self.projects.clone(),
+                only.clone(),
             )),
             live: None,
             unread: vec![],
             preset,
             query,
-            newest,
+            order,
             now: now_ms(),
+            only,
+            choose,
         });
     }
 
@@ -265,7 +311,7 @@ impl Desktop {
                 self.cleanup_notice(ctx, true);
             }
             Some(Asked::Done) => self.cleanup = Cleanup::default(),
-            Some(Asked::Refresh) => self.scan_cleanup(ctx),
+            Some(Asked::Refresh) => self.scan_cleanup(ctx, None),
             Some(Asked::Confirm) => {
                 let rows = self.cleanup.pick.iter().flat_map(|pick| &pick.rows);
                 let chosen = rows.filter(|row| row.chosen).map(|row| Chosen {
@@ -353,10 +399,19 @@ impl Desktop {
                     row.evidence = Some(evidence.map_err(|e| e.to_string()));
                     row.describe();
                 }
+                Found::Size(path, size) => {
+                    if let Some(row) = pick.rows.iter_mut().find(|row| row.path == path) {
+                        row.size = Some(size.map_err(|e| e.to_string()));
+                    }
+                }
             }
         }
         if ended {
             pick.scan = None;
+            for row in &mut pick.rows {
+                row.size
+                    .get_or_insert_with(|| Err("the check stopped unexpectedly".into()));
+            }
             for row in pick.rows.iter_mut().filter(|row| row.evidence.is_none()) {
                 row.evidence = Some(Err("the check stopped unexpectedly".into()));
                 row.describe();
@@ -386,6 +441,12 @@ impl Desktop {
         } else {
             None
         };
+        let picked = pick.choose
+            && pick
+                .only
+                .as_ref()
+                .and_then(|only| only.get(&workspace.path))
+                == Some(&workspace.branch);
         let branch = workspace.branch;
         let names = [&title, &project.name, branch.as_ref().unwrap_or(&title)];
         let mut row = Row {
@@ -397,10 +458,11 @@ impl Desktop {
             branch,
             terminals,
             running,
+            chosen: picked && blocked.is_none(),
             blocked: blocked.map(str::to_owned),
             evidence: None,
+            size: None,
             facts: String::new(),
-            chosen: false,
         };
         row.describe();
         row
@@ -456,6 +518,37 @@ fn age(at: Option<u64>, now: u64) -> String {
     )
 }
 
+/// Rounded up, for a size that is said to be the most there is.
+fn amount(bytes: u64) -> String {
+    megabytes(bytes.next_multiple_of(1 << 20))
+}
+
+/// What deleting the chosen ones gives back, as far as it is known.
+fn reclaimable<'a>(chosen: impl Iterator<Item = &'a Row>) -> String {
+    let (mut bytes, mut waiting, mut unknown) = (0, false, false);
+    for row in chosen {
+        match &row.size {
+            Some(Ok(size)) => {
+                bytes += size.bytes;
+                unknown |= size.partial;
+            }
+            Some(Err(_)) => unknown = true,
+            None => waiting = true,
+        }
+    }
+    if waiting && bytes == 0 {
+        return "size pending".into();
+    }
+    let bytes = amount(bytes);
+    if waiting {
+        format!("{bytes} reclaimable so far")
+    } else if unknown {
+        format!("{bytes} reclaimable, not all could be measured")
+    } else {
+        format!("up to {bytes} reclaimable")
+    }
+}
+
 fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
     let top = ui.cursor().top();
     let p = theme::palette(ui.ctx());
@@ -488,14 +581,16 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             egui::ComboBox::from_id_salt("cleanup-sort")
-                .selected_text(if pick.newest {
-                    "Newest first"
-                } else {
-                    "Oldest first"
-                })
+                .selected_text(
+                    ORDERS
+                        .iter()
+                        .find(|(order, _)| *order == pick.order)
+                        .map_or("", |(_, label)| label),
+                )
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut pick.newest, false, "Oldest first");
-                    ui.selectable_value(&mut pick.newest, true, "Newest first");
+                    for (order, label) in ORDERS {
+                        ui.selectable_value(&mut pick.order, order, label);
+                    }
                 });
             ui.add(
                 egui::TextEdit::singleline(&mut pick.query)
@@ -508,8 +603,14 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         .into_iter()
         .filter(|at| pick.rows[*at].is(pick.preset, now))
         .collect();
-    if pick.newest {
-        shown.reverse();
+    match pick.order {
+        Order::Oldest => (),
+        Order::Newest => shown.reverse(),
+        // What is not known goes last.
+        Order::Largest => shown.sort_by_key(|at| {
+            let size = pick.rows[*at].size.as_ref().and_then(|s| s.as_ref().ok());
+            std::cmp::Reverse(size.map(|size| size.bytes))
+        }),
     }
     let swept: Vec<usize> = shown
         .iter()
@@ -536,11 +637,17 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
             }
         }
         if pick.scan.is_some() {
+            let total = pick.rows.len();
             let read = pick.rows.iter().filter(|r| r.evidence.is_some()).count();
             ui.add(egui::Spinner::new().size(12.0));
             quiet(
                 ui,
-                format!("Checking workspaces ({read}/{})", pick.rows.len()),
+                if read == total && total > 0 {
+                    let read = pick.rows.iter().filter(|r| r.size.is_some()).count();
+                    format!("Measuring sizes ({read}/{total})")
+                } else {
+                    format!("Checking workspaces ({read}/{total})")
+                },
             );
         }
     });
@@ -574,13 +681,24 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
             }
         });
     let blocked = pick.rows.iter().filter(|r| r.blocked.is_some()).count();
-    quiet(ui, format!("{blocked} can't be deleted"));
+    let mut note = format!("{blocked} can't be deleted");
+    let listed = pick.scan.is_none() || pick.rows.iter().any(|row| row.evidence.is_some());
+    if let Some(only) = pick.only.as_ref().filter(|_| listed)
+        && only.len() > pick.rows.len()
+    {
+        note += &format!(" · {} not found any more", only.len() - pick.rows.len());
+    }
+    quiet(ui, note);
     let chosen = pick.rows.iter().filter(|row| row.chosen);
+    let freed = reclaimable(chosen.clone());
     let changed = chosen.clone().filter(|row| row.changed()).count();
     let count = chosen.count();
     let mut left = format!("{count} selected");
     if changed > 0 {
         left += &format!(" · {changed} with changes");
+    }
+    if count > 0 {
+        left += &format!(" · {freed}");
     }
     footer(ui, left, |ui| {
         if controls::destructive_button(ui, count > 0, &format!("Delete {count}…")).clicked() {
@@ -613,7 +731,23 @@ fn pick_row(ui: &mut Ui, row: &mut Row, now: u64) {
             ui.add_enabled(row.blocked.is_none(), tick);
             quiet(ui, &row.project.name);
         },
-        |ui| quiet(ui, age(row.at, now)),
+        |ui| {
+            quiet(ui, age(row.at, now));
+            let (text, why) = match &row.size {
+                None => ("Size pending".into(), "It is measured after the checks."),
+                Some(Ok(size)) if size.partial => (
+                    format!("at least {}", megabytes(size.bytes)),
+                    "Some of it could not be read.",
+                ),
+                Some(Ok(size)) => (
+                    amount(size.bytes),
+                    "Deleting it frees up to this. Storage shared with files elsewhere stays in use.",
+                ),
+                Some(Err(why)) => ("Size unknown".into(), &**why),
+            };
+            let text = RichText::new(format!("{text} ·")).size(12.0);
+            ui.label(text.color(p.muted_foreground)).on_hover_text(why);
+        },
     );
     let ink = if row.blocked.is_none() && (row.changed() || matches!(row.evidence, Some(Err(_)))) {
         p.status_warning

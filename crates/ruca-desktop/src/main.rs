@@ -1091,6 +1091,8 @@ struct Desktop {
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
     list_cursor: Option<usize>,
+    /// The cards selected with a modifier, to be deleted together.
+    picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
@@ -1356,6 +1358,7 @@ impl Desktop {
             jump_to_top: false,
             revealed_at: None,
             list_cursor: None,
+            picked: Default::default(),
             quick_edit: None,
             git_warning_dismissed: false,
             agent_list: Default::default(),
