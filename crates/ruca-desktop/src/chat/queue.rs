@@ -1,8 +1,11 @@
 //! Bind queue controls to a single review of this chat. A second window can
 //! pause, reorder or claim a message between the frame and the click.
-use super::{Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, egui, io, reply};
+use super::{
+    Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, egui, io, reply, steers,
+};
 use egui::{Align, Layout, RichText};
-use ruca_sessions::chat::queued::{Delivery, EditAction, EditHold, QueueReview};
+pub(super) use ruca_sessions::chat::queued::Steerable;
+use ruca_sessions::chat::queued::{Delivery, EditAction, EditHold, QueueReview, waits};
 use std::time::{Duration, Instant};
 
 /// The same short-lived edit hold is honored by the paired client and
@@ -89,6 +92,9 @@ pub(super) struct State {
     delivery: Option<Delivery>,
     holds: Vec<EditHold>,
     active: Option<Uuid>,
+    /// The running turn, if it takes messages, and those it has yet to read.
+    pub steerable: Option<Steerable>,
+    pub steers: Vec<Queued>,
 }
 
 pub(super) enum Action {
@@ -99,6 +105,7 @@ pub(super) enum Action {
     Clear,
     Pause(bool),
     SendNext(Uuid),
+    Steer(Uuid),
 }
 
 impl State {
@@ -246,6 +253,14 @@ impl State {
                                     {
                                         action = Some(Action::SendNext(queued.id));
                                     }
+                                    if let Some(turn) = self.steerable.filter(|_| !paused)
+                                        && steers::button(
+                                            ui,
+                                            waits(&queued.prompt, queued.plan, turn.plan),
+                                        )
+                                    {
+                                        action = Some(Action::Steer(queued.id));
+                                    }
                                 });
                                 let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -318,6 +333,16 @@ impl Chat {
                     self.stalled = false;
                     self.held = false;
                     self.go_latest();
+                }
+            }
+            Action::Steer(id) => {
+                let row = self.queued.iter().find(|row| row.id == id);
+                let row = row.ok_or_else(changed)?;
+                // Of two clicks one does it. If the turn has ended, the message waits its turn.
+                if let Some(turn) = self.steerable() {
+                    sessions
+                        .chats()?
+                        .steer(chat, id, row.revision, turn.session)?;
                 }
             }
             Action::SendNext(id) => {

@@ -529,7 +529,7 @@ mod tests {
             Some("Claude")
         );
         chat.prompt = "x".repeat(128 * 1024);
-        assert!(chat.enqueue(&store).is_err());
+        assert!(chat.enqueue(&store, None).is_err());
         assert_eq!(chat.prompt.len(), 128 * 1024);
         assert!(chat.replies.selected(Some(a)));
         assert!(chats.queue_list(a)?.is_empty());

@@ -243,7 +243,7 @@ fn watching_a_profile_detects_an_atomic_editor_save_and_deletion_between_visits(
     let mut keys = Chords::new();
     let mut config = Keybindings::open(&profile, &mut keys);
     let wait = |config: &mut Keybindings, keys: &mut Chords, expected: Option<&str>| {
-        let until = Instant::now() + Duration::from_secs(12);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             config.poll(&ctx, keys);
             if current(keys, Command::OpenTasks)

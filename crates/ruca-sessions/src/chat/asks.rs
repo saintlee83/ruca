@@ -5,7 +5,7 @@
 //! callers.
 use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
-    invalid, now, params, plans,
+    invalid, now, params, plans, queued::steers,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -400,8 +400,10 @@ pub(super) struct Asker(Sender<Said>);
 enum Said {
     Asked(Value),
     Withdrawn(Value),
-    /// Claude is in Plan mode from now on, or no longer.
-    Planning(bool),
+    /// Claude is in Plan mode from now on, or no longer; and whether it tells what it reads.
+    Planning(bool, bool),
+    /// A message written during the turn was read, or taken back unread.
+    Steered(Value, bool),
     Over,
 }
 
@@ -426,6 +428,8 @@ impl Asker {
                 planning: mode.1,
                 input,
                 waiting: vec![],
+                steerable: false,
+                unread: vec![],
             };
             let sent = desk.input.write_all(prompt.as_bytes());
             desk.run(&frames);
@@ -447,9 +451,18 @@ impl Asker {
             }
             Some("control_cancel_request") => (Said::Withdrawn(frame["request_id"].clone()), true),
             Some("system") if frame["permissionMode"].is_string() => {
-                (Said::Planning(frame["permissionMode"] == "plan"), false)
+                let planning = frame["permissionMode"] == "plan";
+                (Said::Planning(planning, steers::told(frame)), false)
             }
-            // What still waits belongs to a subagent; without any, Claude's input ends here.
+            Some("command_lifecycle") => {
+                let read = frame["state"] == "started";
+                if !read && frame["state"] != "cancelled" {
+                    return Ok(false);
+                }
+                (Said::Steered(frame["command_uuid"].clone(), read), false)
+            }
+            // What still waits belongs to a subagent; without any, and without a message Claude
+            // has yet to read, its input ends here.
             Some("result") => (Said::Over, false),
             _ => return Ok(false),
         };
@@ -476,14 +489,18 @@ struct Desk {
     planning: bool,
     input: ChildStdin,
     waiting: Vec<Waiting>,
+    /// Claude says which messages it read, so the user can send some into the turn.
+    steerable: bool,
+    /// Those it has yet to read, and whether each was written in Plan mode.
+    unread: Vec<(Uuid, bool)>,
 }
 
 impl Desk {
     fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         let mut over = false;
-        while !(over && self.waiting.is_empty()) {
-            let said = if self.waiting.is_empty() {
+        while !(over && self.waiting.is_empty() && self.unread.is_empty()) {
+            let said = if self.waiting.is_empty() && !self.steerable {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 frames.recv_timeout(POLL)
@@ -493,9 +510,19 @@ impl Desk {
             }
             match said {
                 Ok(Said::Over) => over = true,
-                Ok(Said::Planning(on)) => {
+                Ok(Said::Planning(on, told)) => {
                     // Whatever mode it reports, a planned turn waits for the approval.
                     self.planning = on || (self.planned && !self.approved);
+                    self.steerable |= told;
+                    if let Some(chats) = chats.as_ref().filter(|_| self.steerable) {
+                        let _ = chats.open_steers(self.turn.1, self.planning);
+                    }
+                }
+                Ok(Said::Steered(id, read)) => {
+                    let known = self.unread.len();
+                    self.unread.retain(|(unread, _)| id != unread.to_string());
+                    // Read after a reply, it gets one of its own.
+                    over &= !(read && self.unread.len() < known);
                 }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.at(&id) {
@@ -524,9 +551,12 @@ impl Desk {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
             let Some(chats) = &chats else { continue };
+            if self.steerable {
+                self.steer(chats);
+            }
             for asked in std::mem::take(&mut self.waiting) {
                 // A failed read is tried again: it is no answer.
                 match chats.take_answer(asked.item, &asked.frame["request"]) {
@@ -544,6 +574,29 @@ impl Desk {
                 }
             }
         }
+        if let Some(chats) = chats.filter(|_| self.steerable) {
+            // Should it fail, the end of the turn does the same.
+            let _ = chats.close_steers(self.turn.1);
+        }
+    }
+
+    /// Writes the next message the user sent into the turn. It answers no card, a plan's neither.
+    /// One for each look, so that whatever the store says, the desk sees Claude's end.
+    fn steer(&mut self, chats: &Chats) {
+        let (chat, session) = self.turn;
+        if let Ok(Some(message)) = chats.take_steer(session) {
+            // The plan can have been approved since it was sent.
+            let fits = steers::waits(&message.prompt, message.plan, self.planning).is_none();
+            match chats.steer_line(chat, &message).ok().filter(|_| fits) {
+                Some(line) => {
+                    self.unread.push((message.id, message.plan));
+                    self.send(&line);
+                }
+                None => {
+                    let _ = chats.return_steer(session, &message.id.to_string());
+                }
+            }
+        }
     }
 
     fn at(&self, id: &Value) -> Option<usize> {
@@ -553,10 +606,14 @@ impl Desk {
     }
 
     fn write(&mut self, frame: &Value) {
+        self.send(&format!("{frame}\n"));
+    }
+
+    fn send(&mut self, line: &str) {
         // It fails only once Claude is gone, which its reader sees too.
         let _ = self
             .input
-            .write_all(format!("{frame}\n").as_bytes())
+            .write_all(line.as_bytes())
             .and_then(|()| self.input.flush());
     }
 
@@ -591,6 +648,13 @@ impl Desk {
     /// The user approved the plan: the turn goes on with what the chat permits by now.
     fn leave_plan(&mut self, chats: &Chats) {
         self.planning = false;
+        // Written in Plan mode, they must not be read by a turn that no longer plans.
+        for (id, _) in self.unread.clone().iter().filter(|(_, plan)| *plan) {
+            self.write(
+                &json!({"type":"control_request","request_id":format!("take-back-{id}"),
+                "request":{"subtype":"cancel_async_message","message_uuid":id}}),
+            );
+        }
         if !self.planned || self.approved {
             // Claude went into Plan mode by itself, and goes back to its mode by itself.
             return;

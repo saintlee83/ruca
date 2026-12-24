@@ -784,20 +784,21 @@ impl Room {
                                         .saved_row(ui, sessions, chat, ids, &post.text, None);
                                 }
                                 let key = find::part(post.sequence, 0);
-                                let searching = self.find.expand(key);
+                                let searching = self.find.expand(key, 0);
                                 let fold = folded(&post.text).filter(|_| !searching);
                                 let whole = self.unfolded.contains(&post.sequence);
                                 let text = match &fold {
                                     Some(start) if !whole => start,
                                     _ => &post.text,
                                 };
-                                self.find.message(ui, key, find::Body::Prompt(text), |ui| {
-                                    ui.label(
-                                        RichText::new(text)
-                                            .color(style.prompt_ink)
-                                            .line_height(Some(style.leading)),
-                                    )
-                                });
+                                self.find
+                                    .message(ui, key, 0, find::Body::Prompt(text), |ui| {
+                                        ui.label(
+                                            RichText::new(text)
+                                                .color(style.prompt_ink)
+                                                .line_height(Some(style.leading)),
+                                        )
+                                    });
                                 if fold.is_some() {
                                     let label = if whole { "Show less" } else { "Show more" };
                                     if ui.link(label).clicked()
@@ -880,6 +881,7 @@ impl Room {
                         self.find.message(
                             ui,
                             find::part(post.sequence, index + 1),
+                            1,
                             find::Body::Reply(&reply.answer, &message),
                             |ui| message.show(ui, &mut self.markdown, &reply.answer),
                         );
@@ -1025,7 +1027,8 @@ impl Room {
                     composer::Field::Room { pane },
                     ime,
                     workspace.behavior.markdown,
-                );
+                )
+                .is_some();
                 if editable
                     && ui.memory(|m| m.has_focus(field))
                     && !composer::has_preedit(ui, field)
@@ -1069,7 +1072,7 @@ impl Room {
                             && self.pictures.ready()
                             && self.documents.ready();
                         send |= round_button(ui, Icon::ArrowUp, "Send", ready)
-                            .on_hover_text(composer::hint(ui.ctx(), false))
+                            .on_hover_text(composer::hint(ui.ctx(), "send", "send"))
                             .clicked()
                             && ready;
                         send &= ready;

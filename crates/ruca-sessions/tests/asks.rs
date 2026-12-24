@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/steers.rs"]
+mod steers;
+
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     if env::var_os("RUCA_ASKS_FIXTURE").is_some() {
@@ -52,6 +55,29 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
 struct Chat {
     dir: PathBuf,
     id: Uuid,
+}
+
+impl Drop for Chat {
+    /// A failed test leaves no turn behind.
+    fn drop(&mut self) {
+        let Ok(chats) = self.chats() else { return };
+        let Ok(turns) = chats.history(self.id, None, 1) else {
+            return;
+        };
+        let runs = |turn: &Turn| ["queued", "running"].contains(&&*turn.state);
+        if !turns.last().is_some_and(runs) {
+            return;
+        }
+        let _ = chats.cancel(self.id);
+        // Its folder has to outlast it.
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end
+            && let Ok(turns) = chats.history(self.id, None, 1)
+            && turns.last().is_some_and(runs)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Chat {

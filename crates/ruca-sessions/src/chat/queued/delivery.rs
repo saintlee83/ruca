@@ -174,6 +174,14 @@ impl Chats {
             let first = rows[0].0.parse().map_err(io::Error::other)?;
             Self::move_in(&tx, chat, item, *revision, Some(first))?;
         }
+        // What the stopped turn has not read comes back to the queue, but behind this message.
+        tx.execute(
+            "UPDATE chat_prompts SET created=min(created,s.first-1)
+             FROM (SELECT min(created) first FROM chat_steers WHERE chat=?1) s
+             WHERE id=?2 AND s.first IS NOT NULL",
+            [chat.to_string(), key],
+        )
+        .map_err(db_err)?;
         if state == "queued" {
             tx.execute(
                 "UPDATE turns SET state='canceled',error='Interrupted by Send now' WHERE chat=? AND session=? AND state='queued'",

@@ -53,11 +53,32 @@ impl Fixture {
         let tab = Tab::Terminal(Split::Leaf(Terminal::attach(session)?));
         let tabs = Tabs::new(vec![tab], 0);
         made.app.benches.insert(made.workspace.clone(), tabs);
+        // Linux can stamp a file a few milliseconds early, which makes a report older than the pane.
+        std::thread::sleep(Duration::from_millis(20));
         Ok(made)
     }
 
     fn says(&self, state: &str) {
-        let line = format!("{state} {} claude\n", std::process::id());
+        self.agent_says("claude", state);
+    }
+
+    /// The session prints it.
+    fn prints(&self, text: &str) {
+        let folder = self.report.parent().unwrap();
+        let db = rusqlite::Connection::open(folder.join("session.sqlite3")).unwrap();
+        db.execute(
+            "INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",
+            [text.as_bytes()],
+        )
+        .unwrap();
+        db.execute_batch(
+            "UPDATE session SET revision=revision+1,position=(SELECT max(end) FROM output)",
+        )
+        .unwrap();
+    }
+
+    fn agent_says(&self, agent: &str, state: &str) {
+        let line = format!("{state} {} {agent}\n", std::process::id());
         fs::write(&self.report, line).unwrap();
         let own = fs::Permissions::from_mode(0o600);
         fs::set_permissions(&self.report, own).unwrap();
@@ -202,5 +223,82 @@ fn a_state_does_not_outlive_its_agent() -> io::Result<()> {
         .unwrap();
     f.look();
     assert!(!f.pane().needs_you());
+    Ok(())
+}
+
+fn codex(state: &str) -> String {
+    format!("\x1b]7501;state={state}:app=codex\x1b\\")
+}
+
+#[test]
+fn codex_says_in_its_terminal_what_it_does() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    f.pane().title = "codex".into();
+    f.prints(&codex("working"));
+    assert!(!f.look());
+    assert_eq!(f.status(), "Working");
+    f.prints(&codex("blocked"));
+    assert!(f.look(), "it needs the user");
+    assert_eq!(f.status(), "Needs attention");
+    assert!(!f.look(), "told once");
+    // It says itself when it has its answer: a key that only moves the choice is none.
+    f.pane().send_input(b"\x1b[B")?;
+    f.look();
+    assert_eq!(f.status(), "Needs attention");
+    f.prints(&codex("working"));
+    f.look();
+    assert_eq!(f.status(), "Working");
+    // A long quiet command is work all the same.
+    f.pane().session.output_at = Some(Instant::now() - Duration::from_secs(600));
+    f.look();
+    assert_eq!(f.status(), "Working");
+    f.pane().unseen = false;
+    f.prints(&codex("done"));
+    assert!(f.look(), "it finished");
+    assert_eq!(f.status(), "Done");
+    // Without hooks of Ruca's, the setting changes nothing.
+    f.app.settings.agent_status_hooks = false;
+    f.prints(&codex("blocked"));
+    f.look();
+    assert_eq!(f.status(), "Needs attention");
+    // A window opened later knows it, and does not tell it again.
+    let id = f.pane().id();
+    *f.pane() = Terminal::attach(f.app.sessions.open(id)?)?;
+    f.pane().title = "codex".into();
+    assert!(!f.look());
+    assert_eq!(f.status(), "Needs attention");
+    f.prints("\x1b]7501;state=clear\x1b\\");
+    f.look();
+    assert!(!f.pane().needs_you());
+    Ok(())
+}
+
+#[test]
+fn a_program_in_another_pane_cannot_speak_as_codex() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    for title in ["zsh", "claude"] {
+        f.pane().title = title.into();
+        f.prints(&codex("blocked"));
+        assert!(!f.look(), "{title}");
+        assert!(!f.pane().needs_you(), "{title}");
+    }
+    Ok(())
+}
+
+#[test]
+fn opencode_waits_until_it_says_otherwise() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    f.agent_says("opencode", "waiting");
+    assert!(f.look());
+    f.pane().send_input(b"\x1b[C")?;
+    f.look();
+    assert_eq!(f.status(), "Needs attention");
+    assert_eq!(f.pane().running_agent(), Some("opencode"));
+    f.agent_says("opencode", "working");
+    f.look();
+    assert_eq!(f.status(), "Working");
     Ok(())
 }

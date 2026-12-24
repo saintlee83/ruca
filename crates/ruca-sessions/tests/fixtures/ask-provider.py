@@ -3,8 +3,10 @@
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import sys
+import time
 
 thread = "dd3bb280-5219-42b7-a181-894a957114fd"
 
@@ -28,6 +30,20 @@ def ask(number, tool, given, **more):
         "input": given, **more})
 
 
+def lifecycle(message, state):
+    emit(type="command_lifecycle", command_uuid=message, state=state)
+
+
+def steered():
+    """The next message the user sends into the turn."""
+    said = json.loads(sys.stdin.readline())
+    assert said["type"] == "user", said
+    with open("steered.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(said) + "\n")
+    lifecycle(said["uuid"], "queued")
+    return said["uuid"]
+
+
 def reply():
     line = sys.stdin.readline()
     if not line:
@@ -35,6 +51,9 @@ def reply():
     with open("replies.jsonl", "a", encoding="utf-8") as f:
         f.write(line)
     said = json.loads(line)
+    if said["type"] == "control_request" and "message_uuid" in said["request"]:
+        lifecycle(said["request"]["message_uuid"], "cancelled")
+        return reply()
     if said["type"] == "control_request":
         emit(type="control_response", response={
             "subtype": "success", "request_id": said["request_id"], "response": {}})
@@ -54,7 +73,8 @@ assert option("--input-format") == option("--output-format") == "stream-json"
 start = json.loads(sys.stdin.readline())
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][-1]["text"]
-emit(type="system", subtype="init", permissionMode=option("--permission-mode"))
+emit(type="system", subtype="init", permissionMode=option("--permission-mode") or "default",
+     capabilities=["msg_lifecycle_v1"] if mode.startswith("steer") and mode != "steer-old" else [])
 with open("modes", "a", encoding="utf-8") as f:
     f.write(f"{option('--permission-mode')}\n")
 emit(type="assistant", parent_tool_use_id=None, message={"role": "assistant", "content": []})
@@ -118,6 +138,55 @@ elif mode == "plan":
     reply()
     ask(11, "Bash", command, decision_reason_type="rule")
     reply()
+elif mode in ("steer-tool", "steer-old"):
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "make"}}]})
+    if mode == "steer-old":
+        while not Path("queued").exists():
+            time.sleep(0.01)
+    else:
+        first, second = steered(), steered()
+        emit(type="user", parent_tool_use_id=None, message={"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]})
+        lifecycle(first, "started")
+        lifecycle(second, "started")
+elif mode in ("steer-late", "steer-failed"):
+    late = steered()
+    if mode == "steer-late":
+        finish("first")
+    else:
+        emit(type="result", subtype="success", is_error=True, result="API Error: overloaded")
+    lifecycle(late, "started")
+    ask(1, "Bash", command)
+    reply()
+elif mode == "steer-cut":
+    late = steered()
+    finish("first")
+    lifecycle(late, "started")
+    sys.exit(0)
+elif mode == "steer-unread":
+    steered()
+    finish("done")
+    sys.exit(0)
+elif mode == "steer-taken":
+    steered()
+    sys.exit(2)
+elif mode == "steer-untaken":
+    select.select([sys.stdin], [], [])
+    sys.exit(2)
+elif mode == "steer-worker":
+    steered()
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(2)
+elif mode == "steer-stop":
+    steered()
+    signal.pause()
+elif mode == "steer-plan":
+    ask(1, "ExitPlanMode", {"plan": "# Plan"}, requires_user_interaction=True)
+    steered()
+    assert reply()["response"]["behavior"] == "deny"
+    ask(2, "ExitPlanMode", {"plan": "# Plan 2"}, requires_user_interaction=True)
+    assert reply()["response"]["behavior"] == "allow"
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
 finish("done")
