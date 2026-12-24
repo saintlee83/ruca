@@ -10118,8 +10118,14 @@ mod tests {
         let note = root.path().join("note.txt");
         std::fs::write(&note, "n")?;
         drop(&mut harness, &note, egui::pos2(1200.0, 400.0));
-        let shown = harness.state().workspace.clone().unwrap();
-        assert!(shown.join("note.txt").is_file());
+        // It is copied off the UI thread.
+        let copied = harness.state().workspace.clone().unwrap().join("note.txt");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !copied.is_file() {
+            assert!(std::time::Instant::now() < end, "not copied");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         Ok(())
     }
 
