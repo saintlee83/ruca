@@ -963,6 +963,30 @@ fn a_run_stops_when_its_folder_is_gone_and_explains_one_that_was_replaced() {
 }
 
 #[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() {
+    let f = Fixture::new();
+    let id = f.ok(&["start", "--cwd", "a", "--", "/bin/echo", "printed"]);
+    let end = Instant::now() + Duration::from_secs(90);
+    while !f.ok(&["read", &id]).contains("printed") {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for args in [
+        &["list"][..],
+        &["read", &id],
+        &["read", &id, "--raw"],
+        &["bot", "list"],
+        &["run", "--cwd", "a", "list"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f.cmd(args).stdout(writer).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}");
+    }
+}
+
+#[test]
 fn coordinate_exits_with_an_error_unless_the_run_completed() {
     let f = Fixture::new();
     let bot = f.bot("a");

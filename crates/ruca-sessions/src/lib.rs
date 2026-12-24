@@ -69,6 +69,23 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
         None => path.as_os_str().serialize(out),
     }
 }
+/// Ends the program when its output cannot be written, without a message when the reader closed it,
+/// as `head` does.
+pub fn written(result: io::Result<()>) {
+    let Err(error) = result else { return };
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        // What a shell reports for a tool that SIGPIPE ended.
+        std::process::exit(141);
+    }
+    eprintln!("Could not write the output: {error}");
+    std::process::exit(1);
+}
+/// What the command lines have instead of the `println!` of std, as that panics when the output was
+/// closed.
+pub fn print_line(line: std::fmt::Arguments<'_>) {
+    use io::Write;
+    written(writeln!(io::stdout().lock(), "{line}"));
+}
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
