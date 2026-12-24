@@ -143,3 +143,25 @@ pub(super) fn read(_: u32) -> io::Result<Raw> {
         "Process resource sampling unavailable",
     ))
 }
+
+/// The file a process runs.
+// shortcut: not on Windows, where nothing asks yet; use QueryFullProcessImageNameW there.
+#[cfg(target_os = "linux")]
+pub(super) fn executable(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn executable(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as said, and only what was written of it is read.
+    let n = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
+    let path = path.get(..usize::try_from(n).ok()?)?;
+    (!path.is_empty()).then(|| std::ffi::OsStr::from_bytes(path).into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn executable(_: u32) -> Option<PathBuf> {
+    None
+}

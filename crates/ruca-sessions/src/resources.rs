@@ -181,6 +181,27 @@ pub(crate) fn program(session: &Session) -> io::Result<Option<(u32, u64)>> {
     Ok(identity(session)?.map(|(_, _, pid, born)| (pid, born)))
 }
 
+/// A process of this session whose program has this name, or the name and a platform after it.
+pub fn find_program(session: &Session, name: &str) -> Option<(u32, u64)> {
+    let (pid, born) = program(session).ok()??;
+    let root = Root {
+        session: session.id,
+        workspace: 0,
+        pid,
+        born,
+        chat: None,
+    };
+    let trees = collect(&[root], &HashSet::new()).ok()?;
+    let found = trees.get(&session.id)?.iter().find(|(pid, _)| {
+        native::executable(**pid).is_some_and(|path| {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            // Linux adds that the file was replaced: `codex (deleted)`.
+            file.split(['-', ' ']).next() == Some(name)
+        })
+    });
+    found.map(|(pid, row)| (*pid, row.born))
+}
+
 /// Evidence about the original program only. Do not infer an agent from the
 /// terminal's mutable title, screen text, process arguments or an unrelated PID.
 #[derive(Serialize)]
@@ -402,6 +423,8 @@ mod tests {
             assert!(tree[&pid].memory > 0);
             let boundary = HashSet::from([(child_pid, child_born)]);
             assert!(!collect(&roots, &boundary)?[&roots[0].session].contains_key(&child_pid));
+            let program = |pid| native::executable(pid).unwrap();
+            assert!(program(child_pid).starts_with("/") && program(child_pid) != program(pid));
             let mut stale = roots;
             stale[0].born += 1;
             assert!(collect(&stale, &boundary)?.is_empty());
