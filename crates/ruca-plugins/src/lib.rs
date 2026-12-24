@@ -280,7 +280,9 @@ fn install(
         )
         .map_err(io::Error::other)?;
     if changed == 0 {
-        return Err(invalid("This worker ID belongs to another directory"));
+        return Err(invalid(
+            "A plugin with this ID is already installed from another folder. Remove it first, then add this one.",
+        ));
     }
     tx.execute(
         "INSERT INTO worker_packages(worker_id,format,snapshot_id,dependencies) VALUES(?1,1,?2,?3)

@@ -71,23 +71,20 @@ impl Onboarding {
     fn check_github(&mut self, ctx: &egui::Context) {
         self.github = None;
         self.checking = Some(Job::start(ctx, || {
-            let run = |args: &[&str]| {
-                std::process::Command::new("gh")
-                    .args(args)
-                    .env("GH_PROMPT_DISABLED", "1")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
+            let Some(gh) = crate::settings::tool("gh") else {
+                return Ok(GitHub::NotInstalled);
             };
-            Ok(match run(&["--version"]) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => GitHub::NotInstalled,
-                Ok(version) if version.success() => match run(&["auth", "status"]) {
-                    Ok(status) if status.success() => GitHub::Connected,
-                    Ok(_) => GitHub::SignIn,
-                    Err(_) => GitHub::Unavailable,
-                },
-                _ => GitHub::Unavailable,
+            let signed_in = std::process::Command::new(gh)
+                .args(["auth", "status"])
+                .env("GH_PROMPT_DISABLED", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()?;
+            Ok(if signed_in.success() {
+                GitHub::Connected
+            } else {
+                GitHub::SignIn
             })
         }));
     }

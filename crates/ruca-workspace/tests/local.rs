@@ -300,6 +300,122 @@ fn failing_git_hook_reports_and_preserves_the_populated_checkout() -> io::Result
     Ok(())
 }
 
+/// A project with one commit that holds `file`.
+fn project_with_a_file(root: &Path) -> io::Result<(Store, ruca_workspace::Project)> {
+    let repo = canonical_path(root)?.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("file"), "one")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "initial"]);
+    let store = Store::new(root.join("profile"));
+    let project = store.add(&repo)?;
+    Ok((store, project))
+}
+
+#[test]
+fn edits_git_was_told_not_to_check_stop_the_ordinary_removal() -> io::Result<()> {
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        let temp = tempdir()?;
+        let (store, project) = project_with_a_file(temp.path())?;
+        let topic = store.create_worktree(&project, "topic", None)?;
+        assert!(store.preview_removal(&project, &topic.path)?.removable);
+        git(&topic.path, &["update-index", mark, "file"]);
+        fs::write(topic.path.join("file"), "my own settings")?;
+        let plan = store.preview_removal(&project, &topic.path)?;
+        assert!(plan.dirty_or_ignored && !plan.removable, "{mark}");
+        let head = topic.head.as_deref().unwrap();
+        assert!(
+            store
+                .remove_linked_worktree(&project, &topic.path, head)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(topic.path.join("file"))?,
+            "my own settings"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_workspace_at_a_path_used_before_does_not_take_over_what_was_said_of_the_old_one()
+-> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let old = store.create_worktree(&project, "topic", None)?;
+    let patch = ruca_workspace::workspace_meta::Patch {
+        name: Some("Old work".into()),
+        comment: Some("Old note".into()),
+        pinned: Some(true),
+        ..Default::default()
+    };
+    store.workspace_metadata(&project, &old, patch)?;
+    store.set_archived(&project, &old.path, true)?;
+    // Removed by a terminal or an agent, so Ruca was not told.
+    git(
+        &project.path,
+        &["worktree", "remove", old.path.to_str().unwrap()],
+    );
+    let new = store.create_worktree_on_branch(&project, "topic", None, None)?;
+    assert_eq!(new.path, old.path);
+    assert!(store.workspaces(&project, false)?.contains(&new));
+    assert!(!store.project_metadata(&project)?.contains_key(&new.path));
+    Ok(())
+}
+
+#[test]
+fn a_checkout_git_could_not_fill_leaves_no_branch_in_the_way_of_the_next_try() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let repo = &project.path;
+    fs::write(repo.join(".gitattributes"), "file filter=broken\n")?;
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "filter"]);
+    git(repo, &["config", "filter.broken.smudge", "false"]);
+    git(repo, &["config", "filter.broken.required", "true"]);
+    let path = temp.path().join("topic");
+    assert!(
+        store
+            .create_worktree(&project, "topic", Some(&path))
+            .is_err()
+    );
+    assert!(!path.exists());
+    // A branch that was there before is never touched.
+    git(repo, &["branch", "mine"]);
+    assert!(
+        store
+            .create_worktree(&project, "mine", Some(&path))
+            .is_err()
+    );
+    git(repo, &["rev-parse", "--verify", "refs/heads/mine"]);
+    git(repo, &["config", "filter.broken.smudge", "cat"]);
+    store.create_worktree(&project, "topic", Some(&path))?;
+    Ok(())
+}
+
+#[test]
+fn a_base_git_does_not_know_and_a_repository_without_a_commit_are_said_plainly() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let refused = |project, base| {
+        store
+            .create_worktree_with(project, "topic", None, base, None)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refused(&project, Some("mian")),
+        "No branch, tag or commit is named mian"
+    );
+    let empty = temp.path().join("empty");
+    fs::create_dir(&empty)?;
+    git(&empty, &["init", "-q"]);
+    let empty = store.add(&empty)?;
+    assert!(refused(&empty, None).contains("no commit yet"));
+    Ok(())
+}
+
 #[test]
 fn theme_install_is_confined_atomic_and_survives_restart() -> io::Result<()> {
     let temp = tempdir()?;
