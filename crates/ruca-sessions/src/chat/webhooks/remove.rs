@@ -25,7 +25,20 @@ impl Chats {
             return Err(missing());
         }
         let trigger = current.automation.to_string();
-        self.set_event_enabled(&trigger, false)?;
+        self.drop_webhook(&tx, hook, &trigger)?;
+        // Retired key fingerprints prevent reusing an old sender's secret on another hook.
+        tx.commit().map_err(db_err)?;
+        Ok(json!({"removed":true,"pending":false}))
+    }
+
+    /// Caller holds the transaction. The trigger goes with its webhook.
+    pub(in crate::chat) fn drop_webhook(
+        &self,
+        tx: &Transaction<'_>,
+        hook: &str,
+        trigger: &str,
+    ) -> io::Result<()> {
+        self.set_event_enabled(trigger, false)?;
         tx.execute("DELETE FROM webhook_bodies WHERE epoch IN (SELECT epoch FROM webhook_retention WHERE hook=?1) OR call IN (SELECT call_id FROM user_webhook_calls WHERE hook=?1)",[hook]).map_err(db_err)?;
         for sql in [
             "DELETE FROM webhook_retention WHERE hook=?",
@@ -35,13 +48,11 @@ impl Chats {
         ] {
             tx.execute(sql, [hook]).map_err(db_err)?;
         }
-        tx.execute("DELETE FROM bot_events WHERE trigger_id=?", [&trigger])
+        tx.execute("DELETE FROM bot_events WHERE trigger_id=?", [trigger])
             .map_err(db_err)?;
-        tx.execute("DELETE FROM bot_event_triggers WHERE id=?", [&trigger])
+        tx.execute("DELETE FROM bot_event_triggers WHERE id=?", [trigger])
             .map_err(db_err)?;
-        // Retired key fingerprints prevent reusing an old sender's secret on another hook.
-        tx.commit().map_err(db_err)?;
-        Ok(json!({"removed":true,"pending":false}))
+        Ok(())
     }
 }
 

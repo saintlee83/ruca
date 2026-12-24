@@ -93,6 +93,16 @@ impl Panel {
         }
     }
 
+    pub(super) fn forget(&mut self, bot: Uuid) {
+        self.places.remove(&bot);
+        self.closed.remove(&bot);
+        self.homes.remove(&bot);
+        self.chats.remove(&bot);
+        if let Some(mut memory) = self.memories.remove(&bot) {
+            memory.leave();
+        }
+    }
+
     pub(super) fn shown(&self) -> Option<Uuid> {
         self.bot
     }

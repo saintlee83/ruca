@@ -1,6 +1,7 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
 pub mod avatar;
+pub mod delete;
 pub mod import;
 pub mod inbox;
 pub mod lifecycle;

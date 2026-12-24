@@ -60,6 +60,8 @@ pub(crate) struct Usage {
     samples: Option<io::Result<Samples>>,
     ptys: bool,
     ending: Option<Ending>,
+    /// Clean up was clicked.
+    pub(super) cleanup: bool,
 }
 
 struct Ending {
@@ -306,7 +308,13 @@ impl Usage {
                             }
                         }
                     });
-                if self.ending.is_some() || open.is_some() {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Workspaces");
+                    ui.weak("Remove merged or stale worktrees");
+                    self.cleanup = ui.small_button("Clean up").clicked();
+                });
+                if self.ending.is_some() || open.is_some() || self.cleanup {
                     ui.close();
                 }
             });

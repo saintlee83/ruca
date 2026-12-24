@@ -4,6 +4,10 @@ use ruca_sessions::{
     Store,
     chat::{
         Provider,
+        schedule::{
+            Options, Precheck,
+            local::{Save, Target, Timing},
+        },
         shell_env::{self, Status},
     },
 };
@@ -192,6 +196,40 @@ fn exercise() -> io::Result<()> {
     }
     let path = format!("{0}/shell-bin:{0}/own-bin\n", dir.display());
     assert_eq!(fs::read_to_string(dir.join("terminal"))?, path);
+
+    // The check before an automation finds the user's commands too, and gets nothing private.
+    let script = "echo $PATH $LANG $OTHER_TOKEN > check.tmp; /bin/mv check.tmp check; exit 1";
+    let job = chats.save_schedule(
+        Save::Create { enabled: true },
+        Target::Workspace {
+            cwd: &dir,
+            provider: Provider::Claude,
+        },
+        "Audit",
+        "Audit",
+        Timing::Interval(3600),
+        Some(Options {
+            precheck: Some(Precheck {
+                command: script.into(),
+                timeout_seconds: 60,
+            }),
+            ..Default::default()
+        }),
+    )?;
+    rusqlite::Connection::open(state.join("sessions/chats.sqlite3"))
+        .and_then(|db| {
+            let due = "UPDATE bot_schedules SET next_ms=1000 WHERE id=?";
+            db.execute(due, [job.id.to_string()])
+        })
+        .map_err(io::Error::other)?;
+    chats.dispatch_due(worker)?;
+    let until = Instant::now() + Duration::from_secs(90);
+    while !dir.join("check").exists() {
+        assert!(Instant::now() < until, "the check did not run");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let given = format!("{} ko_KR.UTF-8\n", path.trim_end());
+    assert_eq!(fs::read_to_string(dir.join("check"))?, given);
     assert!(!stored(&state)?);
     Ok(())
 }

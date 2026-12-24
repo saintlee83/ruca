@@ -1,0 +1,833 @@
+//! Orca's Review workspaces: every worktree that could go, with why and what holds it back,
+//! then one confirmation that names what is lost, then the deletions one after another. They
+//! go on when the dialog is closed.
+use super::force_delete::{self, Held};
+use super::*;
+use ruca_sessions::Uuid;
+use ruca_workspace::lineage::cleanup::{Evidence, Landed};
+use std::sync::Arc;
+
+mod run;
+mod scan;
+use run::{Chosen, Confirm, Run, State};
+use scan::{Found, Reads};
+
+/// Orca's age of an idle workspace.
+const IDLE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const ROW: f32 = 42.0;
+/// The notice of a run whose dialog is closed.
+const NOTICE: &str = "workspace-cleanup";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Preset {
+    All,
+    Merged,
+    Idle,
+    Clean,
+    Changed,
+}
+
+const PRESETS: [(Preset, &str); 5] = [
+    (Preset::All, "All"),
+    (Preset::Merged, "Merged"),
+    (Preset::Idle, "Idle 30d+"),
+    (Preset::Clean, "No changes"),
+    (Preset::Changed, "Has changes"),
+];
+
+struct Row {
+    project: Project,
+    path: PathBuf,
+    title: String,
+    branch: Option<String>,
+    /// Lowercase name, project and branch.
+    search: String,
+    /// The last activity Ruca or Git knows of, in milliseconds.
+    at: Option<u64>,
+    /// The sessions of its open terminal tabs.
+    terminals: Vec<Uuid>,
+    /// None when the running sessions could not be read.
+    running: Option<bool>,
+    /// Why it cannot be chosen.
+    blocked: Option<String>,
+    evidence: Option<Result<Evidence, String>>,
+    /// All of it in one line.
+    facts: String,
+    chosen: bool,
+}
+
+impl Row {
+    fn read(&self) -> Option<&Evidence> {
+        self.evidence.as_ref()?.as_ref().ok()
+    }
+
+    /// No changes, and all of it was read.
+    fn clean(&self) -> bool {
+        self.read()
+            .is_some_and(|e| !e.local_work() && !e.submodules && e.only_here == 0)
+    }
+
+    fn changed(&self) -> bool {
+        self.read()
+            .is_some_and(|e| e.local_work() || e.only_here > 0)
+    }
+
+    fn is(&self, preset: Preset, now: u64) -> bool {
+        match preset {
+            Preset::All => true,
+            Preset::Merged => self
+                .read()
+                .is_some_and(|e| matches!(e.landed, Landed::Merged(_))),
+            Preset::Idle => self.at.is_some_and(|at| now.saturating_sub(at) >= IDLE_MS),
+            Preset::Clean => self.clean(),
+            Preset::Changed => self.changed(),
+        }
+    }
+
+    /// Whether Select all may take it: nothing in it is lost or stopped, or unknown.
+    fn swept(&self) -> bool {
+        self.blocked.is_none()
+            && self.clean()
+            && self.branch.is_some()
+            && self.terminals.is_empty()
+            && self.running == Some(false)
+    }
+
+    fn describe(&mut self) {
+        let mut facts = vec![match &self.branch {
+            Some(branch) => branch.clone(),
+            None => "On no branch".into(),
+        }];
+        facts.extend(self.blocked.clone());
+        match &self.evidence {
+            None => facts.push("Checking…".into()),
+            Some(Err(e)) => facts.push(format!("Couldn't check for changes: {e}")),
+            Some(Ok(e)) => {
+                facts.push(match &e.landed {
+                    Landed::Merged(base) => format!("Merged into {base}"),
+                    Landed::Unchanged(base) => format!("No commits beyond {base}"),
+                    Landed::No(base) => format!("Not merged into {base}"),
+                    Landed::Unknown => "Couldn't check whether it is merged".into(),
+                });
+                if e.changed > 0 {
+                    facts.push(plural(e.changed, "uncommitted file", "uncommitted files"));
+                }
+                if e.untracked {
+                    facts.push("Untracked files".into());
+                }
+                if e.ignored {
+                    facts.push("Ignored files".into());
+                }
+                if e.hidden > 0 {
+                    let files = plural(e.hidden, "file", "files");
+                    facts.push(format!("{files} Git was told not to check"));
+                }
+                if let Some(operation) = e.unfinished {
+                    facts.push(format!("Unfinished {operation}"));
+                }
+                if e.submodules {
+                    facts.push("Submodules not checked".into());
+                } else if !e.local_work() && e.only_here == 0 {
+                    facts.push("No changes".into());
+                }
+                if e.only_here > 0 {
+                    let commits = plural(e.only_here as usize, "commit", "commits");
+                    facts.push(format!("{commits} found nowhere else"));
+                }
+            }
+        }
+        if !self.terminals.is_empty() {
+            facts.push(plural(
+                self.terminals.len(),
+                "open terminal",
+                "open terminals",
+            ));
+        }
+        if self.running.is_none() {
+            facts.push("Couldn't check for running agents".into());
+        }
+        self.facts = facts.join(" · ");
+    }
+}
+
+struct Pick {
+    rows: Vec<Row>,
+    /// None once everything has been read.
+    scan: Option<Reads<Found>>,
+    /// The folders of the running sessions, or None when they could not be read.
+    live: Option<Vec<(Uuid, PathBuf)>>,
+    /// Projects whose worktrees could not be listed, and why.
+    unread: Vec<String>,
+    preset: Preset,
+    query: String,
+    newest: bool,
+    now: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Cleanup {
+    open: bool,
+    pick: Option<Pick>,
+    confirm: Option<Confirm>,
+    run: Option<Run>,
+}
+
+impl Cleanup {
+    /// Whether a worktree is being deleted right now.
+    pub(crate) fn deleting(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|run| run.deleting().is_some())
+    }
+
+    /// Whether it is this one. Its files go one by one.
+    pub(crate) fn deletes(&self, path: &Path) -> bool {
+        let item = self.run.as_ref().and_then(Run::deleting);
+        item.is_some_and(|item| item.path == path)
+    }
+
+    pub(crate) fn finish(&self) {
+        if let Some(run) = &self.run {
+            run.finish();
+        }
+    }
+
+    fn close(&mut self) {
+        *self = Self {
+            run: self.run.take(),
+            ..Default::default()
+        };
+    }
+}
+
+/// What a click in the dialog asks for.
+enum Asked {
+    Close,
+    Refresh,
+    Confirm,
+    Back,
+    Delete,
+    Stop,
+    Done,
+}
+
+impl Desktop {
+    /// Opens the review, or the run that is going on or was not looked at yet.
+    pub(crate) fn open_cleanup(&mut self, ctx: &egui::Context) {
+        crate::toast::dismiss(ctx, NOTICE);
+        self.cleanup.close();
+        self.cleanup.open = true;
+        if self.cleanup.run.is_none() {
+            self.scan_cleanup(ctx);
+        }
+    }
+
+    fn scan_cleanup(&mut self, ctx: &egui::Context) {
+        let before = self.cleanup.pick.take();
+        let (preset, query, newest) = before.map_or((Preset::All, String::new(), false), |p| {
+            (p.preset, p.query, p.newest)
+        });
+        self.cleanup.pick = Some(Pick {
+            rows: vec![],
+            scan: Some(scan::start(
+                ctx,
+                self.store.clone(),
+                self.sessions.clone(),
+                self.projects.clone(),
+            )),
+            live: None,
+            unread: vec![],
+            preset,
+            query,
+            newest,
+            now: now_ms(),
+        });
+    }
+
+    pub(crate) fn cleanup_frame(&mut self, ctx: &egui::Context) {
+        if crate::toast::acted(ctx, NOTICE) {
+            self.open_cleanup(ctx);
+        }
+        if self.step_cleanup(ctx) && !self.cleanup.open {
+            self.cleanup_notice(ctx, false);
+        }
+        if !self.cleanup.open {
+            return;
+        }
+        self.take_scan();
+        if let Some(confirm) = &mut self.cleanup.confirm {
+            confirm.poll();
+        }
+        match self.cleanup_dialog(ctx) {
+            None => (),
+            Some(Asked::Close) => {
+                self.cleanup.close();
+                self.cleanup_notice(ctx, true);
+            }
+            Some(Asked::Done) => self.cleanup = Cleanup::default(),
+            Some(Asked::Refresh) => self.scan_cleanup(ctx),
+            Some(Asked::Confirm) => {
+                let rows = self.cleanup.pick.iter().flat_map(|pick| &pick.rows);
+                let chosen = rows.filter(|row| row.chosen).map(|row| Chosen {
+                    project: row.project.clone(),
+                    path: row.path.clone(),
+                    title: row.title.clone(),
+                    terminals: self.held_in(&row.path).terminals,
+                    state: (),
+                });
+                let chosen = chosen.collect();
+                self.cleanup.confirm = Some(Confirm::start(ctx, self, chosen));
+            }
+            Some(Asked::Back) => self.cleanup.confirm = None,
+            Some(Asked::Delete) => {
+                self.cleanup.pick = None;
+                self.cleanup.run = self.cleanup.confirm.take().map(Run::new);
+                ctx.request_repaint();
+            }
+            Some(Asked::Stop) => {
+                if let Some(run) = &mut self.cleanup.run {
+                    run.stop();
+                }
+            }
+        }
+    }
+
+    /// Says how a run goes on, or ended, while its dialog is closed. Only `first` brings back
+    /// a notice that was closed, and so does the end.
+    fn cleanup_notice(&mut self, ctx: &egui::Context, first: bool) {
+        let Some(run) = &self.cleanup.run else {
+            return;
+        };
+        let (counts, total) = (run.counts(), run.items.len());
+        let (title, detail, action) = if !run.finished() {
+            if !first && !crate::toast::showing(ctx, NOTICE) {
+                return;
+            }
+            let done = counts.deleted + counts.kept + counts.partly;
+            let title = format!("Deleting workspaces ({done}/{total})");
+            (title, String::new(), "Show")
+        } else {
+            (finished(run), remarks(run).join(" "), "Review")
+        };
+        crate::toast::action(ctx, title, detail, action, NOTICE, f64::INFINITY);
+    }
+
+    fn take_scan(&mut self) {
+        let Some(mut pick) = self.cleanup.pick.take() else {
+            return;
+        };
+        let (found, ended) = match &pick.scan {
+            Some(scan) => scan.take(),
+            None => (vec![], false),
+        };
+        for found in found {
+            match found {
+                Found::Sessions(live) => pick.live = live,
+                Found::Project(project, Err(e)) => {
+                    pick.unread.push(format!("{}: {e}", project.name));
+                }
+                Found::Project(project, Ok(listed)) => {
+                    for listed in listed {
+                        let row = self.cleanup_row(&pick, &project, listed);
+                        pick.rows.push(row);
+                    }
+                    // Oldest first. What is not known goes last.
+                    pick.rows.sort_by_key(|row| row.at.unwrap_or(u64::MAX));
+                }
+                Found::Evidence(path, evidence, inside) => {
+                    let Some(row) = pick.rows.iter_mut().find(|row| row.path == path) else {
+                        continue;
+                    };
+                    if let Ok(evidence) = &evidence {
+                        row.branch.clone_from(&evidence.branch);
+                        if evidence.locked {
+                            row.blocked.get_or_insert("Locked".into());
+                        }
+                    }
+                    if let Some(inside) = inside {
+                        let name = inside.file_name().unwrap_or_default().display();
+                        row.blocked
+                            .get_or_insert(format!("Contains another checkout, {name}"));
+                    }
+                    row.chosen &= row.blocked.is_none();
+                    row.evidence = Some(evidence.map_err(|e| e.to_string()));
+                    row.describe();
+                }
+            }
+        }
+        if ended {
+            pick.scan = None;
+            for row in pick.rows.iter_mut().filter(|row| row.evidence.is_none()) {
+                row.evidence = Some(Err("the check stopped unexpectedly".into()));
+                row.describe();
+            }
+        }
+        self.cleanup.pick = Some(pick);
+    }
+
+    fn cleanup_row(&self, pick: &Pick, project: &Project, listed: scan::Listed) -> Row {
+        let scan::Listed {
+            workspace,
+            metadata,
+            moved,
+        } = listed;
+        let title = card_title(&workspace, Some(&metadata)).to_owned();
+        let terminals = self.held_in(&workspace.path).terminals;
+        let running = pick.live.as_ref().map(|live| {
+            live.iter()
+                .any(|(id, cwd)| cwd.starts_with(&workspace.path) && !terminals.contains(id))
+        });
+        let blocked = if self.workspace.as_ref() == Some(&workspace.path) {
+            Some("Open now")
+        } else if metadata.pinned {
+            Some("Pinned")
+        } else if running == Some(true) {
+            Some("An agent or terminal is running in it")
+        } else {
+            None
+        };
+        let branch = workspace.branch;
+        let names = [&title, &project.name, branch.as_ref().unwrap_or(&title)];
+        let mut row = Row {
+            search: names.map(|name| name.to_lowercase()).join("\n"),
+            at: self.last_activity(&workspace.path).max(moved),
+            project: project.clone(),
+            path: workspace.path,
+            title,
+            branch,
+            terminals,
+            running,
+            blocked: blocked.map(str::to_owned),
+            evidence: None,
+            facts: String::new(),
+            chosen: false,
+        };
+        row.describe();
+        row
+    }
+
+    fn cleanup_dialog(&mut self, ctx: &egui::Context) -> Option<Asked> {
+        let screen = ctx.screen_rect();
+        let mut asked = None;
+        let modal = egui::Modal::new("review-workspaces".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((screen.width() - 88.0).clamp(280.0, 640.0));
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // What the fixed parts leave of Orca's 720 points.
+                let height = (screen.height() * 0.9).min(720.0) - 40.0;
+                asked = if let Some(run) = &self.cleanup.run {
+                    run_step(ui, run, height)
+                } else if let Some(confirm) = &self.cleanup.confirm {
+                    confirm_step(ui, confirm, height)
+                } else if let Some(pick) = &mut self.cleanup.pick {
+                    pick_step(ui, pick, height)
+                } else {
+                    Some(Asked::Close)
+                };
+            });
+        if asked.is_none() && modal.should_close() {
+            asked = Some(match (&self.cleanup.run, &self.cleanup.confirm) {
+                (Some(run), _) if run.finished() => Asked::Done,
+                (None, Some(_)) => Asked::Back,
+                _ => Asked::Close,
+            });
+        }
+        asked
+    }
+}
+
+fn quiet(ui: &mut Ui, text: impl Into<String>) {
+    let p = theme::palette(ui.ctx());
+    ui.label(RichText::new(text).size(12.0).color(p.muted_foreground));
+}
+
+fn footer(ui: &mut Ui, left: String, buttons: impl FnOnce(&mut Ui)) {
+    egui::Sides::new()
+        .shrink_left()
+        .truncate()
+        .show(ui, |ui| quiet(ui, left), buttons);
+}
+
+fn age(at: Option<u64>, now: u64) -> String {
+    at.map_or_else(
+        || "Activity unknown".into(),
+        |at| crate::blame::ago((now.saturating_sub(at) / 1000) as i64),
+    )
+}
+
+fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
+    let top = ui.cursor().top();
+    let p = theme::palette(ui.ctx());
+    let mut asked = None;
+    egui::Sides::new().show(
+        ui,
+        |ui| ui.heading("Review workspaces"),
+        |ui| {
+            if controls::small_icon_button(ui, Icon::Close, "Close").clicked() {
+                asked = Some(Asked::Close);
+            }
+            if controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked() {
+                asked = Some(Asked::Refresh);
+            }
+        },
+    );
+    let query = pick.query.trim().to_lowercase();
+    let found: Vec<usize> = (0..pick.rows.len())
+        .filter(|at| pick.rows[*at].search.contains(&query))
+        .collect();
+    let now = pick.now;
+    let labels = PRESETS.map(|(preset, label)| {
+        let rows = found.iter().filter(|at| pick.rows[**at].is(preset, now));
+        (preset, format!("{label} {}", rows.count()))
+    });
+    let options = labels.each_ref().map(|(preset, label)| (*preset, &**label));
+    if let Some(preset) = controls::segmented(ui, pick.preset, &options) {
+        pick.preset = preset;
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            egui::ComboBox::from_id_salt("cleanup-sort")
+                .selected_text(if pick.newest {
+                    "Newest first"
+                } else {
+                    "Oldest first"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut pick.newest, false, "Oldest first");
+                    ui.selectable_value(&mut pick.newest, true, "Newest first");
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut pick.query)
+                    .hint_text("Search workspaces")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    });
+    let mut shown: Vec<usize> = found
+        .into_iter()
+        .filter(|at| pick.rows[*at].is(pick.preset, now))
+        .collect();
+    if pick.newest {
+        shown.reverse();
+    }
+    let swept: Vec<usize> = shown
+        .iter()
+        .copied()
+        .filter(|at| pick.rows[*at].swept())
+        .collect();
+    let any = shown.iter().any(|at| pick.rows[*at].chosen);
+    let mut all = !swept.is_empty() && swept.iter().all(|at| pick.rows[*at].chosen);
+    ui.horizontal(|ui| {
+        let label = format!("Select all {} with nothing to lose", swept.len());
+        let some = any && !all;
+        let select = egui::Checkbox::new(&mut all, label).indeterminate(some);
+        if ui
+            .add_enabled(any || !swept.is_empty(), select)
+            .on_hover_text(
+                "Workspaces with changes, open terminals or something unknown are only selected one by one.",
+            )
+            .changed()
+        {
+            // With nothing left to add, it clears what is shown.
+            let add = swept.iter().any(|at| !pick.rows[*at].chosen);
+            for at in if add { &swept } else { &shown } {
+                pick.rows[*at].chosen = add;
+            }
+        }
+        if pick.scan.is_some() {
+            let read = pick.rows.iter().filter(|r| r.evidence.is_some()).count();
+            ui.add(egui::Spinner::new().size(12.0));
+            quiet(
+                ui,
+                format!("Checking workspaces ({read}/{})", pick.rows.len()),
+            );
+        }
+    });
+    if let Some(first) = pick.unread.first() {
+        let more = match pick.unread.len() - 1 {
+            0 => String::new(),
+            n => format!(" (+{n} more)"),
+        };
+        ui.colored_label(
+            p.status_warning,
+            format!("Could not check {first}{more}. Some workspaces may be missing. Refresh to try again."),
+        );
+    }
+    let left = (height - (ui.cursor().top() - top) - 62.0).max(ROW * 2.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .max_height(left)
+        .min_scrolled_height(left)
+        .show_rows(ui, ROW, shown.len().max(1), |ui, range| {
+            if shown.is_empty() {
+                let text = match (&pick.scan, pick.rows.is_empty()) {
+                    (Some(_), true) => "Scanning workspaces…",
+                    (None, true) => "No workspaces found.",
+                    _ => "No workspaces match these filters.",
+                };
+                controls::empty_state(ui, text);
+                return;
+            }
+            for at in &shown[range.start..range.end.min(shown.len())] {
+                pick_row(ui, &mut pick.rows[*at], now);
+            }
+        });
+    let blocked = pick.rows.iter().filter(|r| r.blocked.is_some()).count();
+    quiet(ui, format!("{blocked} can't be deleted"));
+    let chosen = pick.rows.iter().filter(|row| row.chosen);
+    let changed = chosen.clone().filter(|row| row.changed()).count();
+    let count = chosen.count();
+    let mut left = format!("{count} selected");
+    if changed > 0 {
+        left += &format!(" · {changed} with changes");
+    }
+    footer(ui, left, |ui| {
+        if controls::destructive_button(ui, count > 0, &format!("Delete {count}…")).clicked() {
+            asked = Some(Asked::Confirm);
+        }
+        if controls::ghost_button(ui, true, "Cancel").clicked() {
+            asked = Some(Asked::Close);
+        }
+    });
+    asked
+}
+
+fn pick_row(ui: &mut Ui, row: &mut Row, now: u64) {
+    let p = theme::palette(ui.ctx());
+    let size = vec2(ui.available_width(), ROW);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (top, bottom) = rect.split_top_bottom_at_y(rect.top() + 23.0);
+    let line = |rect| egui::UiBuilder::new().id_salt(&row.path).max_rect(rect);
+    let (top, bottom) = (
+        line(top),
+        line(bottom).layout(Layout::left_to_right(Align::Min)),
+    );
+    let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(&row.path).max_rect(rect));
+    let mut head = ui.new_child(top);
+    egui::Sides::new().shrink_left().truncate().show(
+        &mut head,
+        |ui| {
+            let name = RichText::new(&row.title).size(13.0);
+            let tick = egui::Checkbox::new(&mut row.chosen, name);
+            ui.add_enabled(row.blocked.is_none(), tick);
+            quiet(ui, &row.project.name);
+        },
+        |ui| quiet(ui, age(row.at, now)),
+    );
+    let ink = if row.blocked.is_none() && (row.changed() || matches!(row.evidence, Some(Err(_)))) {
+        p.status_warning
+    } else {
+        p.muted_foreground
+    };
+    ui.scope_builder(bottom, |ui| {
+        ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
+        ui.add(Label::new(RichText::new(&row.facts).size(11.5).color(ink)).truncate())
+            .on_hover_text(format!("{}\n{}", row.path.display(), row.facts));
+    });
+}
+
+/// One worktree of the confirmation or the run, with its lines under it.
+fn entry<S>(ui: &mut Ui, item: &Chosen<S>, status: &str, lines: impl FnOnce(&mut Ui)) {
+    ui.push_id(&item.path, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::Sides::new().shrink_left().truncate().show(
+            ui,
+            |ui| {
+                ui.label(RichText::new(&item.title).size(13.0))
+                    .on_hover_text(item.path.display().to_string());
+                quiet(ui, &item.project.name);
+            },
+            |ui| quiet(ui, status),
+        );
+        lines(ui);
+        ui.add_space(6.0);
+    });
+}
+
+fn confirm_step(ui: &mut Ui, confirm: &Confirm, height: f32) -> Option<Asked> {
+    let p = theme::palette(ui.ctx());
+    let mut asked = None;
+    let count = confirm.count();
+    let total = confirm.items.len();
+    if confirm.ready() {
+        let what = plural(count, "workspace", "workspaces");
+        ui.heading(format!("Delete {what}?"));
+    } else {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(14.0));
+            ui.heading("Checking what would be lost…");
+        });
+        let read = confirm.items.iter().filter(|i| i.state.is_some()).count();
+        quiet(ui, format!("{read} of {total} checked"));
+    }
+    let left = (height - 100.0).max(ROW * 2.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .max_height(left)
+        .min_scrolled_height(left)
+        .show(ui, |ui| {
+            let part = |of: fn(&run::Planned) -> bool| {
+                confirm.items.iter().filter(move |item| of(&item.state))
+            };
+            let losing = part(|s| matches!(s, Some(Ok(plan)) if !plan.lost.is_empty()));
+            let safe = part(|s| matches!(s, Some(Ok(plan)) if plan.lost.is_empty()));
+            let refused = part(|s| matches!(s, Some(Err(_))));
+            for (title, items) in [
+                ("Removed for good", losing.collect::<Vec<_>>()),
+                ("Nothing local", safe.collect()),
+                ("Can't be deleted", refused.collect()),
+            ] {
+                if items.is_empty() {
+                    continue;
+                }
+                ui.strong(format!("{title} ({})", items.len()));
+                for item in items {
+                    entry(ui, item, "", |ui| match &item.state {
+                        Some(Ok(plan)) => {
+                            for line in &plan.lost {
+                                let line = RichText::new(format!("•  {line}")).size(12.0);
+                                ui.label(line.color(p.destructive));
+                            }
+                            for line in &plan.stays {
+                                quiet(ui, line);
+                            }
+                        }
+                        Some(Err(why)) => quiet(ui, why),
+                        None => (),
+                    });
+                }
+            }
+        });
+    footer(ui, String::new(), |ui| {
+        let ready = confirm.ready() && count > 0;
+        // Enter on the focused button is not a confirmation.
+        if controls::destructive_button(ui, ready, "Delete permanently").clicked()
+            && !ui.input(|i| i.key_pressed(Key::Enter))
+        {
+            asked = Some(Asked::Delete);
+        }
+        let back = controls::ghost_button(ui, true, "Back");
+        // The keyboard comes from the button that opened this step.
+        if !confirm.focused.replace(true) {
+            back.request_focus();
+        }
+        if back.clicked() {
+            asked = Some(Asked::Back);
+        }
+    });
+    asked
+}
+
+fn finished(run: &Run) -> String {
+    let (deleted, total) = (run.counts().deleted, run.items.len());
+    if deleted == total {
+        plural(total, "workspace removed", "workspaces removed")
+    } else {
+        format!(
+            "Deleted {deleted} of {}",
+            plural(total, "workspace", "workspaces")
+        )
+    }
+}
+
+/// What the title of a finished run leaves out.
+fn remarks(run: &Run) -> Vec<String> {
+    let counts = run.counts();
+    let mut lines = vec![];
+    if counts.kept > 0 {
+        lines.push(format!("{} kept.", counts.kept));
+    }
+    if counts.partly > 0 {
+        lines.push(format!("{} partly deleted.", counts.partly));
+    }
+    if counts.loose > 0 {
+        lines.push(format!(
+            "{} had commits on no branch. The list says how to keep them.",
+            counts.loose
+        ));
+    }
+    lines
+}
+
+fn run_step(ui: &mut Ui, run: &Run, height: f32) -> Option<Asked> {
+    let p = theme::palette(ui.ctx());
+    let mut asked = None;
+    let done = run.finished();
+    let counts = run.counts();
+    if done {
+        ui.heading(finished(run));
+        for line in remarks(run) {
+            quiet(ui, line);
+        }
+    } else {
+        let total = run.items.len();
+        let settled = counts.deleted + counts.kept + counts.partly;
+        let what = plural(total, "workspace", "workspaces");
+        ui.heading(format!("Deleting {what}"));
+        quiet(ui, format!("{} of {total} deleted", counts.deleted));
+        ui.add(egui::ProgressBar::new(settled as f32 / total.max(1) as f32).desired_height(6.0));
+    }
+    // What needs a look comes first once it is over.
+    let mut items: Vec<_> = run.items.iter().collect();
+    if done {
+        items.sort_by_key(|item| match &item.state {
+            State::Partly(_) => 0,
+            State::Kept(_) => 1,
+            State::Deleted(Some(_)) => 2,
+            _ => 3,
+        });
+    }
+    let left = (height - 130.0).max(ROW * 2.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .max_height(left)
+        .min_scrolled_height(left)
+        .show(ui, |ui| {
+            for item in items {
+                let status = match &item.state {
+                    State::Waiting(_) => "Waiting",
+                    State::Deleting(..) => "Deleting…",
+                    State::Deleted(_) => "Deleted",
+                    State::Kept(_) => "Kept",
+                    State::Partly(_) => "Partly deleted",
+                };
+                entry(ui, item, status, |ui| match &item.state {
+                    State::Kept(why) => quiet(ui, why),
+                    State::Partly(why) => {
+                        ui.label(RichText::new(why).size(12.0).color(p.destructive));
+                    }
+                    State::Deleted(Some(command)) => {
+                        quiet(ui, "To keep its commits, run this in the repository:");
+                        ui.add(Label::new(RichText::new(command).monospace().size(12.0)).wrap());
+                        if ui.small_button("Copy command").clicked() {
+                            crate::toast::copy(ui.ctx(), command, "command");
+                        }
+                    }
+                    _ => (),
+                });
+            }
+        });
+    footer(ui, String::new(), |ui| {
+        if done {
+            if controls::primary_button(ui, true, "Done").clicked() {
+                asked = Some(Asked::Done);
+            }
+            return;
+        }
+        if ui.button("Run in background").clicked() {
+            asked = Some(Asked::Close);
+        }
+        let waiting = run
+            .items
+            .iter()
+            .any(|item| matches!(item.state, State::Waiting(_)));
+        if controls::ghost_button(ui, waiting, "Stop after this one").clicked() {
+            asked = Some(Asked::Stop);
+        }
+    });
+    asked
+}
+
+#[cfg(test)]
+mod tests;

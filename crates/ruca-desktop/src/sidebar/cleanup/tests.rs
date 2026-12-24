@@ -1,0 +1,496 @@
+//! The dialog over real temporary repositories. No terminal or agent is started.
+use super::force_delete::tests::{Window, git, press, press_at, record_run, says, until, window};
+use super::*;
+use egui::{Key, Modifiers, accesskit::Role};
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::fs;
+
+/// A window with the clean worktrees `topic` and each of `names`.
+fn worktrees(root: &Path, names: &[&str]) -> io::Result<(Window, BTreeMap<String, PathBuf>)> {
+    let (mut h, topic) = window(root)?;
+    let mut paths = BTreeMap::from([("topic".to_owned(), topic.path)]);
+    let app = h.state_mut();
+    let project = app.project.clone().unwrap();
+    for name in names {
+        let made = app
+            .store
+            .create_worktree(&project, name, Some(&root.join(name)))?;
+        paths.insert((*name).to_owned(), made.path);
+    }
+    app.next = Some(Navigation::Refresh);
+    h.run_steps(2);
+    Ok((h, paths))
+}
+
+fn review(h: &mut Window) {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_cleanup(&ctx);
+    until(h, |h| {
+        h.state()
+            .cleanup
+            .pick
+            .as_ref()
+            .is_some_and(|pick| pick.scan.is_none())
+    });
+}
+
+fn row<'a>(h: &'a Window, title: &str) -> &'a Row {
+    let pick = h.state().cleanup.pick.as_ref().unwrap();
+    pick.rows.iter().find(|row| row.title == title).unwrap()
+}
+
+fn chosen(h: &Window) -> Vec<String> {
+    let rows = h.state().cleanup.pick.iter().flat_map(|pick| &pick.rows);
+    let mut names: Vec<_> = rows.filter(|r| r.chosen).map(|r| r.title.clone()).collect();
+    names.sort();
+    names
+}
+
+fn choose(h: &mut Window, titles: &[&str]) {
+    for row in &mut h.state_mut().cleanup.pick.as_mut().unwrap().rows {
+        row.chosen = titles.contains(&&*row.title);
+    }
+    h.run_steps(2);
+}
+
+/// From the list to a confirmation that has read everything.
+fn confirm(h: &mut Window, titles: &[&str]) {
+    choose(h, titles);
+    press(h, &format!("Delete {}…", titles.len()));
+    until(h, |h| {
+        h.state()
+            .cleanup
+            .confirm
+            .as_ref()
+            .is_some_and(Confirm::ready)
+    });
+}
+
+fn end(h: &mut Window) {
+    until(h, |h| {
+        h.state().cleanup.run.as_ref().is_some_and(Run::finished)
+    });
+}
+
+fn state<'a>(h: &'a Window, title: &str) -> &'a State {
+    let run = h.state().cleanup.run.as_ref().unwrap();
+    &run.items.iter().find(|i| i.title == title).unwrap().state
+}
+
+fn branches(h: &Window) -> String {
+    let project = h.state().project.clone().unwrap();
+    let out = std::process::Command::new("git")
+        .current_dir(project.path)
+        .args(["branch", "--format=%(refname:short)"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn every_worktree_says_what_holds_it_and_select_all_takes_only_the_clean_ones() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let names = [
+        "built", "dirty", "ahead", "locked", "pinned", "busy", "torn",
+    ];
+    let (mut h, at) = worktrees(root.path(), &names)?;
+    let project = h.state().project.clone().unwrap();
+    fs::write(project.path.join(".git/info/exclude"), "out\n")?;
+    fs::write(at["built"].join("out"), "x")?;
+    fs::write(at["dirty"].join("readme"), "changed")?;
+    git(
+        &at["ahead"],
+        &["commit", "-q", "--allow-empty", "-m", "own"],
+    )?;
+    git(
+        &project.path,
+        &["worktree", "lock", at["locked"].to_str().unwrap()],
+    )?;
+    let app = h.state_mut();
+    let pinned = app.workspaces.iter().find(|w| w.path == at["pinned"]);
+    let pin = Patch {
+        pinned: Some(true),
+        ..Default::default()
+    };
+    app.store
+        .workspace_metadata(&project, pinned.unwrap(), pin)?;
+    record_run(&root.path().join("state"), &at["busy"])?;
+    // Git cannot read this one: it is unknown, not clean.
+    let admin = project.path.join(".git/worktrees/torn/index");
+    fs::write(admin, "not an index")?;
+    review(&mut h);
+
+    // The main checkout is not in the list, and nothing is chosen for the user.
+    let pick = h.state().cleanup.pick.as_ref().unwrap();
+    assert_eq!(pick.rows.len(), 8);
+    assert!(pick.rows.iter().all(|row| row.path != project.path));
+    assert!(chosen(&h).is_empty());
+    for (title, fact) in [
+        ("topic", "No commits beyond main · No changes"),
+        ("built", "Ignored files"),
+        ("dirty", "1 uncommitted file"),
+        (
+            "ahead",
+            "Not merged into main · 1 commit found nowhere else",
+        ),
+        ("locked", "Locked"),
+        ("pinned", "Pinned"),
+        ("busy", "An agent or terminal is running in it"),
+        ("torn", "Couldn't check for changes"),
+    ] {
+        let facts = &row(&h, title).facts;
+        assert!(facts.contains(fact), "{title}: {facts}");
+    }
+    assert!(!row(&h, "torn").clean());
+    press(&mut h, "Select all 1 with nothing to lose");
+    assert_eq!(chosen(&h), ["topic"]);
+    press(&mut h, "Select all 1 with nothing to lose");
+    assert!(chosen(&h).is_empty());
+    let tick = |h: &Window, title: &str| {
+        h.query_by_role_and_label(Role::CheckBox, title)
+            .map(|node| (node.rect().center(), node.accesskit_node().is_disabled()))
+    };
+    assert!(tick(&h, "pinned").unwrap().1);
+    let (pos, disabled) = tick(&h, "dirty").unwrap();
+    assert!(!disabled);
+    press_at(&mut h, pos);
+    assert_eq!(chosen(&h), ["dirty"]);
+    assert!(says(&h, "1 selected · 1 with changes"));
+    // A filter does not drop what is chosen.
+    press(&mut h, "No changes 4");
+    assert!(tick(&h, "dirty").is_none() && tick(&h, "topic").is_some());
+    assert_eq!(chosen(&h), ["dirty"]);
+    Ok(())
+}
+
+#[test]
+fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["dirty", "late", "loose", "gone"])?;
+    fs::write(at["dirty"].join("notes"), "x")?;
+    fs::write(at["late"].join("notes"), "x")?;
+    git(&at["loose"], &["checkout", "-q", "--detach"])?;
+    git(
+        &at["loose"],
+        &["commit", "-q", "--allow-empty", "-m", "own"],
+    )?;
+    review(&mut h);
+    fs::remove_dir_all(&at["gone"])?;
+    confirm(&mut h, &["topic", "dirty", "late", "loose", "gone"]);
+    for text in [
+        "Delete 4 workspaces?",
+        "Removed for good (3)",
+        "1 untracked file: notes",
+        "1 commit is on no branch",
+        "Nothing local (1)",
+        "The branch topic stays",
+        "Can't be deleted (1)",
+    ] {
+        assert!(
+            h.query_all_by_label_contains(text).next().is_some(),
+            "{text}"
+        );
+    }
+
+    // Escape goes back with the choice kept, and Enter confirms nothing.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().cleanup.open && h.state().cleanup.confirm.is_none());
+    assert_eq!(chosen(&h).len(), 5);
+    confirm(&mut h, &["topic", "dirty", "late", "loose", "gone"]);
+    h.get_by_label("Delete permanently").focus();
+    h.run_steps(2);
+    for modifiers in [Modifiers::NONE, Modifiers::COMMAND] {
+        h.key_press_modifiers(modifiers, Key::Enter);
+        h.run_steps(2);
+    }
+    assert!(h.state().cleanup.run.is_none() && h.state().cleanup.confirm.is_some());
+
+    fs::write(at["late"].join("more"), "x")?;
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    assert!(says(&h, "Deleted 3 of 5 workspaces") && says(&h, "2 kept."));
+    assert!(matches!(state(&h, "late"), State::Kept(why) if why.contains("changed since")));
+    assert!(matches!(state(&h, "gone"), State::Kept(_)));
+    assert!(
+        matches!(state(&h, "loose"), State::Deleted(Some(command)) if command.starts_with("git branch rescued"))
+    );
+    assert!(at["late"].join("more").is_file() && at["late"].join("notes").is_file());
+    assert!(!at["dirty"].join("notes").exists() && !at["topic"].join("readme").exists());
+    let kept = branches(&h);
+    for name in ["topic", "dirty", "late", "loose"] {
+        assert!(kept.lines().any(|line| line == name), "{kept}");
+    }
+    let shown = &h.state().workspaces;
+    assert!(
+        shown
+            .iter()
+            .all(|w| w.path != at["dirty"] && w.path != at["topic"])
+    );
+    press(&mut h, "Done");
+    assert!(!h.state().cleanup.open && h.state().cleanup.run.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_run_goes_on_behind_a_closed_dialog_and_can_be_stopped_between_two() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second"])?;
+    review(&mut h);
+    confirm(&mut h, &["topic", "second"]);
+    // Pressed by hand: a frame per event would let the first deletion end meanwhile.
+    let app = h.state_mut();
+    app.cleanup.run = app.cleanup.confirm.take().map(Run::new);
+    app.cleanup.pick = None;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().step_cleanup(&ctx));
+    assert!(h.state().cleanup.deleting());
+    h.state_mut().cleanup.run.as_mut().unwrap().stop();
+    end(&mut h);
+    let run = h.state().cleanup.run.as_ref().unwrap();
+    let first = &run.items[0];
+    assert!(matches!(first.state, State::Deleted(None)) && !first.path.join("readme").exists());
+    assert_eq!((run.counts().deleted, run.counts().kept), (1, 1));
+
+    for (_, path) in at.iter().filter(|(_, path)| path.join("readme").exists()) {
+        let project = h.state().project.clone().unwrap();
+        h.state().store.preview_removal(&project, path)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn stopping_keeps_what_has_not_begun_and_the_open_workspace_stays() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second"])?;
+    review(&mut h);
+    confirm(&mut h, &["topic", "second"]);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.cleanup.run = app.cleanup.confirm.take().map(Run::new);
+    app.cleanup.pick = None;
+    // Opened since it was confirmed.
+    let open = app.cleanup.run.as_ref().unwrap().items[0].path.clone();
+    app.workspace = Some(open.clone());
+    app.step_cleanup(&ctx);
+    app.cleanup.run.as_mut().unwrap().stop();
+    let run = app.cleanup.run.as_ref().unwrap();
+    assert!(matches!(&run.items[0].state, State::Kept(why) if why.contains("open now")));
+    // The second had begun, and goes to its end.
+    assert!(run.deleting().is_some());
+    end(&mut h);
+    assert!(open.join("readme").is_file());
+    assert_eq!(h.state().cleanup.run.as_ref().unwrap().counts().deleted, 1);
+    assert_eq!(at.values().filter(|p| p.join("readme").exists()).count(), 1);
+
+    let mut run = Run {
+        items: vec![Chosen {
+            project: h.state().project.clone().unwrap(),
+            path: open,
+            title: "waits".into(),
+            terminals: vec![],
+            state: State::Waiting(plan_of(&h, &at)?),
+        }],
+    };
+    run.stop();
+    assert!(run.finished() && run.counts().kept == 1);
+    Ok(())
+}
+
+/// The plan of the worktree that is left.
+fn plan_of(h: &Window, at: &BTreeMap<String, PathBuf>) -> io::Result<run::Plan> {
+    let app = h.state();
+    let path = at.values().find(|p| p.join("readme").exists()).unwrap();
+    let project = app.project.clone().unwrap();
+    run::plan(&app.store, &app.sessions, &project, path, &[])
+}
+
+#[test]
+fn a_closed_dialog_says_that_the_workspaces_are_gone_and_review_opens_the_list() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = worktrees(root.path(), &["second"])?;
+    review(&mut h);
+    confirm(&mut h, &["topic", "second"]);
+    let app = h.state_mut();
+    app.cleanup.run = app.cleanup.confirm.take().map(Run::new);
+    app.cleanup.close();
+    end(&mut h);
+    let title = h.get_by_label("2 workspaces removed").rect();
+    let review = h.get_by_label("Review").rect();
+    // Orca's one row.
+    assert!(review.y_range().contains(title.center().y) && title.right() <= review.left());
+    press(&mut h, "Review");
+    h.run_steps(2);
+    assert!(h.state().cleanup.open && says(&h, "Done"));
+    assert!(!crate::toast::showing(&h.ctx, NOTICE));
+    Ok(())
+}
+
+#[test]
+fn a_parent_goes_before_its_child_which_then_stands_alone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["child", "grandchild"])?;
+    let project = h.state().project.clone().unwrap();
+    let store = h.state().store.clone();
+    store.set_parent(&project, &at["child"], Some(&at["topic"]))?;
+    store.set_parent(&project, &at["grandchild"], Some(&at["child"]))?;
+    review(&mut h);
+    confirm(&mut h, &["topic", "child", "grandchild"]);
+    assert!(says(&h, "Delete 3 workspaces?"));
+    press(&mut h, "Delete permanently");
+    let order: Vec<_> = h
+        .state()
+        .cleanup
+        .run
+        .iter()
+        .flat_map(|run| &run.items)
+        .collect();
+    let titles: Vec<_> = order.iter().map(|item| &*item.title).collect();
+    assert_eq!(titles, ["topic", "child", "grandchild"]);
+    end(&mut h);
+    assert!(says(&h, "3 workspaces removed"));
+    Ok(())
+}
+
+#[test]
+fn a_run_in_the_worktree_keeps_it_and_a_deletion_that_stopped_is_called_partial() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (h, at) = worktrees(root.path(), &["second"])?;
+    let app = h.state();
+    let project = app.project.clone().unwrap();
+    let delete = |path: &Path, plan: &run::Plan| {
+        run::delete(
+            &app.store,
+            &app.sessions,
+            &project,
+            path,
+            &[],
+            &plan.approval,
+        )
+    };
+    let look = |path: &Path| run::plan(&app.store, &app.sessions, &project, path, &[]);
+
+    let plan = look(&at["topic"])?;
+    fs::write(at["topic"].join("new"), "x")?;
+    assert!(
+        matches!(delete(&at["topic"], &plan), run::Outcome::Kept(why) if why.contains("changed since"))
+    );
+    fs::remove_file(at["topic"].join("new"))?;
+    record_run(&root.path().join("state"), &at["topic"])?;
+    assert!(
+        matches!(delete(&at["topic"], &plan), run::Outcome::Kept(why) if why.contains("still running"))
+    );
+    assert!(look(&at["topic"]).is_err() && at["topic"].join("readme").is_file());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = &at["second"];
+        fs::create_dir(path.join("held"))?;
+        fs::write(path.join("held/file"), "x")?;
+        git(path, &["add", "."])?;
+        git(path, &["commit", "-qm", "held"])?;
+        let plan = look(path)?;
+        let mode = |mode| fs::set_permissions(path.join("held"), fs::Permissions::from_mode(mode));
+        mode(0o500)?;
+        // Root is not held back by the mode.
+        let held = fs::write(path.join("held/more"), "x").is_err();
+        let outcome = delete(path, &plan);
+        mode(0o700)?;
+        assert_eq!(matches!(outcome, run::Outcome::Partly(_)), held);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_long_list_draws_only_the_rows_in_sight() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = worktrees(root.path(), &[])?;
+    review(&mut h);
+    let project = h.state().project.clone().unwrap();
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    pick.rows = (0..300)
+        .map(|n| Row {
+            project: project.clone(),
+            path: format!("/w/{n}").into(),
+            title: format!("row {n}"),
+            branch: None,
+            search: format!("row {n}"),
+            at: Some(n),
+            terminals: vec![],
+            running: Some(false),
+            blocked: None,
+            evidence: None,
+            facts: "facts".into(),
+            chosen: false,
+        })
+        .collect();
+    h.run_steps(3);
+    let drawn = h.query_all_by_label_contains("row ").count();
+    assert!((5..30).contains(&drawn), "{drawn}");
+    Ok(())
+}
+
+#[test]
+fn an_edit_git_was_told_not_to_see_keeps_the_worktree() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, at) = worktrees(root.path(), &[])?;
+    let app = h.state();
+    let (project, path) = (app.project.clone().unwrap(), &at["topic"]);
+    let plan = run::plan(&app.store, &app.sessions, &project, path, &[])?;
+    assert!(plan.lost.is_empty());
+    git(path, &["update-index", "--assume-unchanged", "readme"])?;
+    fs::write(path.join("readme"), "only here")?;
+    let outcome = run::delete(
+        &app.store,
+        &app.sessions,
+        &project,
+        path,
+        &[],
+        &plan.approval,
+    );
+    assert!(matches!(outcome, run::Outcome::Kept(why) if why.contains("changed since")));
+    assert_eq!(fs::read(path.join("readme"))?, b"only here");
+    Ok(())
+}
+
+#[test]
+fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second"])?;
+    let (end, ended) = std::sync::mpsc::channel();
+    let (project, path) = (h.state().project.clone().unwrap(), at["topic"].clone());
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = over.clone();
+    let job = Job::start(&h.ctx, move || {
+        ended.recv().map_err(io::Error::other)?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        told.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(run::Outcome::Deleted(None))
+    });
+    let app = h.state_mut();
+    app.cleanup.run = Some(Run {
+        items: vec![Chosen {
+            project: project.clone(),
+            path: path.clone(),
+            title: "topic".into(),
+            terminals: vec![],
+            state: State::Deleting(job, None),
+        }],
+    });
+    app.select_project(Some(project.clone()), Some(at["second"].clone()));
+    assert_eq!(app.workspace.as_ref(), Some(&at["second"]));
+    app.select_project(Some(project), Some(path.clone()));
+    assert!(app.error.take().unwrap().contains("being deleted"));
+    app.select_workspace(path);
+    assert!(app.error.take().unwrap().contains("being deleted"));
+    // What was open stays open.
+    assert_eq!(app.workspace.as_ref(), Some(&at["second"]));
+    assert!(app.explorer.is_some());
+
+    end.send(()).unwrap();
+    app.cleanup.finish();
+    assert!(over.load(std::sync::atomic::Ordering::Relaxed));
+    Ok(())
+}

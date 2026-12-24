@@ -1,6 +1,6 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
 mod discussion;
-mod management;
+pub mod management;
 pub(super) mod seen;
 mod view;
 use super::*;
@@ -109,7 +109,7 @@ fn page(limit: u16) -> io::Result<()> {
     }
     Ok(())
 }
-fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
+pub(super) fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
     let mut q = db.prepare(sql).map_err(db_err)?;
     q.query_map([value], |r| r.get(0))
         .map_err(db_err)?
