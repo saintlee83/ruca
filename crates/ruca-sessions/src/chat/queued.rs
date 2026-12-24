@@ -331,6 +331,7 @@ impl Chats {
             return Ok(revision);
         }
         queue.insert(new, entry);
+        upcoming::keep_times(tx, chat)?;
         let moved = old.min(new)..=old.max(new);
         // created is the existing queue ordering key. Assign distinct values
         // even for older prompts saved in the same millisecond.

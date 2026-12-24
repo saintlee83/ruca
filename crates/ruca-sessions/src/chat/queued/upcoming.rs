@@ -36,12 +36,35 @@ pub(in crate::chat) fn stop_asked(db: &Connection, session: Uuid) -> io::Result<
     Ok(())
 }
 
+/// Remembers when the messages were written, before their `created` changes to put them in
+/// another order.
+pub(super) fn keep_times(db: &Connection, chat: Uuid) -> io::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_prompt_times(id TEXT PRIMARY KEY, written INTEGER NOT NULL);
+         DELETE FROM chat_prompt_times WHERE id NOT IN
+             (SELECT id FROM chat_prompts UNION ALL SELECT id FROM chat_steers);",
+    )
+    .map_err(db_err)?;
+    db.execute(
+        "INSERT OR IGNORE INTO chat_prompt_times(id,written)
+         SELECT id,created FROM chat_prompts WHERE chat=?",
+        [chat.to_string()],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Looks at the queue for a Ruca that runs since `since`.
 pub(super) fn read(db: &Connection, chat: Uuid, since: u64) -> io::Result<Upcoming> {
     let chat = chat.to_string();
+    let written = if has_table(db, "chat_prompt_times")? {
+        "coalesce((SELECT written FROM chat_prompt_times t WHERE t.id=chat_prompts.id),created)"
+    } else {
+        "created"
+    };
     let first: Option<u64> = db
         .query_row(
-            "SELECT created FROM chat_prompts WHERE chat=? ORDER BY created,id LIMIT 1",
+            &format!("SELECT {written} FROM chat_prompts WHERE chat=? ORDER BY created,id LIMIT 1"),
             [&chat],
             |r| r.get(0),
         )
@@ -97,8 +120,10 @@ pub(super) fn read(db: &Connection, chat: Uuid, since: u64) -> io::Result<Upcomi
     };
     let next: Option<(String, u32)> = db
         .query_row(
-            "SELECT id,revision FROM chat_prompts WHERE chat=? AND created>=?
-             ORDER BY created,id LIMIT 1",
+            &format!(
+                "SELECT id,revision FROM chat_prompts WHERE chat=? AND {written}>=?
+                 ORDER BY created,id LIMIT 1"
+            ),
             params![chat, before],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

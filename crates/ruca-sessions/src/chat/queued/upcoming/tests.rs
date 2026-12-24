@@ -52,6 +52,11 @@ fn a_turn_that_did_not_end_well_holds_the_queue_and_says_why() -> io::Result<()>
     is(Some(late), Some(STOPPED), "stopped");
     end("completed", "");
     is(Some(late), Some(STOPPED), "stopped too late");
+    // Another order does not make the message from after the stop an older one.
+    chats.queue_move(chat, late, 1, Some(old))?;
+    is(Some(late), None, "moved to the front");
+    chats.queue_move(chat, late, 2, None)?;
+    is(Some(late), Some(STOPPED), "moved back");
     set(&format!(
         "UPDATE turns SET state='interrupted';
          CREATE TABLE chat_send_now(session TEXT, asked INTEGER);
