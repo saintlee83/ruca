@@ -2466,6 +2466,10 @@ impl Desktop {
         let Some(form) = &mut self.form else { return };
         let mut browse = false;
         let mut provision = None;
+        // Orca keeps the dialog while it clones. Closing it or going back cancels the clone.
+        let busy = matches!(form, Form::Project { .. })
+            && self.provision.as_ref().is_some_and(|p| !p.cancelled());
+        let mut back = false;
         let mut configure_agents = false;
         let mut switch_project: Option<Project> = None;
         let mut add_project_form = false;
@@ -2498,6 +2502,9 @@ impl Desktop {
                         url,
                         name,
                     } => {
+                        if busy {
+                            ui.disable();
+                        }
                         let title = match step {
                             AddStep::Start => "Add a project",
                             AddStep::Clone => "Clone from URL",
@@ -2575,7 +2582,7 @@ impl Desktop {
                                 }
                                 let field = parent(ui, path);
                                 // Orca's name checks: a folder name, not one already there.
-                                let problem = project_name_problem(name, path);
+                                let problem = project_name_problem(name, path).filter(|_| !busy);
                                 if let Some(problem) = &problem {
                                     ui.colored_label(ui.visuals().error_fg_color, problem);
                                 }
@@ -3126,6 +3133,7 @@ impl Desktop {
                     }
                 });
                 let (submittable, submitted_field) = body.inner;
+                let submittable = submittable && !busy;
                 // The scroll area measures its content on the first pass.
                 // Recenter before publishing the new pointer targets.
                 let height_key = body.id.with("last-height");
@@ -3148,6 +3156,8 @@ impl Desktop {
                     |ui| {
                         let label = match form {
                             Form::Project { step, .. } => match step {
+                                AddStep::Create if busy => "Creating…",
+                                _ if busy => "Cloning…",
                                 AddStep::Start => "Add project",
                                 AddStep::Clone => "Clone",
                                 AddStep::Create => "Create project",
@@ -3160,6 +3170,9 @@ impl Desktop {
                             ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                         let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
+                        if busy {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
                         if worktree {
                             let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
                                 egui::Modifiers::COMMAND,
@@ -3298,6 +3311,7 @@ impl Desktop {
                             && controls::ghost_button(ui, true, "Back").clicked()
                         {
                             *step = AddStep::Start;
+                            back = true;
                         }
                     },
                 );
@@ -3308,7 +3322,12 @@ impl Desktop {
         if self.project_picker.is_some() {
             return;
         }
-        if modal.should_close() {
+        // A click beside the dialog does not throw a running clone away.
+        let closed = modal.should_close() && !(busy && modal.backdrop_response.clicked());
+        if let Some(provision) = self.provision.as_ref().filter(|_| busy && (back || closed)) {
+            provision.cancel();
+        }
+        if closed {
             self.form = None;
             self.error = None;
         }
@@ -3560,7 +3579,7 @@ impl Desktop {
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
         }
         self.unshallow(ctx);
-        self.finish_provision();
+        self.finish_provision(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
         #[cfg(target_os = "macos")]

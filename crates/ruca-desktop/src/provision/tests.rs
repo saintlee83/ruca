@@ -43,3 +43,77 @@ fn quitting_during_a_clone_leaves_no_hidden_folder() -> io::Result<()> {
     assert_eq!(entries(&parent), Vec::<String>::new());
     Ok(())
 }
+
+fn clone_form(h: &mut Harness<'_, Desktop>, parent: &str, url: &str) {
+    h.state_mut().form = Some(Form::Project {
+        step: AddStep::Clone,
+        path: parent.into(),
+        url: url.into(),
+        name: String::new(),
+    });
+    h.run_steps(2);
+    press(h, "Clone");
+}
+
+/// A click by the pointer: `click()` can miss a button in a dialog's row.
+fn press(h: &mut Harness<'_, Desktop>, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    press_at(h, pos);
+}
+
+fn press_at(h: &mut Harness<'_, Desktop>, pos: egui::Pos2) {
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_clone_is_cancelled_from_its_dialog() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let parent = root.path().join("clones");
+    fs::create_dir(&parent)?;
+    let (_server, url) = silent()?;
+    for button in ["Cancel", "Back"] {
+        clone_form(&mut h, &parent.display().to_string(), &url);
+        until(&mut h, |_| !entries(&parent).is_empty());
+        h.get_by_label("Cloning…");
+        // A click beside the dialog keeps the clone.
+        press_at(&mut h, egui::pos2(5.0, 795.0));
+        assert!(h.state().form.is_some());
+        press(&mut h, button);
+        until(&mut h, |app| app.provision.is_none());
+        assert_eq!(entries(&parent), Vec::<String>::new());
+        assert_eq!(h.state().error, None);
+        assert_eq!(h.state().form.is_some(), button == "Back");
+    }
+    assert_eq!(h.state().projects.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_failed_clone_keeps_what_was_typed_and_says_why() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let typed = root.path().display().to_string();
+    let missing = root.path().join("no-repository").display().to_string();
+    clone_form(&mut h, &typed, &missing);
+    until(&mut h, |app| app.provision.is_none());
+    let app = h.state();
+    assert!(
+        matches!(&app.form, Some(Form::Project { step: AddStep::Clone, path, url, .. })
+            if *path == typed && *url == missing)
+    );
+    let why = app.error.clone().unwrap();
+    assert!(why.contains("Expected an existing local path"), "{why}");
+    h.get_by_label("Clone");
+    Ok(())
+}
