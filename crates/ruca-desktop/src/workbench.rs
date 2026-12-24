@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use terminal_launch::LaunchTarget;
 
 /// The largest file the editor colors.
-const HIGHLIGHT_LIMIT: usize = 256 * 1024;
+pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 mod picture;
 

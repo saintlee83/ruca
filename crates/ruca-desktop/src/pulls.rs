@@ -258,9 +258,31 @@ impl Pulls {
             ..Default::default()
         }
     }
+    /// A new pull request being written, or a write that still has to report.
+    fn holds_work(&self) -> bool {
+        self.draft.is_some() || self.submitting() || self.pending.is_some() && self.read.is_none()
+    }
+    /// Keeps only a page with unfinished work while another workspace is shown.
+    pub(crate) fn park(mut self) -> Option<Self> {
+        self.list_stale = true;
+        self.holds_work().then_some(self)
+    }
+    #[cfg(test)]
+    pub(crate) fn drafting(path: &Path, title: &str) -> Self {
+        let mut pulls = Self::unloaded_tasks(path);
+        pulls.draft = Some(Draft {
+            title: title.into(),
+            ..Default::default()
+        });
+        pulls
+    }
+    #[cfg(test)]
+    pub(crate) fn draft_title(&self) -> Option<&str> {
+        self.draft.as_ref().map(|draft| draft.title.as_str())
+    }
     pub(crate) fn submit_palette(&mut self, ctx: &egui::Context, text: String) -> bool {
         // Only reads can be replaced. A write in progress still has to report.
-        if self.draft.is_some() || self.pending.is_some() && self.read.is_none() {
+        if self.holds_work() {
             return false;
         }
         self.detail = None;
@@ -819,6 +841,23 @@ impl Pulls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_the_workspace_keeps_a_merge_that_has_not_reported_but_no_plain_read() {
+        let ctx = egui::Context::default();
+        let job = || Some(Job::start(&ctx, || Ok(Reply::Merge(Ok(())))));
+        let reading = Pulls {
+            pending: job(),
+            read: Some(Read::List),
+            ..Default::default()
+        };
+        assert!(reading.park().is_none());
+        let merging = Pulls {
+            pending: job(),
+            ..Default::default()
+        };
+        assert!(merging.park().is_some_and(|pulls| pulls.pending.is_some()));
+    }
 
     #[test]
     fn a_return_during_pr_creation_is_consumed_without_replaying_the_write() {

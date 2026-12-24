@@ -138,7 +138,7 @@ When another tool changes an edited file, choose **Compare** to see the disk ver
 
 In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
 
-Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
 ### Review changes
 
@@ -206,7 +206,7 @@ Only text you type or paste is eligible. Attachments, reply selections, unfinish
 
 To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation.
 
-Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, and files or folders with access rules for single accounts (ACLs). Where the workspace folder itself has such rules, no files go back. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
+Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, files or folders with access rules for single accounts (ACLs), and what other accounts on the computer can change: files they can write to, and all that is in a folder they can write to. Where the workspace folder itself is like that, no files go back. On Windows, files never go back: only the chat does. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
 
 Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git or with more than 100,000 files, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
 
@@ -293,6 +293,8 @@ Open a fresh terminal after updating Ruca to pick up its color environment. The 
 Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
 
 ### Terminal activity
+
+On macOS and Linux, Ruca shows whether an agent in its terminals works, is done or waits for you, and can notify you when it needs input. It follows Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI, also when you start them by hand in a shell. **Settings → Agents → Agent status hooks** is on by default. It adds Ruca’s own entries to the hooks in the `settings.json` of Claude Code and Gemini, and a file `ruca.json` to Copilot’s `hooks` folder. Turning it off removes exactly those, and a file Ruca cannot read safely stays as it is. An agent that already runs may need a restart to pick up a change. Codex needs no hooks and reports with the setting off too.
 
 Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
 

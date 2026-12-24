@@ -1,5 +1,5 @@
 pub(crate) mod copy;
-mod sparse;
+pub(crate) mod sparse;
 
 use crate::document::{Document, FileIdentity};
 use cap_std::fs::{Dir, OpenOptions};
@@ -367,6 +367,14 @@ impl Explorer {
                 self.folders.insert(directory.to_owned(), folder);
             }
         }
+    }
+
+    /// The open documents and folders, by their full path.
+    pub fn shown(&self) -> impl Iterator<Item = PathBuf> {
+        let documents = self.documents.iter().map(|doc| &doc.path);
+        documents
+            .chain(self.folders.keys())
+            .map(|path| self.path.join(path))
     }
 
     /// Reads every open folder again. A folder that is gone closes. A document without

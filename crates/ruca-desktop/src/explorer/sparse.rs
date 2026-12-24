@@ -63,7 +63,7 @@ impl Scope {
 /// Git exposes presets for future worktrees separately from the actual sparse
 /// list of this checkout. Only read the latter. The installed Git can lack -z
 /// for sparse-checkout list, so omit quoted paths instead of guessing escapes.
-fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
+pub(crate) fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
     let mut command = Command::new("git");
     command
         .arg("-C")
