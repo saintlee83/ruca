@@ -1,10 +1,19 @@
 //! What a step's line says of when it ran: its tense and how long it took. `live` is whether the
 //! turn, and the subagent the step belongs to, still work.
 use super::{span, steps::Step};
-use ruca_sessions::chat::timing::{THOUGHT, wordless};
+use ruca_sessions::chat::{
+    subagents::State,
+    timing::{THOUGHT, wordless},
+};
 
 /// The step's first word, which must not claim what is not done, or was not made.
 pub(super) fn verb(step: &Step, live: bool) -> &str {
+    // One in the background did run, however it stands now.
+    if let Some(command) = &step.background
+        && !(live && command.state == State::Working)
+    {
+        return &step.action;
+    }
     let edit = step.edit.as_ref().filter(|edit| !edit.landed);
     let told = step.started_ms.is_some() || edit.is_some();
     // A step kept before times were, or never seen to start, only says what it was.
@@ -35,6 +44,23 @@ pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Orca's words for how a background command stands, for a step that is one.
+pub(super) fn background(step: &Step) -> Option<String> {
+    let kind = if step.action == "Monitor" {
+        "Background monitor"
+    } else {
+        "Background command"
+    };
+    let state = match step.background.as_ref()?.state {
+        State::Working => "working",
+        State::Completed => "done",
+        State::Failed => "failed",
+        State::Stopped => "stopped",
+        State::Unknown => "status unavailable",
+    };
+    Some(format!("{kind} · {state}"))
 }
 
 /// How long the step took, or has taken so far once that is a second.

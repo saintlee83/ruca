@@ -74,7 +74,7 @@ fn files(state: &Value) -> Vec<Edit> {
 }
 
 /// A unified diff without the headers that name its file.
-fn hunks(patch: &str) -> String {
+pub(in crate::chat) fn hunks(patch: &str) -> String {
     let lines = patch.lines().skip_while(|line| !line.starts_with("@@ "));
     lines.flat_map(|line| [line, "\n"]).collect()
 }

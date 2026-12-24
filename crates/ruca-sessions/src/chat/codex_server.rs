@@ -56,8 +56,13 @@ pub(super) struct Opened {
     pub early: Vec<Value>,
 }
 
-/// Starts an app-server with the program and environment of `exec`.
-fn spawn(chats: &Chats, chat: &Conversation, exec: &Command) -> io::Result<(Child, Pipes)> {
+/// Starts an app-server with the program and environment of `exec`, and the options in `config`.
+fn spawn(
+    chats: &Chats,
+    chat: &Conversation,
+    exec: &Command,
+    config: &[String],
+) -> io::Result<(Child, Pipes)> {
     let mut cmd = Command::new(exec.get_program());
     for (name, value) in exec.get_envs() {
         match value {
@@ -66,6 +71,7 @@ fn spawn(chats: &Chats, chat: &Conversation, exec: &Command) -> io::Result<(Chil
         };
     }
     cmd.arg("app-server")
+        .args(config)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -91,7 +97,7 @@ pub(super) fn fork(
     source: &str,
     mut until: Value,
 ) -> io::Result<String> {
-    let (mut child, mut pipes) = spawn(chats, chat, exec)?;
+    let (mut child, mut pipes) = spawn(chats, chat, exec, &[])?;
     // It fills up and stops Codex if nobody reads it.
     let mut stderr = child.stderr.take().unwrap();
     thread::spawn(move || io::copy(&mut stderr, &mut io::sink()));
@@ -137,19 +143,20 @@ pub(super) fn fork(
 }
 
 /// Opens the chat's thread in an app-server with the program and environment of `exec`. None
-/// where this Codex cannot run the turn so; nothing was sent to the model then.
+/// where this Codex cannot run the turn so; nothing was sent to the model then. `config` is what
+/// `exec` has as options for the bot's own tools.
 pub(super) fn open(
     chats: &Chats,
     chat: &Conversation,
     exec: &Command,
+    config: &[String],
     previous: Option<&str>,
-    permission: Option<&str>,
-    model: Option<&str>,
+    (permission, model): (Option<&str>, Option<&str>),
 ) -> io::Result<Option<Opened>> {
     let Some(sandbox) = sandbox(permission) else {
         return Ok(None);
     };
-    let (mut child, mut pipes) = spawn(chats, chat, exec)?;
+    let (mut child, mut pipes) = spawn(chats, chat, exec, config)?;
     let mut params = json!({"model":model,"sandbox":sandbox,
         "approvalPolicy":"on-request","approvalsReviewer":"user",
         "cwd":env::current_dir()?.to_str()});

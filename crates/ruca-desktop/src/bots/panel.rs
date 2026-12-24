@@ -12,6 +12,7 @@ use super::{
     memory::Memory,
     needs::Selected,
     theme,
+    tools::Tools,
 };
 use crate::{
     job::Job,
@@ -72,6 +73,7 @@ pub(super) struct Panel {
     chats: HashMap<Uuid, History>,
     /// Shown under each bot in Settings.
     pub(super) memories: HashMap<Uuid, Memory>,
+    pub(super) tools: HashMap<Uuid, Tools>,
 }
 
 impl Panel {
@@ -98,6 +100,7 @@ impl Panel {
         self.closed.remove(&bot);
         self.homes.remove(&bot);
         self.chats.remove(&bot);
+        self.tools.remove(&bot);
         if let Some(mut memory) = self.memories.remove(&bot) {
             memory.leave();
         }

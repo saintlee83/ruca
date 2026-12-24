@@ -1,12 +1,13 @@
 //! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, and Copilot's and Gemini's in
-//! `asks/acp.rs`. The worker writes each request down and waits, however long it takes; any window
+//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, Copilot's and Gemini's in
+//! `asks/acp.rs`, and OpenCode 1's in `asks/opencode.rs`. The worker writes each request down and waits, however long it takes; any window
 //! of the profile can answer it, also one opened later. Without an answer nothing runs.
 //! [`super::questions`] is the narrower way for remote callers.
 use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
     invalid, now, params, plans,
     queued::{Steerable, steers},
+    subagents::stops,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -17,13 +18,17 @@ use std::{
     process::ChildStdin,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) mod acp;
 pub(super) mod codex;
+pub(super) mod opencode;
 
 const POLL: Duration = Duration::from_millis(200);
+/// How long Claude has to say, after something in the background ended, that it is idle or goes on
+/// with another reply. It takes milliseconds, but not every version and not every end tells.
+const SETTLE: Duration = Duration::from_secs(5);
 /// A card has to show all of what would run.
 const REQUEST_LIMIT: usize = 512 * 1024;
 const MOST_WAITING: usize = 32;
@@ -414,8 +419,18 @@ enum Said {
     Withdrawn(Value),
     /// Claude is in Plan mode from now on, or no longer; and whether it tells what it reads.
     Planning(bool, bool),
+    /// The same, as a reply begins.
+    Begun(bool, bool),
+    /// Claude has nothing more to do until something in the background ends.
+    Idle,
     /// A message written during the turn was read, or taken back unread.
     Steered(Value, bool),
+    /// The subagents and commands that run in the background now, by Claude's ids for them.
+    Behind(Vec<String>),
+    /// One of them is a monitor.
+    Watches(String),
+    /// What Claude answered to a request to stop a subagent.
+    Stopped(Value),
     Over,
 }
 
@@ -441,6 +456,10 @@ impl Asker {
                 input,
                 waiting: vec![],
                 steerable: false,
+                behind: vec![],
+                settling: None,
+                idle: false,
+                monitors: vec![],
                 unread: vec![],
             };
             let sent = desk.input.write_all(prompt.as_bytes());
@@ -464,7 +483,28 @@ impl Asker {
             Some("control_cancel_request") => (Said::Withdrawn(frame["request_id"].clone()), true),
             Some("system") if frame["permissionMode"].is_string() => {
                 let planning = frame["permissionMode"] == "plan";
-                (Said::Planning(planning, steers::told(frame)), false)
+                let said = if frame["subtype"] == "init" {
+                    Said::Begun
+                } else {
+                    Said::Planning
+                };
+                (said(planning, steers::told(frame)), false)
+            }
+            Some("system") if frame["subtype"] == "session_state_changed" => {
+                if frame["state"] != "idle" {
+                    return Ok(false);
+                }
+                (Said::Idle, false)
+            }
+            Some("system") if frame["subtype"] == "background_tasks_changed" => {
+                (Said::Behind(stops::behind(frame)), false)
+            }
+            Some("user") if stops::monitor(frame).is_some() => (
+                Said::Watches(stops::monitor(frame).unwrap_or_default()),
+                false,
+            ),
+            Some("control_response") if stops::answers(frame) => {
+                (Said::Stopped(frame["response"].clone()), true)
             }
             Some("command_lifecycle") => {
                 let read = frame["state"] == "started";
@@ -473,7 +513,8 @@ impl Asker {
                 }
                 (Said::Steered(frame["command_uuid"].clone(), read), false)
             }
-            // What still waits belongs to a subagent; without any, and without a message Claude
+            // What still waits belongs to a subagent; without any, without anything in the
+            // background, without a reply that follows from its end and without a message Claude
             // has yet to read, its input ends here.
             Some("result") => (Said::Over, false),
             _ => return Ok(false),
@@ -503,7 +544,15 @@ struct Desk {
     waiting: Vec<Waiting>,
     /// Claude says which messages it read, so the user can send some into the turn.
     steerable: bool,
-    /// Those it has yet to read, and whether each was written in Plan mode.
+    /// What runs in the background. The user can stop it only while the input is open.
+    behind: Vec<String>,
+    /// The monitors among them.
+    monitors: Vec<String>,
+    /// Once something ran there: when that last changed or a reply last ended, and whether Claude
+    /// has been idle since.
+    settling: Option<Instant>,
+    idle: bool,
+    /// The messages it has yet to read, and whether each was written in Plan mode.
     unread: Vec<(Uuid, bool)>,
 }
 
@@ -511,7 +560,11 @@ impl Desk {
     fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         let mut over = false;
-        while !(over && self.waiting.is_empty() && self.unread.is_empty()) {
+        while !(over
+            && self.waiting.is_empty()
+            && self.unread.is_empty()
+            && !(self.steerable && (self.held() || self.settles())))
+        {
             let said = if self.waiting.is_empty() && !self.steerable {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
@@ -521,8 +574,19 @@ impl Desk {
                 chats = self.store.chats().ok();
             }
             match said {
-                Ok(Said::Over) => over = true,
-                Ok(Said::Planning(on, told)) => {
+                Ok(Said::Over) => {
+                    over = true;
+                    if self.settling.is_some() {
+                        self.changed();
+                    }
+                }
+                Ok(Said::Idle) => {
+                    self.idle = true;
+                    over |= self.settling.is_some();
+                }
+                Ok(said @ (Said::Planning(on, told) | Said::Begun(on, told))) => {
+                    // The end of what ran in the background gets a reply of its own.
+                    over &= !(matches!(said, Said::Begun(..)) && self.settling.is_some());
                     // Whatever mode it reports, a planned turn waits for the approval.
                     self.planning = on || (self.planned && !self.approved);
                     self.steerable |= told;
@@ -535,6 +599,16 @@ impl Desk {
                     self.unread.retain(|(unread, _)| id != unread.to_string());
                     // Read after a reply, it gets one of its own.
                     over &= !(read && self.unread.len() < known);
+                }
+                Ok(Said::Behind(behind)) => {
+                    self.behind = behind;
+                    self.changed();
+                }
+                Ok(Said::Watches(monitor)) => self.monitors.push(monitor),
+                Ok(Said::Stopped(response)) => {
+                    if let Some(chats) = &chats {
+                        let _ = chats.subagent_stop_answered(self.turn.1, &response);
+                    }
                 }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.at(&id) {
@@ -568,6 +642,9 @@ impl Desk {
             let Some(chats) = &chats else { continue };
             if self.steerable {
                 self.steer(chats);
+                if let Ok(Some(request)) = chats.take_subagent_stop(self.turn.1) {
+                    self.write(&request);
+                }
             }
             for asked in std::mem::take(&mut self.waiting) {
                 // A failed read is tried again: it is no answer.
@@ -614,6 +691,24 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// Whether something runs that Claude waits for without end, its input closed or not: closed,
+    /// the user could no longer stop it. Monitors it stops by itself ten minutes after its last
+    /// reply, but only once the input is closed.
+    fn held(&self) -> bool {
+        self.behind.iter().any(|task| !self.monitors.contains(task))
+    }
+
+    fn changed(&mut self) {
+        self.settling = Some(Instant::now());
+        self.idle = false;
+    }
+
+    /// Whether another reply can still follow from an end in the background, which Claude may
+    /// have been told of during the last reply.
+    fn settles(&self) -> bool {
+        !self.idle && self.settling.is_some_and(|since| since.elapsed() < SETTLE)
     }
 
     fn at(&self, id: &Value) -> Option<usize> {
@@ -744,7 +839,9 @@ impl Chats {
             Provider::Copilot | Provider::Gemini => {
                 self.stored_options(chat)?.permission.as_deref() != Some("full-access")
             }
-            Provider::OpenCode | Provider::Unsupported => false,
+            // It has no permission mode here and asks by its own settings. Version 2 does not ask.
+            Provider::OpenCode => true,
+            Provider::Unsupported => false,
         };
         Ok(able && !self.managed(chat)?)
     }
