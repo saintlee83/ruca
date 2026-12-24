@@ -868,6 +868,12 @@ fn run(cli: Cli) -> io::Result<i32> {
                 &results,
                 results.iter().map(|r| r.label()),
             )?;
+            if !results
+                .iter()
+                .all(|r| matches!(r, ruca_workspace::file_import::Item::Imported { .. }))
+            {
+                return Ok(1);
+            }
         }
         Command::Folder(a) => folder::run(&store, a, cli.json)?,
         Command::Artifact(options) => options.run(&store, cli.json)?,

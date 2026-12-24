@@ -1732,3 +1732,43 @@ fn removing_a_worktree_stops_only_the_sessions_that_ran_in_it() {
     assert!(stopped(&inside));
     assert!(!stopped(&beside));
 }
+
+#[test]
+fn an_import_that_leaves_a_file_out_fails_but_still_reports_every_source() {
+    let t = tempfile::tempdir().unwrap();
+    // Imports refuse a path through a link, as the system's temporary folder can be.
+    let root = &ruca_workspace::canonical_path(t.path()).unwrap();
+    ok(root, &["repo", "create", "--path", "main"]);
+    fs::write(root.join("one file.txt"), "one").unwrap();
+    let present = root.join("one file.txt");
+    let missing = root.join("missing.txt");
+    let import = |sources: &[&Path]| {
+        let work = root.join("main");
+        let mut args = vec![
+            "files",
+            "import",
+            "--worktree",
+            work.to_str().unwrap(),
+            "--dest",
+            ".",
+        ];
+        for source in sources {
+            args.extend(["--source", source.to_str().unwrap()]);
+        }
+        let out = run(root, &args);
+        let rows = serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))["result"]
+            ["results"]
+            .clone();
+        (out.status.code(), rows)
+    };
+    let (code, rows) = import(&[&missing, &present]);
+    assert_eq!(code, Some(1), "{rows}");
+    assert_eq!(rows[0]["status"], "skipped");
+    assert_eq!(rows[1]["status"], "imported");
+    assert_eq!(
+        fs::read_to_string(root.join("main/one file.txt")).unwrap(),
+        "one"
+    );
+    assert_eq!(import(&[&present]).0, Some(0));
+}
