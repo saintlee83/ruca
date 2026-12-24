@@ -181,10 +181,10 @@ fn a_delayed_delivery_only_marks_the_targeted_unchanged_range() {
 }
 
 #[test]
-fn a_background_refresh_resumes_a_draft_only_for_the_identical_patch() -> io::Result<()> {
+fn a_background_refresh_and_another_view_keep_a_note_with_text() -> io::Result<()> {
     for individual in [false, true] {
         let root = tempfile::tempdir()?;
-        let (mut h, path, _) = fixture(root.path())?;
+        let (mut h, path, other) = fixture(root.path())?;
         fs::write(path.join("file"), "line one\nline two\nline three\n")?;
         h.state_mut().review.invalidate();
         finish_reads(&mut h);
@@ -211,8 +211,27 @@ fn a_background_refresh_resumes_a_draft_only_for_the_identical_patch() -> io::Re
         fs::write(path.join("file"), "different\n")?;
         h.state_mut().review.invalidate();
         finish_reads(&mut h);
+        h.get_by_label("file:1-3");
+        if !individual {
+            click(&mut h, "Staged");
+            finish_reads(&mut h);
+            click(&mut h, "Unstaged");
+            finish_reads(&mut h);
+        }
+        h.state_mut().select_workspace(other.clone());
+        h.run_steps(3);
+        finish_reads(&mut h);
         assert!(h.query_by_label("Add note").is_none());
-        assert!(h.state().review.notes.get(&path).is_none_or(Vec::is_empty));
+        h.state_mut().select_workspace(path.clone());
+        h.run_steps(3);
+        finish_reads(&mut h);
+        click(&mut h, "Add note");
+        let note = &h.state().review.notes[&path][0];
+        assert_eq!(
+            (note.location().as_str(), note.text.as_str()),
+            ("file:1-3", "survives")
+        );
+        assert!(!h.state().review.notes.contains_key(&other));
     }
     Ok(())
 }

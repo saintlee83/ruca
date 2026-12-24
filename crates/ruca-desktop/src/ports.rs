@@ -9,6 +9,7 @@ use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Ui, pos2};
 use ruca_workspace::ports::{Listener, StopTarget, list};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,9 +33,33 @@ pub struct Ports {
     /// The listener Show Details is open for, and the one Stop Process asks about.
     details: Option<Listener>,
     stopping: Option<Listener>,
+    stop: Option<Job<()>>,
 }
 
 mod popover;
+
+/// Asks the listener's process to quit, once a new scan has shown that its number was not
+/// taken over by another process since it was listed.
+fn stop(store: &ruca_workspace::Store, root: &Path, listener: &Listener) -> io::Result<()> {
+    let gone = || {
+        io::Error::other(format!(
+            "Nothing was stopped: process {} no longer listens on port {}. Refresh Ports to see what does.",
+            listener.pid, listener.port
+        ))
+    };
+    // Held before the scan, so that both are about the same process.
+    let target = StopTarget::open(listener.pid).map_err(|e| {
+        io::Error::other(format!(
+            "Could not stop process {}: {e}. Refresh Ports to see whether it still runs.",
+            listener.pid
+        ))
+    })?;
+    let deadline = Some(Instant::now() + Duration::from_secs(12));
+    if !list(store, root, deadline)?.contains(listener) || !target.active() {
+        return Err(gone());
+    }
+    target.terminate()
+}
 
 impl Ports {
     fn refresh(
@@ -57,6 +82,8 @@ impl Ports {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        // Nobody sees the list of a minimized window.
+        let watch = watch && ctx.input(|i| i.viewport().minimized) != Some(true);
         if !watch && !refresh {
             return;
         }
@@ -167,7 +194,7 @@ fn process_names(pids: &[u32]) -> BTreeMap<u32, String> {
         .collect()
 }
 
-/// Orca's sections: the open workspace's listeners, those of other workspaces it knows, and
+/// Orca's sections, by the innermost workspace: the open one's listeners, those of other workspaces it knows, and
 /// the rest, External.
 pub(crate) fn sections<'a>(
     listed: &'a [Listener],
@@ -180,12 +207,11 @@ pub(crate) fn sections<'a>(
         ("External", vec![]),
     ];
     for listener in listed {
-        let at = if listener.cwd.starts_with(open) {
-            0
-        } else if others.iter().any(|w| listener.cwd.starts_with(w)) {
-            1
-        } else {
-            2
+        let roots = std::iter::once(open).chain(others.iter().map(PathBuf::as_path));
+        let at = match popover::owner(&listener.cwd, roots) {
+            Some(owner) if owner == open => 0,
+            Some(_) => 1,
+            None => 2,
         };
         sections[at].1.push(listener);
     }
@@ -235,6 +261,8 @@ impl Desktop {
                 "No ports detected"
             };
             controls::empty_state(ui, said);
+            // A question already asked stays, also when what it is about is gone.
+            self.port_dialogs(ui.ctx());
             return;
         }
         let fill = RowFill {
@@ -268,8 +296,14 @@ impl Desktop {
                                 let url = format!("http://localhost:{}", listener.port);
                                 let process = name_of(listener);
                                 let label = format!("Port {}", listener.port);
+                                let id = ui.id().with((
+                                    listener.pid,
+                                    listener.port,
+                                    &listener.address,
+                                    &listener.cwd,
+                                ));
                                 let (rect, response) =
-                                    controls::row(ui, 26.0, false, true, fill, &label);
+                                    controls::keyed_row(ui, id, 26.0, fill, &label);
                                 let middle = rect.center().y;
                                 let used = controls::text(
                                     ui,
@@ -329,15 +363,25 @@ impl Desktop {
             ports.stopping = stopping;
         }
         self.port_dialogs(ui.ctx());
-        if let Some(url) = open
-            && let Err(e) = self.browser.open(&url, ui.ctx())
-        {
-            self.error = Some(e.to_string());
+        if let Some(url) = open {
+            self.open_port(url, ui.ctx());
+        }
+    }
+
+    /// Says why Stop Process failed, once it has.
+    fn settle_stop(&mut self) {
+        if let Some(result) = self.ports.stop.as_ref().and_then(Job::poll) {
+            self.ports.stop = None;
+            self.ports.read = None;
+            if let Err(e) = result {
+                self.error = Some(e.to_string());
+            }
         }
     }
 
     /// Orca's port details, and Stop Process asked first.
     fn port_dialogs(&mut self, ctx: &egui::Context) {
+        self.settle_stop();
         let ports = &mut self.ports;
         if let Some(listener) = ports.details.clone() {
             let name = ports
@@ -388,21 +432,12 @@ impl Desktop {
                 "{name} (pid {}) listens on port {}; it is asked to quit.",
                 listener.pid, listener.port
             );
-            match controls::confirm(ctx, "stop-process", "Stop Process?", &body, "Stop Process") {
+            let title = "Stop Process?";
+            match controls::confirm_always(ctx, "stop-process", title, &body, "Stop Process") {
                 Some(controls::Answer::Confirm { .. }) => {
                     ports.stopping = None;
-                    // The process the listener had, checked again before it is signalled.
-                    let stopped = StopTarget::open(listener.pid).and_then(|target| {
-                        if target.active() {
-                            target.terminate()
-                        } else {
-                            Err(std::io::Error::other("The process already stopped."))
-                        }
-                    });
-                    match stopped {
-                        Ok(()) => ports.read = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
+                    let (store, root) = (self.store.clone(), ports.root.clone());
+                    ports.stop = Some(Job::start(ctx, move || stop(&store, &root, &listener)));
                 }
                 Some(controls::Answer::Cancel) => ports.stopping = None,
                 None => {}
@@ -427,11 +462,18 @@ mod tests {
             at(3000, "/w/app/src"),
             at(4000, "/w/other"),
             at(5000, "/Applications"),
+            at(6000, "/w/app/worktrees/second"),
         ];
-        let [(_, open), (_, others), (_, external)] =
-            sections(&listed, Path::new("/w/app"), &["/w/other".into()]);
+        let [(_, open), (_, others), (_, external)] = sections(
+            &listed,
+            Path::new("/w/app"),
+            &["/w/other".into(), "/w/app/worktrees/second".into()],
+        );
         assert_eq!(open.iter().map(|l| l.port).collect::<Vec<_>>(), [3000]);
-        assert_eq!(others.iter().map(|l| l.port).collect::<Vec<_>>(), [4000]);
+        assert_eq!(
+            others.iter().map(|l| l.port).collect::<Vec<_>>(),
+            [4000, 6000]
+        );
         assert_eq!(external.iter().map(|l| l.port).collect::<Vec<_>>(), [5000]);
         assert!(process_names(&[]).is_empty());
         let pid = std::process::id();
@@ -443,14 +485,71 @@ mod tests {
         ports.select_root(Path::new("/w/app"));
         ports.listed = listed.to_vec();
         ports.select_root(Path::new("/w/app"));
-        assert_eq!(ports.listed.len(), 3);
+        assert_eq!(ports.listed.len(), 4);
         ports.select_root(Path::new("/w/other"));
         if cfg!(windows) {
             assert_eq!(ports.root, Path::new("/w/other"));
             assert!(ports.listed.is_empty());
         } else {
             assert_eq!(ports.root, Path::new("/"));
-            assert_eq!(ports.listed.len(), 3);
+            assert_eq!(ports.listed.len(), 4);
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn stop_process_spares_one_that_does_not_listen_where_it_was_listed() -> io::Result<()> {
+        use std::process::Command;
+        let root = tempfile::tempdir()?;
+        let folder = ruca_workspace::canonical_path(root.path())?;
+        let store = ruca_workspace::Store::new(folder.join("state"));
+        // The number of a listener that ended, now another program's.
+        let mut other = Command::new("sleep")
+            .arg("90")
+            .current_dir(&folder)
+            .spawn()?;
+        let listed = Listener {
+            pid: other.id(),
+            port: 9,
+            address: "127.0.0.1".into(),
+            cwd: folder.clone(),
+        };
+        let refused = stop(&store, Path::new("/"), &listed);
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = other.try_wait()?.is_none();
+        let _ = other.kill();
+        other.wait()?;
+        assert!(alive);
+        let said = refused.unwrap_err().to_string();
+        assert!(said.starts_with("Nothing was stopped"), "{said}");
+
+        // One that listens where it was listed is stopped.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let Ok(mut server) = Command::new("nc")
+            .args(["-l", "127.0.0.1", &port.to_string()])
+            .current_dir(&folder)
+            .spawn()
+        else {
+            return Ok(());
+        };
+        let until = Instant::now() + Duration::from_secs(60);
+        let found = loop {
+            let deadline = Some(Instant::now() + Duration::from_secs(12));
+            let found = list(&store, Path::new("/"), deadline)
+                .ok()
+                .and_then(|l| l.into_iter().find(|l| l.pid == server.id()));
+            if found.is_some() || Instant::now() > until {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let stopped = found.map(|listener| stop(&store, Path::new("/"), &listener));
+        if !matches!(stopped, Some(Ok(()))) {
+            let _ = server.kill();
+        }
+        server.wait()?;
+        assert!(matches!(stopped, Some(Ok(()))), "{stopped:?}");
+        Ok(())
     }
 }
