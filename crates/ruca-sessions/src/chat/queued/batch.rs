@@ -277,6 +277,9 @@ impl Chats {
         if !review.holds.is_empty() {
             return Err(holds::busy());
         }
+        if review.queue.iter().any(|row| row.plan) {
+            return Err(invalid("Send messages written in Plan mode one at a time"));
+        }
         if review.batch_version != version
             || review.queue.len() != items.len()
             || review

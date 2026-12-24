@@ -407,6 +407,7 @@ impl Chats {
         if !current(&self.db)? {
             return Ok(None);
         }
+        self.check_can_go_on(limit.chat)?;
         self.admit_if_current(
             limit.chat,
             MESSAGE,

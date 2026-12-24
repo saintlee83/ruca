@@ -34,7 +34,13 @@ def reply():
         sys.exit(3)
     with open("replies.jsonl", "a", encoding="utf-8") as f:
         f.write(line)
-    return json.loads(line)["response"]
+    said = json.loads(line)
+    if said["type"] == "control_request":
+        emit(type="control_response", response={
+            "subtype": "success", "request_id": said["request_id"], "response": {}})
+        emit(type="system", subtype="status", permissionMode=said["request"]["mode"])
+        return reply()
+    return said["response"]
 
 
 if option("--permission-prompt-tool") is None:
@@ -48,7 +54,9 @@ assert option("--input-format") == option("--output-format") == "stream-json"
 start = json.loads(sys.stdin.readline())
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][-1]["text"]
-emit(type="system", subtype="init")
+emit(type="system", subtype="init", permissionMode=option("--permission-mode"))
+with open("modes", "a", encoding="utf-8") as f:
+    f.write(f"{option('--permission-mode')}\n")
 emit(type="assistant", parent_tool_use_id=None, message={"role": "assistant", "content": []})
 command = {"command": "echo one\necho \u202etwo", "timeout": 5}
 rules = [{"type": "addRules", "behavior": "allow", "destination": "localSettings",
@@ -87,6 +95,28 @@ elif mode == "withdrawn":
     emit(type="control_cancel_request", request_id="ask-1")
 elif mode == "nameless":
     emit(type="control_request", request={"subtype": "can_use_tool"})
+    reply()
+elif mode == "plan":
+    assert json.loads(option("--settings")) == {"useAutoModeDuringPlan": False}
+    write = {"file_path": "notes.md", "content": "x"}
+    ask(1, "Write", write, decision_reason_type="mode")
+    assert reply()["response"]["behavior"] == "deny"
+    edits = [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]
+    ask(2, "Bash", command, permission_suggestions=rules + edits)
+    reply()
+    # The user can be shown neither of these.
+    for number, plan in [(3, " "), (4, "x" * 200000)]:
+        ask(number, "ExitPlanMode", {"plan": plan}, requires_user_interaction=True)
+        assert reply()["response"]["behavior"] == "deny"
+    for number in range(5, 9):
+        ask(number, "ExitPlanMode", {"plan": f"# Plan {number}\n\n1. Write it",
+                                     "planFilePath": "/plans/a.md"},
+            requires_user_interaction=True)
+        if reply()["response"]["behavior"] == "allow":
+            break
+    ask(10, "Write", write, permission_suggestions=edits)
+    reply()
+    ask(11, "Bash", command, decision_reason_type="rule")
     reply()
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")

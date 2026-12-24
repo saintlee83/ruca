@@ -44,6 +44,7 @@ pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod pictures;
+mod plan;
 mod queue;
 mod reply;
 pub(crate) mod room;
@@ -202,6 +203,7 @@ pub(super) struct Chat {
     /// The conversation's goal, and whether the next message is sent as it.
     goal: Option<String>,
     goal_mode: bool,
+    plan: plan::Plan,
     /// The @ picker: whether a mention is being written, the file chosen in its list, and
     /// the workspace's files as Git lists them.
     mentioning: bool,
@@ -515,6 +517,7 @@ impl Default for Chat {
             recovery: Default::default(),
             goal: None,
             goal_mode: false,
+            plan: Default::default(),
             mentioning: false,
             dismissed_picker: None,
             mention_at: 0,
@@ -571,6 +574,7 @@ impl Chat {
         self.bot_cards = Default::default();
         self.asks = Default::default();
         self.owner = None;
+        self.plan.chat = None;
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -659,6 +663,7 @@ impl Chat {
             };
             self.permission = options.permission;
             self.goal = options.goal;
+            self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
@@ -736,7 +741,12 @@ impl Chat {
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
         // Consume the draft and its quote only after the queue has accepted both.
         let (prompt, token) = self.outgoing();
-        let queued = sessions.chats()?.queue_add(chat, prompt)?;
+        let chats = sessions.chats()?.attended();
+        // As the composer shows it: another window may have changed it since.
+        if let Some(plan) = self.plan.chat {
+            chats.set_plan_mode(chat, plan)?;
+        }
+        let queued = chats.queue_add(chat, prompt)?;
         self.queued.push(queued);
         self.updated = None;
         self.replies.sent(token);
@@ -801,6 +811,9 @@ impl Chat {
                             self.find = Default::default();
                         }
                         self.current = Some(id);
+                        if sent.conversation.is_none() {
+                            self.plan.new_chat = false;
+                        }
                         self.restarts = false;
                         if sent.typed {
                             self.goal_mode = false;
@@ -982,7 +995,7 @@ impl Chat {
                 self.pictures.paste_scope(cwd, self.current, agent, account)
             });
         self.pictures.keep_pastes(paste_owner);
-        self.recovery.attach(
+        let attached = self.recovery.attach(
             workspace
                 .drafts
                 .filter(|_| paste_owner.is_some() && self.bot.is_none()),
@@ -993,6 +1006,17 @@ impl Chat {
                 .map(|a| a.name.as_str()),
             &self.prompt,
         );
+        // A command and another account start a new draft, which keeps the mode shown.
+        if attached
+            && self.current.is_none()
+            && self.plan.new_chat
+            && let Some(draft) = self.recovery.scope()
+            && let Err(e) = sessions
+                .chats()
+                .and_then(|c| c.set_draft_plan_mode(&draft, true))
+        {
+            self.error = Some(e.to_string());
+        }
         let documents =
             paste_owner
                 .filter(|_| self.bot.is_none())
@@ -1219,7 +1243,14 @@ impl Chat {
                             self.behavior.continue_limits,
                         );
                     }
-                    if self.asks.card(ui, sessions, self.current) {
+                    let mut text = plan::Text {
+                        cache: &mut self.markdown,
+                        action: &mut self.file_action,
+                        leading: style.leading,
+                        cwd,
+                        previews: self.behavior.link_previews,
+                    };
+                    if self.asks.card(ui, sessions, self.current, &mut text) {
                         self.updated = None;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
@@ -1375,6 +1406,7 @@ impl Chat {
                                 editable && !composing && !continuing && self.editing.is_none(),
                             );
                             if restored {
+                                self.restore_plan_mode(sessions);
                                 self.dismissed_picker = Some(self.prompt.clone());
                             }
                             let can_paste = editable && ui.is_enabled() && self.editing.is_none();
@@ -1714,6 +1746,19 @@ impl Chat {
                                             );
                                         if chip.clicked() {
                                             self.goal_mode = !self.goal_mode;
+                                        }
+                                    }
+                                    // Orca's Plan mode, a choice beside the goal here.
+                                    if let Some(on) = self.plan_mode(agent) {
+                                        let chip = ui
+                                            .selectable_label(on, RichText::new("Plan").size(12.5))
+                                            .on_hover_text(if on {
+                                                "Exit plan mode"
+                                            } else {
+                                                "Claude shows its plan and changes nothing until you approve it"
+                                            });
+                                        if chip.clicked() {
+                                            self.set_plan_mode(sessions, !on);
                                         }
                                     }
                                     if self.restarts {
@@ -2322,7 +2367,14 @@ impl Chat {
                                     }
                                     _ => {}
                                 }
-                                self.asks.after(ui, t.number);
+                                let mut text = plan::Text {
+                                    cache: &mut self.markdown,
+                                    action: &mut self.file_action,
+                                    leading: style.leading,
+                                    cwd,
+                                    previews: self.behavior.link_previews,
+                                };
+                                self.asks.after(ui, t.number, &mut text);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
@@ -2497,6 +2549,8 @@ impl Chat {
             let model = self.model.clone();
             let codex = self.reasoning.pick(&model);
             let permission = self.permission.clone();
+            let plan = self.plan_mode(agent);
+            let draft = self.recovery.scope().filter(|_| self.current.is_none());
             // Kept until the message is in: a failed send leaves them picked.
             let images = match self.pictures.snapshot() {
                 Ok(images) if supports_images || images.is_empty() => images,
@@ -2556,6 +2610,10 @@ impl Chat {
                             id
                         }
                     };
+                    // As the composer shows it: another window may have changed it since.
+                    if let Some(plan) = plan {
+                        chats.set_plan_mode(id, plan)?;
+                    }
                     // Orca's Sent as goal: the message is kept as the conversation's goal too.
                     if let Some(goal) = goal {
                         chats.options(id, None, Some(Some(goal)))?;
@@ -2570,6 +2628,10 @@ impl Chat {
                     )?;
                     if let Some(receipt) = receipt {
                         receipt.accepted();
+                    }
+                    if let Some(draft) = draft {
+                        // The message is in, whether or not its draft is tidied up.
+                        let _ = chats.set_draft_plan_mode(&draft, false);
                     }
                     Ok(id)
                 }),
