@@ -131,6 +131,23 @@ impl Info {
             && matches!(self.state, State::Starting | State::Running | State::Lost)
     }
 
+    /// Whether this only stands in for a session whose record cannot be read.
+    pub fn unread(&self) -> bool {
+        self.created_ms == 0 && self.error.is_some()
+    }
+
+    /// Names one that is [`unplaced`](Self::unplaced), for who may delete nothing because of it,
+    /// and says what to do.
+    pub fn unplaced_reason(&self) -> Option<String> {
+        self.unplaced().then(|| {
+            format!(
+                "session {} may still run, and Ruca cannot tell in which folder. {}. Quit the program in it or restart the computer, then try again",
+                self.id,
+                self.error.as_deref().unwrap_or_default()
+            )
+        })
+    }
+
     /// Stands in for a session whose record cannot be read, so that it neither hides the
     /// others nor goes missing.
     fn unreadable(id: Uuid, directory: &Path, error: &io::Error) -> Self {
@@ -145,9 +162,14 @@ impl Info {
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::Failed,
             _ => State::Lost,
         };
+        // The folder of one that may run can be there although the rest cannot be read.
+        let cwd = match state {
+            State::Failed => PathBuf::new(),
+            _ => activity::recorded_folder(directory).unwrap_or_default(),
+        };
         Self {
             id,
-            cwd: PathBuf::new(),
+            cwd,
             title: "Unreadable session".into(),
             state,
             exit_code: None,
@@ -327,13 +349,14 @@ impl Store {
     /// Every session, for who has to know all that run in a folder. It fails when one may run
     /// and cannot tell where.
     pub fn placed(&self) -> io::Result<Vec<Info>> {
-        let mut rows = self.list()?;
-        match rows.iter_mut().find(|row| row.unplaced()) {
-            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+        let rows = self.list()?;
+        match rows.iter().find_map(Info::unplaced_reason) {
+            Some(why) => Err(io::Error::other(why)),
             None => Ok(rows),
         }
     }
-    /// Every session, newest first. One whose record cannot be read is listed without a folder.
+    /// Every session, newest first. One whose record cannot be read is listed too,
+    /// with its folder only when it may run and that can still be told.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         Ok(self
             .list_with(|_| Ok(()))?

@@ -1,6 +1,10 @@
 //! A session whose record is damaged neither hides the others nor goes missing.
+#[cfg(unix)]
+use ruca_sessions::activity;
 use ruca_sessions::{State, Store};
 use std::io;
+#[cfg(unix)]
+use std::{fs::File, path::Path};
 
 #[test]
 fn one_unreadable_session_is_listed_with_the_others() -> io::Result<()> {
@@ -52,5 +56,55 @@ fn one_unreadable_session_is_listed_with_the_others() -> io::Result<()> {
         let stop = store.stop_exact(&cwd, &directory, live.id(), true)?;
         assert!(stop.post_stop_verified);
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn unsure(profile: &Path, path: &Path) -> io::Result<usize> {
+    let rows = activity::workspaces(profile, &[(path, &File::open(path)?)])?;
+    Ok(rows[0].unverifiable_terminals)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_that_can_never_be_read_holds_only_the_checkout_it_may_run_in() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path().canonicalize()?;
+    let profile = root.join("profile");
+    let (own, other) = (root.join("own"), root.join("other"));
+    std::fs::create_dir(&own)?;
+    std::fs::create_dir(&other)?;
+    let store = Store::at(&profile)?;
+    assert!(store.start(&own, &[], &own).is_err());
+    let id = store.list()?[0].id;
+    let folder = profile.join("sessions").join(id.to_string());
+    let file = folder.join("session.sqlite3");
+    let owner = File::open(folder.join("owner.lock"))?;
+
+    // Only a part of the record is lost: it still says where.
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch("ALTER TABLE session RENAME COLUMN state TO lost")
+        .unwrap();
+    drop(db);
+    assert!(!activity::checkout_busy(&profile, &own)?);
+    owner.try_lock().map_err(io::Error::other)?;
+    let row = &store.placed()?[0];
+    assert_eq!((&row.cwd, row.state), (&own, State::Running));
+    assert!(activity::checkout_busy(&profile, &own)?);
+    assert!(!activity::checkout_busy(&profile, &other)?);
+
+    // All of it is lost: it may run anywhere until its program ends.
+    std::fs::write(
+        &file,
+        b"not a database, and long enough to say so".repeat(100),
+    )?;
+    let why = activity::checkout_busy(&profile, &other).unwrap_err();
+    let why = why.to_string();
+    assert!(why.contains(&id.to_string()), "{why}");
+    assert!(why.contains("Quit the program"), "{why}");
+    assert_eq!(unsure(&profile, &other)?, 1);
+    drop(owner);
+    assert!(!activity::checkout_busy(&profile, &own)?);
+    assert_eq!(unsure(&profile, &other)?, 0);
     Ok(())
 }

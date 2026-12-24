@@ -585,3 +585,31 @@ fn sizes_come_after_the_checks_and_sort_the_list() -> io::Result<()> {
     assert!(says(&h, "4 MB reclaimable so far"));
     Ok(())
 }
+
+#[test]
+fn a_running_session_that_cannot_be_read_is_named_with_what_to_do() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &[])?;
+    let id = record_run(&root.path().join("state"), &at["topic"])?;
+    let folder = root.path().join(format!("state/sessions/{id}"));
+    fs::write(
+        folder.join("session.sqlite3"),
+        "not a database, and long enough to say so",
+    )?;
+    let owner = fs::File::open(folder.join("owner.lock"))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    review(&mut h);
+    h.run_steps(2);
+    assert!(says(
+        &h,
+        &format!("No workspace can be deleted now: session {id}")
+    ));
+    assert!(says(&h, "Quit the program in it or restart the computer"));
+    assert!(!row(&h, "topic").swept());
+    drop(owner);
+    review(&mut h);
+    h.run_steps(2);
+    assert!(!says(&h, "No workspace can be deleted now"));
+    assert!(row(&h, "topic").swept());
+    Ok(())
+}
