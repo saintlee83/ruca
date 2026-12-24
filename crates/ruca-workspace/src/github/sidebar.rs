@@ -1,7 +1,7 @@
 //! Compact review data for the workspace list. A closed PR is evidence for
 //! this checkout only while the local branch still points at its exact tip.
 use super::{
-    ApiPull, PullRequest, api_pulls,
+    ApiPull, PullRequest, api_pulls, open_pulls,
     pull_details::{Header, lifecycle::Standing},
     repository, token,
 };
@@ -83,10 +83,16 @@ fn read(
                     .is_some_and(|base| base.full_name.eq_ignore_ascii_case(repo))
             })
     };
-    let open = api_pulls(base, token, "?state=open&per_page=100")?;
+    let (open, end) = open_pulls(base, token);
+    let all_open = match end {
+        Ok(all) => all,
+        Err(e) if open.is_empty() => return Err(e),
+        // The pages before it still have their cards.
+        Err(_) => false,
+    };
     let mut seen = Seen {
         open: open.iter().map(|pull| pull.number).collect(),
-        all_open: open.len() < 100,
+        all_open,
         closed: vec![],
     };
     let open: Vec<_> = open.into_iter().filter(matches).collect();
@@ -94,6 +100,8 @@ fn read(
         .iter()
         .filter(|pull| branches.contains(&pull.head.r#ref) || linked.contains(&pull.number))
         .map(|pull| (pull.number, pull.head.sha.clone()))
+        // The most badges one question asks for.
+        .take(100)
         .collect();
     let mut others = vec![];
     for number in linked {
@@ -189,7 +197,7 @@ mod tests {
             |base| read(base, None, true, &[], &[]).unwrap(),
         );
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].target, "/?state=open&per_page=100");
+        assert_eq!(requests[0].target, "/?state=open&per_page=100&page=1");
         assert!(
             requests[1]
                 .target
@@ -216,14 +224,27 @@ mod tests {
         assert_eq!(rows.open.len(), 1);
         assert!(rows.finished.is_empty());
         assert!(rows.seen.closed.is_empty());
-        // A full page may have another one behind it. It is not asked for.
-        let page: Vec<_> = (1..=100).map(|n| row(n, "acme/app", &sha, None)).collect();
-        let (rows, requests) = serve(vec![(200, json!(page).to_string())], |base| {
+        // A full page may have another one behind it.
+        let page = |numbers: std::ops::RangeInclusive<u64>| {
+            let rows: Vec<_> = numbers.map(|n| row(n, "acme/app", &sha, None)).collect();
+            (200, json!(rows).to_string())
+        };
+        let (rows, requests) = serve(vec![page(1..=100), page(101..=103)], |base| {
             read(base, None, false, &[], &[]).unwrap()
         });
-        assert_eq!(requests.len(), 1);
-        assert_eq!(rows.seen.open.len(), 100);
-        assert!(!rows.seen.all_open);
+        assert_eq!(requests[1].target, "/?state=open&per_page=100&page=2");
+        assert_eq!(rows.open.len(), 103);
+        assert!(rows.seen.all_open);
+        // What was read stays when a later page fails, and the last page that is asked for
+        // says nothing about the rest.
+        let (rows, _) = serve(vec![page(1..=100), (500, "{}".into())], |base| {
+            read(base, None, false, &[], &[]).unwrap()
+        });
+        assert_eq!((rows.open.len(), rows.seen.all_open), (100, false));
+        let steps = (0..10).map(|n| page(n * 100 + 1..=n * 100 + 100)).collect();
+        let (rows, requests) = serve(steps, |base| read(base, None, false, &[], &[]).unwrap());
+        assert_eq!(requests.len(), 10);
+        assert_eq!((rows.open.len(), rows.seen.all_open), (1000, false));
     }
 
     #[test]
@@ -255,12 +276,13 @@ mod tests {
         assert_eq!(rows.linked[0].standing, Standing::Merged);
         assert_eq!((rows.seen.open, rows.seen.closed), (vec![1], vec![4]));
 
-        // One behind a full first page is open all the same.
+        // One behind a page that could not be read is open all the same.
         let page: Vec<_> = (101..=200)
             .map(|n| row(n, "acme/app", "acme/app"))
             .collect();
         let steps = vec![
             (200, json!(page).to_string()),
+            (500, "{}".into()),
             (200, row(7, "fork/app", "acme/app").to_string()),
         ];
         let (rows, _) = serve(steps, |origin| {

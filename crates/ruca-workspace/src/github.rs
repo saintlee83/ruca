@@ -224,23 +224,33 @@ pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
 }
 
 fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
-    let mut rows: Vec<PullRequest> = Vec::new();
+    let (rows, end) = open_pulls(base, token);
+    end?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// The open pull requests, and whether these are all of them or why the next page was not read.
+fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool>) {
+    let mut rows: Vec<ApiPull> = Vec::new();
     // shortcut: the first 1,000 only, say so in the list if a repository has more open.
     for page in 1..=10 {
         let query = format!("?state=open&per_page=100&page={page}");
-        let read = api_pulls(base, token, &query)?;
-        let more = read.len() == 100;
+        let read = match api_pulls(base, token, &query) {
+            Ok(read) => read,
+            Err(e) => return (rows, Err(e)),
+        };
+        let more = read.len() >= 100;
         for pull in read {
             // One opened between two reads moves a row to the next page.
             if rows.iter().all(|row| row.number != pull.number) {
-                rows.push(pull.into());
+                rows.push(pull);
             }
         }
         if !more {
-            break;
+            return (rows, Ok(true));
         }
     }
-    Ok(rows)
+    (rows, Ok(false))
 }
 
 fn api_pulls(base: &str, token: Option<&str>, query: &str) -> io::Result<Vec<ApiPull>> {
