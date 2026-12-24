@@ -161,6 +161,8 @@ In **Chat**, expand a turn to see how long the agent worked, which files it read
 
 Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
 
+While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
+
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).

@@ -1,9 +1,10 @@
 //! Messages the user puts into the running turn instead of waiting for its end. Claude reads one
-//! after the tool that runs, or right after its reply, and says so by the message's id. One it
-//! did not read goes back to the queue; one nobody can tell about is shown, never sent again.
+//! after the tool that runs, or right after its reply; Codex does so too, but breaks off a reply
+//! it is still writing. Both say so by the message's id. One they did not read goes back to the
+//! queue; one nobody can tell about is shown, never sent again.
 use super::{Chats, OptionalExtension, Queued, Uuid, db_err, holds, invalid, now, params, row};
 use crate::chat::{
-    Provider, images,
+    Provider, codex_server, images,
     steps::{STEERED, Steer, Step},
 };
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -14,7 +15,7 @@ const REQUEUE: &str = "INSERT INTO chat_prompts(id,chat,prompt,revision,created,
      SELECT id,chat,prompt,revision+1,created,image_ids FROM chat_steers";
 
 /// `chat_steer_turns`: the turns that take messages, and whether they plan. `chat_steers`: the
-/// messages of a running turn, `sent` once its worker began to write them to Claude.
+/// messages of a running turn, `sent` once its worker began to write them to the agent.
 pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
     // Naming `prompt` in the update has the history search read the turn again.
     db.execute_batch(&format!(
@@ -48,7 +49,22 @@ pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Steerable {
     pub session: Uuid,
+    pub provider: Provider,
     pub plan: bool,
+}
+
+impl Steerable {
+    /// Why a message, written in Plan mode or not, has to wait for the end of this turn.
+    pub fn waits(&self, prompt: &str, plan: bool) -> Option<&'static str> {
+        if self.provider == Provider::Claude && prompt.starts_with('/') {
+            // Claude does not read one while it works, since it could be a command.
+            Some("A message that starts with / waits for the end of the turn")
+        } else if plan && !self.plan {
+            Some("A message written in Plan mode waits for the end of a turn that does not plan")
+        } else {
+            None
+        }
+    }
 }
 
 /// Whether Claude, as it starts, says it will tell which messages it read.
@@ -57,42 +73,39 @@ pub(in crate::chat) fn told(frame: &Value) -> bool {
     known.is_some_and(|known| known.iter().any(|name| name == "msg_lifecycle_v1"))
 }
 
-/// Why a message has to wait for the end of a turn that plans, or does not.
-pub fn waits(prompt: &str, plan: bool, planning: bool) -> Option<&'static str> {
-    if prompt.starts_with('/') {
-        // Claude does not read one while it works, since it could be a command.
-        Some("A message that starts with / waits for the end of the turn")
-    } else if plan && !planning {
-        Some("A message written in Plan mode waits for the end of a turn that does not plan")
-    } else {
-        None
-    }
-}
-
 fn immediate(db: &Connection) -> io::Result<Transaction<'_>> {
     Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)
 }
 
 impl Chats {
-    /// The turn a message can go into now. Only a Claude turn sent from the desktop has one, and
-    /// only while the chat's messages are not held back.
+    /// The turn a message can go into now. Only a turn sent from the desktop has one, to Claude or
+    /// to a Codex that can ask the user, and only while the chat's messages are not held back.
     pub fn steerable(&self, chat: Uuid) -> io::Result<Option<Steerable>> {
         if self.queue_delivery_paused(chat)? {
             return Ok(None);
         }
         self.db
             .query_row(
-                "SELECT s.session,s.plan FROM turns t JOIN chat_steer_turns s ON s.session=t.session
+                "SELECT s.session,s.plan,c.provider FROM turns t JOIN chat_steer_turns s ON s.session=t.session
                     JOIN chats c ON c.id=t.chat
-                 WHERE t.chat=? AND t.state='running' AND c.provider='claude'",
+                 WHERE t.chat=? AND t.state='running'",
                 [chat.to_string()],
-                |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()
             .map_err(db_err)?
-            .map(|(session, plan)| {
-                let session = session.parse().map_err(io::Error::other)?;
-                Ok(Steerable { session, plan })
+            .map(|(session, plan, provider)| {
+                Ok(Steerable {
+                    session: session.parse().map_err(io::Error::other)?,
+                    provider: Provider::stored(&provider),
+                    plan,
+                })
             })
             .transpose()
     }
@@ -116,7 +129,7 @@ impl Chats {
         let Some((prompt, plan)) = message else {
             return Ok(false);
         };
-        if let Some(why) = waits(&prompt, plan, turn.plan) {
+        if let Some(why) = turn.waits(&prompt, plan) {
             return Err(invalid(why));
         }
         tx.execute(
@@ -170,7 +183,7 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
-    /// The next message to write to Claude, given out once.
+    /// The next message to write to the agent, given out once.
     pub(in crate::chat) fn take_steer(&self, session: Uuid) -> io::Result<Option<Queued>> {
         // The worker asks often, and an update locks the profile even when it changes nothing.
         let waits: bool = self
@@ -210,7 +223,30 @@ impl Chats {
         Ok(format!("{line}\n"))
     }
 
-    /// Queues a message again that Claude did not read.
+    /// The message as `turn/steer` takes it. Its pictures are files, which have to stay until
+    /// Codex has read it.
+    pub(in crate::chat) fn steer_input(
+        &self,
+        (chat, session): (Uuid, Uuid),
+        message: &Queued,
+    ) -> io::Result<(Value, Option<images::ImageFiles>)> {
+        // A new folder each time: one refused before can come again, and the turn's own pictures
+        // lie beside it.
+        let mut dir = self.store.root.join(session.to_string());
+        let ids = &message.image_attachments;
+        if !ids.is_empty() {
+            for name in [images::DIRECTORY, &Uuid::new_v4().to_string()] {
+                dir.push(name);
+                crate::private::directory(&dir)?;
+            }
+        }
+        let prompt = message.prompt.clone();
+        let (_, files) = images::input(&self.db, chat, Provider::Codex, ids, prompt, &dir)?;
+        let paths = files.as_ref().map_or(&[][..], images::ImageFiles::paths);
+        Ok((codex_server::input(&message.prompt, paths), files))
+    }
+
+    /// Queues a message again that the agent did not read.
     pub(in crate::chat) fn return_steer(&self, session: Uuid, id: &str) -> io::Result<()> {
         let tx = immediate(&self.db)?;
         let which = [session.to_string(), id.to_owned()];
@@ -218,7 +254,7 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
-    /// The same for all that were written, once Claude has said its last word.
+    /// The same for all that were written, once the agent has said its last word.
     pub(in crate::chat) fn return_unread_steers(&self, session: Uuid) -> io::Result<()> {
         let tx = immediate(&self.db)?;
         back(&tx, "session=? AND sent", &[session.to_string()])?;
@@ -235,9 +271,9 @@ impl Chats {
             .map_err(db_err)
     }
 
-    /// Keeps what Claude reports of a message: read here, `after` that much of the answer, or
-    /// taken back unread. The step takes its place among the turn's `steps`. True when Claude
-    /// began to read it, and so owes it a reply.
+    /// Keeps what the agent reports of a message: read here, `after` that much of the answer, or
+    /// taken back unread. The step takes its place among the turn's `steps`. True when the
+    /// agent began to read it, and so owes it a reply.
     pub(in crate::chat) fn steer_reported(
         &self,
         session: Uuid,

@@ -5,7 +5,8 @@
 //! [`super::questions`] is the narrower way for remote callers.
 use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
-    invalid, now, params, plans, queued::steers,
+    invalid, now, params, plans,
+    queued::{Steerable, steers},
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -597,7 +598,12 @@ impl Desk {
         let (chat, session) = self.turn;
         if let Ok(Some(message)) = chats.take_steer(session) {
             // The plan can have been approved since it was sent.
-            let fits = steers::waits(&message.prompt, message.plan, self.planning).is_none();
+            let turn = Steerable {
+                session,
+                provider: Provider::Claude,
+                plan: self.planning,
+            };
+            let fits = turn.waits(&message.prompt, message.plan).is_none();
             match chats.steer_line(chat, &message).ok().filter(|_| fits) {
                 Some(line) => {
                     self.unread.push((message.id, message.plan));

@@ -200,6 +200,16 @@ fn check(opened: &Value, sandbox: &str) -> io::Result<String> {
         .ok_or_else(|| invalid("invalid provider session ID"))
 }
 
+/// A message of the user's with its pictures.
+pub(super) fn input(prompt: &str, images: &[PathBuf]) -> Value {
+    let images = images
+        .iter()
+        .map(|path| json!({"type":"localImage","path":path.to_string_lossy()}));
+    images
+        .chain([json!({"type":"text","text":prompt})])
+        .collect()
+}
+
 /// The running turn. Dropping it ends the server's input, and with it the server.
 pub(super) struct Server {
     thread: String,
@@ -215,18 +225,14 @@ impl Server {
         store: Store,
         turn: (Uuid, Uuid),
         thread: String,
-        input: ChildStdin,
+        pipe: ChildStdin,
         prompt: &str,
         images: &[PathBuf],
         effort: Option<&str>,
     ) -> (Self, JoinHandle<io::Result<()>>) {
-        let images = images
-            .iter()
-            .map(|path| json!({"type":"localImage","path":path.to_string_lossy()}));
-        let said = images.chain([json!({"type":"text","text":prompt})]);
-        let params = json!({"threadId":thread,"input":said.collect::<Vec<_>>(),"effort":effort});
+        let params = json!({"threadId":thread,"input":input(prompt, images),"effort":effort});
         let start = json!({"id":TURN,"method":"turn/start","params":params});
-        let (asker, writing) = Asker::start(store, turn, thread.clone(), input, start);
+        let (asker, writing) = Asker::start(store, turn, thread.clone(), pipe, start);
         let server = Self {
             thread,
             asker,
@@ -236,7 +242,8 @@ impl Server {
         (server, writing)
     }
 
-    /// The event with which `codex exec --json` says the same, if it does.
+    /// The event with which `codex exec --json` says the same, if it does. What became of a
+    /// message sent into the turn, which `exec` cannot take, is said as Claude says it.
     pub fn event(&mut self, frame: &Value) -> io::Result<Option<Value>> {
         if self.asker.takes(frame) {
             return Ok(None);
@@ -245,6 +252,8 @@ impl Server {
         let Some(method) = method else {
             return match frame["error"]["message"].as_str() {
                 Some(said) if frame["id"] == TURN => Err(io::Error::other(said)),
+                // A yes says only that the message waits for the model.
+                Some(_) => Ok(Some(steered(&frame["id"], "cancelled"))),
                 _ => Ok(None),
             };
         };
@@ -270,6 +279,9 @@ impl Server {
                 told["type"] = super::mcp_servers::REPORT.into();
                 Some(told)
             }
+            "item/started" if params["item"]["type"] == "userMessage" => {
+                Some(steered(&params["item"]["clientId"], "started"))
+            }
             "item/started" => {
                 item(&params["item"]).map(|item| json!({"type":"item.started","item":item}))
             }
@@ -293,6 +305,10 @@ impl Server {
             _ => None,
         })
     }
+}
+
+fn steered(message: &Value, state: &str) -> Value {
+    json!({"type":"command_lifecycle","command_uuid":message,"state":state})
 }
 
 fn plan(params: &Value) -> Value {

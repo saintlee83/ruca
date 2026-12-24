@@ -136,7 +136,7 @@ impl Bubble<'_> {
                     }
                 }
                 Fate::Unknown => {
-                    let said = "The turn ended before Ruca could tell whether Claude read this. Send it again if you still need it.";
+                    let said = "The turn ended before Ruca could tell whether the agent read this. Send it again if you still need it.";
                     let said = RichText::new(said).size(11.0).color(p.destructive);
                     ui.add(egui::Label::new(said).wrap());
                 }

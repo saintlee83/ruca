@@ -244,9 +244,8 @@ fn a_turn_that_takes_no_messages_offers_no_steer() -> io::Result<()> {
             // Sent from elsewhere, or its input is closed.
             "DELETE FROM chat_steer_turns"
         } else {
-            // It can ask the user, as Claude's can, and still takes no messages.
-            "INSERT INTO chat_ask_turns SELECT session FROM turns;
-             INSERT INTO chat_steer_turns SELECT session,0 FROM turns;"
+            // Over `exec`, though it was to ask the user.
+            "INSERT INTO chat_ask_turns SELECT session FROM turns"
         };
         f.db.execute_batch(rows).unwrap();
         let mut h = f.window(root.path(), provider, Behavior::default());
@@ -259,6 +258,25 @@ fn a_turn_that_takes_no_messages_offers_no_steer() -> io::Result<()> {
         assert_eq!(f.queue(), ["hello"]);
         assert!(f.steers().is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn a_codex_turn_that_takes_messages_offers_steer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path(), Provider::Codex)?;
+    f.db.execute_batch("INSERT INTO chat_steer_turns SELECT session,0 FROM turns")
+        .unwrap();
+    f.sessions
+        .chats()?
+        .queue_add(f.id, "from the card".into())?;
+    let mut h = f.window(root.path(), Provider::Codex, Behavior::default());
+    h.get_by_label("Steer").click();
+    h.run_steps(3);
+    send(&mut h, "/src by chord", Modifiers::COMMAND);
+    assert!(f.queue().is_empty());
+    assert_eq!(f.steers(), ["from the card", "/src by chord"]);
+    assert!(h.state().error.is_none(), "{:?}", h.state().error);
     Ok(())
 }
 
@@ -282,7 +300,7 @@ fn a_steered_message_is_seen_found_and_copied_after_the_turn() -> io::Result<()>
     let tops: Vec<_> = order.iter().map(|text| top(&h, text)).collect();
     assert!(tops.is_sorted(), "{tops:?}");
     assert!(h.query_all_by_value("Waiting to be read").next().is_none());
-    let unknown = "The turn ended before Ruca could tell whether Claude read this. Send it again if you still need it.";
+    let unknown = "The turn ended before Ruca could tell whether the agent read this. Send it again if you still need it.";
     assert!(says(&h, unknown));
 
     let at = h
