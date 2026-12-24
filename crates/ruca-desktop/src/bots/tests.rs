@@ -807,7 +807,7 @@ fn profile_updates_use_the_reviewed_role_and_leave_a_conflicting_edit_open() -> 
     h.run_steps(4);
     chats.rename_bot(one, "Elsewhere")?;
     pressed(&mut h, "Save");
-    h.get_by_label("Review the current bot profile");
+    h.get_by_label_contains("changed elsewhere since you opened it");
     assert!(h.state().new_bot.is_some());
     assert_eq!(chats.bot(one)?.role.name, "Elsewhere");
     assert_eq!(

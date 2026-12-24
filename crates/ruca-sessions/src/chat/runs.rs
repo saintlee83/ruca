@@ -5,6 +5,7 @@ mod lifecycle;
 mod location;
 pub mod peer;
 use super::*;
+pub(super) use lifecycle::ensure_schema;
 pub use lifecycle::is_worker_kept_open;
 use rusqlite::Transaction;
 use std::collections::BTreeSet;
@@ -33,7 +34,7 @@ impl Chats {
             return Err(invalid("Select a local workspace directory"));
         }
         let workspace = serde_json::to_vec(cwd.as_os_str())?;
-        lifecycle::ensure_schema(&self.db)?;
+        ensure_schema(&self.db)?;
         Ok(Runs {
             chats: self,
             cwd,
