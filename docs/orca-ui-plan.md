@@ -57,7 +57,7 @@ The default view of the app; backend already exists for every item — 13 tasks 
 - ✓ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar`
 - ✓ [S] Show loading and empty workspace rows, reset filters and cancel an in-progress creation — `sidebar/sections.rs`, `creation/progress.rs`. After Git starts, cancellation keeps the checkout and skips launch.
 - ✓ [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
-- ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — The list cursor supports the arrow keys, Home, End, Enter, and Cmd+Backspace.
+- ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — The list cursor supports the arrow keys, Home, End, Enter, and Cmd+Backspace. It stays on its workspace when the list changes. Deleting needs a workspace of that project to be open.
 - ✓ [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
 - ✓ [S] Word and flatten the project actions menu as Orca's — `sidebar.rs context_menu`
 - ✓ [S] Word the Remove Project dialog and count its workspaces and terminals — `sidebar.rs Prompt::RemoveProject`
@@ -293,7 +293,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 Composer behaviour on top of existing queue, attachment and options APIs — 10 tasks (S 5 · M 5 · L 0)
 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
-- ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/background.rs`, `chat/queued/delivery.rs`, `chat/queued/background.rs`. Any row can go next. Pause and edit holds apply across windows. The queue also goes on while its chat is not on screen, after each turn that completed. After a failure, a usage limit, a stop or a restart it waits until the chat is opened. Orca also waits in a chat on screen after a failure or a stop; Ruca sends the next message there.
+- ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/background.rs`, `chat/queued/delivery.rs`, `chat/queued/background.rs`. Any row can go next. Pause and edit holds apply across windows. The queue also goes on while its chat is not on screen, after each turn that completed. After a failure, a usage limit, a stop, a killed agent or a restart it waits, on screen or not, and says why. Resume queue, Send now or the next turn has it go on. Orca also delivers mail from other agents after a failure; in Ruca it waits with the queue.
 - ◐ [M] Attach any file, paste and drop images with thumbnails — `chat/pictures.rs, chat/documents.rs` — Choose or drop files and paste images. Send workspace references or include reviewed UTF-8 text. Arbitrary binary uploads remain open.
 - ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — The @ picker supports files, and bots as the recipient of a new draft. Notification pills are pending. Orca’s mentions of agents and chats give the provider an address for `orca orchestration send`, so they wait for agent orchestration.
 - ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
@@ -342,7 +342,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 - ◐ [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, mac_menu.rs` — The macOS View menu toggles the status bar. The in-app visibility menu and Settings are available on every desktop.
 - ✓ [S] Give the blame segment an icon, details tooltip and click-to-commit — `status_bar.rs, blame.rs`
 - ✓ [S] Add the Ports segment with a cross-workspace popover — `ports/popover.rs` — The popover groups workspace listeners from the local Ports snapshot. Windows limits the snapshot to the selected workspace.
-- ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs`
+- ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs` — It also works while the status bar is hidden, and Agent mode counts chats.
 - ✓ [L] Add the Resource Manager popover tree with per-session end — `status_bar/resources.rs` — The status bar counts attached terminals. Open Resource Manager for live CPU and memory, grouped sessions, a jump to each pane and a confirmation before stopping.
 - ✓ [M] Add the bottom-right card stack and disk-almost-full notice — `toast.rs, storage_notice.rs` — Local volumes trigger a dismissible, rate-limited warning with a storage review. Cleanup is manual.
 - ✓ [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
@@ -604,7 +604,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 A follow-up review identified these app-wide behaviors outside the original feature areas. They can be scheduled between earlier phases.
 
-- ◐ [M] Add native application, Edit, View, Window and Help menus — `mac_menu.rs` — macOS has native app, Edit, View, Window and Help menus. Platform menu parity, reload and extra update channels are pending.
+- ◐ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo entries, reload and extra update channels are pending.
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.
