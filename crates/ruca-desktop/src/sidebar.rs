@@ -4621,7 +4621,7 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter`, the one chosen before stays. It runs Git and reads the program.
+    /// Without a `formatter`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
         store: &Store,
         project: &Project,
