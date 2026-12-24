@@ -185,13 +185,14 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
 }
 
 /// The workspace path a picture link of a document in `dir` names, when it is a plain path
-/// that stays inside the workspace.
+/// that stays inside the workspace. A link writes a space or a Korean letter as `%XX`.
 fn resolve(dir: &Path, link: &str) -> Option<PathBuf> {
     if link.contains("://") || link.starts_with('#') || link.starts_with("data:") {
         return None;
     }
     let mut path = PathBuf::new();
-    for part in dir.join(link.split(['?', '#']).next()?).components() {
+    let link = crate::terminal_session::decode_uri_path(link.split(['?', '#']).next()?)?;
+    for part in dir.join(link).components() {
         match part {
             Component::Normal(name) => path.push(name),
             Component::ParentDir => {
@@ -262,7 +263,8 @@ pub fn with_pictures(
                 },
             );
         }
-        format!("![{}]({uri})", &found[1])
+        // In angle brackets: the workspace's own path can hold spaces and parentheses.
+        format!("![{}](<{uri}>)", &found[1])
     })
     .into_owned()
 }
@@ -272,6 +274,24 @@ pub(crate) struct Geometry {
     pub front_text: Option<egui::Rect>,
     pub body_top: f32,
     pub sections: Vec<egui::Rect>,
+}
+
+/// Where a click on a link that is not a web address is left, for the editor to take up.
+pub(crate) fn clicked_link() -> egui::Id {
+    egui::Id::new("markdown-preview-link")
+}
+
+/// A web address goes to the browser. Anything else names a file: the system would look for it
+/// in the folder Ruca was started in, or open it with whatever claims its scheme.
+fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
+    if crate::chat::web_link(href) {
+        ui.hyperlink_to(label, href);
+        return;
+    }
+    let link = ui.link(label).on_hover_text(href);
+    if link.clicked() || link.middle_clicked() {
+        ui.data_mut(|d| d.insert_temp(clicked_link(), href.to_owned()));
+    }
 }
 
 /// Draws the preview: the front matter's lines, then each section. Scrolls to the section
@@ -308,6 +328,7 @@ pub fn show(
         body_top: ui.cursor().top(),
         sections: Vec::new(),
     };
+    cache.render_link = Some(render_link);
     for (index, section) in sections(text, first_line).iter().enumerate() {
         let top = ui.cursor().top();
         let rendered =
@@ -318,6 +339,7 @@ pub fn show(
             ui.scroll_to_rect(rect, Some(Align::TOP));
         }
     }
+    cache.render_link = None;
     geometry
 }
 
@@ -387,7 +409,7 @@ mod tests {
         );
         assert_eq!(
             shown,
-            "![a](bytes://workspace/w/docs/img/a.png) ![b](https://x/b.png)"
+            "![a](<bytes://workspace/w/docs/img/a.png>) ![b](https://x/b.png)"
         );
         // Another workspace's picture at the same path is read for it, not taken from the first.
         let read = std::cell::Cell::new(0);
@@ -402,7 +424,26 @@ mod tests {
                 Some((vec![2], None))
             },
         );
-        assert_eq!(other, "![a](bytes://workspace/v/docs/img/a.png)");
+        assert_eq!(other, "![a](<bytes://workspace/v/docs/img/a.png>)");
         assert_eq!(read.get(), 1);
+        // A link's escapes are read, and the picture is still one under a path with spaces.
+        let spaced = with_pictures(
+            &ctx,
+            "![a](my%20img/%EA%B7%B8%EB%A6%BC.png)",
+            Path::new("/My (work)"),
+            Path::new(""),
+            &mut given,
+            |path| {
+                assert_eq!(path, Path::new("my img/그림.png"));
+                Some((vec![3], None))
+            },
+        );
+        let images: Vec<_> = parser(&spaced)
+            .filter_map(|event| match event {
+                Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, ["bytes://workspace/My (work)/my img/그림.png"]);
     }
 }
