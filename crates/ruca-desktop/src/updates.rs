@@ -1,7 +1,7 @@
 use crate::job::Job;
 use eframe::egui;
 use ruca_update::Update;
-use std::{ffi::OsString, io, path::PathBuf};
+use std::{ffi::OsString, io, path::PathBuf, sync::Arc};
 
 enum Reply {
     Checked(Update),
@@ -10,7 +10,7 @@ enum Reply {
 #[derive(Default)]
 pub(super) struct Updates {
     open: bool,
-    checked: Option<Update>,
+    checked: Option<Arc<Update>>,
     pending: Option<Job<Reply>>,
     message: Option<String>,
 }
@@ -54,20 +54,35 @@ impl Updates {
             });
         }
     }
+    /// Downloads the checked installer into `dir`. It stays on offer until one is saved.
+    fn save(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        let Some(update) = self.checked.clone() else {
+            return;
+        };
+        self.start(ctx, move || {
+            update.download(&dir).map(Reply::Downloaded).map_err(|e| {
+                io::Error::other(format!(
+                    "Could not save the installer in {}: {e}. Try again or choose another folder.",
+                    dir.display()
+                ))
+            })
+        });
+    }
     pub fn show(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.pending
             && let Some(reply) = job.poll()
         {
             self.pending = None;
             match reply {
-                Ok(Reply::Checked(u)) => self.checked = Some(u),
+                Ok(Reply::Checked(u)) => self.checked = Some(Arc::new(u)),
                 Ok(Reply::Downloaded(p)) => {
+                    self.checked = None;
                     self.message = Some(format!("Verified installer saved to {}", p.display()));
                 }
                 Err(e) => self.message = Some(e.to_string()),
             }
         }
-        let mut open = self.open;
+        let (mut open, mut again) = (self.open, false);
         egui::Window::new("Software updates")
             .open(&mut open)
             .show(ctx, |ui| {
@@ -77,7 +92,10 @@ impl Updates {
                 if let Some(m) = &self.message {
                     ui.label(m);
                 }
-                if let Some(u) = &self.checked {
+                if self.pending.is_none() && self.message.is_some() && self.checked.is_none() {
+                    again = ui.button("Check again").clicked();
+                }
+                if let Some(u) = self.checked.clone().filter(|_| self.pending.is_none()) {
                     if !u.available() {
                         ui.label("This version is up to date.");
                         return;
@@ -88,15 +106,83 @@ impl Updates {
                         ("verified-installer", u.version(), &u.artifact().file),
                         None,
                     ) {
-                        let u = self.checked.take().unwrap();
-                        self.start(ctx, move || {
-                            u.download(&dir)
-                                .map(Reply::Downloaded)
-                                .map_err(|e| io::Error::other(e.to_string()))
-                        });
+                        self.save(ctx, dir);
                     }
                 }
             });
         self.open = open;
+        if again {
+            self.open(ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn an_installer_that_could_not_be_saved_stays_on_offer() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let package = temp.path().join("ruca-test.zip");
+        fs::write(&package, "installer")?;
+        let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let secret = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
+        let key = temp.path().join("publisher.pub");
+        fs::write(&key, STANDARD.encode(secret.public_key()))?;
+        let release = ruca_update::Release {
+            version: ruca_update::Version::new(99, 0, 0),
+            artifacts: [(
+                ruca_update::target(),
+                ruca_update::describe(&package).map_err(io::Error::other)?,
+            )]
+            .into(),
+        };
+        let feed = temp.path().join("release.json");
+        fs::write(
+            &feed,
+            ruca_update::sign(&release, &secret).map_err(io::Error::other)?,
+        )?;
+        let update = Update::check(feed.to_str().unwrap(), &key).map_err(io::Error::other)?;
+        let folder = temp.path().join("downloads");
+        fs::create_dir(&folder)?;
+        // Downloaded before.
+        fs::write(folder.join("ruca-test.zip"), "mine")?;
+        let mut h = Harness::builder().build_state(
+            |ctx, updates: &mut Updates| updates.show(ctx),
+            Updates {
+                open: true,
+                checked: Some(Arc::new(update)),
+                ..Default::default()
+            },
+        );
+        let ctx = h.ctx.clone();
+        let mut save = |folder: &Path| {
+            h.state_mut().save(&ctx, folder.to_owned());
+            let until = Instant::now() + Duration::from_secs(60);
+            while h.state().pending.is_some() {
+                assert!(Instant::now() < until);
+                h.run_steps(1);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.run_steps(2);
+        };
+        save(&folder);
+        save(temp.path());
+        assert_eq!(fs::read(folder.join("ruca-test.zip"))?, b"mine");
+        h.get_by_label_contains("choose another folder");
+        h.get_by_label("Save verified installer…");
+        Ok(())
     }
 }

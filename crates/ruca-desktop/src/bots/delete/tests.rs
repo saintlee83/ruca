@@ -112,7 +112,7 @@ fn a_bot_at_work_is_kept_and_the_dialog_says_why() -> io::Result<()> {
     let (mut h, _, _, zebra, _) = setup(root.path())?;
     let chats = h.state().sessions.chats()?;
     let home = chats.open_bot_thread(zebra, HOME)?;
-    turn(root.path(), home, "queued")?;
+    turn(root.path(), home, "running")?;
     ask(&mut h, "Zebra");
     wait(&mut h, |h| says(h, "This bot is working."));
     pressed(&mut h, "Delete bot");

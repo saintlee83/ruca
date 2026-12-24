@@ -550,6 +550,14 @@ impl Terminal {
         self.session.output_at
     }
 
+    /// It is on screen. Behind another program's window nobody sees what happens in it.
+    fn look(&mut self, ctx: &egui::Context) {
+        if crate::status_bar::foreground(ctx) {
+            self.shown_at = Some(Instant::now());
+            self.unseen = false;
+        }
+    }
+
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports an agent that finished, or without its word a session
     /// that just went quiet, out of sight.
@@ -713,8 +721,7 @@ impl Terminal {
         workspace: Option<LinkWorkspace<'_>>,
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.finish_image();
-        self.shown_at = Some(Instant::now());
-        self.unseen = false;
+        self.look(ui.ctx());
         // The bell is answered by using the pane.
         if (self.rung || self.attention)
             && self.focused
