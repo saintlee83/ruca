@@ -13,7 +13,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 /// A window whose only agent is a script. It keeps its arguments, prompt and process IDs, and
 /// answers with `answer` once that is there. Its child outlives a script that is killed alone.
-fn window(root: &Path) -> io::Result<(Window, Uuid)> {
+pub(in crate::bots::memory) fn window(root: &Path) -> io::Result<(Window, Uuid)> {
     let (mut h, _, _, one, _) = setup(root)?;
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
@@ -46,7 +46,7 @@ fn window(root: &Path) -> io::Result<(Window, Uuid)> {
 }
 
 #[track_caller]
-fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
+pub(in crate::bots::memory) fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
     // macOS can take over 20 seconds to check a new script before its first run.
     let deadline = Instant::now() + Duration::from_secs(90);
     while !done(h) {
@@ -68,14 +68,14 @@ fn facts(h: &Window, bot: Uuid) -> Vec<(String, String)> {
     facts.map(|fact| (fact.text, fact.id)).collect()
 }
 
-fn texts(h: &Window, bot: Uuid) -> Vec<String> {
+pub(in crate::bots::memory) fn texts(h: &Window, bot: Uuid) -> Vec<String> {
     let mut texts: Vec<_> = facts(h, bot).into_iter().map(|(text, _)| text).collect();
     texts.sort();
     texts
 }
 
 /// An answer that merges, rewords and drops.
-fn answer(h: &Window, bot: Uuid) -> String {
+pub(in crate::bots::memory) fn answer(h: &Window, bot: Uuid) -> String {
     let facts = facts(h, bot);
     let id = |text: &str| &facts.iter().find(|(said, _)| said == text).unwrap().1;
     format!(
@@ -94,7 +94,7 @@ fn tick(h: &mut Window, label: &str) {
     h.run_steps(3);
 }
 
-const BEFORE: [&str; 4] = [
+pub(in crate::bots::memory) const BEFORE: [&str; 4] = [
     "Friday is ship day",
     "Old office",
     "Ship on Fridays",

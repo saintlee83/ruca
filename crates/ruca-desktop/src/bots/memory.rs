@@ -5,10 +5,14 @@ use crate::{job::Job, review::CommitAgent};
 use eframe::egui::{self, Context, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
-    chat::memory::{Entry, Fact, Receipt},
+    chat::{
+        memory::{Entry, Fact, Receipt},
+        schedule::tidy_up::TidyUp,
+    },
 };
 use std::{collections::HashSet, io};
 
+pub(super) mod nightly;
 #[cfg(test)]
 mod tests;
 pub(super) mod tidy;
@@ -28,6 +32,7 @@ struct Read {
     history: Vec<Entry>,
     /// More facts, and more changes, than were read.
     more: [bool; 2],
+    upkeep: TidyUp,
 }
 
 enum Write {
@@ -58,6 +63,7 @@ pub(super) struct Memory {
     note: Option<&'static str>,
     error: Option<String>,
     tidy: tidy::Tidy,
+    upkeep: nightly::Upkeep,
 }
 
 fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Read> {
@@ -87,6 +93,7 @@ fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Read> {
         facts,
         history,
         more,
+        upkeep: chats.tidy_up(bot)?,
     })
 }
 
@@ -110,6 +117,19 @@ fn made_at(ms: u64) -> String {
         .unwrap_or_default()
 }
 
+fn change(ui: &mut Ui, entry: &Entry) {
+    let summary = match (&entry.old, &entry.new) {
+        (None, Some(new)) => format!("Added: {new}"),
+        (Some(_), Some(new)) => format!("Edited: {new}"),
+        (Some(old), None) => format!("Forgot: {old}"),
+        (None, None) => return,
+    };
+    ui.add(egui::Label::new(summary).wrap());
+    if let (Some(old), Some(_)) = (&entry.old, &entry.new) {
+        ui.add(egui::Label::new(RichText::new(format!("Before: {old}")).weak()).wrap());
+    }
+}
+
 impl Memory {
     pub(super) fn show(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
         self.open = true;
@@ -128,7 +148,7 @@ impl Memory {
     }
 
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) {
-        if self.tidy.poll() {
+        if self.tidy.poll() | self.upkeep.poll() {
             self.load(ctx, sessions, bot);
         }
         if let Some(result) = self.saving.as_ref().and_then(|(_, job)| job.poll()) {
@@ -199,6 +219,7 @@ impl Memory {
             Tab::Facts => {
                 self.tidy
                     .ui(ui, sessions, bot, agent, !read.facts.is_empty());
+                self.upkeep.ui(ui, sessions, bot, agent, &read.upkeep);
                 self.facts(ui, sessions, bot, &read);
             }
             Tab::History => self.history(ui, sessions, bot, &read),
@@ -338,18 +359,9 @@ impl Memory {
         }
         let undone: HashSet<_> = read.history.iter().filter_map(|e| e.undo_of).collect();
         for entry in &read.history {
-            let summary = match (&entry.old, &entry.new) {
-                (None, Some(new)) => format!("Added: {new}"),
-                (Some(_), Some(new)) => format!("Edited: {new}"),
-                (Some(old), None) => format!("Forgot: {old}"),
-                (None, None) => continue,
-            };
             ui.push_id(entry.seq, |ui| {
                 ui.separator();
-                ui.add(egui::Label::new(summary).wrap());
-                if let (Some(old), Some(_)) = (&entry.old, &entry.new) {
-                    ui.add(egui::Label::new(RichText::new(format!("Before: {old}")).weak()).wrap());
-                }
+                change(ui, entry);
                 ui.horizontal(|ui| {
                     ui.weak(made_at(entry.at_ms));
                     if entry.undo_of.is_some() {
