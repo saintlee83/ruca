@@ -124,9 +124,9 @@ fn a_program_copies_only_while_its_pane_is_shown() -> io::Result<()> {
         ..Default::default()
     };
     theme::set_terminal_prefs(&ctx, prefs);
-    let mut frame = |pane: Option<&mut Terminal>| {
+    let frame = |mut pane: Option<&mut Terminal>| {
         let output = ctx.run(Default::default(), |ctx| {
-            if let Some(pane) = pane {
+            if let Some(pane) = &mut pane {
                 pane.copy_for_program(ctx);
             }
         });
