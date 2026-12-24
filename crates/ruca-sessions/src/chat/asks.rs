@@ -1,5 +1,6 @@
 //! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, Copilot's and Gemini's in
+//! or its questions. Claude's are here, what its MCP servers ask for in `asks/claude_mcp.rs`,
+//! Codex's in `asks/codex.rs`, Copilot's and Gemini's in
 //! `asks/acp.rs`, and OpenCode 1's in `asks/opencode.rs`. The worker writes each request down and waits, however long it takes; any window
 //! of the profile can answer it, also one opened later. Without an answer nothing runs.
 //! [`super::questions`] is the narrower way for remote callers.
@@ -22,6 +23,7 @@ use std::{
 };
 
 pub(super) mod acp;
+mod claude_mcp;
 pub(super) mod codex;
 pub mod form;
 pub(super) mod opencode;
@@ -220,10 +222,13 @@ fn arguments(input: &Map<String, Value>) -> Vec<(String, String)> {
 }
 
 impl Wants {
-    /// Reads a `can_use_tool` request, or says why it cannot be shown.
+    /// Reads a request, or says why it cannot be shown.
     fn read(request: &Value) -> Result<Self, &'static str> {
         if codex::asked(request) {
             return codex::read(request);
+        }
+        if claude_mcp::asked(request) {
+            return claude_mcp::read(request);
         }
         const UNREADABLE: &str = "Ruca could not read this permission request, so it was refused.";
         let name = text(&request["tool_name"]).ok_or(UNREADABLE)?;
@@ -388,6 +393,9 @@ fn decision(request: &Value, answer: &Answer) -> Value {
     if codex::asked(request) {
         return codex::decision(request, answer);
     }
+    if claude_mcp::asked(request) {
+        return claude_mcp::decision(request, answer);
+    }
     let Some(wants) = Wants::read(request)
         .ok()
         .filter(|wants| wants.said(answer).is_some())
@@ -433,7 +441,7 @@ fn decision(request: &Value, answer: &Answer) -> Value {
 
 fn respond(frame: &Value, mut decision: Value) -> Value {
     let (id, request) = (&frame["request_id"], &frame["request"]);
-    if request["subtype"] != "can_use_tool" {
+    if request["subtype"] != "can_use_tool" && !claude_mcp::asked(request) {
         return json!({"type":"control_response","response":{
             "subtype":"error","request_id":id,"error":"Ruca does not support this request"}});
     }
@@ -450,6 +458,8 @@ pub(super) struct Asker(Sender<Said>);
 enum Said {
     Asked(Value),
     Withdrawn(Value),
+    /// An MCP server says that a page it wanted opened is done.
+    PageDone(Value),
     /// Claude is in Plan mode from now on, or no longer; and whether it tells what it reads.
     Planning(bool, bool),
     /// The same, as a reply begins.
@@ -488,6 +498,7 @@ impl Asker {
                 planning: mode.1,
                 input,
                 waiting: vec![],
+                opened: vec![],
                 steerable: false,
                 behind: vec![],
                 settling: None,
@@ -514,6 +525,9 @@ impl Asker {
                 (Said::Asked(frame.clone()), true)
             }
             Some("control_cancel_request") => (Said::Withdrawn(frame["request_id"].clone()), true),
+            Some("system") if frame["subtype"] == "elicitation_complete" => {
+                (Said::PageDone(frame.clone()), true)
+            }
             Some("system") if frame["permissionMode"].is_string() => {
                 let planning = frame["permissionMode"] == "plan";
                 let said = if frame["subtype"] == "init" {
@@ -575,6 +589,7 @@ struct Desk {
     planning: bool,
     input: ChildStdin,
     waiting: Vec<Waiting>,
+    opened: Vec<claude_mcp::Opened>,
     /// Claude says which messages it read, so the user can send some into the turn.
     steerable: bool,
     /// What runs in the background. The user can stop it only while the input is open.
@@ -652,6 +667,11 @@ impl Desk {
                         }
                     }
                 }
+                Ok(Said::PageDone(notice)) => {
+                    if let Some(chats) = &chats {
+                        self.page_done(chats, &notice);
+                    }
+                }
                 // Asked again, it keeps the card it has.
                 Ok(Said::Asked(frame)) if self.at(&frame["request_id"]).is_some() => {}
                 Ok(Said::Asked(mut frame)) => {
@@ -667,6 +687,13 @@ impl Desk {
                     }
                     match self.open(chats.as_ref(), &frame) {
                         Ok(item) => self.waiting.push(Waiting { item, frame }),
+                        Err(why) if claude_mcp::asked(&frame["request"]) => {
+                            // A refusal has no words for Claude, so the user reads them.
+                            if let Some(chats) = &chats {
+                                let _ = chats.note_refused(self.turn, Provider::Claude, &why);
+                            }
+                            self.write(&respond(&frame, claude_mcp::refusal()));
+                        }
                         Err(why) => self.write(&respond(&frame, denial(&why))),
                     }
                 }
@@ -692,6 +719,7 @@ impl Desk {
                         {
                             self.leave_plan(chats);
                         }
+                        self.keep_opened(&asked, &decision);
                         self.write(&respond(&asked.frame, decision));
                     }
                 }
@@ -954,6 +982,8 @@ impl Chats {
             .map_err(db_err)?;
         let refused = if codex::asked(request) {
             codex::refusal(request)
+        } else if claude_mcp::asked(request) {
+            claude_mcp::refusal()
         } else {
             denial("This request ended without an answer from the user.")
         };
