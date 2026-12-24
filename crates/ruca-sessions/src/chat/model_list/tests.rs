@@ -135,6 +135,7 @@ cat > /dev/null; echo done > ended"#,
 fn each_opencode_is_asked_its_own_way() -> io::Result<()> {
     let f = Fixture::new()?;
     let script = r#"case "$*" in
+--version) [ ! -f version ] || cat version ;;
 models) echo 'Loading'; echo 'openai/gpt-5.5'; echo 'router/a/b:free'; [ ! -f broken ] ;;
 'api --standalone model.list') cat list ;;
 *) exit 9 ;;
@@ -145,10 +146,13 @@ esac"#;
     let names = ["openai/gpt-5.5", "router/a/b:free"].map(|name| (name, name));
     assert_eq!(f.ask(Provider::OpenCode, &first)?, listed(&names));
     let second = f.agent("opencode2", script)?;
-    assert_eq!(
-        f.ask(Provider::OpenCode, &second)?,
-        listed(&[("b/m", "b/m")])
-    );
+    let models = listed(&[("b/m", "b/m")]);
+    assert_eq!(f.ask(Provider::OpenCode, &second)?, models);
+    // The version a program tells counts more than its name.
+    fs::write(f.dir().join("version"), "2.2.7\n")?;
+    assert_eq!(f.ask(Provider::OpenCode, &first)?, models);
+    fs::write(f.dir().join("version"), "1.19.6\n")?;
+    assert_eq!(f.ask(Provider::OpenCode, &second)?, listed(&names));
     fs::write(f.dir().join("broken"), "")?;
     assert!(f.ask(Provider::OpenCode, &first).is_err());
     Ok(())

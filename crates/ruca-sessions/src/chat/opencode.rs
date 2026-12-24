@@ -1,3 +1,5 @@
+//! OpenCode by `opencode run`. Version 2 has a server for each run (`--standalone`) and an `api`
+//! command, version 1 neither. Both print the same events.
 use super::*;
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -8,13 +10,25 @@ pub(super) fn session_id(id: &str) -> bool {
     })
 }
 
+/// Whether `exe` says it is OpenCode 1. The name does not tell: both are installed as `opencode`.
+fn is_first(exe: &Path) -> io::Result<bool> {
+    let mut probe = Command::new(exe);
+    shell_env::apply(&mut probe);
+    Ok(copilot::ask_version(&mut probe)?.is_some_and(|version| version.0 < 2))
+}
+
+/// Completes the command that sends a turn. Whether it is for OpenCode 1.
 pub(super) fn command(
     exe: &Path,
     cmd: &mut Command,
     cwd: &Path,
     previous: Option<&str>,
-) -> io::Result<()> {
-    if let Some(id) = previous {
+) -> io::Result<bool> {
+    let first = is_first(exe)?;
+    if first {
+        // It takes PWD for its folder, which here is the one Ruca was started in.
+        cmd.env_remove("PWD");
+    } else if let Some(id) = previous {
         // OpenCode 2 creates a session when --session names an unknown ID. Check the local
         // session metadata before handing the CLI a prompt meant for an existing conversation.
         let param = format!("sessionID={id}");
@@ -23,11 +37,73 @@ pub(super) fn command(
             return Err(invalid("saved OpenCode session is unavailable"));
         }
     }
-    cmd.args(["run", "--standalone", "--format", "json"]);
+    cmd.arg("run");
+    if !first {
+        cmd.arg("--standalone");
+    }
+    cmd.args(["--format", "json"]);
     if let Some(id) = previous {
         cmd.args(["--session", id]);
     }
-    Ok(())
+    Ok(first)
+}
+
+/// Why OpenCode 1 ended without an answer, when it said so only in its diagnostics.
+pub(super) fn ended(diagnostics: &str) -> Option<io::Error> {
+    diagnostics.lines().rev().map(str::trim).find_map(|line| {
+        if line == "Error: Session not found" {
+            return Some(invalid("saved OpenCode session is unavailable"));
+        }
+        let asked = line.strip_prefix("! permission requested: ")?;
+        let asked = asked.strip_suffix("; auto-rejecting")?;
+        Some(io::Error::other(format!(
+            "OpenCode stopped because it needs permission for {asked}, and a chat cannot give it. \
+             Allow it in OpenCode's own settings, then send the message again"
+        )))
+    })
+}
+
+/// What OpenCode 1 prints for `args`; none when it refuses or says more than `limit` bytes.
+fn printed(exe: &Path, args: &[&str], limit: u64) -> io::Result<Option<String>> {
+    // It ends before a pipe has taken a long text, which cuts it off. A file takes it at once.
+    let mut file = tempfile::tempfile()?;
+    let mut cmd = Command::new(exe);
+    shell_env::apply(&mut cmd);
+    let status = cmd
+        .env_remove("PWD")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() || file.metadata()?.len() > limit {
+        return Ok(None);
+    }
+    file.rewind()?;
+    let mut said = String::new();
+    file.read_to_string(&mut said)?;
+    Ok(Some(said))
+}
+
+/// The model of a message in an exported session.
+fn wrote(exported: &str, message: &str) -> Option<String> {
+    let session: Value = serde_json::from_str(exported).ok()?;
+    let mut messages = session["messages"].as_array()?.iter().rev();
+    let info = &messages.find(|m| m["info"]["id"] == message)?["info"];
+    named(&serde_json::json!({"providerID":info["providerID"],"id":info["modelID"]}))
+}
+
+/// The context window of `model` in `models --verbose`: a line with its name, then its JSON.
+fn listed_window(list: &str, model: &str) -> Option<u64> {
+    let list = format!("\n{list}");
+    let name = format!("\n{model}");
+    let info = list.match_indices(&name).find_map(|(at, _)| {
+        let info = list[at + name.len()..].trim_start();
+        let info = info.starts_with('{').then_some(info)?;
+        let mut values = serde_json::Deserializer::from_str(info).into_iter::<Value>();
+        values.next()?.ok()
+    })?;
+    info["limit"]["context"].as_u64().filter(|size| *size > 0)
 }
 
 /// Asks OpenCode's own API; none when it refuses or says more than `limit` bytes.
@@ -71,11 +147,25 @@ pub(super) fn named(model: &Value) -> Option<String> {
 /// it is `known` already.
 pub(super) fn window(
     exe: &Path,
+    first: bool,
     session: &str,
     message: &str,
     known: Option<(String, u64)>,
 ) -> Option<(String, u64)> {
     const LIMIT: usize = 32 * 1024 * 1024;
+    if first {
+        let model = wrote(
+            &printed(exe, &["export", session], LIMIT as u64).ok()??,
+            message,
+        )?;
+        if known.as_ref().is_some_and(|known| known.0 == model) {
+            return known;
+        }
+        let provider = model.split_once('/')?.0;
+        let list = printed(exe, &["models", provider, "--verbose"], LIMIT as u64).ok()??;
+        let size = listed_window(&list, &model)?;
+        return Some((model, size));
+    }
     let cwd = Path::new(".");
     let (session, message) = (
         format!("sessionID={session}"),

@@ -45,6 +45,12 @@ pub(super) fn read_version(text: &str) -> Option<Version> {
     })
 }
 
+/// Runs `probe`, an agent's program, for the version it says it has.
+pub(super) fn ask_version(probe: &mut Command) -> io::Result<Option<Version>> {
+    let said = probe.arg("--version").stdin(Stdio::null()).output()?;
+    Ok(ruca_terminal::agents::version_lines(&said.stdout, &said.stderr).find_map(read_version))
+}
+
 /// Completes the command that starts Copilot, once it is a version that can hold the turn.
 pub(super) fn command(cmd: &mut Command) -> io::Result<Version> {
     let mut probe = Command::new(cmd.get_program());
@@ -53,9 +59,7 @@ pub(super) fn command(cmd: &mut Command) -> io::Result<Version> {
         probe.env_remove(name);
     }
     cmd.arg("--acp");
-    let said = probe.arg("--version").stdin(Stdio::null()).output()?;
-    let version = ruca_terminal::agents::version_lines(&said.stdout, &said.stderr)
-        .find_map(read_version)
+    let version = ask_version(&mut probe)?
         .ok_or_else(|| invalid("Could not read the version of the installed Copilot CLI"))?;
     if version < OLDEST {
         return Err(invalid(
