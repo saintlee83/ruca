@@ -184,7 +184,10 @@ To recover unsent text between launches, enable **Settings → Chat → Remember
 
 Only text you type or paste is eligible. Attachments, reply selections, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 
-To take back a message in a Claude chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and Claude goes on from before it. Files on disk stay as they are. The chat has to be idle, and the turn before that message must have run in a Ruca that has this command.
+To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. Files on disk stay as they are. The chat has to be idle, and its agent must still have its own record of the conversation.
+
+- **Claude** — The turn before that message must have run in a Ruca that has this command, and Claude must not have summarized the conversation since.
+- **Codex** — This needs Codex 0.180.0 or later. Your next message goes to a fork of the conversation, so Codex's own list shows both. If the fork fails, nothing is sent and you can send the message again. For a turn that ran in an earlier Ruca, the command works if Ruca can tell for certain which of Codex's turns it was.
 
 In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest message are doing, as the agent reported them. Codex reports connections in **Ask for approval** and **Accept edits**; in other modes it names only the servers it used.
 
