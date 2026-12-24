@@ -926,6 +926,13 @@ impl Session {
         Ok(())
     }
 
+    /// A stop waits a moment for this session's program to end by itself.
+    fn ends_itself(&self) -> io::Result<()> {
+        self.db
+            .execute_batch("CREATE TABLE IF NOT EXISTS ends_itself(id INTEGER)")
+            .map_err(db_err)
+    }
+
     fn stop_requested(&self) -> io::Result<bool> {
         self.db
             .query_row("SELECT stop FROM session WHERE id=1", [], |row| row.get(0))
