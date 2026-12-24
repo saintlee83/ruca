@@ -720,7 +720,7 @@ When selecting, verify the checkout's `origin` and the specified GitHub CLI acco
 
 Ruca logs in and verifies the user ID before using a new token from the specified GitHub host `/user`. When a token is replaced, it reperforms this verification. A single process caches successful verifications for the same combination of host, login, and token for up to 5 minutes, retaining up to 128 entries in memory. The memory cache stores only the token hash. When a project explicitly selects an account, it re-verifies with the server.
 
-Use `ruca --json worktree reorder --worktree "$FIRST" --worktree "$SECOND"` to save a first-to-last list of active local Git worktrees. The returned count is zero when all saved ranks already fit the request. Reapply `worktree metadata --worktree "$FIRST" --order NUMBER` to give a row an explicit ascending manual order. [Paired order and rank rules](../ruca-host/README.md#save-worktree-display-order)
+Use `ruca --json worktree reorder --worktree "$FIRST" --worktree "$SECOND"` to save a first-to-last list of active local Git worktrees. A worktree given twice is refused. The returned count is zero when all saved ranks already fit the request. Reapply `worktree metadata --worktree "$FIRST" --order NUMBER` to give a row an explicit ascending manual order. [Paired order and rank rules](../ruca-host/README.md#save-worktree-display-order)
 
 ### Jira Data Center
 

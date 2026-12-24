@@ -1888,3 +1888,28 @@ fn a_closed_standard_output_ends_a_command_without_a_message() {
         assert_eq!(out.status.code(), Some(141), "{args:?}");
     }
 }
+
+#[test]
+fn a_worktree_order_with_a_duplicate_is_refused_and_names_it() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    ok(
+        root,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "fix", "--path", "fix",
+        ],
+    );
+    let reorder = |rows: &[&str]| {
+        let mut args = vec!["worktree", "reorder"];
+        args.extend(rows.iter().flat_map(|row| ["--worktree", row]));
+        text(root, &args)
+    };
+    let (success, _, error) = reorder(&["main", "fix", "./fix"]);
+    assert!(!success);
+    assert!(error.contains("fix is given more than once"), "{error}");
+    let (success, updated, error) = reorder(&["fix", "main"]);
+    assert!(success, "{error}");
+    let updated: Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(updated["result"]["updated"], 2, "the refusal saved nothing");
+}

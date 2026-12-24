@@ -31,6 +31,7 @@ use ruca_workspace::{
 use serde::Serialize;
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     io,
@@ -1523,10 +1524,20 @@ fn run(cli: Cli) -> io::Result<i32> {
                     "Choose at most 256 worktrees",
                 ));
             }
+            let mut seen = BTreeSet::new();
             let targets = worktree
                 .iter()
                 .map(|path| {
                     let (project, row) = resolve_workspace(&store, path)?;
+                    if !seen.insert(row.path.clone()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "{} is given more than once. Name each worktree once.",
+                                row.path.display()
+                            ),
+                        ));
+                    }
                     ruca_workspace::worktree_order::Target::capture(&store, &project, &row.path)
                 })
                 .collect::<io::Result<Vec<_>>>()?;
