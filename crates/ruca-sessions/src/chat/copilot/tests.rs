@@ -27,6 +27,13 @@ fn options(allow: &str) -> Value {
     ])
 }
 
+fn mode(full_access: bool) -> Options {
+    Options {
+        permission: full_access.then(|| "full-access".to_owned()),
+        ..Options::default()
+    }
+}
+
 fn answer(id: u64, options: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":options}})
 }
@@ -48,7 +55,7 @@ fn each_mode_is_written_and_confirmed_before_a_prompt() {
     for (full, wanted, other) in [(false, "off", "on"), (true, "on", "off")] {
         let opened = json!({"configOptions":options(other)});
         let mut good = peer(&[answer(1, options(other)), answer(2, options(wanted))]);
-        let enforced = prepare(&mut good, SESSION, &opened, full, ENFORCES).unwrap();
+        let enforced = prepare(&mut good, SESSION, &opened, &mode(full), ENFORCES).unwrap();
         assert_eq!(enforced, Some(wanted));
         let writes: Vec<_> = sent(&good)
             .iter()
@@ -68,7 +75,7 @@ fn each_mode_is_written_and_confirmed_before_a_prompt() {
         );
         // An answer that still shows the other mode ends the turn.
         let mut bad = peer(&[answer(1, options(other)), answer(2, options(other))]);
-        assert!(prepare(&mut bad, SESSION, &opened, full, ENFORCES).is_err());
+        assert!(prepare(&mut bad, SESSION, &opened, &mode(full), ENFORCES).is_err());
     }
 }
 
@@ -78,16 +85,73 @@ fn an_older_copilot_asks_and_cannot_have_full_access() {
     let done = json!({"jsonrpc":"2.0","id":1,"result":{}});
     let mut old = peer(std::slice::from_ref(&done));
     assert_eq!(
-        prepare(&mut old, SESSION, &opened, false, OLDEST).unwrap(),
+        prepare(&mut old, SESSION, &opened, &mode(false), OLDEST).unwrap(),
         None
     );
     assert_eq!(sent(&old)[0]["method"], "session/set_model");
-    let error = prepare(&mut peer(&[done]), SESSION, &opened, true, OLDEST).unwrap_err();
+    let error = prepare(&mut peer(&[done]), SESSION, &opened, &mode(true), OLDEST).unwrap_err();
     assert!(error.to_string().contains("1.0.119"));
 }
 
 #[test]
+fn an_older_copilot_is_given_only_a_model_it_lists() {
+    let opened = json!({"models":{"currentModelId":"gpt",
+        "availableModels":[{"modelId":"gpt","name":"GPT"},{"modelId":"next"}]}});
+    assert_eq!(
+        models(&opened),
+        [("gpt", "GPT"), ("next", "")].map(|(id, name)| (id.to_owned(), name.to_owned()))
+    );
+    let pick = |model: &str| Options {
+        model: Some(model.to_owned()),
+        ..Options::default()
+    };
+    let done = json!({"jsonrpc":"2.0","id":1,"result":{}});
+    let mut old = peer(&[done]);
+    prepare(&mut old, SESSION, &opened, &pick("next"), OLDEST).unwrap();
+    assert_eq!(sent(&old)[0]["params"]["modelId"], "next");
+    let mut other = peer(&[]);
+    let error = prepare(&mut other, SESSION, &opened, &pick("typed"), OLDEST).unwrap_err();
+    assert!(error.to_string().contains("does not offer the model typed"));
+    assert!(sent(&other).is_empty());
+}
+
+#[test]
+fn a_model_the_session_leaves_for_another_ends_the_turn() {
+    let config = |model: &str| {
+        let models = json!([{"name":"All","options":[{"value":"a"},{"value":"b"}]}]);
+        json!([
+            {"id":"model","type":"select","currentValue":model,"options":models},
+            {"id":"reasoning_effort","category":"thought_level","type":"select",
+             "currentValue":"low","options":[{"value":"low"}]},
+            {"id":"allow_all","category":"permissions","type":"select","currentValue":"off"},
+        ])
+    };
+    let chosen = Options {
+        model: Some("b".into()),
+        reasoning_effort: Some("low".into()),
+        ..Options::default()
+    };
+    let opened = json!({"configOptions":config("a")});
+    let run = |last: &str| {
+        let answers = [
+            answer(1, config("b")),
+            answer(2, config("b")),
+            answer(3, config(last)),
+        ];
+        prepare(&mut peer(&answers), SESSION, &opened, &chosen, ENFORCES)
+    };
+    assert_eq!(run("b").unwrap(), Some("off"));
+    assert!(
+        run("a")
+            .unwrap_err()
+            .to_string()
+            .contains("left the model b")
+    );
+}
+
+#[test]
 fn a_session_left_in_autopilot_returns_to_agent_or_is_refused() {
+    let ask = mode(false);
     let auto = AGENT_MODE.replace("agent", "autopilot");
     let mode = |current: &str, offered: &[&str]| {
         let offered: Vec<_> = offered.iter().map(|v| json!({"value":v})).collect();
@@ -95,10 +159,10 @@ fn a_session_left_in_autopilot_returns_to_agent_or_is_refused() {
     };
     let opened = json!({"configOptions":mode(&auto, &[&auto, AGENT_MODE])});
     let mut back = peer(&[answer(1, mode(AGENT_MODE, &[]))]);
-    prepare(&mut back, SESSION, &opened, false, OLDEST).unwrap();
+    prepare(&mut back, SESSION, &opened, &ask, OLDEST).unwrap();
     assert_eq!(sent(&back)[0]["params"]["value"], AGENT_MODE);
     let stuck = json!({"configOptions":mode(&auto, &[&auto])});
-    assert!(prepare(&mut peer(&[]), SESSION, &stuck, false, OLDEST).is_err());
+    assert!(prepare(&mut peer(&[]), SESSION, &stuck, &ask, OLDEST).is_err());
 }
 
 #[test]

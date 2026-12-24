@@ -56,6 +56,7 @@ impl Picker {
             provider,
             program: terminal,
             bound: None,
+            effort_of: None,
         };
         source.ask(ui.ctx(), sessions);
         let offer = source.offer(ui.ctx());
