@@ -263,7 +263,7 @@ In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest messag
 
 ### Project settings
 
-Save sparse checkout presets in the project settings to use them in **Create workspace**. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+Save sparse checkout presets in the project settings to use them in **Create workspace**. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 
@@ -392,7 +392,7 @@ Open Settings from the gear at the foot of the app rail, from the application me
 
 **General** shows the running version and whether this build has a configured update source. Search for **Workspace directory** or **Folder per project** to open the corresponding control inside **Workspace folder**. The General breadcrumb takes you back.
 
-Open **Settings → Shortcuts → Edit file in Ruca** to edit `keybindings.json` in the active profile. **Save keybindings** or Mod+S validates the file. External edits reload automatically. Diagnostics keep the last valid bindings active if the file is malformed or conflicts with another shortcut. Use **Reload from disk** to check again.
+Open **Settings → Shortcuts → Edit file in Ruca** to edit `keybindings.json` in the active profile. **Save keybindings** or Mod+S validates the file. External edits reload automatically. Diagnostics keep the last valid bindings active if the file is malformed or conflicts with another shortcut. A command on a fixed key, such as Mod+S, gets a warning. Use **Reload from disk** to check again.
 
 Closing the editor or reloading from disk asks before discarding unsaved edits. If another window changes the file, choose **Copy draft** to keep a copy of your changes before reloading.
 

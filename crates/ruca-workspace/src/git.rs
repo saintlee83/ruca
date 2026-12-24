@@ -344,7 +344,9 @@ pub(super) fn add_worktree(
                 dest.display()
             ))
         })?;
+    let mut stray_branch = false;
     let result = (|| {
+        crate::Store::new(profile.to_owned()).forget_previous(project, &dest)?;
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
         let mut add = git(&project.path);
         let _one_add =
@@ -374,7 +376,17 @@ pub(super) fn add_worktree(
             add.args(["-b", branch, "--"])
                 .args([dest.as_os_str(), OsStr::new(head)]);
         }
-        add.output().and_then(checked)
+        let absent = !existing
+            && git(&project.path)
+                .args(["show-ref", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{branch}"))
+                .status()?
+                .code()
+                == Some(1);
+        let output = add.output()?;
+        // Git makes the branch first, and ends with 255 when that step is what failed.
+        stray_branch = absent && !output.status.success() && output.status.code() != Some(255);
+        checked(output)
     })();
     if let Err(error) = result {
         // A failing post-checkout hook can leave a fully populated checkout and branch.
@@ -385,6 +397,13 @@ pub(super) fn add_worktree(
                 "{error}. The destination {} remains on disk. Inspect it and branch {branch} before retrying.",
                 dest.display()
             )));
+        }
+        if stray_branch {
+            // Git took its checkout back but not the branch, which would refuse the next try.
+            // Only while the branch is still where it was made.
+            let _ = git(&project.path)
+                .args(["update-ref", "-d", &format!("refs/heads/{branch}"), head])
+                .output();
         }
         return Err(error);
     }
