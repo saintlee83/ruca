@@ -13,7 +13,7 @@ ruca-env.workspace = true
 which = "8"
 serde.workspace = true
 portable-pty = { version = "0.9", optional = true }
-vt100 = { path = "vendor/vt100", version = "=0.18.1", default-features = false, optional = true }
+vt100 = { path = "vendor/vt100", version = "=0.18.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
