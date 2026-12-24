@@ -115,7 +115,7 @@ pub(crate) fn path_menu(ui: &mut Ui, worktree: &Path, path: &str) {
         ui.close();
     }
     if ui.button("Open in File Explorer").clicked() {
-        crate::sidebar::reveal(&full);
+        crate::sidebar::reveal(ui.ctx(), &full);
         ui.close();
     }
 }

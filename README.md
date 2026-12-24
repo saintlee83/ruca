@@ -78,7 +78,7 @@ Choose **Start** on an issue in **Tasks**. Review the prefilled prompt before la
 
 ### Review changes
 
-Compare edits inline or side by side. Right-click a changed line to send a note to a terminal agent.
+Compare edits inline or side by side. Click or drag over lines to add a note, then send it to an agent.
 
 [Review workflow →](docs/usage.md#review-changes)
 
@@ -142,13 +142,13 @@ Once installed, these agents work in **Chat** and in the **terminal**.
   <kbd>Claude Code</kbd> &nbsp;
   <kbd>Codex</kbd> &nbsp;
   <kbd>Gemini CLI</kbd> &nbsp;
-  <kbd>OpenCode</kbd>
+  <kbd>OpenCode</kbd> &nbsp;
+  <kbd>GitHub Copilot</kbd>
 </p>
 
-Run `cargo run --locked -- agent installed` to see which [terminal agents](crates/ruca-terminal/README.md) Ruca finds on your `PATH`.
+These work in the **terminal**. Run `cargo run --locked -- agent installed` to see which [terminal agents](crates/ruca-terminal/README.md) Ruca finds on your `PATH`.
 
 <p>
-  <kbd><img src="crates/ruca-desktop/assets/agents/copilot.png" alt="" width="16" valign="middle" /> GitHub Copilot</kbd> &nbsp;
   <kbd><img src="crates/ruca-desktop/assets/agents/cursor.png" alt="" width="16" valign="middle" /> Cursor</kbd> &nbsp;
   <kbd><img src="crates/ruca-desktop/assets/agents/amp.png" alt="" width="16" valign="middle" /> Amp</kbd> &nbsp;
   <kbd><img src="crates/ruca-desktop/assets/agents/cline.png" alt="" width="16" valign="middle" /> Cline</kbd> &nbsp;

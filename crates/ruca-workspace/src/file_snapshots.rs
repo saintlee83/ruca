@@ -219,16 +219,15 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
 /// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
 #[cfg(target_os = "linux")]
 fn pin(folder: &Path) -> io::Result<Dir> {
-    use rustix::{
-        fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
-        io::Errno,
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
-        // An older kernel, or a container that does not know it.
-        Err(Errno::NOSYS | Errno::PERM) => open(folder, flags, Mode::empty()),
-        opened => opened,
-    }?;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let only = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    // Those above it may only let the user through. `openat2` does it in one step, but not on
+    // older kernels and not in every container.
+    let mut at = open("/", OFlags::PATH | only, Mode::empty())?;
+    for part in folder.components().skip(1) {
+        at = openat(&at, part.as_os_str(), OFlags::PATH | only, Mode::empty())?;
+    }
+    let opened = openat(&at, ".", OFlags::RDONLY | only, Mode::empty())?;
     Ok(Dir::from_std_file(opened.into()))
 }
 
@@ -302,7 +301,7 @@ impl Walk<'_> {
         if repository || access::open_to_others(&dir) {
             return Ok(Found::Leave);
         }
-        let rights = Rights::of(&dir.metadata()?);
+        let rights = Rights::of(&dir)?;
         self.way.push((folder.to_vec(), Dir::from_std_file(dir)));
         Ok(Found::Take(0, rights))
     }
@@ -357,7 +356,7 @@ impl Walk<'_> {
             file => file?,
         };
         let meta = file.metadata()?;
-        let rights = Rights::of(&meta);
+        let rights = Rights::of(&file)?;
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
             if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
@@ -378,49 +377,62 @@ impl Snapshots {
             return Err(invalid("This folder is not in a Git repository."));
         }
         let dir = pin(&folder)?;
-        let ignored = |path: &Path| -> io::Result<bool> {
-            let mut git = git_in(&dir)?;
-            git.args(["check-ignore", "-q"]).arg(path);
-            Ok(output(&mut git, &[], until)?.1)
-        };
-        if ignored(Path::new("."))? {
+        if output(git_in(&dir)?.args(["check-ignore", "-q", "."]), &[], until)?.1 {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
         let profile = crate::canonical_path(profile)?;
-        // A snapshot would keep the snapshots, and change what the next one finds.
-        if let Ok(inside) = profile.strip_prefix(&folder)
-            && !ignored(&Path::new(".").join(inside))?
-        {
+        // An agent that may only write here could make Git run a command of its own, by the
+        // configuration of the snapshots.
+        if profile.starts_with(&folder) {
             return Err(invalid(
-                "Ruca keeps its own data in this folder, and Git does not ignore it.",
+                "Ruca keeps its own data in this folder, where an agent can change it.",
             ));
         }
         let said = run(
             git_in(&dir)?.args([
                 "rev-parse",
                 "--show-toplevel",
+                "--absolute-git-dir",
                 "--git-path",
                 "objects",
                 "--git-path",
-                "index.lock",
+                "index",
                 "--show-object-format",
             ]),
             &[],
             until,
         )?;
         let said: Vec<_> = git::git_line(&said)?.split('\n').collect();
-        let [top, objects, index_lock, format] = said[..] else {
+        let [top, own, objects, index, format] = said[..] else {
             return Err(invalid(
                 "The path of this folder has a line break, so its files have no snapshots.",
             ));
         };
         let top = crate::canonical_path(Path::new(top))?;
         let objects = crate::canonical_path(&folder.join(objects))?;
-        let index_lock = folder.join(index_lock);
+        // What Git lists says which files are new, and a rewind deletes those.
+        for said in [&top.join(".git"), Path::new(own), &folder.join(index)] {
+            let file = match File::open(said) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                file => file?,
+            };
+            if access::open_to_others(&file) {
+                return Err(invalid(
+                    "Other accounts can change this repository's Git data, so its files have no snapshots.",
+                ));
+            }
+        }
+        let index_lock = folder.join(format!("{index}.lock"));
 
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
+        // It can have got access rules from the profile's folder.
+        if access::open_to_others(&File::open(&place)?) {
+            return Err(invalid(
+                "Other accounts have access to the folder of Ruca's own data, so it keeps no snapshots of files there.",
+            ));
+        }
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
@@ -452,12 +464,21 @@ impl Snapshots {
             fs::create_dir_all(own.join("info"))?;
             fs::write(&attributes, ATTRIBUTES)?;
         }
-        let mut lent = objects.into_os_string().into_encoded_bytes();
-        // Git reads one path a line.
-        if lent.contains(&b'\n') {
-            lent.clear();
+        // Without them a snapshot copies all files into Ruca's own repository.
+        let lent = access::keeps_others_out(&objects, until)?
+            .then(|| objects.into_os_string().into_encoded_bytes())
+            // Git reads one path a line.
+            .filter(|lent| !lent.contains(&b'\n'))
+            .unwrap_or_default();
+        let alternates = own.join("objects/info/alternates");
+        // The index names objects that were only lent. Without it all files are read again.
+        if fs::read(&alternates).is_ok_and(|old| old != lent)
+            && let Err(e) = fs::remove_file(own.join("index"))
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
         }
-        fs::write(own.join("objects/info/alternates"), lent)?;
+        fs::write(alternates, lent)?;
         // Of a Git that was ended.
         match fs::remove_file(own.join("index.lock")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
@@ -491,7 +512,8 @@ impl Snapshots {
 
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
-    /// say: three octal digits, the group's number, a space and the path for each such file or folder.
+    /// say: three octal digits, the group's number, `d` for a download, a space and the path for
+    /// each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
         if access::open_to_others(&root) {
@@ -519,11 +541,12 @@ impl Snapshots {
         let mut walk = Walk {
             dir: &self.dir,
             way: vec![],
-            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root.metadata()?)))]),
+            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root)?))]),
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
-        let mut note = |path: &[u8], Rights { mode, group }: Rights| {
-            modes.extend(format!("{mode:03o}{group} ").bytes());
+        let mut note = |path: &[u8], rights: Rights| {
+            let mark = if rights.downloaded { "d" } else { "" };
+            modes.extend(format!("{:03o}{}{mark} ", rights.mode, rights.group).bytes());
             modes.extend(path);
             modes.push(0);
         };
@@ -535,7 +558,7 @@ impl Snapshots {
             match walk.look(path)? {
                 Found::Take(size, rights) => {
                     let program = rights.mode & 0o100 != 0;
-                    if rights.mode != if program { 0o755 } else { 0o644 } {
+                    if !rights.plain(if program { 0o755 } else { 0o644 }) {
                         note(path, rights);
                     }
                     if had.remove(path) {
@@ -552,7 +575,7 @@ impl Snapshots {
         }
         for (path, found) in &walk.folders {
             if let Found::Take(_, rights) = found
-                && rights.mode != Rights::USUAL.mode
+                && !rights.plain(Rights::USUAL.mode)
             {
                 note(path, *rights);
             }

@@ -368,3 +368,25 @@ fn a_watcher_reverting_the_disk_to_base_cannot_restart_writes_under_comparison()
 }
 
 mod utf16;
+
+#[test]
+fn overwrite_writes_a_file_deleted_on_disk_again_with_the_edits() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, root) = start(temp.path(), false)?;
+    fs::remove_file(root.join("a.txt"))?;
+    refresh(&mut h)?;
+    h.get_by_label("Keep My Edits").click();
+    h.run_steps(3);
+    let said = h.state().error.clone().unwrap();
+    assert!(said.contains("was deleted on disk"), "{said}");
+    assert!(!root.join("a.txt").exists());
+    h.state_mut().error = None;
+    h.run_steps(2);
+    h.get_by_label("Overwrite").click();
+    h.run_steps(4);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one\nabc\nend");
+    assert!(!h.state().has_edits());
+    assert!(h.query_by_label("Compare").is_none());
+    Ok(())
+}

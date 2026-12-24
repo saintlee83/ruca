@@ -26,15 +26,15 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
             11 => self.vt(),
             12 => self.ff(),
             13 => self.cr(),
-            // we don't implement shift in/out alternate character sets, but
-            // it shouldn't count as an "error"
-            14 | 15 => {}
+            14 | 15 => self.shift(b == 14),
             _ => self.callbacks.unhandled_control(&mut self.screen, b),
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
-        if let Some(i) = intermediates.first() {
+        if let [set @ (b'(' | b')')] = intermediates {
+            self.designate(*set == b')', b);
+        } else if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(
                 &mut self.screen,
                 Some(*i),
@@ -103,6 +103,8 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                 'b' => self.rep(canonicalize_params_1(params, 1)),
                 'd' => self.vpa(canonicalize_params_1(params, 1)),
                 'm' => self.sgr(params, unhandled),
+                's' if is_bare(params) => self.decsc(),
+                'u' if is_bare(params) => self.decrc(),
                 'r' => self.decstbm(canonicalize_params_decstbm(
                     params,
                     self.screen.grid().size(),
@@ -167,6 +169,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                         // Parser::process can see whether zero was explicit.
                         self.keyboard_query_or_reply = true;
                     }
+                    'C' if is_bare(params) => self.past_end(),
                     'J' => self
                         .decsed(canonicalize_params_1(params, 0), unhandled),
                     'K' => self
@@ -231,6 +234,10 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
             }
         }
     }
+}
+
+fn is_bare(params: &vte::Params) -> bool {
+    params.iter().all(|param| param == [0])
 }
 
 fn canonicalize_params_1(params: &vte::Params, default: u16) -> u16 {
