@@ -148,15 +148,17 @@ fn stop_all(ui: &mut Ui, running: &[Running], pressed: &mut Vec<String>) {
     }
     let left = stops().filter(|(_, stop)| !matches!(stop, Stop::Asked));
     let left: Vec<_> = left.map(|(call, _)| call.clone()).collect();
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        let label = if left.is_empty() {
-            "Stopping…"
-        } else {
-            "Stop all"
-        };
-        if controls::ghost_button(ui, !left.is_empty(), label).clicked() {
-            pressed.extend(left);
-        }
+    let label = if left.is_empty() {
+        "Stopping…"
+    } else {
+        "Stop all"
+    };
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if controls::ghost_button(ui, !left.is_empty(), label).clicked() {
+                pressed.extend(left);
+            }
+        });
     });
     ui.separator();
 }
@@ -180,7 +182,8 @@ pub(in crate::chat) fn show(ui: &Ui, running: Vec<Running>, viewport: Rect, fold
                 .fill(p.card)
                 .stroke((1.0, p.border))
                 .corner_radius(12)
-                .min_size(vec2(0.0, HEIGHT));
+                .min_size(vec2(0.0, HEIGHT))
+                .wrap_mode(egui::TextWrapMode::Extend);
             let chip = ui.add(chip);
             chip.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str())
