@@ -63,6 +63,9 @@ pub struct Saved {
     /// Local branch comparison choices for each reviewed workspace.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub review_comparisons: BTreeMap<String, crate::review::Selection>,
+    /// What a newer Ruca wrote here, kept for it.
+    #[serde(flatten)]
+    pub newer: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What the settings tab edits.
@@ -365,6 +368,9 @@ pub struct Settings {
     pub terminal_light_theme: String,
     pub custom_terminal_themes: Vec<crate::terminal_themes::CustomTheme>,
     pub terminal_overrides: Vec<(String, String)>,
+    /// What a newer Ruca wrote here, kept for it.
+    #[serde(flatten)]
+    pub newer: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -623,6 +629,7 @@ impl Default for Settings {
             terminal_light_theme: String::new(),
             custom_terminal_themes: vec![],
             terminal_overrides: vec![],
+            newer: Default::default(),
         }
     }
 }
