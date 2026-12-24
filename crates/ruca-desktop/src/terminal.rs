@@ -16,7 +16,7 @@ pub(crate) mod preview;
 mod prompt_title;
 mod search;
 mod session_title;
-use crate::terminal_session::Attachment;
+use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
@@ -633,11 +633,23 @@ impl Terminal {
         let pass = ctx.cumulative_pass_nr();
         let seen = self.drawn.is_some_and(|last| last + 1 >= pass);
         self.drawn = Some(pass);
-        if let Some(text) = self.session.take_clipboard()
+        if let Some(copied) = self.session.take_clipboard()
             && seen
             && theme::terminal_prefs(ctx).osc52
         {
-            ctx.copy_text(text);
+            match copied {
+                Copied::Text(text) => ctx.copy_text(text),
+                Copied::TooLarge => crate::toast::card(
+                    ctx,
+                    "osc52-too-large",
+                    "Terminal copy is too large",
+                    "A program tried to copy more than 768 KiB of text. The clipboard was not \
+                     changed. Copy a smaller part, or save the text to a file.",
+                    None,
+                    Default::default(),
+                    12.0,
+                ),
+            }
         }
     }
 

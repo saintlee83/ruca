@@ -104,6 +104,26 @@ impl<CB: crate::Callbacks> Parser<CB> {
         }
     }
 
+    /// Processes a snapshot of the screen that did not come from the program.
+    /// It may arrive in the middle of a sequence of the program, such as a
+    /// long clipboard write, and neither ends it nor becomes part of it.
+    pub fn process_snapshot(&mut self, bytes: &[u8]) {
+        let parser = core::mem::take(&mut self.parser);
+        let osc = core::mem::take(&mut self.osc);
+        let after_question = core::mem::take(&mut self.after_question);
+        self.process(bytes);
+        self.parser = parser;
+        self.osc = osc;
+        self.after_question = after_question;
+    }
+
+    /// Forgets a sequence whose rest was missed.
+    pub fn drop_partial_sequence(&mut self) {
+        self.parser = vte::Parser::new();
+        self.osc = crate::osc::Boundaries::default();
+        self.after_question = false;
+    }
+
     /// Resizes the terminal.
     ///
     /// When the screen height is decreased, this function does the following:

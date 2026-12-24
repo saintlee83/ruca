@@ -50,7 +50,7 @@ read -r _"#,
         view.status().unwrap();
         view.with_screen(|s| s.contents().contains("again"))
     });
-    assert_eq!(view.take_clipboard().as_deref(), Some("new"));
+    assert_eq!(view.take_clipboard(), Some(Copied::Text("new".into())));
     assert!(view.take_bell());
     Ok(())
 }

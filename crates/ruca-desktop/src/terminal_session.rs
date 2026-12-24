@@ -32,6 +32,14 @@ pub(super) struct Attachment {
     pub active_at: Instant,
 }
 
+/// What a program copied with OSC 52.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Copied {
+    Text(String),
+    /// More than the terminal takes: nothing of it was kept.
+    TooLarge,
+}
+
 /// The title the program last gave its window, as agents name their conversation, the
 /// bells it rang since they were last counted, and the directory its shell last reported.
 #[derive(Clone, Default)]
@@ -39,7 +47,7 @@ struct Titles(
     String,
     u32,
     directory::Directory,
-    Option<String>,
+    Option<Copied>,
     /// Legacy workers rely on the desktop to track modes and answer live queries.
     KeyboardModes,
     Vec<u8>,
@@ -109,8 +117,12 @@ impl Callbacks for Titles {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD.decode(data);
         if let Ok(Ok(text)) = decoded.map(String::from_utf8) {
-            self.3 = Some(text);
+            self.3 = Some(Copied::Text(text));
         }
+    }
+
+    fn copy_too_large(&mut self, _: &mut Screen) {
+        self.3 = Some(Copied::TooLarge);
     }
 }
 
@@ -188,7 +200,7 @@ impl Attachment {
     }
 
     /// What a program last copied with OSC 52 and nobody has taken yet.
-    pub fn take_clipboard(&mut self) -> Option<String> {
+    pub fn take_clipboard(&mut self) -> Option<Copied> {
         self.parser.callbacks_mut().3.take()
     }
 
@@ -250,8 +262,9 @@ impl Attachment {
             self.parser.screen_mut().set_scrollback(scroll);
         }
         if first != self.position {
-            // Output is missing, and with it perhaps the answer.
+            // Output is missing, and with it perhaps the answer and the rest of a copy.
             self.parser.callbacks_mut().7 = None;
+            self.parser.drop_partial_sequence();
         }
         replay(&mut self.parser, first, &bytes, &resets);
         if self.revision == u64::MAX {
@@ -270,7 +283,7 @@ impl Attachment {
             || first != self.position
             || first + bytes.len() as u64 != s.position
         {
-            self.parser.process(&s.bytes);
+            self.parser.process_snapshot(&s.bytes);
         }
         self.owner_keyboard = s.keyboard_flags;
         // Live owners answer in the PTY reader. Never type a historical query
@@ -363,7 +376,7 @@ impl Attachment {
     pub(super) fn clear(&mut self) -> io::Result<()> {
         // The scrollback and the screen are erased and the cursor goes home; a form feed
         // then asks a shell for its prompt and a full-screen program for its screen.
-        self.parser.process(b"\x1b[3J\x1b[2J\x1b[H");
+        self.parser.process_snapshot(b"\x1b[3J\x1b[2J\x1b[H");
         self.send(b"\x0c")
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -607,9 +620,74 @@ mod tests {
         assert_eq!(parser.callbacks().6, None);
         // OSC 52 copies the text it carries; a question for the clipboard copies nothing.
         parser.process(b"\x1b]52;c;aGVsbG8=\x07");
-        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
+        let copied = parser.callbacks_mut().3.take();
+        assert_eq!(copied, Some(Copied::Text("hello".into())));
         parser.process(b"\x1b]52;c;?\x07");
         assert_eq!(parser.callbacks().3, None);
+    }
+
+    #[test]
+    fn a_long_copy_arrives_whole_or_not_at_all() {
+        use base64::Engine;
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(3), n(24), 12, Titles::default());
+        let copy = |text: &str| {
+            let data = base64::engine::general_purpose::STANDARD.encode(text);
+            format!("\x1b]52;cp;{data}\x07").into_bytes()
+        };
+        let long = "긴 텍스트\n".repeat(30_000);
+        let mut parser = make();
+        for chunk in copy(&long).chunks(8192) {
+            parser.process(chunk);
+        }
+        let copied = parser.callbacks_mut().3.take();
+        assert!(copied == Some(Copied::Text(long.clone())));
+
+        // Three bytes make four characters of base64: this one is just over the limit.
+        for (size, whole) in [(786_425, true), (786_429, false)] {
+            let text = "x".repeat(size);
+            for chunk in copy(&text).chunks(8192) {
+                parser.process(chunk);
+            }
+            let copied = parser.callbacks_mut().3.take();
+            let expected = if whole {
+                Copied::Text(text)
+            } else {
+                Copied::TooLarge
+            };
+            assert!(copied == Some(expected), "{size}");
+        }
+        assert_eq!(parser.screen().contents(), "");
+
+        // A snapshot in the middle of a copy neither cuts nor prints it.
+        let bytes = copy(&long);
+        let (start, end) = bytes.split_at(40_009);
+        parser.process(start);
+        parser.process_snapshot(make().screen().state_formatted().as_bytes());
+        assert_eq!(parser.callbacks().3, None);
+        parser.process(end);
+        assert!(parser.callbacks_mut().3.take() == Some(Copied::Text(long)));
+        assert_eq!(parser.screen().contents(), "");
+        // A copy whose rest was missed is dropped, and what follows is ordinary output.
+        parser.process(start);
+        parser.drop_partial_sequence();
+        parser.process(b"next\x07");
+        assert_eq!(parser.callbacks().3, None);
+        assert_eq!(parser.screen().contents(), "next");
+    }
+
+    #[test]
+    fn a_title_that_never_ends_stays_short() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(24), 12, Titles::default());
+        parser.process(b"\x1b]2;");
+        for _ in 0..100 {
+            parser.process("한글 제목 ".repeat(100).as_bytes());
+        }
+        parser.process(b"\x07done");
+        let title = &parser.callbacks().0;
+        assert!(title.starts_with("한글") && title.len() <= 1024 + 3);
+        assert_eq!(parser.screen().contents(), "done");
     }
 
     #[test]
@@ -690,7 +768,8 @@ mod tests {
         parser
             .process(b"\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?2004h\x1b[HTUI\x1b]52;c;YQ==\x07\x07");
         let alternate = parser.screen().contents();
-        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("a"));
+        let copied = parser.callbacks_mut().3.take();
+        assert_eq!(copied, Some(Copied::Text("a".into())));
         assert_eq!(std::mem::take(&mut parser.callbacks_mut().1), 1);
         parser.process(b"\x1b[38;2;5;");
         assert_eq!(parser.screen_mut().set_scrollback_capacity(2), 2);
