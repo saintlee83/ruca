@@ -501,7 +501,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending: Orca lists all of it without reading which plugins are on, and its source does not show how the cache folders map to the `[plugins."name@market"]` entries of `config.toml`.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs`, `skills/codex_plugins.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude and Codex plugins. Codex plugins come from the `[plugins."name@market"]` entries of `config.toml` and the cached version Codex loads. Ruca bundles no skills. Not listed: Codex plugins installed through a ChatGPT account, whose on/off state is not on disk, and ones enabled only by system-wide Codex config.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
 - ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
 - ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
