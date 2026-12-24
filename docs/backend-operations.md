@@ -19,7 +19,7 @@ ruca-session run --cwd "$WORKTREE" task-add "$RUN" --bot "$BOT" --saved verify -
 ruca-session run --cwd "$WORKTREE" review "$RUN" --max-concurrent 2
 ```
 
-Use the `version` from this review. The foreground command waits for the plan to settle. Repeating it with the same plan resumes outstanding work.
+Use the `version` from this review. The foreground command waits for the plan to settle. It exits with an error when the run did not complete. Repeating it with the same plan resumes outstanding work.
 
 ```sh
 ruca-session run --cwd "$WORKTREE" coordinate "$RUN" --version "$VERSION" --max-concurrent 2

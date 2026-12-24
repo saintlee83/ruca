@@ -259,7 +259,26 @@ fn pictures_reach_every_recipient_or_nothing_is_posted() -> io::Result<()> {
     }
 
     f.settle(1, "completed")?;
+    // Starting the first member takes longer than a turn may stay without a worker.
+    f.chats
+        .db
+        .execute_batch(
+            "CREATE TEMP TRIGGER slow_start AFTER UPDATE OF state ON main.turns
+             BEGIN UPDATE turns SET created=1 WHERE state='queued'; END;",
+        )
+        .map_err(db_err)?;
     let post = f.chats.post_group_with_images(all(&f), &picture, worker)?;
+    let expired: u64 = f
+        .chats
+        .db
+        .query_row("SELECT count(*) FROM turns WHERE created=1", [], |r| {
+            r.get(0)
+        })
+        .map_err(db_err)?;
+    assert_eq!(
+        expired, 0,
+        "a waiting member could be ended before its start"
+    );
     assert_eq!(post.replies.len(), 2);
     for reply in &post.replies {
         let chat = reply.chat.parse().unwrap();

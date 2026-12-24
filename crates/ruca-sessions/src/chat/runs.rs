@@ -415,13 +415,8 @@ impl Runs<'_> {
             [run.to_string()],
         )
         .map_err(db_err)?;
-        tx.execute(
-            "DELETE FROM current_runs WHERE workspace=? AND run=?",
-            params![self.workspace, run.to_string()],
-        )
-        .map_err(db_err)?;
         // Claim the entire set before sending any signal. A protected or mismatched
-        // worker rolls back the run selection, all claims and any queued cancellation.
+        // worker rolls back the run state, all claims and any queued cancellation.
         let mut q = tx
             .prepare(
                 "SELECT w.task FROM run_workers w JOIN run_tasks k ON k.id=w.task WHERE k.run=?",
@@ -447,6 +442,12 @@ impl Runs<'_> {
         self.reconcile_run(run)?;
         let tx = self.write()?;
         tx.execute("UPDATE local_runs SET state='stopped',stopped=coalesce(stopped,?) WHERE id=? AND state='stopping'",params![now(),run.to_string()]).map_err(db_err)?;
+        // Selected until here, so an interrupted `stop current` can be repeated.
+        tx.execute(
+            "DELETE FROM current_runs WHERE workspace=? AND run=?",
+            params![self.workspace, run.to_string()],
+        )
+        .map_err(db_err)?;
         self.mark_coordinator_stop(run, "stopped")?;
         tx.commit().map_err(db_err)?;
         self.show(run)

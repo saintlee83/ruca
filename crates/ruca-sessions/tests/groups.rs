@@ -26,6 +26,7 @@ cat > latest-input
 echo run >> count
 printf '%s\n' "$*" > arguments
 if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 15; fi
+if grep -q FAIL_FIXTURE latest-input; then exit 43; fi
 case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
 "#).unwrap();
@@ -641,9 +642,12 @@ fn owner_gate_runs_one_reviewed_choice_only_after_approval() {
         f.json(&["bot", "gate", "--bot", &a, "list", "--status", "timeout"])[0]["id"],
         expire
     );
-    f.fail(&[
+    let late = [
         "bot", "gate", "--bot", &a, "resolve", &expire, "--saved", "draft",
-    ]);
+    ];
+    let late = f.cmd(&late).output().unwrap();
+    assert!(!late.status.success());
+    assert!(String::from_utf8_lossy(&late.stderr).contains("Create a new gate"));
     assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\nrun\n");
 }
 
@@ -900,4 +904,38 @@ fn a_paused_member_says_so_and_the_others_answer_with_their_own_settings() {
         arguments.contains("--permission-mode default"),
         "{arguments}"
     );
+}
+
+#[test]
+fn coordinate_exits_with_an_error_unless_the_run_completed() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    for (name, completes) in [("fine", true), ("FAIL_FIXTURE", false)] {
+        f.ok(&["bot", "save-prompt", &bot, "--name", name, "--prompt", name]);
+        let run = key();
+        let cli = |args: &[&str]| f.json(&[&["run", "--cwd", "a"], args].concat());
+        cli(&["create", "--objective", name, "--id", &run]);
+        cli(&["task-add", &run, "--bot", &bot, "--saved", name]);
+        let review = cli(&["review", &run]);
+        let version = review["version"].as_str().unwrap();
+        // The second call only reads the finished run.
+        for _ in 0..2 {
+            let args = [
+                "run",
+                "--cwd",
+                "a",
+                "coordinate",
+                &run,
+                "--version",
+                version,
+            ];
+            let out = f.cmd(&args).output().unwrap();
+            let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                status["status"],
+                if completes { "completed" } else { "failed" }
+            );
+            assert_eq!(out.status.success(), completes, "{status}");
+        }
+    }
 }
