@@ -418,3 +418,26 @@ fn an_inactive_draft_does_not_change_the_destination_for_the_next_search() {
         Some("upstream draft")
     );
 }
+
+#[test]
+fn pull_request_linear_and_jira_drafts_wait_in_their_own_workspace() {
+    let (first, second) = (Path::new("first"), Path::new("second"));
+    let mut tasks = Tasks::new(View::Issues, Source::GitHub);
+    tasks.select_workspace(first);
+    tasks.pulls = Some(Pulls::drafting(first, "My pull request"));
+    tasks.linear = linear::Tasks::drafting("My Linear issue");
+    tasks.jira = jira::Tasks::drafting("My Jira issue");
+
+    tasks.select_workspace(second);
+    assert!(tasks.pulls.is_none());
+    assert_eq!(tasks.linear.draft_title(), None);
+    assert_eq!(tasks.jira.draft_title(), "");
+
+    tasks.select_workspace(first);
+    let pulls = tasks.pulls.as_ref().unwrap();
+    assert_eq!(pulls.draft_title(), Some("My pull request"));
+    assert_eq!(pulls.path, first);
+    assert_eq!(tasks.linear.draft_title(), Some("My Linear issue"));
+    assert_eq!(tasks.jira.draft_title(), "My Jira issue");
+    assert!(tasks.issues.is_none() && tasks.drafts.is_empty());
+}

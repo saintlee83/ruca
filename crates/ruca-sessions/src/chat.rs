@@ -763,7 +763,10 @@ impl Chats {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match self.store.open(turn.session) {
-                Ok(session) => return session.stop(),
+                Ok(session) => {
+                    queued::upcoming::stop_asked(&self.db, turn.session)?;
+                    return session.stop();
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(20))
                 }
@@ -1033,10 +1036,16 @@ pub(super) fn run_turn_if_requested() -> bool {
         if changed != 1 {
             return Err(invalid("turn already started"));
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let over = crate::resources::turn_tree::guard().ok();
         let scrub = bots::own_tools::launch::scrub;
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if over.is_some_and(|over| over.load(std::sync::atomic::Ordering::Acquire)) {
+            crate::resources::turn_tree::wait_for_end();
+        }
         match &result {
             Ok(()) => {
                 chats
