@@ -16,9 +16,15 @@ cargo run --locked -p ruca-desktop
 
 On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app. A running terminal can stay alive and reconnect when you return.
 
-Open **Getting started** from the sidebar, **Settings → General** or the macOS Help menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
+Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
 When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
+
+### Application menu
+
+macOS shows the application, **Edit**, **View**, **Window** and **Help** menus in its menu bar. On Linux and Windows the same entries are in Ruca's window: choose **Application menu** (…) at the left end of the title row, above the app rail. **File** holds Settings, Restart and Exit there, and **Help** holds **About Ruca** with the running version. **About Ruca** opens **Settings → General**. An entry that has a shortcut shows the current one from **Settings → Shortcuts**.
+
+With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
 
 ### Desktop recovery
 
@@ -65,14 +71,15 @@ ruca file open src/main.rs --line 12 --column 3
 ruca file diff src/main.rs --staged --focus
 ruca terminal send --text "cargo test" --enter
 ruca terminal set-pane-title --title "Tests"
+ruca terminal send --interrupt
 ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
 ```
 
-`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first.
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first. Add `--tab` to `terminal close` for the whole tab, or `--worktree <path> --all` for every terminal of a workspace. `terminal send --interrupt` presses Ctrl+C.
 
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
-Register a plain directory with `repo add --kind folder --path <path>`. Run `worktree current` to find the innermost workspace that contains the current directory. The `repo remove --repo <path>` command unregisters a project and preserves its files and branches. Launch an installed agent in the terminal with a command such as `agent launch --agent codex --worktree <path>`. See `cargo run -- --help` for CLI options.
+Register a plain directory with `repo add --kind folder --path <path>`. Run `worktree current` to find the innermost workspace that contains the current directory. The `repo remove --repo <path>` command unregisters a project and preserves its files and branches. Launch an installed agent in the terminal with a command such as `agent launch --agent codex --worktree <path>`. `doctor` checks the tools a workspace needs, `ports list` shows its listening processes, and `cleanup scan` shows the size and changes of your worktrees. See `cargo run -- --help` for CLI options.
 
 ### Profiles and migration
 
@@ -89,24 +96,36 @@ The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`
 Open **Workspace options** above the list. **Group by** offers Project, Workspace status, PR status and None. **Sort by** offers name, agent activity, recent activity, project or manual order. Recent activity includes visits, terminal output and chat completions. The number on the options button counts active filters. **Reset filters** preserves the chosen sort and grouping.
 
 - **Pinned** stays at the top. To also see a pinned workspace in its normal group, enable **Keep pinned workspaces in their groups** under **Card display**. Keyboard navigation visits the workspace once.
-- Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back** restores the previous sort. Use **Parent & Children** to nest worktrees and **Board** to move them between status columns.
+- Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back to …** in the notice restores the previous sort. Use **Parent & Children** in a card's menu to nest worktrees and **Status** to move them between statuses. A profile from an earlier Ruca also has the **Workspace board** with a column for each status.
 - **PR status** groups open reviews under In review. Drafts and workspaces without a known review appear in In progress. Done and Closed require a matching branch and commit in the recent review history. Results depend on GitHub access and the available page of reviews.
 - **Card display** controls title style, project badges, activity summaries, notes, ports, links and agent density. **PR focused** leads with a matching PR title. Open a compact card’s **+N** row for its remaining agents. A folded parent summarizes its descendants.
 - **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
 - Other filters can hide primary or detached checkouts, CLI-created worktrees and worktrees created by paired clients. In the project menu, **Worktree visibility…** lets you choose which unrecorded worktrees stay visible. Older registrations can lack source information. Hiding a worktree keeps its files and sessions.
+- **Archive Worktree** in a card's menu takes the worktree off the list and keeps its files. To bring it back, choose it under **Archived** in its project.
+- **Hand to bot…** in a card's menu gives the workspace to a bot in a new chat. Agents that are open in the workspace go on.
+
+#### Deleting a workspace
+
+Right-click a card and choose **Delete**. Ruca removes the checkout from disk. Its branch and commits stay in the repository.
+
+- If the workspace holds changed, untracked or ignored files, unsaved edits or an unfinished merge or rebase, the dialog says so and offers **Force delete**. It lists what is lost for good. The branch and any child workspaces stay, and terminals open in its tabs are stopped.
+- Git removes commits that are on no branch after a while. The dialog shows a `git branch` command that keeps them. Choose **Copy command** and run it in the repository first.
+- Force delete refuses a workspace that is locked, pinned or contains other checkouts, and one where an agent or terminal outside its tabs still runs. A primary checkout cannot be deleted.
+- If only child workspaces hold it back, choose **Delete all** or **Detach and keep child workspaces**.
 
 #### Deleting several workspaces
 
 **Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
 
 - After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
+- **Run in background** closes the dialog while the deletion goes on. **Stop after this one** keeps the workspaces that are still waiting. For a deleted workspace with commits on no branch, the list shows the command that keeps them.
 - In the sidebar, Command-click (Ctrl-click on Linux and Windows) selects cards without opening them, and Shift-click selects a range. Right-click one of them and choose **Delete N Workspaces** to review just these. Primary checkouts cannot be selected. A card that is hidden, filtered out, or switched to another branch leaves the selection.
 
 #### Creating a workspace
 
 Choose **New workspace** and select a Git project. Start from the project default, another ref, or an existing branch under **Advanced**. **Fetch remote base before creating** refreshes a remote-tracking branch. If a fetch fails and Git has a cached commit, the notice identifies the fallback.
 
-**GitHub issue or PR…** accepts a number from Origin or Upstream, or a full GitHub.com URL. Press Enter or choose **Load**, review the result and confirm use of another repository if prompted. Escape closes the lookup and keeps the workspace form. **Use task** replaces the proposed branch and prompt. A PR can supply a checkout base only when its repository matches origin or upstream. Ruca checks that the fetched commit still matches the PR. A local branch does not confer permission to push to a fork.
+**Choose task…** accepts the number of an issue or pull request from Origin or Upstream, or a full GitHub.com URL. Press Enter or choose **Load**, review the result and confirm use of another repository if prompted. Escape closes the lookup and keeps the workspace form. **Use task** replaces the proposed branch and prompt. A PR can supply a checkout base only when its repository matches origin or upstream. Ruca checks that the fetched commit still matches the PR. A local branch does not confer permission to push to a fork.
 
 Switching projects keeps a manually entered prompt, the agent surface and the permission choice. A task suggestion stays with its project while the form is open. For a PR checkout, setup starts off and any approval applies only to that review. Returning to the original base restores the earlier setup choice.
 
@@ -124,7 +143,7 @@ In **Attached worktrees**, choose **Attach worktree** for an existing checkout o
 
 ### Navigation
 
-The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace to open it in VS Code, Cursor, or Zed if its launcher is installed.
+The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace and use **Open in** for the file manager, or for VS Code, Cursor, or Zed if its launcher is installed. **Customize apps...** adds your own commands.
 
 For a cone-mode sparse checkout, **Explorer root** can show one selected directory or the full repository root. A single eligible directory opens automatically. Choosing another root changes the tree, the destination of background drops and pastes, and the default folder for new files. Search still covers the workspace on disk. Git’s index stays unchanged. Each workspace keeps its selection for the current window.
 
@@ -146,7 +165,9 @@ Use **Settings → Input & Editing → Diffs** to select a layout and set word w
 
 **Source control** handles staging, commits, branches, merges, rebases and remote operations. When a merge or rebase stops, resolve individual files, then continue or abort. In **Changes**, click a file to preview the diff, double-click to keep its tab, or Alt-click to open it in the other group. Command/Ctrl and Shift still select multiple editable rows. Use F7 and Shift+F7 to step through changes. You can mark files Viewed and attach notes to a line or range.
 
-In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose **All changes** to compare the branch with its base. For a GitHub.com origin, open a pull request to see its diff, checks, reviews, and line comments. **New pull request** uses the branch as it appears on GitHub and requires write access.
+In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose **All changes** to compare the branch with its base. For a GitHub.com origin, open a pull request to see its diff, checks, reviews, and line comments. In **Source Control**, **Create PR** opens the form for a new pull request. If the branch has commits that are not on GitHub, the button is **Push & Create PR** and pushes to origin first. Uncommitted changes are not included. A branch that is behind its upstream has to be pulled first. **New pull request** in the list of pull requests offers the branch as it is on GitHub. Both require write access.
+
+With write access, a pull request's page can also merge, squash or rebase it, close and reopen it, mark a draft ready, and change reviewers and labels. You can comment on lines, reply and resolve threads there. Ruca asks before it merges, and asks again if the pull request changed.
 
 You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.
 
@@ -160,13 +181,26 @@ Hover over a top-level link in an embedded macOS page or New Tab to see its dest
 
 Open a saved HTML file from Explorer or its tab menu to preview it in a browser tab. A local preview reads approved files from its workspace and is not restored as a file grant on restart. Save edits to see the new version. **Settings → General → Browser → Free inactive browser tabs** is off by default. When enabled, it can release untouched web pages after 1–168 hours out of view. Reopening reloads the address and may lose private page state. Local previews, forms and media are excluded.
 
+When a page opens an alert, a question or a prompt, the dialog covers that page only. The page stands still until you answer. If a page keeps asking, choose **Don’t let this page open more dialogs**. Linux and Windows show the dialogs of their own web view.
+
+A file that a page downloads goes to your **Downloads** folder, under a free name if one is taken. The list of downloads has **Show** and **Open** for each file. It has no progress and no way to stop a download. Up to 8 files download at once, and one page can save 100. A local preview cannot download.
+
+The **Browser menu** (…) also has these for the embedded macOS page:
+
+- **Zoom in** and **Zoom out** apply to the site, and **Fit to Width** narrows a wide page to the tab. Both last until Ruca closes. **Settings → General → Browser → Default zoom** sets the zoom for the other sites.
+- **Viewport Size** shows the page at the size of another device.
+- **Annotate, grab or draw** in the toolbar picks elements of the page or draws on a picture of it. Add notes, then send them to an agent. This needs macOS 11 or later.
+- Drop files from Explorer on a page to upload them. The page gets copies and does not learn where your workspace is.
+
 Choose **Open in a window** to use a separate native WebView. Linux and Windows always use a separate window. Both modes use private browsing. Linux builds require the WebKitGTK 4.1 development packages. Windows requires the WebView2 Runtime.
 
 ### Agent chat
 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
-Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. OpenCode chats have none of these: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask, or to answer its questions. You can write what it should do instead and choose **Deny and send**. OpenCode ends its turn when you dismiss a question, or deny one of several requests that wait. It reads what you wrote with your next message. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the text size and width. The font, contrast and line height are in **Settings → Appearance**. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. New chats start with **Full access**, where the agent does not ask for permission. Choose another default in **Settings → Chat → Permissions for new chats**. OpenCode chats have none of these modes: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask, or to answer its questions. You can write what it should do instead and choose **Deny and send**. OpenCode ends its turn when you dismiss a question, or deny one of several requests that wait. It reads what you wrote with your next message. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+
+Type `/` in an empty message box to see the commands for this chat, such as `/new`, `/model`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
@@ -187,9 +221,17 @@ A subagent, command, monitor or workflow that failed stays in the list with its 
 
 In a bot's chat, **Other chats** at the end of the list shows the tasks this chat handed to other bots, while they run. Choose one to open its chat; it is stopped there.
 
+Stopping a turn, of any agent, also ends the commands and servers the agent started for it, even those it put in the background. The same happens when the turn fails or its agent crashes. On macOS and Linux, a command that an agent left running in the background when its turn completed goes on; stop it where you would stop any other program. Other chats and terminals that the agent opened through Ruca go on too.
+
+Stop finds the programs a turn started. A program that detaches itself on purpose can get away from it and keep running. Stop is not a security boundary: do not count on it to contain a program you do not trust. If something still runs, look in **Ports** or your system's process list.
+
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
-While Ruca runs, the queue of a chat also goes on when you look at something else. In a chat that is not on screen the next message is sent after a turn that completed. If the turn failed, reached a usage limit or was stopped, if a message could not be sent, or if you left a message in the middle of an edit, the queue waits until you open the chat. Messages left over when Ruca was closed wait too, until you open the chat or a new turn starts in it.
+With **Settings → Chat → Queue follow-ups** on, Enter queues a message while the agent works. Command+Enter on macOS or Ctrl+Enter elsewhere sends one message into the running turn instead, where the agent can take it. With an empty message box it sends the first queued message now.
+
+While Ruca runs, the queue of a chat also goes on when you look at something else. The next message is sent after a turn that completed. If the turn failed, reached a usage limit, was stopped or ended because the agent was killed, the queue waits, on screen or not, and says why above its messages. **Resume queue** sends the first message, and the others follow it. **Send now** sends one of them first. You can also edit or delete them, or write something new: the queue goes on after that turn. What you queue after you pressed **Stop**, while the turn is still ending, is sent without waiting. Messages left over when Ruca was closed wait in the same way. If a chat continues by itself when its usage limit resets, its queue goes on after that. If a message could not be sent, or if you left a message in the middle of an edit, the queue waits until you open the chat.
+
+After a usage limit, choose **Auto-continue on reset** in the chat, or turn on **Settings → Chat → Resume chats when usage limits reset** for all chats. Ruca has to be open when the limit resets. If chats stopped because the computer restarted or an agent's process ended, Ruca offers **Resume** when it starts again. It does not send your prompts twice.
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
@@ -208,9 +250,9 @@ Only text you type or paste is eligible. Attachments, reply selections, unfinish
 
 To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation.
 
-Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, files or folders with access rules for single accounts (ACLs), and what other accounts on the computer can change: files they can write to, and all that is in a folder they can write to. Where the workspace folder itself is like that, no files go back. On Windows, files never go back: only the chat does. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
+Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, files or folders with access rules for single accounts (ACLs), and what other accounts on the computer can change: files they can write to, and all that is in a folder they can write to. Where the workspace folder itself or its Git data is like that, no files go back. On Windows, files never go back: only the chat does. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
 
-Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git or with more than 100,000 files, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
+Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git, with more than 100,000 files or with Ruca's profile inside, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
 
 - **Claude** — The turn before that message must have run in a Ruca that has this command, and Claude must not have summarized the conversation since.
 - **Codex** — This needs Codex 0.180.0 or later. Your next message goes to a fork of the conversation, so Codex's own list shows both. If the fork fails, nothing is sent and you can send the message again. For a turn that ran in an earlier Ruca, the command works if Ruca can tell for certain which of Codex's turns it was.
@@ -223,7 +265,7 @@ Save sparse checkout presets in the project settings to use them in **Create wor
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 
-Under **Setup script**, choose the repository script or a local override. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup** to start a separate setup terminal alongside an agent.
+Under **Setup script**, choose **Repository script** or **Local script**. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup before starting an agent** to run setup in its own terminal alongside the agent. The form for a new workspace calls this **Wait before agent**.
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
 
@@ -248,7 +290,7 @@ Archiving a worktree hides it from the active list and preserves its files, bran
 
 **Settings → Plugins** manages the local profile. With a remote destination selected, **Local only** indicates that the controls still apply to this computer.
 
-In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. The VS Code default themes and the GitHub themes come with Ruca. Turn them off under **Settings → Plugins**; they cannot be removed. A plugin's page there lists what it adds, with a button to use each theme or run each command while the plugin is on. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](../crates/ruca-cli/README.md)
+In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. The VS Code default themes and the GitHub themes come with Ruca. Turn them off under **Settings → Plugins**; they cannot be removed. A plugin's page there lists what it adds, with a button to use each theme or run each command while the plugin is on. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. To add a plugin that runs code, choose **Add plugin from a folder…** in **Settings → Plugins**, or install it from the CLI. It comes in turned off. **Review** shows what it can access before you choose **Enable plugin**. An enabled plugin can run its commands and events and has private storage. [Plugin commands and permissions](../crates/ruca-cli/README.md)
 
 ## Terminal, chat, and bots
 
@@ -278,7 +320,7 @@ When you switch back to a chat, you can continue typing at the previous cursor p
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 
-A busy pane asks for confirmation before closing. Cancel returns to the same pane. **Stop and close** or **Stop agent** affects the selected session. If a full-screen program left the cursor hidden or the mouse in application mode, choose **Reset Terminal** to recover the normal grid while keeping the shell and scrollback. For an older worker, the reset applies to the current view only.
+A busy pane asks for confirmation before closing. Cancel returns to the same pane. **Stop and close** or **Stop agent** affects the selected session. A program that detached itself can go on, as described for [Stop in a chat](#agent-chat). If a full-screen program left the cursor hidden or the mouse in application mode, choose **Reset Terminal** to recover the normal grid while keeping the shell and scrollback. For an older worker, the reset applies to the current view only.
 
 **Copy Tab ID** copies a structured reference. In a pane’s menu, **Copy Terminal ID** identifies its PTY and **Copy Pane ID** identifies that pane within its tab. **Copy Session ID** appears when Continue in CLI supplied a verified provider session ID. **Copy Context** copies a bounded tail of rendered output, including up to 800 rows of history. Check for private text before sharing.
 
@@ -302,7 +344,7 @@ Press Command+F on macOS or Ctrl+F elsewhere to find text in the current termina
 
 Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. Locations such as `src/main.rs:24:7`, grep context lines and Git rename summaries can take you to the source. Relative paths use the shell’s most recent valid directory report.
 
-A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
+A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
 
 Open **Activity** to filter or group terminal and chat threads across workspaces. A terminal preview is read-only. Clearing an activity item keeps the session running.
 
@@ -344,7 +386,7 @@ Open **Automations → Runs** to search recent executions and filter by automati
 
 ### Settings
 
-Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
+Open Settings from the gear at the foot of the app rail, from the application menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
 
 **General** shows the running version and whether this build has a configured update source. Search for **Workspace directory** or **Folder per project** to open the corresponding control inside **Workspace folder**. The General breadcrumb takes you back.
 

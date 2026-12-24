@@ -26,7 +26,9 @@ impl Fixture {
         let root = tempfile::tempdir()?;
         let profile = root.path().join("profile");
         let sessions = Store::at(&profile)?;
-        let id = sessions.chats()?.create(root.path(), provider)?;
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace)?;
+        let id = sessions.chats()?.create(&workspace, provider)?;
         let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
         let fixture = Self {
             root,
@@ -39,6 +41,10 @@ impl Fixture {
             fixture.turn(prompt, "completed", &[])?;
         }
         Ok(fixture)
+    }
+
+    fn workspace(&self) -> PathBuf {
+        self.root.path().join("workspace")
     }
 
     fn kept(&self) -> PathBuf {
@@ -69,7 +75,7 @@ impl Fixture {
     fn window(&self) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude, Provider::Codex, Provider::Gemini]);
-        let (sessions, cwd) = (self.sessions.clone(), self.root.path().to_owned());
+        let (sessions, cwd) = (self.sessions.clone(), self.workspace());
         let mut width = "comfortable".to_owned();
         let mut h = Harness::builder()
             .with_size(egui::vec2(1000., 860.))
@@ -275,17 +281,13 @@ fn git(folder: &Path, args: &[&str]) {
 /// The files as they are now are those before the second question.
 #[cfg(unix)]
 fn snapshot(f: &Fixture) -> io::Result<()> {
-    git(f.root.path(), &["init", "-q"]);
-    fs::write(
-        f.root.path().join(".git/info/exclude"),
-        "/profile\n/claude\n",
-    )?;
-    fs::write(f.root.path().join("a"), "one")?;
+    git(&f.workspace(), &["init", "-q"]);
+    fs::write(f.workspace().join("a"), "one")?;
     let sql = "SELECT session FROM turns WHERE prompt='Second question'";
     let turn: String = f.db.query_row(sql, [], |r| r.get(0)).unwrap();
     let until = Instant::now() + Duration::from_secs(60);
     let profile = f.root.path().join("profile");
-    ruca_workspace::file_snapshots::Snapshots::open(&profile, f.root.path(), until)?
+    ruca_workspace::file_snapshots::Snapshots::open(&profile, &f.workspace(), until)?
         .take(turn.parse().unwrap())?;
     f.db.execute(
         "INSERT INTO chat_file_snapshots(session) VALUES(?)",
@@ -307,9 +309,9 @@ fn asked_with_files(h: &mut Window) {
 fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     let f = Fixture::new(Provider::Claude)?;
     snapshot(&f)?;
-    let file = f.root.path().join("a");
+    let file = f.workspace().join("a");
     fs::write(&file, "two")?;
-    fs::write(f.root.path().join("new"), "new")?;
+    fs::write(f.workspace().join("new"), "new")?;
     let mut h = f.window();
     asked_with_files(&mut h);
     h.get_by_label_contains(
@@ -340,7 +342,7 @@ fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     assert_eq!(f.said()?, ["First question"]);
     assert_eq!(h.state().composer(), "Second question");
     assert_eq!(fs::read(&file)?, b"one");
-    assert!(!f.root.path().join("new").exists());
+    assert!(!f.workspace().join("new").exists());
     assert!(crate::toast::showing(&h.ctx, super::FILES_BACK));
     let kept = super::replaced(&h.ctx).unwrap();
     assert_eq!(fs::read(kept.join("a"))?, b"three");

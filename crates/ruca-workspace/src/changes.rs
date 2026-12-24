@@ -105,7 +105,14 @@ pub(crate) fn bounded_bytes(
     git: &mut std::process::Command,
     limit: usize,
 ) -> io::Result<(Vec<u8>, bool)> {
-    let mut child = git.stdout(Stdio::piped()).spawn()?;
+    let mut child = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // Read beside the output: Git waits when either pipe is full.
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        text
+    });
     let mut bytes = Vec::new();
     let read = child
         .stdout
@@ -120,7 +127,11 @@ pub(crate) fn bounded_bytes(
     let status = child.wait()?;
     read?;
     if !truncated && !status.success() {
-        return Err(io::Error::other(format!("Git exited with {status}")));
+        crate::git::checked(std::process::Output {
+            status,
+            stdout: Vec::new(),
+            stderr: errors.join().unwrap_or_default(),
+        })?;
     }
     bytes.truncate(limit);
     Ok((bytes, truncated))

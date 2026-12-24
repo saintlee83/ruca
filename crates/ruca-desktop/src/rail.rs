@@ -108,6 +108,13 @@ impl Desktop {
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
+                let mut title = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(top)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                title.add_space(8.0);
+                self.app_menu_button(&mut title);
                 self.rail_items(ui);
                 self.grabber(ui, whole);
             });

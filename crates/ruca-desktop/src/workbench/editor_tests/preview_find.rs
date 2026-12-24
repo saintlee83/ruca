@@ -597,3 +597,32 @@ fn preview_find_keeps_reference_links_in_both_directions_across_headings() -> io
     assert_eq!(texts(&h)[1], body);
     Ok(())
 }
+
+#[test]
+fn a_link_to_a_file_opens_it_from_the_document_s_folder() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    fs::create_dir_all(temp.path().join("project/docs/my notes"))?;
+    let body = "[next](my%20notes/next.txt) [away](../../outside.txt) [web](https://example.org)\n";
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("docs/guide.md", body)],
+        false,
+    )?;
+    let root = h.state().workspace.clone().unwrap();
+    fs::write(root.join("docs/my notes/next.txt"), "found")?;
+    fs::write(temp.path().join("outside.txt"), "private")?;
+    click_source(&mut h, "docs/guide.md");
+    toggle(&mut h);
+    h.get_by_label("away").click();
+    h.run_steps(3);
+    let said = h.state().error.clone().unwrap();
+    assert!(said.contains("does not identify a file"), "{said}");
+    h.state_mut().error = None;
+    h.run_steps(2);
+    h.get_by_label("next").click();
+    h.run_steps(4);
+    let next = Path::new("docs/my notes/next.txt");
+    assert!(matches!(h.state().front_tab(), Some(Tab::File(path)) if path == next));
+    assert_eq!(h.state().error, None);
+    Ok(())
+}

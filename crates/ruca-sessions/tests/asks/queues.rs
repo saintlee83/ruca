@@ -1,5 +1,6 @@
 //! Queues that go on without a window showing their chat.
 use super::*;
+use ruca_sessions::chat::queued::BatchItem;
 use std::collections::HashSet;
 
 impl Chat {
@@ -75,7 +76,14 @@ fn a_stop_keeps_the_queue_and_send_now_does_not() -> io::Result<()> {
             f.look()?;
             assert_eq!(chats.queue_list(f.id)?.len(), 2);
 
+            // Nor does a window that shows the chat, and has not read about the stop yet.
             let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+            let item = BatchItem {
+                id: first.id,
+                revision: first.revision,
+            };
+            assert_eq!(chats.queue_send_upcoming(f.id, &item, 1, worker)?, None);
+            assert_eq!(chats.history(f.id, None, 5)?.len(), 1);
             chats.queue_send(f.id, first.id, first.revision, worker)?;
             f.waiting()?;
             let active = chats.history(f.id, None, 1)?[0].session;
@@ -86,6 +94,32 @@ fn a_stop_keeps_the_queue_and_send_now_does_not() -> io::Result<()> {
                 Ok(chats.queue_list(f.id)?.is_empty().then_some(()))
             })?;
             assert_eq!(f.settled()?.prompt, "second");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn what_is_written_while_a_turn_stops_goes_before_what_the_stop_left() -> io::Result<()> {
+    alone(
+        "queues::what_is_written_while_a_turn_stops_goes_before_what_the_stop_left",
+        |f| {
+            f.send("tool")?;
+            f.waiting()?;
+            let chats = f.chats()?.attended();
+            chats.queue_add(f.id, "left".into())?;
+            thread::sleep(Duration::from_millis(5));
+            chats.cancel(f.id)?;
+            thread::sleep(Duration::from_millis(5));
+            chats.queue_add(f.id, "instead".into())?;
+            f.until(|chats| {
+                f.look()?;
+                Ok(chats.queue_list(f.id)?.is_empty().then_some(()))
+            })?;
+            f.settled()?;
+            let turns = chats.history(f.id, None, 9)?;
+            let said: Vec<_> = turns.iter().map(|t| &*t.prompt).collect();
+            assert_eq!(said, ["tool", "instead", "left"]);
             Ok(())
         },
     )
