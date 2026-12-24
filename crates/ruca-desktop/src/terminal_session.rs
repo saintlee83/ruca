@@ -941,6 +941,7 @@ mod tests {
             "",
             "\x1b[2;4H\x1b[31m\x1b(0\x1b7",
             "\x1b)0\x0e\x1b[?6h\x1b[2;2H\x1b7",
+            "\x1b[2;1Habcdefghijkl\x1b7",
         ] {
             let (mut worker, mut attached) = (make(), make());
             worker.process(format!("{start}{saved}\x1b[m\x1b(B\x0f\x1b[?6l\x1b[4;5Hq").as_bytes());

@@ -603,7 +603,17 @@ impl Grid {
         if self.saved_origin_mode {
             contents.push_str("\x1b[?6h");
         }
-        crate::term::MoveTo::new(self.saved_pos).write_buf(contents);
+        let mut pos = self.saved_pos;
+        let past = pos.col >= self.size.cols();
+        if past {
+            pos.col = self.size.cols() - 1;
+        }
+        crate::term::MoveTo::new(pos).write_buf(contents);
+        // Only drawing takes the cursor past the last column, where the next
+        // character wraps. The screen is cleared after this.
+        if past {
+            contents.push(' ');
+        }
         crate::term::SaveCursor.write_buf(contents);
     }
 
