@@ -1241,6 +1241,7 @@ impl Chat {
             None
         };
         let mut send = false;
+        let mut sendable = false;
         // Whether the turn can take what is written, and whether it is to.
         let steers = queues && !self.goal_mode && self.steerable().is_some();
         let mut steer = steers;
@@ -1718,6 +1719,7 @@ impl Chat {
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
+                            sendable = ready;
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
@@ -2648,7 +2650,7 @@ impl Chat {
             // A message sent by hand is still in the composer: it goes again.
             send = !restored
                 && self.queued.is_empty()
-                && !self.prompt.trim().is_empty()
+                && (sendable || !self.prompt.trim().is_empty())
                 && !submitting;
         }
         if let Some((number, agent)) = reply_to {
