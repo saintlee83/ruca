@@ -231,3 +231,59 @@ fn only_ruca_s_own_command_is_its_own() {
     assert!(!is_command(&own.replace(" waiting", " $(id)")));
     assert!(!is_command(&own.replace("RUCA", "ORCA")));
 }
+
+#[test]
+fn opencode_is_told_of_the_plugin_unless_the_user_named_a_config() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().canonicalize()?;
+    let config = profile.join("agent-hooks/opencode-tui.json");
+    let offered = |named: Option<&Path>| {
+        let mut command = Command::new("true");
+        offer_plugin(&mut command, &profile, named.map(Into::into));
+        let mut set = command.get_envs();
+        set.next()
+            .map(|(name, value)| (name.to_owned(), value.map(Into::into)))
+    };
+    let set = |value: Option<&Path>| Some((PLUGIN_VARIABLE.into(), value.map(Path::to_owned)));
+    // Turned off. One that Ruca itself was started with is of another profile.
+    let other = Path::new("/other/agent-hooks/opencode-tui.json");
+    assert_eq!(offered(Some(other)), set(None));
+    set_plugin(&profile, true)?;
+    assert_eq!(offered(None), set(Some(&config)));
+    assert_eq!(offered(Some(other)), set(Some(&config)));
+    assert_eq!(offered(Some(Path::new("/mine/tui.json"))), None);
+    let read: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let plugin = read["plugin"][0].as_str().unwrap();
+    assert!(config.with_file_name(plugin).exists());
+    set_plugin(&profile, false)?;
+    assert_eq!(fs::read_dir(profile.join(SCRIPTS))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn only_codex_speaks_for_itself_in_the_terminal() {
+    let said = |body: &str| from_terminal(body.as_bytes());
+    // As codex 0.180.0 writes them.
+    assert_eq!(said("state=idle:app=codex"), Some(Some(State::Idle)));
+    assert_eq!(said("state=working:app=codex"), Some(Some(State::Working)));
+    for kind in ["permission", "question"] {
+        let body = format!("state=blocked:app=codex:kind={kind}");
+        assert_eq!(said(&body), Some(Some(State::Waiting)));
+    }
+    assert_eq!(said("state=done:app=codex"), Some(Some(State::Done)));
+    assert_eq!(said("state=error:app=codex"), Some(Some(State::Done)));
+    assert_eq!(said("state=clear"), Some(None));
+    for other in [
+        "",
+        "?",
+        "state",
+        "app=codex",
+        "state=blocked",
+        "state=blocked:app=other",
+        "state=resting:app=codex",
+        "state=blocked:app=codex:id=child",
+        "state=clear:id=child",
+    ] {
+        assert_eq!(said(other), None, "{other}");
+    }
+}
