@@ -225,6 +225,7 @@ pub(super) struct Chat {
     model_query: String,
     /// The skills the / picker offers, as last found for a workspace.
     skill_names: Option<(Instant, PathBuf, Vec<String>)>,
+    skill_scan: Option<(PathBuf, Job<Vec<String>>)>,
     /// The provider's id for the conversation, and the CLI asked to resume it.
     thread: Option<String>,
     /// How full its context window is, while that is known.
@@ -445,20 +446,36 @@ impl Chat {
         list
     }
 
-    /// The names of the skills found for the workspace, read again every so often.
-    fn skills(&mut self, cwd: &Path) -> &[String] {
+    /// The names of the skills found for the workspace, read again every so often off the
+    /// window's thread.
+    fn skills(&mut self, cwd: &Path, ctx: &egui::Context) -> &[String] {
+        if let Some((place, job)) = &self.skill_scan
+            && let Some(found) = job.poll()
+        {
+            let names = found.unwrap_or_default();
+            self.skill_names = Some((Instant::now(), place.clone(), names));
+            self.skill_scan = None;
+        }
         let fresh = self
             .skill_names
             .as_ref()
             .is_some_and(|(at, place, _)| place == cwd && at.elapsed() < Duration::from_secs(10));
-        if !fresh {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let found = crate::skills::discover(home.as_deref(), Some(cwd));
-            let mut names: Vec<String> = found.into_iter().map(|s| s.name).collect();
-            names.dedup();
-            self.skill_names = Some((Instant::now(), cwd.to_owned(), names));
+        let scanning = self.skill_scan.as_ref();
+        if !fresh && scanning.is_none_or(|(place, _)| place != cwd) {
+            let place = cwd.to_owned();
+            let job = Job::start(ctx, move || {
+                let home = crate::skills::home();
+                let found = crate::skills::discover(home.as_deref(), Some(&place));
+                let mut names: Vec<String> = found.skills.into_iter().map(|s| s.name).collect();
+                names.dedup();
+                Ok(names)
+            });
+            self.skill_scan = Some((cwd.to_owned(), job));
         }
-        self.skill_names.as_ref().map_or(&[], |(.., names)| names)
+        self.skill_names
+            .as_ref()
+            .filter(|(_, place, _)| place == cwd)
+            .map_or(&[], |(.., names)| names)
     }
 
     /// The conversation's title, once the store has given it.
@@ -545,6 +562,7 @@ impl Default for Chat {
             files: None,
             model_query: String::new(),
             skill_names: None,
+            skill_scan: None,
             thread: None,
             context: None,
             continue_cli: None,
@@ -1504,7 +1522,7 @@ impl Chat {
                             });
                             let mut picks: Vec<String> = match (&slash, &mention) {
                                 (Some(query), _) => self
-                                    .skills(cwd)
+                                    .skills(cwd, ui.ctx())
                                     .iter()
                                     .filter(|name| name.to_lowercase().contains(query.as_str()))
                                     .take(8)
@@ -3282,6 +3300,26 @@ fn permission_label(permission: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slash_picker_s_skills_come_in_without_holding_up_the_window() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join(".claude/skills/pdf");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("SKILL.md"), "# PDF\n")?;
+        let ctx = egui::Context::default();
+        let mut chat = Chat::of(Uuid::new_v4());
+        assert!(chat.skills(root.path(), &ctx).is_empty());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while chat.skills(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < deadline, "the skills never came in");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(chat.skills(root.path(), &ctx), ["pdf"]);
+        // Those of the workspace left behind are not offered in another.
+        assert!(chat.skills(&root.path().join("other"), &ctx).is_empty());
+        Ok(())
+    }
 
     #[test]
     fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {
