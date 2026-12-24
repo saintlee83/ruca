@@ -482,7 +482,11 @@ impl Desktop {
         result
     }
 
-    fn change_entry_at(&mut self, prompt: Prompt, drop_folder: Option<&Path>) -> io::Result<()> {
+    fn change_entry_at(
+        &mut self,
+        mut prompt: Prompt,
+        drop_folder: Option<&Path>,
+    ) -> io::Result<()> {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
@@ -565,7 +569,8 @@ impl Desktop {
                     }
                 })
             }
-            // Each in turn; the first that cannot go stops the rest.
+            // Each in turn; the first that cannot go stops the rest. What lies in a folder
+            // picked with it goes with the folder.
             Prompt::Trash(_) | Prompt::TrashMany(_) => {
                 let paths = match &prompt {
                     Prompt::TrashMany(paths) => paths.as_slice(),
@@ -573,6 +578,13 @@ impl Desktop {
                     _ => unreachable!("matched above"),
                 };
                 paths.iter().try_for_each(|path| {
+                    if path
+                        .ancestors()
+                        .skip(1)
+                        .any(|a| paths.iter().any(|p| p == a))
+                    {
+                        return Ok(());
+                    }
                     explorer.removable(path)?;
                     trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
                     explorer.removed(path)
@@ -580,6 +592,12 @@ impl Desktop {
             }
             _ => Ok(()),
         };
+        // The next try is for what is still there: what went would stop it again.
+        if result.is_err()
+            && let Prompt::TrashMany(paths) = &mut prompt
+        {
+            paths.retain(|path| explorer.root.symlink_metadata(path).is_ok());
+        }
         if let Some((to, from)) = undo {
             // The selection follows what moved.
             for picked in self
