@@ -349,3 +349,43 @@ fn only_an_open_chat_of_an_awake_workspace_counts_as_idle() -> io::Result<()> {
     assert!(app.idle_open_chats().is_empty());
     Ok(())
 }
+
+#[test]
+fn threads_out_of_sight_are_not_laid_out() -> io::Result<()> {
+    let mut frames = vec![];
+    for threads in [100, 400] {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let app = h.state_mut();
+        let path = root.path().join("elsewhere");
+        let ids: Vec<_> = (0..threads).map(|_| Uuid::new_v4()).collect();
+        let tab = |(n, id): (usize, &Uuid)| Tab::Conversation(*id, format!("Thread {n}"));
+        let tabs = ids.iter().enumerate().map(tab).collect();
+        app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+        let feed = &mut app.inbox.native;
+        let row = |id: &Uuid| {
+            let snapshot = Snapshot {
+                terminal: None,
+                cwd: path.clone(),
+                provider: "claude",
+                turn: Some(1),
+                state: "completed".into(),
+                asking: false,
+                finished_ms: None,
+            };
+            (*id, path.clone(), snapshot)
+        };
+        feed.accept(ids.iter().map(row).collect(), None);
+        // No chat of the store answers to these: do not look.
+        feed.requested = ids.iter().map(|id| (*id, path.clone())).collect();
+        feed.last = Some(Instant::now() + Duration::from_secs(3600));
+        app.activity_view = true;
+        app.sidebar_open = true;
+        h.run_steps(4);
+        assert_eq!(h.state().threads().len(), threads);
+        h.get_by_label("Select Thread 0");
+        frames.push(h.ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+    }
+    assert!(frames[1] < frames[0] + 10, "{frames:?}");
+    Ok(())
+}

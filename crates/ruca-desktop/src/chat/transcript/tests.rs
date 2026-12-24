@@ -442,3 +442,71 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
     h.get_by_label("Jump to latest");
     Ok(())
 }
+
+/// What the last frame laid out: egui forgets a text the frame after nobody asked for it.
+fn laid_out(h: &WindowHarness) -> usize {
+    h.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
+}
+
+fn long(fixture: &Fixture) {
+    let answer = "One paragraph of the answer.\n\n".repeat(40);
+    let sql = "UPDATE turns SET answer=answer||char(10)||char(10)||?";
+    fixture.db.execute(sql, [answer]).unwrap();
+}
+
+#[test]
+fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()> {
+    let mut frames = vec![];
+    for turns in [5, 25] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::new(root.path(), turns)?;
+        long(&fixture);
+        let mut h = fixture.window(root.path());
+        h.run_steps(4);
+        frames.push(laid_out(&h));
+        // Their text is still there to be read, and their room to be scrolled through.
+        h.get_by_label_contains("question 1\n\nanswer 1\n");
+        move_to(&mut h, 0.);
+        h.run_steps(3);
+        let first = h.get_by_label("question 1").rect();
+        assert!(first.top() > 0. && first.bottom() < 200., "{first:?}");
+        move_to(&mut h, 100_000.);
+        h.run_steps(3);
+        assert!(h.query_by_label("Jump to latest").is_none());
+    }
+    // Five times as many turns, and no more than a few words of the others.
+    assert!(frames[1] < frames[0] + 10, "{frames:?}");
+    Ok(())
+}
+
+#[test]
+fn a_selection_outlives_scrolling_its_turn_out_of_sight() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 6)?;
+    long(&fixture);
+    let mut h = fixture.window(root.path());
+    move_to(&mut h, 0.);
+    h.run_steps(3);
+    let at = h.get_by_label("answer 1").rect();
+    for (x, pressed) in [(at.left() + 1., true), (at.right() + 2., false)] {
+        let pos = egui::pos2(x, at.center().y);
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        h.step();
+        h.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    assert!(LabelSelectionState::load(&h.ctx).has_selection());
+    move_to(&mut h, 4000.);
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("answer 1")
+            .is_none_or(|n| n.rect().bottom() < 0.)
+    );
+    assert!(LabelSelectionState::load(&h.ctx).has_selection());
+    Ok(())
+}

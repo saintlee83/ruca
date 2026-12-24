@@ -754,9 +754,9 @@ impl DiffView {
                         // Orca's file header: fold and Viewed at its end.
                         if first_row
                             && !self.file_tab
-                            && let Some(file) = self.files.iter().find(|(h, ..)| *h == line)
                             && bottom >= clip.top()
                             && top <= clip.bottom()
+                            && let Some(file) = self.files.iter().find(|(h, ..)| *h == line)
                         {
                             let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
                             shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));

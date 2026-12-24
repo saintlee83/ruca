@@ -293,6 +293,11 @@ impl Desktop {
                     if current && std::mem::take(&mut self.inbox.scroll) {
                         response.scroll_to_me(None);
                     }
+                    // The keyboard and a screen reader also reach a row that is out of sight.
+                    let reached = response.has_focus() || response.clicked();
+                    if !reached && !ui.is_rect_visible(rect) {
+                        continue;
+                    }
                     let glyph = egui::Rect::from_center_size(
                         egui::pos2(rect.left() + 14.0, rect.top() + 13.0),
                         egui::vec2(14.0, 14.0),

@@ -3,7 +3,7 @@
 //! changing the conversation the composer will send to.
 use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, egui, is_active, theme};
 use crate::icons::Icon;
-use egui::{RichText, Ui};
+use egui::{RichText, Ui, text_selection::LabelSelectionState};
 use std::collections::VecDeque;
 
 const PAGE: usize = HISTORY_PAGE as usize;
@@ -11,6 +11,8 @@ const RETAINED: usize = 4 * PAGE;
 const PREFETCH: f32 = 600.;
 const JUMP: f32 = 48.;
 const FOLLOW: f32 = 4.;
+/// Turns this close to the view are drawn too, for the Tab key to go on to.
+const NEAR: f32 = 200.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Direction {
@@ -47,9 +49,23 @@ struct Anchor {
     content_y: f32,
 }
 
+/// The room a turn took when it was last drawn, and what that depends on.
+struct Measured {
+    number: u64,
+    tail: (usize, usize, bool),
+    state: String,
+    /// Whether it is the last one, with its buttons shown, and the first new one.
+    edge: [bool; 2],
+    width: f32,
+    size: egui::Vec2,
+}
+
 #[derive(Default)]
 pub(super) struct Geometry {
     rows: Vec<Anchor>,
+    measured: Vec<Measured>,
+    /// From the frame before, in the order of the turns.
+    before: Vec<Measured>,
     blocked: bool,
     restore: Option<Anchor>,
     shift: Option<f32>,
@@ -63,6 +79,47 @@ impl Geometry {
         if let Some(anchor) = self.restore.filter(|a| a.number == number) {
             self.shift = Some(content_y - anchor.content_y);
         }
+    }
+
+    /// Whether the turn is out of sight and its room is known, which it then keeps. One that
+    /// still works grows, and egui drops a selection that reaches into a label not drawn.
+    pub(super) fn skip(&mut self, ui: &mut Ui, t: &Turn, edge: [bool; 2]) -> bool {
+        let Ok(at) = self.before.binary_search_by_key(&t.number, |m| m.number) else {
+            return false;
+        };
+        let old = &self.before[at];
+        let same = old.tail == Tail::size(t)
+            && old.state == t.state
+            && old.edge == edge
+            && old.width == ui.available_width();
+        let top = ui.cursor().top();
+        let near = ui.clip_rect().y_range().expand(NEAR);
+        let away = top > near.max || top + old.size.y < near.min;
+        let size = old.size;
+        if !same || !away || is_active(t) || LabelSelectionState::load(ui.ctx()).has_selection() {
+            return false;
+        }
+        let (_, room) = ui.allocate_exact_size(size, egui::Sense::hover());
+        // For a screen reader, which also reads what is out of sight.
+        room.widget_info(|| {
+            let text = format!("{}\n\n{}", t.prompt, t.answer);
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
+        });
+        // A turn that is drawn takes two automatic IDs.
+        ui.skip_ahead_auto_ids(1);
+        self.measure(ui, t, edge, size);
+        true
+    }
+
+    pub(super) fn measure(&mut self, ui: &Ui, t: &Turn, edge: [bool; 2], size: egui::Vec2) {
+        self.measured.push(Measured {
+            number: t.number,
+            tail: Tail::size(t),
+            state: t.state.clone(),
+            edge,
+            width: ui.available_width(),
+            size,
+        });
     }
 }
 
@@ -98,6 +155,7 @@ pub(super) struct Transcript {
     focused: bool,
     away: bool,
     held_focus: Option<egui::Id>,
+    measured: Vec<Measured>,
     /// What stands over the transcript's end, below Jump to latest.
     pub(super) lift: f32,
 }
@@ -112,6 +170,9 @@ impl Transcript {
             self.last_chat != chat || self.last_frame.is_some_and(|f| frame > f.saturating_add(1));
         let changed = self.focused != focused;
         let refresh = self.last_frame.is_some() && (returning || changed) && chat.is_some();
+        if refresh {
+            self.measured.clear();
+        }
         self.away = returning || !focused || !self.focused || self.view.detached;
         self.last_frame = Some(frame);
         self.last_chat = chat;
@@ -167,6 +228,7 @@ impl Transcript {
     }
 
     pub(super) fn reflow(&mut self) {
+        self.measured.clear();
         if self.view.detached {
             self.view.restore = self.view.anchor;
         }
@@ -174,6 +236,7 @@ impl Transcript {
 
     pub(super) fn reset(&mut self) {
         self.view = Window::default();
+        self.measured.clear();
     }
 
     pub(super) fn off_tail(&self) -> bool {
@@ -227,6 +290,7 @@ impl Transcript {
     }
 
     pub(super) fn prepare(&mut self, turns: &mut Vec<Turn>, jump: bool, blocked: bool) -> Geometry {
+        let before = std::mem::take(&mut self.measured);
         if blocked || jump {
             self.view.paging = None;
             self.view.restore = None;
@@ -237,6 +301,8 @@ impl Transcript {
             rows: Vec::with_capacity(turns.len()),
             blocked: blocked || jump,
             restore: self.view.restore.take(),
+            // What is looked for has to be drawn, wherever it is.
+            before: if blocked || jump { vec![] } else { before },
             ..Default::default()
         }
     }
@@ -269,10 +335,11 @@ impl Transcript {
         ui: &mut Ui,
         sessions: &Store,
         turns: &mut Vec<Turn>,
-        shown: egui::scroll_area::ScrollAreaOutput<Geometry>,
+        mut shown: egui::scroll_area::ScrollAreaOutput<Geometry>,
         block: bool,
         older_page: bool,
     ) -> bool {
+        self.measured = std::mem::take(&mut shown.inner.measured);
         let mut state = shown.state;
         let viewport = shown.inner_rect;
         let limit = (shown.content_size.y - viewport.height()).max(0.);

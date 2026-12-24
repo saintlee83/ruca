@@ -376,6 +376,11 @@ impl Desktop {
                                         );
                                         let card = card.interact(Sense::click_and_drag());
                                         card_rects.push((at, rect));
+                                        // The keyboard and a screen reader also reach a card that is out of sight.
+                                        let reached = card.has_focus() || card.clicked();
+                                        if !reached && !ui.is_rect_visible(rect) {
+                                            continue;
+                                        }
                                         if !card.hovered() && !selected {
                                             ui.painter().rect_filled(rect, 6, p.wash(0.05));
                                         }
@@ -575,6 +580,31 @@ mod tests {
         assert_eq!(parse_color("ff8000"), None);
         assert_eq!(parse_color("#fff"), None);
         assert_eq!(parse_color("#gg0000"), None);
+    }
+
+    #[test]
+    fn cards_out_of_sight_are_not_laid_out() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        h.state_mut().sidebar_open = false;
+        h.state_mut().board_open = true;
+        let mut frames = vec![];
+        for cards in [100, 400] {
+            let known = h.state().workspaces.len();
+            let made = (known..cards).map(|n| Workspace {
+                path: root.path().join(format!("card-{n}")),
+                branch: Some(format!("card-{n}")),
+                head: None,
+                is_main: false,
+            });
+            h.state_mut().workspaces.extend(made);
+            h.run_steps(4);
+            h.get_by_label("card-1, project");
+            frames.push(h.ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+        }
+        assert!(frames[1] < frames[0] + 10, "{frames:?}");
+        Ok(())
     }
 
     #[test]

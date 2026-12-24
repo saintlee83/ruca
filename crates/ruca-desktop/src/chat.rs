@@ -2143,6 +2143,14 @@ impl Chat {
                             for t in &self.turns {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
+                                let edge = [last, new].map(|n| n == Some(t.number));
+                                if geometry.skip(ui, t, edge) {
+                                    continue;
+                                }
+                                let parent = &mut *ui;
+                                let mut drawn = parent
+                                    .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
+                                let ui = &mut drawn;
                                 if scroll_target == Some(t.number) {
                                     ui.scroll_to_rect(
                                         egui::Rect::from_x_y_ranges(
@@ -2557,6 +2565,9 @@ impl Chat {
                                     transcript::divider(ui, "Context cleared");
                                 }
                                 self.bot_cards.after(ui, Some(t.number), &local_now);
+                                let rect = drawn.min_rect();
+                                parent.advance_cursor_after_rect(rect);
+                                geometry.measure(parent, t, edge, rect.size());
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {

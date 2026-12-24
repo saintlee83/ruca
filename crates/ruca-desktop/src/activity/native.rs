@@ -1,7 +1,7 @@
 //! Activity tracks only conversations backed by a live workspace tab.
 //! Titles come from that tab, never from a profile-wide transcript scan.
 use super::{Desktop, Tab, Thread, ThreadKey};
-use crate::{Page, chat::Chat, job::Job};
+use crate::{Page, chat::Chat, job::Job, tabs::Tabs};
 use eframe::egui::Context;
 use ruca_sessions::{Uuid, chat::activity::Snapshot};
 use std::{
@@ -165,19 +165,27 @@ impl Desktop {
 
     /// The conversation of each chat tab, with its workspace and its pane once it was shown.
     fn open_chats(&self) -> impl Iterator<Item = (Uuid, &PathBuf, Option<&Chat>)> {
-        self.benches.iter().flat_map(move |(workspace, tabs)| {
-            tabs.list.iter().filter_map(move |tab| {
-                let pane = match tab {
-                    Tab::Conversation(id, _) => self.conversations.get(id),
-                    Tab::Chat => self.chat_panes.get(workspace),
-                    _ => None,
-                };
-                let id = match tab {
-                    Tab::Conversation(id, _) => Some(*id),
-                    _ => pane.and_then(Chat::conversation),
-                };
-                Some((id?, workspace, pane))
-            })
+        self.benches
+            .iter()
+            .flat_map(move |(workspace, tabs)| self.chats_of(workspace, tabs))
+    }
+
+    fn chats_of<'a>(
+        &'a self,
+        workspace: &'a PathBuf,
+        tabs: &'a Tabs,
+    ) -> impl Iterator<Item = (Uuid, &'a PathBuf, Option<&'a Chat>)> {
+        tabs.list.iter().filter_map(move |tab| {
+            let pane = match tab {
+                Tab::Conversation(id, _) => self.conversations.get(id),
+                Tab::Chat => self.chat_panes.get(workspace),
+                _ => None,
+            };
+            let id = match tab {
+                Tab::Conversation(id, _) => Some(*id),
+                _ => pane.and_then(Chat::conversation),
+            };
+            Some((id?, workspace, pane))
         })
     }
 
@@ -273,16 +281,27 @@ impl Desktop {
         &'a self,
         scope: Option<&'a Path>,
     ) -> impl Iterator<Item = (Uuid, usize, &'a Cached)> + 'a {
-        self.inbox
-            .native
-            .rows
-            .iter()
-            .filter_map(move |(&id, chat)| {
-                if scope.is_some_and(|path| path != chat.workspace) {
-                    return None;
-                }
-                Some((id, self.chat_index(&chat.workspace, id)?, chat))
-            })
+        let rows = &self.inbox.native.rows;
+        // Every card asks for its own workspace on every frame: only the tabs there are gone
+        // through, not the chats of all workspaces.
+        let mut ids: Vec<Uuid> = match scope {
+            Some(path) => {
+                let tabs = self.benches.get_key_value(path).into_iter();
+                tabs.flat_map(|(workspace, tabs)| self.chats_of(workspace, tabs))
+                    .map(|(id, ..)| id)
+                    .collect()
+            }
+            None => rows.keys().copied().collect(),
+        };
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().filter_map(move |id| {
+            let chat = rows.get(&id)?;
+            if scope.is_some_and(|path| path != chat.workspace) {
+                return None;
+            }
+            Some((id, self.chat_index(&chat.workspace, id)?, chat))
+        })
     }
 
     pub(crate) fn native_session_marks(&self, workspace: &Path) -> (bool, bool) {
