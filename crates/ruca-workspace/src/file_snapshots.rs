@@ -171,10 +171,20 @@ fn output(command: &mut Command, input: &[u8], until: Instant) -> io::Result<(Fi
         std::thread::sleep(Duration::from_millis(1));
     };
     out.rewind()?;
+    let mut stderr = vec![];
+    err.rewind()?;
+    err.read_to_end(&mut stderr)?;
+    // Git goes on, but leaves out the files in there. Later a rewind would take them for new.
+    let closed = String::from_utf8_lossy(&stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("warning: could not open directory "))
+        .map(str::to_owned);
+    if let Some(closed) = closed {
+        return Err(invalid(format!(
+            "Git can't open a folder of this workspace ({closed}), so Ruca can't tell which files are new. Make the folder readable, delete it or let Git ignore it.",
+        )));
+    }
     if !status.success() && status.code() != Some(1) {
-        let mut stderr = vec![];
-        err.rewind()?;
-        err.read_to_end(&mut stderr)?;
         git::checked(std::process::Output {
             status,
             stdout: vec![],
@@ -333,7 +343,6 @@ fn store(dir: &Dir, folder: &Path) -> io::Result<String> {
 /// Whether the way to `path`, with its links followed, goes through `folder`. Who may write there
 /// can lead it anywhere, so where it ends now says nothing.
 fn passes(path: &Path, folder: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
     let folder = folder.metadata()?;
     let (mut at, mut links) = (PathBuf::new(), 0);
     let mut ways = vec![std::path::absolute(path)?];
@@ -370,6 +379,7 @@ struct Walk<'a> {
     /// The folders that the last path is in, the outermost first.
     way: Vec<(Vec<u8>, Dir)>,
     folders: BTreeMap<Vec<u8>, Found>,
+    until: Instant,
 }
 
 impl Walk<'_> {
@@ -392,7 +402,7 @@ impl Walk<'_> {
         };
         let repository = dir.symlink_metadata(".git").is_ok();
         let dir = dir.into_std_file();
-        if repository || access::open_to_others(&dir) {
+        if repository || access::open_to_others(&dir, self.until) {
             return Ok(Found::Leave);
         }
         let rights = Rights::of(&dir)?;
@@ -453,7 +463,7 @@ impl Walk<'_> {
         let rights = Rights::of(&file)?;
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
-            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
+            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file, self.until) {
                 Found::Take(meta.len(), rights)
             } else {
                 Found::Leave
@@ -510,7 +520,7 @@ impl Snapshots {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 file => file?,
             };
-            if access::open_to_others(&file) {
+            if access::open_to_others(&file, until) {
                 return Err(invalid(
                     "Other accounts can change this repository's Git data, so its files have no snapshots.",
                 ));
@@ -521,8 +531,7 @@ impl Snapshots {
         let profile = crate::canonical_path(profile)?;
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
-        // It can have got access rules from the profile's folder.
-        if access::open_to_others(&File::open(&place)?) {
+        if !access::private(&place, until)? {
             return Err(invalid(
                 "Other accounts have access to the folder of Ruca's own data, so it keeps no snapshots of files there.",
             ));
@@ -645,7 +654,7 @@ impl Snapshots {
     /// each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
-        if access::open_to_others(&root) {
+        if access::open_to_others(&root, self.until) {
             return Err(invalid(RULED));
         }
         let list = |args: &[&str]| {
@@ -671,6 +680,7 @@ impl Snapshots {
             dir: &self.dir,
             way: vec![],
             folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root)?))]),
+            until: self.until,
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
         let mut note = |path: &[u8], rights: Rights| {
