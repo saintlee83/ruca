@@ -1236,6 +1236,8 @@ impl Chats {
                 }
                 if asks {
                     cmd.args(["--permission-prompt-tool", "stdio"]);
+                    // Says when it is idle, so whether another reply follows. Others ignore it.
+                    cmd.env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
                 }
                 cmd.args(if plan {
                     &plans::ARGS
