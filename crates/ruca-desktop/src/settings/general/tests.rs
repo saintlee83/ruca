@@ -139,3 +139,31 @@ fn browser_memory_saver_is_opt_in_searchable_and_persisted_without_site_data() -
     assert!(!serde_json::to_string(&h.state().settings)?.contains("browser_idle_hours"));
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_default_zoom_is_searchable_offers_every_step_and_is_persisted() -> io::Result<()> {
+    use crate::browser::zoom::LABEL;
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path(), 1280.)?;
+    assert_eq!(h.state().settings.browser_default_zoom, 100);
+    choose(&mut h, "page zoom", LABEL);
+    h.state_mut().settings_search.clear();
+    h.run_steps(3);
+    h.get_by_label("Zoom for sites you haven't zoomed.")
+        .scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, LABEL)
+        .click();
+    h.run_steps(3);
+    // The last step is there, below what the open list shows.
+    h.get_by_label("500%");
+    h.get_by_label("50%").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.browser_default_zoom, 50);
+    let profile = h.state().store.profile_dir();
+    h.state().snapshot(&h.ctx).store(profile)?;
+    let saved = crate::state::Saved::load(profile).0.settings;
+    assert_eq!(saved.browser_default_zoom, 50);
+    Ok(())
+}
