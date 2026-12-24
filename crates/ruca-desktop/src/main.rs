@@ -5984,6 +5984,8 @@ mod tests {
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
         harness.state_mut().settings_pane = settings::Pane::Agents;
+        // The rows are below the texts of the page, and only what is in view can be clicked.
+        harness.set_size(egui::vec2(1280.0, 1200.0));
         harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
