@@ -361,7 +361,7 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
 - ✓ [M] Find in page in the embedded macOS browser — `browser/find.rs`. WebKit reports whether it found a match without a total count.
-- ◐ [S] Add page zoom per site with address-bar chips — `browser.rs` — Per-site zoom lasts for the current app session.
+- ◐ [S] Add page zoom per site with address-bar chips — `browser/zoom.rs` — Tabs of a site share its zoom, in Orca's steps from 25 to 500 %, until the app closes. Embedded macOS pages only. Default Zoom and Fit Width remain. Keeping zoom across restarts waits for the decision on persisting browser data, as every page is private.
 - ✓ [S] Add the Browser menu with Browser Settings — `browser.rs`
 - ✓ [S] Open the current web page in the default browser from the Browser menu or sidebar — `browser.rs`, `sidebar.rs`. Local previews and unfinished addresses stay in Ruca.
 - ✓ [M] List the current workspace’s development servers on New Tab without first opening Ports — `browser/landing.rs`, `ports.rs`.
@@ -436,7 +436,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
 - ✓ [L] Read and reply to bot items in Needs you — `bots/needs.rs`, `bots/manage.rs`. `bots/panel.rs` groups all items by status. An item can be moved, snoozed and edited, and checked items change together with each failure named.
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
-- ◐ [L] Edit local bot profiles, pictures and what new chats start with (model, reasoning effort, permissions) — `bots/editor.rs`, `bots/editor/defaults.rs`, `bots/picture.rs`. Changing the agent, notifications, nightly tidy, skills and tools per bot remain open.
+- ◐ [L] Edit local bot profiles, pictures, agent, notifications and what new chats start with (model, reasoning effort, permissions) — `bots/editor.rs`, `bots/editor/agent.rs`, `bots/editor/defaults.rs`, `bots/notifications.rs`, `bots/picture.rs`. Another agent starts a fresh Home Chat, and existing chats keep theirs. Nightly tidy, skills and tools per bot remain open.
 - ✓ [M] Add memory tidy-up review and undo — `bots/memory.rs`, `bots/memory/tidy.rs`, `chat/memory/tidy.rs`. Settings lists each bot’s facts and changes, with editing and undo. **Tidy up** starts the Source Control agent without tools; the owner ticks the proposed lines to save. It never runs by itself.
 - ✓ [L] Add bot groups and group rooms — `bots/groups.rs`, `bots/groups/panel.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. A picture goes to every bot that answers; a file reference needs those bots to share the workspace's folder. Deleting a group says how many threads and messages go; its bots stay, and their chats from it become ordinary chats.
 - ✓ [L] Render bot cards and rows in chat — `chat/bot_cards.rs`, `bots/record.rs`, `bots/made_in.rs`. A bot's chat shows its item changes, new automations, memory changes, the questions it asked its owner and its handoffs. Automations and memory changes from before this version have no row.

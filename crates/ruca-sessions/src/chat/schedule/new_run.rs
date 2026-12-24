@@ -207,7 +207,7 @@ impl Chats {
         Ok(())
     }
 
-    pub(super) fn store_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+    pub(in crate::chat) fn store_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
         self.cancel_prechecks(id)?;
         let guarded = self
             .db

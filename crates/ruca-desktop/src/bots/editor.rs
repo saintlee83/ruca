@@ -1,22 +1,26 @@
 //! One editor for owner-created bots and revision-checked role changes.
-//! Editing the role never rewrites the bot's workspace or provider.
+//! Editing never moves the bot to another folder. Another agent is asked about first.
+mod agent;
 mod defaults;
 mod import;
 pub(super) use import::Find;
 
-use super::{AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, theme};
+use super::{
+    AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, notifications::Notifications, theme,
+};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
     Uuid,
     chat::{
         Provider,
-        bots::{Bot, Role, settings::Settings},
+        bots::{Bot, Role, agent::Edit, settings::Settings},
     },
 };
 use std::{io, path::PathBuf};
 
 pub(crate) struct NewBot {
-    edit: Option<(Uuid, String)>,
+    /// The bot as it was when its editor opened, and the revision of its role.
+    edit: Option<(Bot, String)>,
     pub(super) name: String,
     pub(super) purpose: String,
     watches: String,
@@ -25,7 +29,9 @@ pub(crate) struct NewBot {
     provider: Provider,
     pub(super) folder: PathBuf,
     settings: Settings,
+    notifications: Notifications,
     import: Option<import::Taken>,
+    switch: Option<agent::Switch>,
     error: Option<String>,
 }
 
@@ -56,9 +62,9 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, limit: usize) 
 }
 
 impl NewBot {
-    pub(super) fn for_bot(bot: Bot) -> io::Result<Self> {
+    pub(super) fn for_bot(bot: Bot, notifications: Notifications) -> io::Result<Self> {
         Ok(Self {
-            edit: Some((bot.id, bot.role.revision()?)),
+            edit: Some((bot.clone(), bot.role.revision()?)),
             name: bot.role.name,
             purpose: bot.role.purpose,
             watches: bot.role.watches.unwrap_or_default(),
@@ -67,13 +73,17 @@ impl NewBot {
             provider: bot.provider,
             folder: bot.cwd,
             settings: bot.settings,
+            notifications,
             import: None,
+            switch: None,
             error: None,
         })
     }
 
     pub(super) fn edits(&self, bot: Uuid) -> bool {
-        self.edit.as_ref().is_some_and(|(id, _)| *id == bot)
+        self.edit
+            .as_ref()
+            .is_some_and(|(before, _)| before.id == bot)
     }
 
     fn role(&self) -> Role {
@@ -111,28 +121,33 @@ impl NewBot {
 
     fn location(&mut self, ui: &mut Ui, providers: &[Provider], places: &[PathBuf]) {
         ui.label("Agent");
-        if self.edit.is_some() {
-            ui.label(format!("{:?}", self.provider));
-        } else {
-            let before = self.provider;
-            egui::ComboBox::from_id_salt("new-bot-agent")
-                .selected_text(format!("{:?}", self.provider))
-                .show_ui(ui, |ui| {
-                    for provider in providers {
-                        ui.selectable_value(&mut self.provider, *provider, format!("{provider:?}"));
-                    }
-                })
-                .response
-                .widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::ComboBox,
-                        true,
-                        format!("Bot agent · {:?}", self.provider),
-                    )
-                });
-            if self.provider != before {
-                self.settings = Settings::default();
-            }
+        let before = self.provider;
+        // The one it has can be chosen again, also when it is not installed here.
+        let own = self.edit.as_ref().map(|(bot, _)| bot.provider);
+        egui::ComboBox::from_id_salt("new-bot-agent")
+            .selected_text(format!("{:?}", self.provider))
+            .show_ui(ui, |ui| {
+                let own = own.filter(|own| !providers.contains(own));
+                for provider in own.iter().chain(providers) {
+                    ui.selectable_value(&mut self.provider, *provider, format!("{provider:?}"));
+                }
+            })
+            .response
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::ComboBox,
+                    true,
+                    format!("Bot agent · {:?}", self.provider),
+                )
+            });
+        if self.provider != before {
+            // Each agent has its own models. A permission mode it knows as well is kept.
+            let permission =
+                (self.settings.permission.take()).filter(|mode| agent::holds(self.provider, mode));
+            self.settings = Settings {
+                permission,
+                ..Default::default()
+            };
         }
         ui.end_row();
         ui.label("Folder");
@@ -246,6 +261,10 @@ impl NewBot {
                                 defaults::rows(ui, self.provider, &mut self.settings);
                             });
                         defaults::notes(ui, self.provider, &self.settings);
+                        if editing {
+                            egui::CollapsingHeader::new("Notifications")
+                                .show(ui, |ui| self.notifications.rows(ui));
+                        }
                         if let Some(import) = &mut self.import {
                             import.review(ui, &self.name, &mut self.purpose);
                         }
@@ -355,7 +374,9 @@ impl Desktop {
             provider,
             folder,
             settings: Settings::default(),
+            notifications: Notifications::default(),
             import: None,
+            switch: None,
             error: None,
         });
     }
@@ -387,11 +408,22 @@ impl Desktop {
         let Some(mut draft) = self.new_bot.take() else {
             return;
         };
+        if let Some(switch) = &mut draft.switch {
+            match switch.show(ctx, &self.sessions) {
+                agent::Answer::Waiting => self.new_bot = Some(draft),
+                agent::Answer::Canceled => {
+                    draft.switch = None;
+                    self.new_bot = Some(draft);
+                }
+                agent::Answer::Switched(kept) => self.switched(&draft, kept),
+            }
+            return;
+        }
         let (save, delete, close) = draft.show(ctx, &self.bot_providers(), &self.bot_places());
         if close {
             return;
         }
-        if delete && let Some((id, _)) = draft.edit {
+        if delete && let Some(id) = draft.edit.as_ref().map(|(bot, _)| bot.id) {
             // Kept below the question, so that Cancel loses no typed change.
             self.new_bot = Some(draft);
             self.bot_action(ctx, super::Ask::Delete(id));
@@ -414,11 +446,31 @@ impl Desktop {
             let chats = self.sessions.chats()?;
             let role = draft.role();
             draft.settings.validate(draft.provider)?;
-            if let Some((id, revision)) = &draft.edit {
-                let previous = chats.bot(*id)?;
-                let updated = chats.update_bot_role(*id, revision, role)?;
-                chats.set_bot_settings(*id, &draft.settings)?;
-                self.rename_home(&previous, &updated.role.name);
+            if let Some((before, revision)) = &draft.edit {
+                let edit = Edit {
+                    bot: before.id,
+                    revision: revision.clone(),
+                    agent: before.provider,
+                    role,
+                    provider: draft.provider,
+                    settings: draft.settings.clone(),
+                };
+                if edit.provider != edit.agent {
+                    let permission = self.settings.bots.permission.mode();
+                    draft.switch = Some(agent::Switch::ask(
+                        ctx,
+                        &self.sessions,
+                        before.clone(),
+                        edit,
+                        permission,
+                    ));
+                    return Ok(None);
+                }
+                let updated = chats.edit_bot(&edit)?;
+                self.settings
+                    .bots
+                    .set_notifications(before.id, draft.notifications);
+                self.rename_home(before, &updated.role.name);
                 return Ok(None);
             }
             let (_, workspace) = self.bot_owner(&draft.folder)?;
@@ -431,7 +483,10 @@ impl Desktop {
                 draft.error = Some(error.to_string());
                 self.new_bot = Some(draft);
             }
-            Ok(None) if draft.import.is_some() => self.new_bot = Some(draft),
+            Ok(None) if draft.import.is_some() || draft.switch.is_some() => {
+                draft.error = None;
+                self.new_bot = Some(draft);
+            }
             Ok(visit) => {
                 self.bot_list.invalidate();
                 if let Some(visit) = visit {
@@ -444,5 +499,25 @@ impl Desktop {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// After a bot got another agent: its tabs, and what other views read of it before.
+    fn switched(&mut self, draft: &NewBot, kept: agent::Kept) {
+        let Some((before, _)) = &draft.edit else {
+            return;
+        };
+        self.settings
+            .bots
+            .set_notifications(before.id, draft.notifications);
+        match kept {
+            Some((chat, title)) => {
+                self.retitle_home(chat, before, &format!("{} · {title}", draft.role().name));
+            }
+            None => self.rename_home(before, &draft.role().name),
+        }
+        for room in self.bot_list.rooms.values_mut() {
+            room.invalidate();
+        }
+        self.bot_list.invalidate();
     }
 }

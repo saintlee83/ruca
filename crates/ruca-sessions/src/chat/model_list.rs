@@ -1,7 +1,7 @@
 //! The models an installed agent offers, asked as Orca asks: by a request that starts no
 //! conversation. Gemini and Copilot list theirs only inside a session, so they are not asked.
 use super::{
-    Chats, Command, Provider, Stdio, Uuid, invalid, opencode, options::validate_model,
+    Chats, Command, Provider, Stdio, Uuid, copilot, invalid, opencode, options::validate_model,
     schedule::precheck::ended, shell_env,
 };
 use serde_json::{Value, json};
@@ -62,21 +62,40 @@ impl Chats {
             Some(program) => program.executable.clone(),
             None => provider.executable()?,
         };
-        let mut cmd = Command::new(&exe);
-        shell_env::lend(&mut cmd, bound.is_none());
-        // Never in a workspace: OpenCode runs the plugins of the project it starts in, and a look
-        // at a picker must not run a project's code. So the project's own models are not listed.
-        cmd.current_dir(&self.store.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(program) = program {
-            cmd.envs(program.env.iter().map(|(name, value)| (name, value)));
-        }
-        let version_2 = exe.file_stem().is_some_and(|name| name == "opencode2");
-        match provider {
+        let until = Instant::now() + limit;
+        let start = |args: &[&str]| {
+            let mut cmd = Command::new(&exe);
+            shell_env::lend(&mut cmd, bound.is_none());
+            // Never in a workspace: OpenCode runs the plugins of the project it starts in, and a
+            // look at a picker must not run a project's code. So the project's own models are not
+            // listed.
+            cmd.current_dir(&self.store.root)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            if let Some(program) = program {
+                cmd.envs(program.env.iter().map(|(name, value)| (name, value)));
+            }
+            // OpenCode 1 takes it for its folder, whatever folder it is started in.
+            cmd.env_remove("PWD");
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(
+                &mut cmd,
+                windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+            );
+            let child = match bound {
+                Some(chat) => self.spawn_with_account(chat, provider, &mut cmd)?,
+                None => cmd.spawn()?,
+            };
+            Asked::new(child, until)
+        };
+        let mut version_2 = false;
+        let mut agent = match provider {
             // Hooks, servers and the project's own settings stay out: nobody chose to run them.
-            Provider::Claude => cmd.args([
+            Provider::Claude => start(&[
                 "--print",
                 "--input-format",
                 "stream-json",
@@ -90,34 +109,31 @@ impl Chats {
                 "--settings",
                 r#"{"disableAllHooks":true}"#,
             ]),
-            Provider::Codex => cmd.args([
+            Provider::Codex => start(&[
                 "-c",
                 "approval_policy=never",
                 "-c",
                 "features.plugins=false",
                 "app-server",
             ]),
-            Provider::OpenCode if version_2 => cmd.args(["api", "--standalone", "model.list"]),
-            Provider::OpenCode => cmd.arg("models"),
+            Provider::OpenCode => {
+                let said = start(&["--version"])?.line()?;
+                version_2 = match said.as_deref().and_then(copilot::read_version) {
+                    Some(version) => version.0 >= 2,
+                    None => exe.file_stem().is_some_and(|name| name == "opencode2"),
+                };
+                start(if version_2 {
+                    &["api", "--standalone", "model.list"]
+                } else {
+                    &["models"]
+                })
+            }
             _ => {
                 return Err(invalid(
                     "This agent lists its models only inside a conversation",
                 ));
             }
-        };
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(
-            &mut cmd,
-            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-        );
-        let until = Instant::now() + limit;
-        let child = match bound {
-            Some(chat) => self.spawn_with_account(chat, provider, &mut cmd)?,
-            None => cmd.spawn()?,
-        };
-        let mut agent = Asked::new(child, until)?;
+        }?;
         let rows = match provider {
             Provider::Claude => claude(&mut agent)?,
             Provider::Codex => codex(&mut agent)?,
