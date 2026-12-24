@@ -58,7 +58,7 @@ impl Pulls {
 
     /// Text or a submission that leaving the pane must not drop.
     pub(crate) fn unfinished(&self) -> bool {
-        self.draft.as_ref().is_some_and(|d| d.pushed.is_some())
+        self.draft.is_some()
     }
 
     pub(crate) fn submitting(&self) -> bool {

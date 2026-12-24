@@ -209,10 +209,13 @@ pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
                     }
                 }
             }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&runs.coordinator_status(run)?)?
-            );
+            let status = runs.coordinator_status(run)?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            if status.is_none_or(|s| s.status != "completed") {
+                return Err(io::Error::other(
+                    "The run did not complete. `run tasks` shows the state of each task",
+                ));
+            }
         }
         RunCommand::Create { objective, id } => println!(
             "{}",
