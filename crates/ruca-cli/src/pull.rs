@@ -918,24 +918,24 @@ impl Pull {
                 },
             )?,
         };
-        if json {
-            super::print(true, "review", &output, std::iter::empty::<String>())
-        } else {
-            let rows = output
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(std::slice::from_ref(&output));
-            for row in rows {
-                println!(
+        let rows = output
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(&output));
+        super::print(
+            json,
+            "review",
+            &output,
+            rows.iter().map(|row| {
+                format!(
                     "#{} {} {}\n{}\n{}",
                     row["id"],
                     row["user"]["login"].as_str().unwrap_or(""),
                     row["state"].as_str().or(row["path"].as_str()).unwrap_or(""),
                     row["body"].as_str().unwrap_or(""),
                     row["html_url"].as_str().unwrap_or("")
-                );
-            }
-            Ok(())
-        }
+                )
+            }),
+        )
     }
 }

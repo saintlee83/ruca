@@ -1,9 +1,11 @@
 //! Keyboard commands, named and bound as upstream does in `src/shared/keybindings`.
 
 mod file;
+mod fixed;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 pub(crate) use file::Keybindings;
+pub(crate) use fixed::{FIXED, fixed};
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -462,12 +464,15 @@ pub fn modified(chords: &Chords, command: Command) -> bool {
     chords.contains_key(&name(command))
 }
 
-/// Whether a command shares keys with another: Orca's Conflicts.
+/// Whether a command shares keys with another, or has keys that always do something else:
+/// Orca's Conflicts.
 pub fn conflicts(chords: &Chords, command: Command) -> bool {
     bindings(chords)
         .into_iter()
         .filter(|(c, ..)| *c == command)
-        .any(|(_, modifiers, key)| taken(chords, modifiers, key, command).is_some())
+        .any(|(_, modifiers, key)| {
+            taken(chords, modifiers, key, command).is_some() || fixed(modifiers, key).is_some()
+        })
 }
 
 /// Orca's warning on a row whose keys macOS takes first.

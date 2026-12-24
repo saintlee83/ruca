@@ -8,6 +8,7 @@ mod jira_case;
 mod layout;
 pub(crate) mod mcp;
 mod panes;
+pub(crate) mod project;
 mod scrollback;
 pub(crate) mod setup;
 mod visit;
@@ -15,6 +16,7 @@ pub(crate) mod worktree_base;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::shortcuts::{self, Command};
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
@@ -27,6 +29,12 @@ pub(crate) use visit::Visit;
 
 /// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
 pub(crate) type Check = (String, String);
+
+/// A program where the login shell looks: an app started from the Finder has few folders.
+pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
+    let search = ruca_terminal::agents::search_path()?;
+    ruca_workspace::diagnostics::locate(name, &search).filter(|path| path.is_absolute())
+}
 
 /// Checks this machine and the open workspace, as `ruca doctor` does.
 pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
@@ -55,12 +63,8 @@ pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
     let Some(path) = workspace else {
         return checks;
     };
-    let report =
-        cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).and_then(|dir| {
-            diagnostics::inspect(&dir, path, |tool| {
-                diagnostics::locate(tool, &search).is_some()
-            })
-        });
+    let report = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())
+        .and_then(|dir| diagnostics::inspect(&dir, path, |name| tool(name).is_some()));
     match report {
         Ok(report) => {
             for check in report.checks {
@@ -932,28 +936,10 @@ impl Desktop {
             self.worktree_visibility(project);
         }
         if save && let Some(mut page) = self.settings_project.take() {
-            let saved = page
-                .icon
-                .validate()
-                .and_then(|()| page.setup.validate())
-                .and_then(|()| {
-                    self.save_project(
-                        &page.project,
-                        &page.name,
-                        page.base.trim(),
-                        &page.formatter,
-                        &page.presets,
-                    )
-                });
-            match saved {
-                Ok(()) => {
-                    page.setup.apply(&mut self.settings, &page.project);
-                    page.icon.apply(&mut self.settings, &page.project);
-                    self.error = None;
-                    page.project.name = page.name.trim().to_owned();
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.error = self
+                .save_project_page(&mut page, true)
+                .err()
+                .map(|e| e.to_string());
             self.settings_project = Some(page);
         }
     }
@@ -1134,7 +1120,7 @@ impl Desktop {
                                 );
                                 if response.clicked() {
                                     self.settings_pane = *pane;
-                                    self.settings_project = None;
+                                    self.leave_project_page();
                                     self.settings_sub = None;
                                     self.plugins.close_page();
                                     self.settings_target = None;
@@ -1157,7 +1143,7 @@ impl Desktop {
                                     );
                                     if response.clicked() {
                                         self.settings_pane = *pane;
-                                        self.settings_project = None;
+                                        self.leave_project_page();
                                         self.settings_sub = general::destination(*pane, setting);
                                         self.plugins.close_page();
                                         self.settings_target = Some(((*setting).to_owned(), None));
@@ -1228,7 +1214,7 @@ impl Desktop {
                             if response.clicked() {
                                 self.settings_target = None;
                                 self.settings_sub = None;
-                                self.settings_project = Some(self.project_page(project));
+                                self.open_project_page(project);
                             }
                             ui.add_space(4.0);
                         }
@@ -1462,13 +1448,15 @@ impl Desktop {
             Some(key) => shortcuts::Chord::of(command, modifiers, key).map_err(str::to_owned),
             None => Ok(shortcuts::Chord::of_binding(modifiers, None)),
         };
-        let chord =
-            chord.and_then(
-                |chord| match shortcuts::taken(chords, modifiers, key, command) {
-                    Some(other) => Err(format!("Those keys are for \"{}\".", other.title())),
-                    None => Ok(chord),
-                },
-            );
+        let chord = chord.and_then(|chord| {
+            let other = shortcuts::taken(chords, modifiers, key, command)
+                .map(Command::title)
+                .or_else(|| shortcuts::fixed(modifiers, key));
+            match other {
+                Some(other) => Err(format!("Those keys are for \"{other}\".")),
+                None => Ok(chord),
+            }
+        });
         match chord {
             Ok(chord) => {
                 // Orca's Change replaces those keys; Add puts them after the others.
@@ -1804,6 +1792,27 @@ impl Desktop {
         }
     }
 
+    /// Keeps the themes once they are read, also when another page is open by then.
+    pub(crate) fn take_imported_themes(&mut self, ctx: &egui::Context, wait: std::time::Duration) {
+        let job = self.importing_themes.as_ref();
+        let Some(read) = job.and_then(|job| job.settle(wait)) else {
+            return;
+        };
+        self.importing_themes = None;
+        match read {
+            Ok(themes) => {
+                let count = themes.len();
+                let kept = &mut self.settings.custom_terminal_themes;
+                for theme in themes {
+                    kept.retain(|t| t.name != theme.name);
+                    kept.push(theme);
+                }
+                crate::toast::info(ctx, format!("Imported {count} themes"));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Orca's Terminal themes: a palette for a dark and a light app, imports from other
     /// terminals, and colors laid over the palette in use.
     fn terminal_theme_settings(&mut self, ui: &mut Ui) {
@@ -1846,19 +1855,11 @@ impl Desktop {
                     ("Import from Kitty", "kitty"),
                     ("Import from Warp", "warp"),
                 ] {
-                    if ui.button(label).clicked() {
-                        match terminal_themes::import(source) {
-                            Ok(themes) => {
-                                let count = themes.len();
-                                let kept = &mut self.settings.custom_terminal_themes;
-                                for theme in themes {
-                                    kept.retain(|t| t.name != theme.name);
-                                    kept.push(theme);
-                                }
-                                crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
-                            }
-                            Err(e) => self.error = Some(e),
-                        }
+                    let ready = self.importing_themes.is_none();
+                    if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                        self.importing_themes = Some(Job::start(ui.ctx(), move || {
+                            terminal_themes::import(source).map_err(std::io::Error::other)
+                        }));
                     }
                 }
             });

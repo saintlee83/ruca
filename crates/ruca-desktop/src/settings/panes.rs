@@ -3,11 +3,11 @@ use super::{
     Desktop, Icon, RichText, Ui, calendar_date, controls, diagnose, egui, end_row_before_combo,
     group, named, quiet, row, scrollback, shortcuts, theme, worked_for,
 };
-use crate::shortcuts::Command;
+use crate::{job::Job, shortcuts::Command};
 
 impl Desktop {
     pub(super) fn git_settings(&mut self, ui: &mut Ui) {
-        let username = self.git_username();
+        let known = self.poll_username(ui.ctx());
         group(ui, "Branches", |ui| {
             // Orca's Branch prefix: the Git username, one typed, or none.
             row(ui, "Branch prefix", "", |ui| {
@@ -17,7 +17,8 @@ impl Desktop {
                 ui.selectable_value(mode, "none".to_owned(), "None");
             });
             let note = match self.settings.branch_prefix_mode.as_str() {
-                "git-username" => match &username {
+                "git-username" if !known => "Reading the Git username…".to_owned(),
+                "git-username" => match self.git_username() {
                     Some(_) => format!("New branches start with {}", self.branch_prefix()),
                     None => "No git username configured".to_owned(),
                 },
@@ -146,18 +147,29 @@ impl Desktop {
         group(ui, "Terminal shell", |ui| {
             #[cfg(target_os = "macos")]
             crate::workbench::terminal_app::picker(ui, &mut self.settings.terminal_application);
-            let mut custom = !self.settings.terminal_shell.is_empty();
+            // The field stays while it is emptied to type another shell.
+            let id = egui::Id::new("custom-shell-program");
+            let mut custom =
+                !self.settings.terminal_shell.is_empty() || ui.memory(|m| m.has_focus(id));
             row(
                 ui,
                 "Shell",
                 "Choose what Ruca opens for new local terminal panes.",
                 |ui| {
                     if ui.selectable_label(!custom, "Default shell").clicked() {
-                        self.settings.terminal_shell.clear();
+                        ui.memory_mut(|m| m.surrender_focus(id));
+                        let typed = std::mem::take(&mut self.settings.terminal_shell);
+                        if !typed.is_empty() {
+                            self.settings.unused_shell = typed;
+                        }
                         custom = false;
                     }
                     if ui.selectable_label(custom, "Custom shell").clicked() && !custom {
-                        self.settings.terminal_shell = "/bin/zsh".to_owned();
+                        self.settings.terminal_shell =
+                            match std::mem::take(&mut self.settings.unused_shell) {
+                                typed if typed.is_empty() => "/bin/zsh".to_owned(),
+                                typed => typed,
+                            };
                         custom = true;
                     }
                 },
@@ -166,6 +178,7 @@ impl Desktop {
                 named(
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.terminal_shell)
+                            .id(id)
                             .hint_text("/bin/zsh")
                             .desired_width(320.0),
                     ),
@@ -757,19 +770,13 @@ impl Desktop {
                 .num_columns(2)
                 .spacing([32.0, 6.0])
                 .show(ui, |ui| {
-                    use egui::{Key, Modifiers};
                     // Bound where they apply, so a terminal keeps the same keys.
-                    for (title, modifiers, key) in [
-                        ("Save file", Modifiers::COMMAND, Key::S),
-                        (
-                            "Preview Markdown",
-                            Modifiers::COMMAND | Modifiers::SHIFT,
-                            Key::V,
-                        ),
-                        ("Send chat message", Modifiers::COMMAND, Key::Enter),
-                        ("Next change in a diff", Modifiers::NONE, Key::F7),
-                        ("Previous change in a diff", Modifiers::SHIFT, Key::F7),
-                    ] {
+                    let mut shown = "";
+                    for &(title, modifiers, key) in shortcuts::FIXED {
+                        // Only the usual keys of each.
+                        if std::mem::replace(&mut shown, title) == title {
+                            continue;
+                        }
                         ui.label(RichText::new(title).size(13.5));
                         let keys = egui::KeyboardShortcut::new(modifiers, key);
                         ui.label(
@@ -798,9 +805,15 @@ impl Desktop {
     pub(super) fn stats_settings(&mut self, ui: &mut Ui) {
         // Read now and then: the page is redrawn far more often than this changes.
         let fresh = |(at, _): &(std::time::Instant, _)| at.elapsed().as_secs() < 5;
-        if !self.stats.as_ref().is_some_and(fresh) {
-            let read = ruca_workspace::activity_stats::summary(self.store.profile_dir());
+        if let Some(read) = self.reading_stats.as_ref().and_then(Job::poll) {
+            self.reading_stats = None;
             self.stats = Some((std::time::Instant::now(), read.unwrap_or_default()));
+        }
+        if self.reading_stats.is_none() && !self.stats.as_ref().is_some_and(fresh) {
+            let profile = self.store.profile_dir().to_owned();
+            self.reading_stats = Some(Job::start(ui.ctx(), move || {
+                ruca_workspace::activity_stats::summary(&profile)
+            }));
         }
         let Some((_, stats)) = &self.stats else {
             return;

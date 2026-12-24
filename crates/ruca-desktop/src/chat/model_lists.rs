@@ -21,6 +21,8 @@ pub(crate) struct Source {
     pub program: Option<Program>,
     /// The conversation, when it has a provider account of its own.
     pub bound: Option<Uuid>,
+    /// Asks for the reasoning efforts of this Copilot model instead.
+    pub effort_of: Option<String>,
 }
 
 struct List {
@@ -101,9 +103,11 @@ impl Source {
         }
         let (sessions, source) = (sessions.clone(), self.clone());
         let asked = Some(Job::start(ctx, move || {
-            sessions
-                .chats()?
-                .agent_models(source.provider, program.as_ref(), source.bound)
+            let chats = sessions.chats()?;
+            match &source.effort_of {
+                Some(model) => chats.copilot_efforts(program.as_ref(), model),
+                None => chats.agent_models(source.provider, program.as_ref(), source.bound),
+            }
         }));
         if let Some(at) = at {
             lists[at].asked = asked;

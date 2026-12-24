@@ -150,7 +150,7 @@ impl Store {
                 nested.insert(project.path.clone());
             }
             if project.path.try_exists()? {
-                for row in workspaces(project)? {
+                for row in workspaces_around(project, path)? {
                     if row.path != path && row.path.starts_with(path) {
                         nested.insert(row.path);
                     }
@@ -214,7 +214,7 @@ impl Store {
                 "Choose a linked Git worktree outside protected directories",
             ));
         }
-        let mut rows: Vec<_> = workspaces(p)?
+        let mut rows: Vec<_> = workspaces_around(p, &path)?
             .into_iter()
             .filter(|w| w.path.starts_with(&path))
             .collect();
@@ -280,6 +280,29 @@ impl Store {
             Ok(plan)
         })
     }
+    /// A new checkout does not take over the name, notes, pin or archive mark of one that was
+    /// at its path before and was removed outside Ruca.
+    pub(crate) fn forget_previous(&self, p: &Project, path: &Path) -> io::Result<()> {
+        self.change_catalog_if(|c| {
+            // An archived checkout still comes back to its path.
+            let returns = c
+                .checkout_archives
+                .get(&p.path)
+                .is_some_and(|rows| rows.contains_key(path));
+            let known = !returns
+                && (c
+                    .metadata
+                    .get(&p.path)
+                    .is_some_and(|rows| rows.contains_key(path))
+                    || c.archived
+                        .get(&p.path)
+                        .is_some_and(|rows| rows.contains(path)));
+            if known {
+                Self::forget_removed(c, p, path);
+            }
+            Ok(((), known))
+        })
+    }
     fn forget_removed(c: &mut Catalog, p: &Project, path: &Path) {
         if let Some(entries) = c.checkout_archives.get_mut(&p.path) {
             entries.remove(path);
@@ -303,6 +326,20 @@ impl Store {
             c.selected = None;
         }
     }
+}
+
+/// A removal of `path` must not take along a worktree that no plan can name.
+fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace>> {
+    let (rows, unnamed) = git::checkouts(project)?;
+    if let Some(inner) = unnamed.iter().find(|inner| inner.starts_with(path)) {
+        return Err(invalid(format!(
+            "{} contains the worktree {}, whose path is not valid UTF-8. Move that one with \
+             `git worktree move` first.",
+            path.display(),
+            inner.display()
+        )));
+    }
+    Ok(rows)
 }
 
 fn locked(path: &Path) -> io::Result<bool> {
@@ -338,6 +375,16 @@ fn has_local_files(path: &Path) -> io::Result<bool> {
     let status = child.wait()?;
     match n? {
         0 if !status.success() => Err(io::Error::other("Could not check worktree status")),
-        n => Ok(n != 0),
+        0 => {
+            // Neither this status nor `git worktree remove` looks at what is marked
+            // assume-unchanged or skip-worktree.
+            let index = git::checked(
+                git::git(path)
+                    .args(["ls-files", "--stage", "-v", "-z"])
+                    .output()?,
+            )?;
+            Ok(!force::hidden(path, &index).is_empty())
+        }
+        _ => Ok(true),
     }
 }

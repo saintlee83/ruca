@@ -40,6 +40,10 @@ pub(super) struct Runs {
     /// When the shown report arrived, and the read that will replace it.
     read_at: Option<Instant>,
     fresh: Option<Job<Report>>,
+    /// Read again now, although nothing is unfinished.
+    due: bool,
+    /// Why the shown report could not be read again, and when it arrived.
+    unread: Option<(Instant, io::Error)>,
     details: Option<(Key, Load<Value>)>,
 }
 
@@ -86,6 +90,15 @@ fn fetch(ctx: &egui::Context, path: &Path, rev: &Revision, row: &Check) -> Optio
 }
 
 impl Runs {
+    /// The same head after a visit elsewhere: its checks stay on show while they are read again.
+    pub(super) fn again(mut self) -> Self {
+        if !matches!(self.report, Some(Load::Ready(Ok(_)))) {
+            return Self::default();
+        }
+        self.due = true;
+        self
+    }
+
     pub(super) fn collect(&mut self) {
         if let Some(load) = &mut self.report {
             let _ = load.get();
@@ -113,6 +126,7 @@ impl Runs {
         let age = self.read_at.get_or_insert_with(Instant::now).elapsed();
         if self.fresh.is_some()
             || !rerun
+                && !self.due
                 && report
                     .checks
                     .iter()
@@ -120,9 +134,10 @@ impl Runs {
         {
             return;
         }
-        if age < EVERY {
+        if age < EVERY && !self.due {
             ctx.request_repaint_after(EVERY - age);
         } else {
+            self.due = false;
             let (path, rev) = (path.to_owned(), rev.clone());
             self.fresh = Some(Job::start(ctx, move || rev.checks(&path)));
         }
@@ -148,8 +163,15 @@ impl Runs {
                 }
             }
         }
-        self.report = Some(Load::Ready(result));
-        self.read_at = None;
+        let read = self.read_at.take().unwrap_or_else(Instant::now);
+        let since = self.unread.take().map_or(read, |(at, _)| at);
+        match result {
+            // A read that failed takes nothing off the screen.
+            Err(error) if matches!(self.report, Some(Load::Ready(Ok(_)))) => {
+                self.unread = Some((since, error));
+            }
+            result => self.report = Some(Load::Ready(result)),
+        }
     }
 
     pub fn show(
@@ -191,6 +213,10 @@ impl Runs {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                    if let Some((at, error)) = &self.unread {
+                        let loading = self.fresh.is_some();
+                        self.due |= crate::checks_panel::outdated(ui, *at, error, loading);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(summarize(&report.summary));
                         ui.weak(format!("Head {}", &rev.head[..8]));

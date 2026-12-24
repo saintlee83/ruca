@@ -25,7 +25,7 @@ pub(crate) struct Editor {
     suggestions: Option<Vec<Value>>,
     pending: Option<Job<Vec<Value>>>,
     selected: usize,
-    dirty: bool,
+    pub(super) dirty: bool,
     /// The archive script of the project's orca.yaml, shown beside the setup.
     pub(super) archive: Option<CommandText>,
 }
