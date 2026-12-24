@@ -256,7 +256,7 @@ Use **Move Tab to Split** to place a second group on the left, right, top or bot
 
 Press Escape to cancel the menu. Focus returns to the same <kbd>+</kbd> button and both groups keep their selected tabs. Press Enter to reopen the menu, then press Enter again with an empty search to start a terminal.
 
-Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
+Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. A terminal where Claude Code runs is then named after the conversation it has open, also when you started it by hand in a shell, once you go to another conversation in it, and after Ruca was restarted. On macOS and Linux, **Agent status hooks** in Settings tell Ruca which conversation that is. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
@@ -362,7 +362,7 @@ Drag a conversation onto a workbench group to resume it without sending text to 
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
 
-From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
+From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. If you opened another conversation in Claude Code there, go back with `/resume` before you use the chat again. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
 
 ### Sessions and bots
 

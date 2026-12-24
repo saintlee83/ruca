@@ -302,3 +302,67 @@ fn opencode_waits_until_it_says_otherwise() -> io::Result<()> {
     assert_eq!(f.status(), "Working");
     Ok(())
 }
+
+#[test]
+fn a_tab_is_named_after_the_conversation_the_agent_has_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut f = Fixture::new(&root)?;
+    let project = root.join("claude/projects/-elsewhere");
+    fs::create_dir_all(&project)?;
+    let [first, second, codex] = [(); 3].map(|()| Uuid::new_v4());
+    for (id, title) in [(first, "Fix the parser"), (second, "Write the docs")] {
+        let line = format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}\n");
+        fs::write(project.join(format!("{id}.jsonl")), line)?;
+    }
+    let opens = |f: &Fixture, id: Uuid| {
+        let file = f.report.with_file_name("agent-conversation");
+        fs::write(&file, format!("{} {id}\n", std::process::id())).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        f.says("working");
+    };
+    let ctx = egui::Context::default();
+    let named = |f: &mut Fixture, title: &str| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let pane = f.pane();
+            pane.poll();
+            pane.go_to_told(Some(root.join("claude")));
+            pane.follow_title(&ctx);
+            if pane.label() == title {
+                return;
+            }
+            assert!(Instant::now() < until, "{} is not {title}", pane.label());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let program = f.pane().label().to_owned();
+    // Started by hand in a shell.
+    opens(&f, first);
+    named(&mut f, "Fix the parser");
+    // The user picked another one in a menu.
+    opens(&f, second);
+    named(&mut f, "Write the docs");
+    // A terminal kept from an earlier run of Ruca.
+    let id = f.pane().id();
+    *f.pane() = Terminal::attach(f.app.sessions.open(id)?)?;
+    named(&mut f, "Write the docs");
+    // It is what the agent says, and not the line typed, that leaves a conversation.
+    f.pane().note_input(b"/clear\r");
+    named(&mut f, "Write the docs");
+    // An agent that Codex runs does not name Codex's pane.
+    f.pane().started_with(&["codex".into()]);
+    assert_eq!(f.pane().told_conversation(), None);
+    f.pane().started_with(&["claude".into()]);
+    f.pane().prompt = Some("A prompt of the second".into());
+    opens(&f, codex);
+    // One without a title yet has neither the last one's nor its prompt.
+    named(&mut f, &program);
+    f.pane().argv = None;
+    opens(&f, first);
+    named(&mut f, "Fix the parser");
+    // The agent ended, and its shell goes on.
+    f.pane().reported.on = false;
+    named(&mut f, &program);
+    Ok(())
+}
