@@ -1050,13 +1050,10 @@ pub(super) fn run_turn_if_requested() -> bool {
         }
         match &result {
             Ok(()) => {
-                chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'",
-                        params![now(), sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                // A completion reader skips a time that is long past, so each try takes a new one.
+                let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
+                let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
+                crate::outlast(end)?;
             }
             Err(e) => {
                 // Stopping the PTY can close the provider pipe before
@@ -1076,13 +1073,12 @@ pub(super) fn run_turn_if_requested() -> bool {
                 } else {
                     ("failed", e.to_string())
                 };
-                chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET state=?,error=?,finished=? WHERE session=? AND state='running'",
-                        params![state,error,now(),sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                let sql = "UPDATE turns SET state=?,error=?,finished=? WHERE session=? AND state='running'";
+                let end = || {
+                    let values = params![state, error, now(), sid.to_string()];
+                    chats.db.execute(sql, values)
+                };
+                crate::outlast(end)?;
             }
         }
         let _ = chats.tidy_snapshots(sid);
@@ -1097,13 +1093,15 @@ pub(super) fn run_turn_if_requested() -> bool {
 
 impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &[steps::Step]) -> io::Result<()> {
-        self.db
-            .execute(
-                "UPDATE turns SET steps=? WHERE session=?",
-                params![serde_json::to_string(taken)?, sid.to_string()],
-            )
-            .map_err(db_err)?;
-        Ok(())
+        let taken = serde_json::to_string(taken)?;
+        let store = "UPDATE turns SET steps=? WHERE session=?";
+        self.keep(store, params![taken, sid.to_string()])
+    }
+
+    /// A write of the turn that runs. Its agent waits at a full pipe meanwhile, and stopping the
+    /// session ends this process too.
+    fn keep(&self, sql: &str, values: &[&dyn rusqlite::ToSql]) -> io::Result<()> {
+        crate::outlast(|| self.db.execute(sql, values)).map(drop)
     }
 
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
@@ -1486,12 +1484,8 @@ impl Chats {
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
-            self.db
-                .execute(
-                    "UPDATE turns SET answer=? WHERE session=?",
-                    params![answer, sid.to_string()],
-                )
-                .map_err(db_err)
+            let store = "UPDATE turns SET answer=? WHERE session=?";
+            self.keep(store, params![answer, sid.to_string()])
         };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
@@ -1624,9 +1618,7 @@ impl Chats {
                         return Err(invalid("provider resumed a different conversation"));
                     }
                     if thread_id.is_none() {
-                        self.db
-                            .execute("UPDATE chats SET thread=? WHERE id=?", params![t, id])
-                            .map_err(db_err)?;
+                        self.keep("UPDATE chats SET thread=? WHERE id=?", params![t, id])?;
                         thread_id = Some(t.into());
                     }
                 }
