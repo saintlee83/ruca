@@ -38,6 +38,23 @@ fn whole() -> String {
     format!("{:#}\n", json!({"version": 1, "hooks": hooks}))
 }
 
+/// Whether Ruca wrote this hook and nobody added to it or changed it.
+/// Changing what [`whole`] writes orphans the files already there: keep the old form here.
+fn is_hook(hook: &Value) -> bool {
+    hook["bash"].is_string()
+        && hook.as_object().is_some_and(|hook| {
+            hook.iter().all(|(key, value)| match key.as_str() {
+                "bash" => value.as_str().is_some_and(agent_report::is_command),
+                "type" => value == "command",
+                "timeoutSec" => value == 5,
+                "matcher" => EVENTS
+                    .iter()
+                    .any(|(_, matcher, _)| matcher.is_some_and(|matcher| value == matcher)),
+                _ => false,
+            })
+        })
+}
+
 /// Whether Ruca wrote all of it, be it another release.
 fn is_ruca(text: &str) -> bool {
     let Ok(Value::Object(file)) = serde_json::from_str(text) else {
@@ -47,12 +64,9 @@ fn is_ruca(text: &str) -> bool {
     file.keys().all(|key| key == "version" || key == "hooks")
         && hooks.is_some_and(|hooks| {
             !hooks.is_empty()
-                && hooks.values().all(|list| {
-                    list.as_array().is_some_and(|list| {
-                        list.iter()
-                            .all(|hook| hook["bash"].as_str().is_some_and(agent_report::is_command))
-                    })
-                })
+                && hooks
+                    .values()
+                    .all(|list| list.as_array().is_some_and(|list| list.iter().all(is_hook)))
         })
 }
 

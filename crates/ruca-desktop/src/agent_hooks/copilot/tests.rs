@@ -55,12 +55,18 @@ fn a_file_of_that_name_that_is_the_user_s_stays() -> io::Result<()> {
     mixed["hooks"]["agentStop"][0]["bash"] = json!("say done");
     let mut closed: Value = serde_json::from_str(&whole())?;
     closed["disableAllHooks"] = json!(true);
+    let mut extended: Value = serde_json::from_str(&whole())?;
+    extended["hooks"]["agentStop"][0]["powershell"] = json!("say done");
+    let mut slower: Value = serde_json::from_str(&whole())?;
+    slower["hooks"]["agentStop"][0]["timeoutSec"] = json!(60);
     for text in [
         "{ broken",
         "[]",
         r#"{"version":1,"hooks":{}}"#,
         &mixed.to_string(),
         &closed.to_string(),
+        &extended.to_string(),
+        &slower.to_string(),
     ] {
         fs::write(&file, text)?;
         let problem = apply(root, true).unwrap_err().to_string();
