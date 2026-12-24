@@ -24,6 +24,8 @@ pub(super) struct Attachment {
     revision: u64,
     reset_at: Option<u64>,
     owner_keyboard: Option<u8>,
+    /// What a running session says about output it cannot save now.
+    pub unsaved: Option<String>,
     requested_size: Option<(u16, u16)>,
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
@@ -209,6 +211,7 @@ impl Attachment {
             revision: u64::MAX,
             reset_at: None,
             owner_keyboard: None,
+            unsaved: None,
             requested_size: None,
             output_at: None,
             input_at: None,
@@ -259,6 +262,8 @@ impl Attachment {
             || changed
             || first != self.position
             || first + bytes.len() as u64 != s.position
+            // The screen goes on while its output cannot be saved.
+            || self.session.info()?.error.is_some()
         {
             self.parser.process(&s.bytes);
         }
@@ -286,8 +291,12 @@ impl Attachment {
     pub(super) fn status(&mut self) -> io::Result<Option<String>> {
         self.update()?;
         let info = self.session.info()?;
+        self.unsaved = None;
         Ok(match info.state {
-            State::Running | State::Starting => None,
+            State::Running | State::Starting => {
+                self.unsaved = info.error;
+                None
+            }
             _ => Some(info.error.unwrap_or_else(|| match info.exit_code {
                 Some(c) => format!("exit {c}"),
                 None => format!("{:?}", info.state),
@@ -499,6 +508,43 @@ mod tests {
             });
         });
         assert!(reads >= 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_follows_a_session_that_cannot_save_its_output() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let sessions = Store::at(&cwd.join("profile"))?;
+        assert!(sessions.start(&cwd, &[], &cwd).is_err());
+        let id = sessions.list()?[0].id;
+        let folder = cwd.join("profile/sessions").join(id.to_string());
+        let db =
+            rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
+        let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
+        let owner = std::fs::File::open(folder.join("owner.lock"))?;
+        owner.try_lock().map_err(io::Error::other)?;
+        change("UPDATE session SET state='running',stop=0,error=NULL")?;
+        let mut pane = crate::Terminal::attach(sessions.open(id)?)?;
+        // As the worker does it: the screen goes on while the journal stays where it is.
+        change(
+            "UPDATE session SET screen=CAST('goes on' AS BLOB),revision=revision+1,error='disk full'",
+        )?;
+        assert!(!pane.poll() && !pane.ended);
+        pane.select_all();
+        assert_eq!(pane.selected_text().unwrap().trim(), "goes on");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .build_ui(move |ui| {
+                pane.show(ui);
+            });
+        let notice = "disk full. The program goes on. Free some disk space.";
+        h.run_steps(2);
+        h.get_by_label(notice);
+        change("UPDATE session SET revision=revision+1,error=NULL")?;
+        h.run_steps(2);
+        assert!(h.query_by_label(notice).is_none());
         Ok(())
     }
 
