@@ -323,8 +323,20 @@ impl Batch {
             .or_else(|| start.map(|start| Action::Create(project.clone(), start)))
             .or_else(|| open.map(Action::Browser));
         if back {
-            if matches!(detail, Detail::Pull(pulls) if pulls.list_stale()) {
-                self.reload(selected);
+            match detail {
+                // GitHub's search can take a while to find out about a change.
+                Detail::Issue(issue, _) => {
+                    if let Some(Ok(page)) = self.results.get_mut(&project.path)
+                        && let Some(item) = page
+                            .rows
+                            .iter_mut()
+                            .find(|item| item["number"] == issue.number)
+                    {
+                        issue.write_to(item);
+                    }
+                }
+                Detail::Pull(pulls) if pulls.list_stale() => self.reload(selected),
+                Detail::Pull(_) => {}
             }
             self.detail = None;
             ui.ctx().request_repaint();
@@ -1017,6 +1029,60 @@ mod tests {
             h.get_by_label("web #8 Second");
             assert_eq!(h.state().project_tasks.selected.len(), 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_issue_changed_on_its_page_shows_the_change_in_the_combined_list() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let project = app.projects[0].clone();
+        let batch = app.project_tasks.batch.as_mut().unwrap();
+        let Some(Ok(page)) = batch.results.get_mut(&project.path) else {
+            panic!("missing page")
+        };
+        page.rows[0]["labels"] = json!([{"name":"bug","color":"ff0000"}]);
+        let mut issue = Issue::from_item(&page.rows[0]).unwrap();
+        for state in ["Open", "Closed", "Completed", "Not planned", "Duplicate"] {
+            issue.state = state;
+            issue.write_to(&mut page.rows[0]);
+            assert_eq!(super::super::issue_state(&page.rows[0]), state);
+        }
+        issue.title = "Changed".into();
+        issue.state = "Not planned";
+        issue.labels.push("later".into());
+        issue.assignees = vec!["someone".into()];
+        let panel = details::Details::new(0);
+        batch.detail = Some((
+            project.clone(),
+            Detail::Issue(Box::new(issue), Box::new(panel)),
+        ));
+        let mut h = Harness::builder()
+            .with_size(vec2(1100., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("Back").click();
+        h.run_steps(4);
+        h.get_by_label("api #8 Changed");
+        h.get_by_label("web #8 Second");
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        let Some(Ok(page)) = batch.results.get(&project.path) else {
+            panic!("the list is read again")
+        };
+        let item = &page.rows[0];
+        assert_eq!(super::super::issue_state(item), "Not planned");
+        assert_eq!(
+            item["labels"],
+            json!([{"name":"bug","color":"ff0000"},{"name":"later"}])
+        );
+        assert_eq!(item["assignees"][0]["login"], "someone");
+        assert_eq!(item["user"]["login"], "local");
         Ok(())
     }
 }

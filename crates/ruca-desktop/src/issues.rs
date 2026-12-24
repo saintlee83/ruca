@@ -87,6 +87,33 @@ impl Issue {
         })
     }
 
+    /// Puts what is shown here into the item it was made from, for a list that keeps that.
+    fn write_to(&self, item: &mut Value) {
+        let named = |old: &Value, key: &str, names: &[String]| {
+            let old = old.as_array().map(Vec::as_slice).unwrap_or_default();
+            let named = |name: &String| {
+                let known = old.iter().find(|value| value[key] == **name).cloned();
+                known.unwrap_or_else(|| serde_json::json!({ key: name }))
+            };
+            names.iter().map(named).collect::<Value>()
+        };
+        let (state, reason) = match self.state {
+            "Open" => ("open", None),
+            "Completed" => ("closed", Some("completed")),
+            "Not planned" => ("closed", Some("not_planned")),
+            "Duplicate" => ("closed", Some("duplicate")),
+            _ => ("closed", None),
+        };
+        item["labels"] = named(&item["labels"], "name", &self.labels);
+        item["assignees"] = named(&item["assignees"], "login", &self.assignees);
+        item["state"] = state.into();
+        item["state_reason"] = reason.into();
+        item["title"] = self.title.as_str().into();
+        item["body"] = self.body.as_str().into();
+        item["comments"] = self.comments.into();
+        item["updated_at"] = self.updated.as_str().into();
+    }
+
     fn item(&self, remote: Remote) -> Option<people::Item> {
         Some(people::Item::Issue(self.target.clone()?, remote))
     }
