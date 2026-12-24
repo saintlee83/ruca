@@ -1,0 +1,73 @@
+//! Keys that always do one thing where they apply, so no command may take them.
+use super::{Chords, Command, Key, Modifiers, bindings, held, unshifted};
+
+const COMMAND: Modifiers = Modifiers::COMMAND;
+const SHIFTED: Modifiers = COMMAND.plus(Modifiers::SHIFT);
+
+/// What each does, with its usual keys first.
+pub(crate) const FIXED: &[(&str, Modifiers, Key)] = &[
+    ("Save file", COMMAND, Key::S),
+    ("Preview Markdown", SHIFTED, Key::V),
+    ("Send chat message", COMMAND, Key::Enter),
+    ("Note on selected diff lines", SHIFTED, Key::A),
+    ("Next change in a diff", Modifiers::NONE, Key::F7),
+    ("Previous change in a diff", Modifiers::SHIFT, Key::F7),
+    ("Delete the selected item", COMMAND, Key::Backspace),
+    ("Zoom in", COMMAND, Key::Plus),
+    ("Zoom in", SHIFTED, Key::Plus),
+    ("Zoom in", COMMAND, Key::Equals),
+    ("Zoom in", SHIFTED, Key::Equals),
+    ("Zoom out", COMMAND, Key::Minus),
+    ("Actual size", COMMAND, Key::Num0),
+    ("Undo", COMMAND, Key::Z),
+    ("Redo", SHIFTED, Key::Z),
+    #[cfg(not(target_os = "macos"))]
+    ("Redo", COMMAND, Key::Y),
+    ("Cut", COMMAND, Key::X),
+    ("Copy", COMMAND, Key::C),
+    #[cfg(not(target_os = "macos"))]
+    ("Copy", SHIFTED, Key::C),
+    ("Paste", COMMAND, Key::V),
+    ("Select all", COMMAND, Key::A),
+    ("Open the context menu", Modifiers::SHIFT, Key::F10),
+];
+
+/// What these keys always do, if they are such keys.
+pub(crate) fn fixed(modifiers: Modifiers, key: Option<Key>) -> Option<&'static str> {
+    let key = unshifted(key?, modifiers);
+    FIXED
+        .iter()
+        .find(|(_, bound, at)| *at == key && held(*bound) == held(modifiers))
+        .map(|(title, ..)| *title)
+}
+
+/// The commands that have such keys, as an edited file or an earlier Ruca can give them.
+pub(super) fn overlaps(
+    chords: &Chords,
+) -> impl Iterator<Item = (Command, Modifiers, Key, &'static str)> {
+    bindings(chords)
+        .into_iter()
+        .filter_map(|(command, modifiers, key)| {
+            Some((command, modifiers, key?, fixed(modifiers, key)?))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Chord, conflicts, name};
+    use super::*;
+
+    #[test]
+    fn fixed_keys_conflict_with_a_command_and_no_usual_key_is_one() {
+        assert_eq!(overlaps(&Chords::new()).count(), 0);
+        let command = Command::ToggleSidebar;
+        for (title, modifiers, key) in FIXED {
+            assert_eq!(fixed(*modifiers, Some(*key)), Some(*title));
+            let chord = Chord::of_binding(*modifiers, Some(*key));
+            let chords = Chords::from([(name(command), chord.into())]);
+            assert!(conflicts(&chords, command), "{title}");
+        }
+        assert_eq!(fixed(COMMAND | Modifiers::ALT, Some(Key::S)), None);
+        assert_eq!(fixed(COMMAND, None), None);
+    }
+}

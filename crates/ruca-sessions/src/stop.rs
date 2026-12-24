@@ -23,8 +23,15 @@ impl Store {
         directory: &File,
         target_only: bool,
     ) -> io::Result<Vec<Uuid>> {
+        let unavailable =
+            || io::Error::new(io::ErrorKind::WouldBlock, "terminal_liveness_unavailable");
+        let rows = if target_only {
+            self.list()?
+        } else {
+            self.placed().map_err(|_| unavailable())?
+        };
         let mut ids = Vec::new();
-        for info in self.list()?.into_iter().filter(|i| i.cwd == cwd) {
+        for info in rows.into_iter().filter(|i| i.cwd == cwd) {
             let binding = match info.state {
                 State::Starting => None,
                 State::Running => self.open(info.id)?.launch_directory_matches(directory)?,
@@ -33,12 +40,7 @@ impl Store {
             match binding {
                 Some(true) => ids.push(info.id),
                 // Older workers did not record a directory identity. An exact singleton cannot be certified.
-                None if !target_only => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "terminal_liveness_unavailable",
-                    ));
-                }
+                None if !target_only => return Err(unavailable()),
                 _ => {}
             }
         }

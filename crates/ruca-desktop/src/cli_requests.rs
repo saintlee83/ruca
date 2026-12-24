@@ -527,7 +527,7 @@ impl Desktop {
         if self.benches.contains_key(&workspace) {
             return self.act_from_cli(ctx, command);
         }
-        if self.cleanup.deletes(&workspace) {
+        if self.deletes(&workspace) {
             return Err("This workspace is being deleted.".to_owned());
         }
         if !matches!(command, Command::Send { .. }) {
