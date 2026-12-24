@@ -105,14 +105,14 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
     let mut private = cap_std::fs::DirBuilder::new();
     cap_std::fs::DirBuilderExt::mode(&mut private, 0o700);
     let file = |dir: &Dir| dir.try_clone().map(Dir::into_std_file);
-    let mut bits = allowed(&file(&at)?, Rights::of(&from.metadata()?))?;
+    let mut bits = allowed(&file(&at)?, Rights::of(&File::open(from)?)?)?;
     for folder in parents(path) {
         let made = match at.create_dir_with(name(folder), &private) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
             done => done.map(|()| true)?,
         };
         at = step(&at, folder)?;
-        let mut then = Rights::of(&from.join(local(folder)).metadata()?);
+        let mut then = Rights::of(&File::open(from.join(local(folder)))?)?;
         let file = file(&at)?;
         if made {
             use std::os::unix::fs::MetadataExt;
@@ -147,7 +147,7 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
                 return Err(invalid(RULED));
             }
             io::copy(&mut from, &mut to)?;
-            let mut rights = Rights::of(&from.metadata()?);
+            let mut rights = Rights::of(&from)?;
             rights.mode &= allowed;
             rights.give(&to)?;
         }
@@ -229,19 +229,20 @@ impl Restored<'_> {
 
 impl Snapshots {
     /// The new content of every file, ready to be moved into its place.
-    fn stage(&self, name: Uuid, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
-        let modes = self
-            .ask(&["cat-file", "blob", &format!("{REFS}{name}:modes")], &[])
-            .ok();
-        let modes: Option<BTreeMap<&[u8], Rights>> = modes.as_deref().map(|list| {
+    fn stage(&self, dir: &Dir, plan: &Plan, to: &Path) -> io::Result<()> {
+        let modes: Option<BTreeMap<&[u8], Rights>> = plan.modes.as_deref().map(|list| {
             paths(list)
                 .filter_map(|entry| {
                     let end = entry.iter().position(|byte| *byte == b' ')?;
                     let (rights, path) = (entry.get(..end)?, entry.get(end + 1..)?);
                     let (mode, group) = std::str::from_utf8(rights).ok()?.split_at_checked(3)?;
-                    let mode = u32::from_str_radix(mode, 8).ok()?;
-                    let group = group.parse().ok()?;
-                    Some((path, Rights { mode, group }))
+                    let plain = group.trim_end_matches('d');
+                    let rights = Rights {
+                        mode: u32::from_str_radix(mode, 8).ok()?,
+                        group: plain.parse().ok()?,
+                        downloaded: plain != group,
+                    };
+                    Some((path, rights))
                 })
                 .collect()
         });
@@ -255,7 +256,8 @@ impl Snapshots {
         };
         let staged = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
         let mut ids = String::new();
-        let puts: Vec<_> = changes
+        let puts: Vec<_> = plan
+            .changes
             .iter()
             .filter_map(|c| Some((&c.path, c.then.as_ref()?)))
             .collect();
@@ -270,26 +272,17 @@ impl Snapshots {
         )?;
         let mut contents = BufReader::new(contents);
         for (path, (kind, id)) in &puts {
-            let mut head = String::new();
-            contents.read_line(&mut head)?;
-            let size = head
-                .trim_end()
-                .strip_prefix(&format!("{id} blob "))
-                .and_then(|size| size.parse::<u64>().ok())
-                .ok_or_else(|| invalid(GONE))?;
+            let mut content = Object::next(&mut contents, id, "blob")?;
             let at = local(path);
             let new = to.join(at);
             directory(new.parent().unwrap())?;
-            let mut content = contents.by_ref().take(size);
             if kind == LINK {
-                let mut target = vec![];
-                content.read_to_end(&mut target)?;
+                let target = content.all()?;
                 std::os::unix::fs::symlink(local(&target), &new)?;
             } else {
                 let mut file = create(&staged, at)?;
-                if io::copy(&mut content, &mut file)? != size {
-                    return Err(ErrorKind::UnexpectedEof.into());
-                }
+                io::copy(&mut content, &mut file)?;
+                content.end()?;
                 let mut rights = then(path);
                 let mut now = 0o777;
                 // Nobody gets to read or write it who could not both then and now.
@@ -297,10 +290,9 @@ impl Snapshots {
                     && meta.is_file()
                 {
                     use cap_std::fs::MetadataExt as _;
-                    let group = meta.gid();
                     now = meta.mode();
-                    let mode = rights.mode_in(group);
-                    rights = Rights { mode, group };
+                    rights.mode = rights.mode_in(meta.gid());
+                    rights.group = meta.gid();
                 }
                 let runs = if kind == "100755" {
                     (now & 0o444) >> 2
@@ -310,7 +302,6 @@ impl Snapshots {
                 rights.mode &= now & 0o666 | runs;
                 rights.give(&file)?;
             }
-            contents.read_exact(&mut [0])?;
         }
         for folder in puts
             .iter()
@@ -340,10 +331,10 @@ impl Snapshots {
                 let mut from = from.open_with(name, &options)?.into_std();
                 let mut to = create(&copies, at)?;
                 io::copy(&mut from, &mut to)?;
-                Rights::of(&from.metadata()?).give(&to)?;
+                Rights::of(&from)?.give(&to)?;
             }
             for (folder, dir) in std::iter::once(ROOT).chain(parents(&change.path)).zip(&way) {
-                let rights = Rights::of(&dir.try_clone()?.into_std_file().metadata()?);
+                let rights = Rights::of(&dir.try_clone()?.into_std_file())?;
                 admit(&to.join(local(folder)), rights)?;
             }
         }
@@ -367,7 +358,7 @@ impl Snapshots {
             .join(format!("{folder}-{}{UNFINISHED}", Uuid::new_v4()));
         directory(&before)?;
         let ready = (|| {
-            self.stage(name, dir, &shown.changes, &staged)?;
+            self.stage(dir, shown, &staged)?;
             self.copy(dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.

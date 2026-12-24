@@ -12,7 +12,7 @@ fn git(chat: &Chat, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
-/// The chat's folder is also the agents' and the profile's here.
+/// The chat's folder is also the agents' here.
 fn repository(chat: &Chat) -> io::Result<()> {
     git(chat, &["init", "-q"]);
     fs::write(
@@ -61,7 +61,7 @@ fn the_files_go_back_with_the_chat_or_neither_does() -> io::Result<()> {
             let shown = chat.review(&two)?;
 
             // The chat can't be changed once the files are back.
-            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             db.execute_batch(
                 "CREATE TRIGGER fails BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT,'no'); END;",
             )
@@ -101,11 +101,8 @@ fn the_files_go_back_with_the_chat_or_neither_does() -> io::Result<()> {
                 refused(chat, &gone, "No file snapshot was saved")?;
             }
             // Folders open again for agents and Ruca's own Git commands.
-            assert!(!activity::closed(&chat.dir.join("profile"), &chat.dir)?);
-            assert!(!activity::mutation_in_flight(
-                &chat.dir.join("profile"),
-                &chat.dir
-            )?);
+            assert!(!activity::closed(&chat.profile(), &chat.dir)?);
+            assert!(!activity::mutation_in_flight(&chat.profile(), &chat.dir)?);
             Ok(())
         },
     )
@@ -153,8 +150,7 @@ fn without_a_snapshot_or_alone_in_the_workspace_only_the_chat_goes_back() -> io:
 
             // An agent in a terminal that does not say what it does.
             let agent = [chat.dir.join("claude").into()];
-            let terminal =
-                Store::at(&chat.dir.join("profile"))?.start(&chat.dir, &agent, worker)?;
+            let terminal = Store::at(&chat.profile())?.start(&chat.dir, &agent, worker)?;
             refused(chat, &two, "Another chat or agent")?;
             terminal.stop()?;
             while files(chat, &two).is_err() {
@@ -167,7 +163,7 @@ fn without_a_snapshot_or_alone_in_the_workspace_only_the_chat_goes_back() -> io:
             fs::remove_file(chat.dir.join(".git/index.lock"))?;
 
             // A turn of an earlier Ruca.
-            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             db.execute("DELETE FROM chat_file_snapshots", []).unwrap();
             refused(chat, &two, "No file snapshot was saved")?;
             chat.rewind(&two)?;
@@ -186,7 +182,7 @@ fn after_two_late_snapshots_messages_go_without_one_for_a_while() -> io::Result<
             repository(chat)?;
             let turns = ["one", "two", "three"].map(|prompt| chat.send(prompt).unwrap());
             files(chat, &turns[2])?;
-            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             let run = |sql: &str| db.execute(sql, []).unwrap();
             run("UPDATE chat_file_snapshots SET why='The file snapshot for this message took too long, so the message went without one.'
                  WHERE session IN (SELECT session FROM turns WHERE prompt IN ('one','two'))");

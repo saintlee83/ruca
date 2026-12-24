@@ -55,7 +55,7 @@ pub(crate) fn show_files_back(ctx: &egui::Context) {
     if toast::acted(ctx, FILES_BACK)
         && let Some(folder) = replaced(ctx)
     {
-        crate::sidebar::reveal(&folder);
+        crate::sidebar::reveal(ctx, &folder);
     }
 }
 

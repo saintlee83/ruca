@@ -3,8 +3,8 @@
 //! They live in a Git repository of Ruca's own in the profile, with its own index, objects and
 //! refs, and hold each file's bytes as they are on disk. The user's repository is only read: it
 //! says which files there are, and lends its objects, so that what Git has already is not kept
-//! twice. An object it no longer has makes a snapshot unavailable, and is noticed before a file
-//! is touched.
+//! twice. An object it no longer has, or that is not what its name says, makes a snapshot
+//! unavailable, and is noticed before a file is touched.
 //!
 //! Only what no other account can change is kept and put back: see `access.rs`.
 use crate::{comparison, git, index::activity, invalid};
@@ -72,6 +72,8 @@ pub struct Plan {
     /// All files as they are now.
     now: String,
     changes: Vec<Change>,
+    /// The permissions of the snapshot. An older one has none.
+    modes: Option<Vec<u8>>,
     /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
     /// repository of their own, or open to other accounts.
     pub left: usize,
@@ -192,6 +194,64 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
     Ok(bytes)
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An object as `cat-file --batch` gives it. Git does not look whether its content belongs to its
+/// name, and an agent can replace what the user's repository lends.
+struct Object<'a, R> {
+    from: io::Take<&'a mut R>,
+    id: &'a str,
+    digest: ring::digest::Context,
+}
+
+impl<'a, R: BufRead> Object<'a, R> {
+    fn next(from: &'a mut R, id: &'a str, kind: &str) -> io::Result<Self> {
+        let mut head = String::new();
+        from.read_line(&mut head)?;
+        let size = head
+            .trim_end()
+            .strip_prefix(&format!("{id} {kind} "))
+            .and_then(|size| size.parse::<u64>().ok())
+            .ok_or_else(|| invalid(GONE))?;
+        let mut digest = ring::digest::Context::new(if id.len() == 40 {
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+        } else {
+            &ring::digest::SHA256
+        });
+        digest.update(format!("{kind} {size}\0").as_bytes());
+        Ok(Self {
+            from: from.take(size),
+            id,
+            digest,
+        })
+    }
+
+    /// Once it was read: whether that was all, and what its name says.
+    fn end(self) -> io::Result<()> {
+        if self.from.limit() > 0 || hex(self.digest.finish().as_ref()) != self.id {
+            return Err(invalid(GONE));
+        }
+        self.from.into_inner().read_exact(&mut [0])
+    }
+
+    fn all(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![];
+        self.read_to_end(&mut bytes)?;
+        self.end()?;
+        Ok(bytes)
+    }
+}
+
+impl<R: BufRead> Read for Object<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(into)?;
+        self.digest.update(&into[..read]);
+        Ok(read)
+    }
+}
+
 fn directory(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let mut builder = fs::DirBuilder::new();
@@ -219,16 +279,15 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
 /// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
 #[cfg(target_os = "linux")]
 fn pin(folder: &Path) -> io::Result<Dir> {
-    use rustix::{
-        fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
-        io::Errno,
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
-        // An older kernel, or a container that does not know it.
-        Err(Errno::NOSYS | Errno::PERM) => open(folder, flags, Mode::empty()),
-        opened => opened,
-    }?;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let only = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    // Those above it may only let the user through. `openat2` does it in one step, but not on
+    // older kernels and not in every container.
+    let mut at = open("/", OFlags::PATH | only, Mode::empty())?;
+    for part in folder.components().skip(1) {
+        at = openat(&at, part.as_os_str(), OFlags::PATH | only, Mode::empty())?;
+    }
+    let opened = openat(&at, ".", OFlags::RDONLY | only, Mode::empty())?;
     Ok(Dir::from_std_file(opened.into()))
 }
 
@@ -302,7 +361,7 @@ impl Walk<'_> {
         if repository || access::open_to_others(&dir) {
             return Ok(Found::Leave);
         }
-        let rights = Rights::of(&dir.metadata()?);
+        let rights = Rights::of(&dir)?;
         self.way.push((folder.to_vec(), Dir::from_std_file(dir)));
         Ok(Found::Take(0, rights))
     }
@@ -357,7 +416,7 @@ impl Walk<'_> {
             file => file?,
         };
         let meta = file.metadata()?;
-        let rights = Rights::of(&meta);
+        let rights = Rights::of(&file)?;
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
             if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
@@ -378,49 +437,62 @@ impl Snapshots {
             return Err(invalid("This folder is not in a Git repository."));
         }
         let dir = pin(&folder)?;
-        let ignored = |path: &Path| -> io::Result<bool> {
-            let mut git = git_in(&dir)?;
-            git.args(["check-ignore", "-q"]).arg(path);
-            Ok(output(&mut git, &[], until)?.1)
-        };
-        if ignored(Path::new("."))? {
+        if output(git_in(&dir)?.args(["check-ignore", "-q", "."]), &[], until)?.1 {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
         let profile = crate::canonical_path(profile)?;
-        // A snapshot would keep the snapshots, and change what the next one finds.
-        if let Ok(inside) = profile.strip_prefix(&folder)
-            && !ignored(&Path::new(".").join(inside))?
-        {
+        // An agent that may only write here could make Git run a command of its own, by the
+        // configuration of the snapshots.
+        if profile.starts_with(&folder) {
             return Err(invalid(
-                "Ruca keeps its own data in this folder, and Git does not ignore it.",
+                "Ruca keeps its own data in this folder, where an agent can change it.",
             ));
         }
         let said = run(
             git_in(&dir)?.args([
                 "rev-parse",
                 "--show-toplevel",
+                "--absolute-git-dir",
                 "--git-path",
                 "objects",
                 "--git-path",
-                "index.lock",
+                "index",
                 "--show-object-format",
             ]),
             &[],
             until,
         )?;
         let said: Vec<_> = git::git_line(&said)?.split('\n').collect();
-        let [top, objects, index_lock, format] = said[..] else {
+        let [top, own, objects, index, format] = said[..] else {
             return Err(invalid(
                 "The path of this folder has a line break, so its files have no snapshots.",
             ));
         };
         let top = crate::canonical_path(Path::new(top))?;
         let objects = crate::canonical_path(&folder.join(objects))?;
-        let index_lock = folder.join(index_lock);
+        // What Git lists says which files are new, and a rewind deletes those.
+        for said in [&top.join(".git"), Path::new(own), &folder.join(index)] {
+            let file = match File::open(said) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                file => file?,
+            };
+            if access::open_to_others(&file) {
+                return Err(invalid(
+                    "Other accounts can change this repository's Git data, so its files have no snapshots.",
+                ));
+            }
+        }
+        let index_lock = folder.join(format!("{index}.lock"));
 
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
+        // It can have got access rules from the profile's folder.
+        if access::open_to_others(&File::open(&place)?) {
+            return Err(invalid(
+                "Other accounts have access to the folder of Ruca's own data, so it keeps no snapshots of files there.",
+            ));
+        }
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
@@ -452,12 +524,21 @@ impl Snapshots {
             fs::create_dir_all(own.join("info"))?;
             fs::write(&attributes, ATTRIBUTES)?;
         }
-        let mut lent = objects.into_os_string().into_encoded_bytes();
-        // Git reads one path a line.
-        if lent.contains(&b'\n') {
-            lent.clear();
+        // Without them a snapshot copies all files into Ruca's own repository.
+        let lent = access::keeps_others_out(&objects, until)?
+            .then(|| objects.into_os_string().into_encoded_bytes())
+            // Git reads one path a line.
+            .filter(|lent| !lent.contains(&b'\n'))
+            .unwrap_or_default();
+        let alternates = own.join("objects/info/alternates");
+        // The index names objects that were only lent. Without it all files are read again.
+        if fs::read(&alternates).is_ok_and(|old| old != lent)
+            && let Err(e) = fs::remove_file(own.join("index"))
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
         }
-        fs::write(own.join("objects/info/alternates"), lent)?;
+        fs::write(alternates, lent)?;
         // Of a Git that was ended.
         match fs::remove_file(own.join("index.lock")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
@@ -489,9 +570,45 @@ impl Snapshots {
         Ok(git::git_line(&self.ask(args, input)?)?.to_owned())
     }
 
+    /// Everything in a tree, by objects that are what their names say.
+    fn files(&self, tree: String) -> io::Result<BTreeMap<Vec<u8>, Content>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![(vec![], tree)];
+        while !folders.is_empty() {
+            let ids: String = folders.iter().map(|(_, id)| format!("{id}\n")).collect();
+            let found = self.ask(&["cat-file", "--batch"], ids.as_bytes())?;
+            let (mut found, mut inner) = (&found[..], vec![]);
+            for (folder, id) in &folders {
+                let tree = Object::next(&mut found, id, "tree")?.all()?;
+                let mut rest = &tree[..];
+                while !rest.is_empty() {
+                    // The mode, a space, the name, a zero and the bytes of the object's own name.
+                    let entry = rest.iter().position(|b| *b == 0).and_then(|end| {
+                        let (id, next) = rest[end + 1..].split_at_checked(id.len() / 2)?;
+                        let space = rest[..end].iter().position(|b| *b == b' ')?;
+                        let mode = String::from_utf8_lossy(&rest[..space]).into_owned();
+                        let path = [folder, &rest[space + 1..end]].concat();
+                        Some((mode, path, hex(id), next))
+                    });
+                    let (mode, mut path, id, next) = entry.ok_or_else(|| invalid(GONE))?;
+                    rest = next;
+                    if mode == "40000" {
+                        path.push(b'/');
+                        inner.push((path, id));
+                    } else {
+                        files.insert(path, (mode, id));
+                    }
+                }
+            }
+            folders = inner;
+        }
+        Ok(files)
+    }
+
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
-    /// say: three octal digits, the group's number, a space and the path for each such file or folder.
+    /// say: three octal digits, the group's number, `d` for a download, a space and the path for
+    /// each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
         if access::open_to_others(&root) {
@@ -519,11 +636,12 @@ impl Snapshots {
         let mut walk = Walk {
             dir: &self.dir,
             way: vec![],
-            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root.metadata()?)))]),
+            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root)?))]),
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
-        let mut note = |path: &[u8], Rights { mode, group }: Rights| {
-            modes.extend(format!("{mode:03o}{group} ").bytes());
+        let mut note = |path: &[u8], rights: Rights| {
+            let mark = if rights.downloaded { "d" } else { "" };
+            modes.extend(format!("{:03o}{}{mark} ", rights.mode, rights.group).bytes());
             modes.extend(path);
             modes.push(0);
         };
@@ -535,7 +653,7 @@ impl Snapshots {
             match walk.look(path)? {
                 Found::Take(size, rights) => {
                     let program = rights.mode & 0o100 != 0;
-                    if rights.mode != if program { 0o755 } else { 0o644 } {
+                    if !rights.plain(if program { 0o755 } else { 0o644 }) {
                         note(path, rights);
                     }
                     if had.remove(path) {
@@ -552,7 +670,7 @@ impl Snapshots {
         }
         for (path, found) in &walk.folders {
             if let Found::Take(_, rights) = found
-                && rights.mode != Rights::USUAL.mode
+                && !rights.plain(Rights::USUAL.mode)
             {
                 note(path, *rights);
             }
@@ -642,54 +760,48 @@ impl Snapshots {
                 "Git is busy in this workspace (its index.lock is there). Wait for the other Git operation to finish and try again.",
             ));
         }
-        let then = |part: &str| {
-            self.line(
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{REFS}{name}:{part}"),
-                ],
-                &[],
-            )
-            .map_err(|_| invalid(GONE))
-        };
-        let (files, before_left) = (then("files")?, then("left")?);
         let gone = |_| invalid(GONE);
-        let had = self
-            .ask(&["ls-tree", "-r", "-z", "--name-only", &files], &[])
+        let kept = format!("{REFS}{name}");
+        let kept = self
+            .line(&["rev-parse", "--verify", "--quiet", &kept], &[])
+            .and_then(|tree| self.files(tree))
             .map_err(gone)?;
-        let before_left = self
-            .ask(&["cat-file", "blob", &before_left], &[])
-            .map_err(gone)?;
+        let list = |part: &[u8]| {
+            let (_, id) = kept.get(part).ok_or_else(|| invalid(GONE))?;
+            let found = self.ask(&["cat-file", "--batch"], format!("{id}\n").as_bytes())?;
+            Object::next(&mut &found[..], id, "blob")?.all()
+        };
+        let before_left = list(b"left").map_err(gone)?;
         let before_left: BTreeSet<Vec<u8>> = paths(&before_left).map(<[u8]>::to_vec).collect();
+        let modes = kept.contains_key(b"modes".as_slice());
+        let modes = modes.then(|| list(b"modes").map_err(gone)).transpose()?;
+        let files: BTreeMap<&[u8], &Content> = kept
+            .iter()
+            .filter_map(|(path, content)| Some((path.strip_prefix(b"files/")?, content)))
+            .collect();
+        let had = joined(files.keys().copied());
         let (now, now_left, _) = self.keep(&had)?;
-        let raw = self.ask(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--raw",
-                "--no-renames",
-                &now,
-                &files,
-            ],
-            &[],
-        )?;
-        let mut changes = vec![];
-        let mut fields = raw.split(|b| *b == 0);
-        while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
-            let about = std::str::from_utf8(about).map_err(io::Error::other)?;
-            let mut about = about.trim_start_matches(':').split(' ');
-            let mut next = || about.next().unwrap_or_default().to_owned();
-            let (now_mode, then_mode, now_id, then_id) = (next(), next(), next(), next());
-            let content = |mode: String, id| (mode != "000000").then_some((mode, id));
-            changes.push(Change {
+        let index = self.ask(&["ls-files", "--stage", "-z"], &[])?;
+        let index: BTreeMap<&[u8], Content> = paths(&index)
+            .map(|entry| {
+                // The mode, the object, a zero for no conflict, a tab and the path.
+                let tab = entry.iter().position(|b| *b == b'\t')?;
+                let mut about = std::str::from_utf8(&entry[..tab]).ok()?.split(' ');
+                let content = (about.next()?.to_owned(), about.next()?.to_owned());
+                Some((&entry[tab + 1..], content))
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| io::Error::other("Git gave no list of the files"))?;
+        let all: BTreeSet<&[u8]> = index.keys().chain(files.keys()).copied().collect();
+        let mut changes: Vec<Change> = all
+            .into_iter()
+            .filter(|path| index.get(path) != files.get(path).copied())
+            .map(|path| Change {
                 path: path.to_vec(),
-                now: content(now_mode, now_id),
-                then: content(then_mode, then_id),
-            });
-        }
+                now: index.get(path).cloned(),
+                then: files.get(path).copied().cloned(),
+            })
+            .collect();
         let dir = &self.dir;
         // Not new: it was there, and was not kept.
         changes.retain(|c| c.then.is_some() || !covered(&before_left, &c.path));
@@ -735,6 +847,7 @@ impl Snapshots {
         Ok(Plan {
             now,
             changes,
+            modes,
             left,
             unfinished,
         })
