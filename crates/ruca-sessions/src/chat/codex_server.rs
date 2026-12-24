@@ -57,14 +57,15 @@ pub(super) struct Opened {
 }
 
 /// Opens the chat's thread in an app-server with the program and environment of `exec`. None
-/// where this Codex cannot run the turn so; nothing was sent to the model then.
+/// where this Codex cannot run the turn so; nothing was sent to the model then. `config` is what
+/// `exec` has as options for the bot's own tools.
 pub(super) fn open(
     chats: &Chats,
     chat: &Conversation,
     exec: &Command,
+    config: &[String],
     previous: Option<&str>,
-    permission: Option<&str>,
-    model: Option<&str>,
+    (permission, model): (Option<&str>, Option<&str>),
 ) -> io::Result<Option<Opened>> {
     let Some(sandbox) = sandbox(permission) else {
         return Ok(None);
@@ -77,6 +78,7 @@ pub(super) fn open(
         };
     }
     cmd.arg("app-server")
+        .args(config)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

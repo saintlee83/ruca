@@ -1031,7 +1031,10 @@ pub(super) fn run_turn_if_requested() -> bool {
         if changed != 1 {
             return Err(invalid("turn already started"));
         }
-        let result = chats.run_provider(sid);
+        let scrub = bots::own_tools::launch::scrub;
+        let result = chats
+            .run_provider(sid)
+            .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
         match &result {
             Ok(()) => {
                 chats
@@ -1165,6 +1168,15 @@ impl Chats {
         )?;
         let mut copilot = None;
         let mut open_code_1 = false;
+        let mut tools = match look {
+            [] => self.tools_of_turn(sid)?,
+            _ => Default::default(),
+        };
+        let codex_tools = match provider {
+            Provider::Codex => self.codex_tools(&info, &agent, &mut cmd, &mut tools)?,
+            _ => vec![],
+        };
+        mcp.leave_out(std::mem::take(&mut tools.left_out));
         match provider {
             Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.
@@ -1175,6 +1187,7 @@ impl Chats {
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
+                tools.open_code(&mut cmd, open_code_1)?;
                 context.open_code(&agent, open_code_1);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
@@ -1191,6 +1204,7 @@ impl Chats {
                     .into_iter()
                     .partition(|arg| arg.kind == schedule::extra_args::Kind::Effort);
                 cmd.args(config.iter().flat_map(|arg| &arg.argv));
+                cmd.args(&codex_tools);
                 // `resume` knows no `--sandbox` of its own.
                 cmd.args(options::permission_args(
                     provider,
@@ -1233,6 +1247,7 @@ impl Chats {
                 } else {
                     options::permission_args(provider, options.permission.as_deref())
                 });
+                tools.claude(&mut cmd)?;
                 if !look.is_empty() {
                     schedule::look_around::check_claude(&agent.exe)?;
                     cmd.args(look);
@@ -1276,7 +1291,14 @@ impl Chats {
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
         let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
         let served = if asks && provider == Provider::Codex {
-            codex_server::open(self, &info, &cmd, previous.as_deref(), permission, model)?
+            codex_server::open(
+                self,
+                &info,
+                &cmd,
+                &codex_tools,
+                previous.as_deref(),
+                (permission, model),
+            )?
         } else {
             None
         };
@@ -1322,7 +1344,7 @@ impl Chats {
                 &info,
                 sid,
                 previous.as_deref(),
-                (full_access, version),
+                (full_access, version, tools.acp()?),
                 prompt,
                 (input, events),
             );

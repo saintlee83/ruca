@@ -68,6 +68,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_look_suggestions", "bot", "(?1)"),
     ("bot_look_focus", "bot", "(?1)"),
     ("bot_settings", "bot", "(?1)"),
+    ("bot_tools", "bot", "(?1)"),
     ("bot_chat_seen", "bot", "(?1)"),
     ("bot_board_seen", "bot", "(?1)"),
     ("bot_session_starts", "bot", "(?1)"),

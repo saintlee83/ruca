@@ -959,6 +959,7 @@ fn detach(command: &mut Command) {
 pub fn run_worker_if_requested() -> bool {
     chat::run_turn_if_requested()
         || chat::schedule::precheck::run_if_requested()
+        || chat::bots::own_tools::launch::run_if_requested()
         || run_pty_worker_if_requested()
 }
 

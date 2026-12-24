@@ -4,7 +4,10 @@ use ruca_sessions::{
     Store, Uuid,
     chat::{
         Chats, Provider,
-        bots::Role,
+        bots::{
+            Role,
+            own_tools::{Server, Tool},
+        },
         schedule::{
             Options,
             look_around::{Every, LookAround},
@@ -46,6 +49,15 @@ impl World {
                 reports: None,
             },
         )?;
+        // A look only reads, so it must not have the bot's own tools.
+        let tool = Tool {
+            name: "botnotes".into(),
+            server: Server::Url {
+                url: "https://mcp.example.com".into(),
+                headers: vec![],
+            },
+        };
+        chats.save_bot_tool(bot, None, &tool)?;
         chats.set_look_around(bot, Some(Every::Morning))?;
         // The last 8 AM can be longer ago than a late run may start.
         let schedule = chats.look_around(bot)?.schedule.unwrap().id;
@@ -123,6 +135,7 @@ printf '%s\n' '{"type":"turn.completed","usage":{}}'
     assert_eq!(look.suggestions[0].links, ["notes"]);
     assert_eq!(chats.unseen_look_suggestions(bot)?, 1);
     let args = world.read("args");
+    assert!(!args.contains("botnotes"), "{args}");
     for only in [
         "--sandbox read-only",
         "--ignore-user-config",
@@ -170,6 +183,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
     assert_eq!(last.state, "completed", "{:?}", last.error);
     assert_eq!(look.suggestions[0].title, "Fix the test");
     let args = world.read("args");
+    assert!(!args.contains("botnotes"), "{args}");
     assert!(
         args.contains(
             "--permission-mode default --restricted --safe-mode --strict-mcp-config --tools Read,Glob,Grep --permission-prompts none "
