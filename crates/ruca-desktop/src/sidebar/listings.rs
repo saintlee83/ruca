@@ -70,7 +70,11 @@ impl Desktop {
             return;
         };
         let Some(result) = job.poll() else { return };
-        let same = self.project.as_ref() == Some(project);
+        // Compared by path: the project may have been renamed since.
+        let same = self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.path == project.path);
         self.rows_job = None;
         if !same {
             return;

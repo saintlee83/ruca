@@ -224,6 +224,10 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
     assert!(owned(launch.join().unwrap()?).is_none());
     assert!(raised);
     h.run_steps(2);
+    while h.state().busy() {
+        thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     assert_eq!(h.state().page, Page::Workbench);
     Ok(())
@@ -240,6 +244,10 @@ fn a_launch_opens_its_own_folder_also_without_a_guard() -> io::Result<()> {
     h.state_mut()
         .open_launched(&ctx, Open::Path(folder.clone()));
     h.run_steps(3);
+    while h.state().busy() {
+        thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     assert_eq!(h.state().workspace.as_ref(), Some(&folder));
     Ok(())
 }

@@ -2385,7 +2385,8 @@ impl Desktop {
     /// Takes in what changed in a project's notes: at once for the open project, with the
     /// next read for any other.
     pub(crate) fn reload_metadata(&mut self, project: &Project) {
-        if self.project.as_ref() != Some(project) {
+        // By path: a change can end after its project was renamed.
+        if self.project.as_ref().is_none_or(|p| p.path != project.path) {
             self.listings_stale = true;
             return;
         }
@@ -4692,7 +4693,7 @@ impl Desktop {
             listing.workspaces.retain(|w| w.path != path);
         }
         // A read that began before still has it.
-        self.rows_stale = true;
+        self.rows_stale |= self.rows_job.is_some();
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

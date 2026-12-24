@@ -1557,7 +1557,6 @@ impl Desktop {
         let Some(project) = &self.project else { return };
         let known = self.listings.get(&project.path).filter(|row| {
             project.kind == ProjectKind::Git
-                && row.failed.is_none()
                 && match &preferred {
                     Some(path) => row.workspaces.iter().any(|w| w.path == *path),
                     None => !row.workspaces.is_empty(),
@@ -6955,6 +6954,7 @@ mod tests {
         );
         harness.get_by_label("Move to In progress").click();
         harness.run_steps(3);
+        idle(&mut harness);
         assert_eq!(status(&harness).as_deref(), Some("in-progress"));
         harness.get_by_label("In progress  1");
         harness.get_by_label("No status  0");
@@ -6975,6 +6975,7 @@ mod tests {
             Some((egui::PointerButton::Primary, false)),
         );
         harness.run_steps(2);
+        idle(&mut harness);
         assert_eq!(status(&harness).as_deref(), Some("todo"));
         harness.get_by_label("Todo  1");
 
@@ -6992,6 +6993,7 @@ mod tests {
         );
         harness.get_by_label("Move to No status").click();
         harness.run_steps(3);
+        idle(&mut harness);
         assert_eq!(status(&harness), None);
         assert_eq!(harness.state().error, None);
         Ok(())
@@ -10298,6 +10300,7 @@ mod tests {
         harness.run_steps(1);
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
+        idle(&mut harness);
         assert!(harness.state().renaming.is_none());
         let renamed = name(&harness).unwrap();
         assert!(
@@ -10369,6 +10372,7 @@ mod tests {
         );
         assert_eq!(harness.state().projects.len(), 1);
         drop(&mut harness, &extra, egui::pos2(100.0, 400.0));
+        idle(&mut harness);
         let names: Vec<_> = harness
             .state()
             .projects
