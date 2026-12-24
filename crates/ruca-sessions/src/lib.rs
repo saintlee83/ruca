@@ -478,7 +478,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
-            return Err(io::Error::other("This folder is being deleted"));
+            return Err(io::Error::other(
+                "This folder is being deleted, or its files are being put back. Try again in a moment",
+            ));
         }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
@@ -743,7 +745,8 @@ impl Session {
         };
         let probe = state == State::Running
             || (state == State::Starting
-                && now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64);
+                // Either way, as the clock can have moved back.
+                && now().abs_diff(created_ms) > START_WAIT.as_millis() as u64);
         let state = if probe {
             let lock = fs::File::options()
                 .read(true)

@@ -182,6 +182,8 @@ pub struct Settings {
     pub status_hidden: Vec<String>,
     /// Orca's onboarding was finished or put off; its Getting started row was hidden.
     pub onboarded: bool,
+    /// The step it was left on, where the next launch takes it up.
+    pub onboarding_step: usize,
     pub checklist_hidden: bool,
     /// Orca's Bots section folded, and the bots hidden from it, by id.
     pub bots_folded: bool,
@@ -526,6 +528,7 @@ impl Default for Settings {
             status_bar: true,
             status_hidden: Vec::new(),
             onboarded: false,
+            onboarding_step: 0,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
             browser_default_zoom: 100,
