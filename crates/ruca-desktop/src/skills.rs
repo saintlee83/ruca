@@ -123,7 +123,20 @@ fn start_of(file: &Path) -> io::Result<Option<(String, bool)>> {
         .read_to_end(&mut data)?;
     let more = data.len() as u64 > MAX_SKILL;
     data.truncate(MAX_SKILL as usize);
-    Ok(Some((String::from_utf8_lossy(&data).into_owned(), more)))
+    let text = match std::str::from_utf8(&data) {
+        Ok(text) => text,
+        // Cut inside its last character.
+        Err(e) if more && e.error_len().is_none() => {
+            std::str::from_utf8(&data[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it is not UTF-8 text",
+            ));
+        }
+    };
+    Ok(Some((text.to_owned(), more)))
 }
 
 /// The skills under the home folder and the workspace, sorted by name.
@@ -621,8 +634,10 @@ impl Desktop {
                                             .truncate(),
                                         );
                                     })
-                                    .response
-                                    .interact(egui::Sense::click());
+                                    .response;
+                                // Under an ID of its own: a frame's response gives up the focus.
+                                let id = ui.id().with(&skill.file);
+                                let row = ui.interact(row.rect, id, egui::Sense::click());
                                 if row.hovered() || row.has_focus() {
                                     ui.painter().rect_filled(row.rect, 6, p.wash(0.04));
                                 }
@@ -929,9 +944,12 @@ mod tests {
             .recv_timeout(Duration::from_secs(30))
             .expect("the scan waits for something");
         let names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["caf\u{fffd}", "ok", "ok"]);
-        assert_eq!(found.unread.len(), 1);
-        assert!(found.unread[0].contains("loop"), "{:?}", found.unread);
+        assert_eq!(names, ["ok", "ok"]);
+        assert_eq!(found.unread.len(), 2);
+        for named in ["loop", "latin"] {
+            let said = found.unread.iter().any(|why| why.contains(named));
+            assert!(said, "{:?}", found.unread);
+        }
         Ok(())
     }
 }

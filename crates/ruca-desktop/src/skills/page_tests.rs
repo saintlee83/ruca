@@ -239,7 +239,7 @@ fn a_row_opens_by_keyboard_and_a_long_skill_shows_its_start() -> io::Result<()> 
     let text = std::fs::read_to_string(&file)?;
     let long = format!(
         "{text}Its first words\n\n<!--{}-->\n",
-        "x".repeat(300 << 10)
+        "é".repeat(150 << 10)
     );
     std::fs::write(&file, long)?;
     h.get_by_label("Inspect skill: pdf").focus();
