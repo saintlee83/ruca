@@ -103,6 +103,7 @@ impl Find {
         regex::RegexBuilder::new(&body)
             .case_insensitive(!self.case)
             .multi_line(true)
+            .crlf(true)
             .size_limit(1 << 20)
             .build()
     }
@@ -204,9 +205,16 @@ impl Find {
             .iter()
             .map(|range| self.replacement_for(pattern.as_ref(), text, range.clone()))
             .collect();
-        for (range, with) in found.iter().zip(replaced).rev() {
-            text.replace_range(range.clone(), &with);
+        // In one pass: moving the rest of a large file for each match would freeze the window.
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for (range, with) in found.iter().zip(replaced) {
+            out.push_str(&text[at..range.start]);
+            out.push_str(&with);
+            at = range.end;
         }
+        out.push_str(&text[at..]);
+        *text = out;
         self.current = None;
         found.len()
     }
@@ -383,6 +391,35 @@ mod tests {
         find.replace(&mut text);
         find.replace(&mut text);
         assert_eq!(text, "xbar");
+    }
+
+    #[test]
+    fn replacing_many_matches_in_a_large_file_takes_one_pass() {
+        let mut text = "a ".repeat(crate::document::MAX_BYTES / 4);
+        let mut find = Find {
+            query: "a".into(),
+            replacement: "bcd".into(),
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let count = find.replace_all(&mut text);
+        assert_eq!(count, crate::document::MAX_BYTES / 4);
+        assert_eq!(text, "bcd ".repeat(count));
+        // One move of the rest for each match took minutes.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_line_s_end_is_found_before_either_line_ending() {
+        let mut find = Find {
+            query: "(one).*$".into(),
+            regex: true,
+            replacement: "$1".into(),
+            ..Default::default()
+        };
+        let mut text = String::from("one x\r\none y\n");
+        assert_eq!(find.replace_all(&mut text), 2);
+        assert_eq!(text, "one\r\none\n");
     }
 
     #[test]
