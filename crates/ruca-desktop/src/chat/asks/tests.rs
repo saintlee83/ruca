@@ -12,21 +12,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Window = Harness<'static, Chat>;
+pub(super) type Window = Harness<'static, Chat>;
 
-struct Fixture {
+pub(super) struct Fixture {
     sessions: Store,
     id: Uuid,
     session: Uuid,
-    db: rusqlite::Connection,
+    pub db: rusqlite::Connection,
 }
 
 impl Fixture {
     /// A chat whose turn runs in a worker that is still to start.
-    fn new(root: &Path) -> io::Result<Self> {
+    pub fn new(root: &Path) -> io::Result<Self> {
+        Self::of(root, Provider::Claude)
+    }
+
+    fn of(root: &Path, agent: Provider) -> io::Result<Self> {
         let path = root.join("profile");
         let sessions = Store::at(&path)?;
-        let id = sessions.chats()?.create(root, Provider::Claude)?;
+        let id = sessions.chats()?.create(root, agent)?;
         let db = rusqlite::Connection::open(path.join("sessions/chats.sqlite3")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         let session = Uuid::new_v4();
@@ -70,7 +74,14 @@ impl Fixture {
         item
     }
 
-    fn answer(&self, item: &str) -> Option<Value> {
+    pub fn codex(&self, request: Value) -> String {
+        let item = self.ask("Codex", json!({}));
+        let sql = "UPDATE chat_asks SET request=? WHERE item=?";
+        self.db.execute(sql, [&request.to_string(), &item]).unwrap();
+        item
+    }
+
+    pub fn answer(&self, item: &str) -> Option<Value> {
         let answer: Option<String> = self
             .db
             .query_row("SELECT answer FROM chat_asks WHERE item=?", [item], |r| {
@@ -80,7 +91,7 @@ impl Fixture {
         answer.map(|text| serde_json::from_str(&text).unwrap())
     }
 
-    fn window(&self, root: &Path) -> Window {
+    pub fn window(&self, root: &Path) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude]);
         let (sessions, cwd) = (self.sessions.clone(), root.to_owned());
@@ -101,7 +112,7 @@ fn input_plan(request: &Value) -> &String {
     plan
 }
 
-fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
+pub(super) fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !ready(h) {
         assert!(Instant::now() < end, "still waiting: {what}");
@@ -110,7 +121,7 @@ fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
     }
 }
 
-fn press(h: &mut Window, label: &str) {
+pub(super) fn press(h: &mut Window, label: &str) {
     // A card of another height takes some frames to find its place.
     h.run_steps(4);
     until(h, label, |h| {
@@ -121,7 +132,7 @@ fn press(h: &mut Window, label: &str) {
     h.run_steps(2);
 }
 
-fn write(h: &mut Window, field: &str, text: &str) {
+pub(super) fn write(h: &mut Window, field: &str, text: &str) {
     h.run_steps(4);
     h.get_by_label(field).click();
     h.run_steps(2);
@@ -129,7 +140,7 @@ fn write(h: &mut Window, field: &str, text: &str) {
     h.run_steps(2);
 }
 
-fn says(h: &Window, text: &str) -> bool {
+pub(super) fn says(h: &Window, text: &str) -> bool {
     h.query_all_by_value(text).next().is_some()
 }
 
@@ -295,20 +306,11 @@ fn a_plan_is_read_in_full_answered_from_any_window_and_kept() -> io::Result<()> 
 fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
-    let ask = |request: Value| {
-        let item = f.ask("Codex", json!({}));
-        f.db.execute(
-            "UPDATE chat_asks SET request=? WHERE item=?",
-            [&request.to_string(), &item],
-        )
-        .unwrap();
-        item
-    };
-    let command = ask(
+    let command = f.codex(
         json!({"method":"item/commandExecution/requestApproval","params":{
         "command":"ls","cwd":"/work","reason":"To look","additionalPermissions":{"network":{"enabled":true}}}}),
     );
-    let more = ask(
+    let more = f.codex(
         json!({"method":"item/permissions/requestApproval","params":{
         "cwd":"/work","permissions":{"network":{"enabled":true}}}}),
     );
@@ -362,5 +364,42 @@ fn a_copilot_card_shows_the_command_and_offers_one_time_only() -> io::Result<()>
     press(&mut h, "Allow");
     until(&mut h, "the row", |h| says(h, "You allowed this command"));
     assert_eq!(f.answer(&item), Some(json!("once")));
+    Ok(())
+}
+
+#[test]
+fn an_opencode_card_takes_words_and_only_the_answers_a_question_allows() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::of(root.path(), Provider::OpenCode)?;
+    let command = f.codex(json!({"method":"permission.asked","params":{
+        "id":"per_1","permission":"bash","metadata":{"command":"rm -r build"}}}));
+    let choices =
+        json!([{"label":"One","description":"The first"},{"label":"Two","description":""}]);
+    let question = f.codex(
+        json!({"method":"question.asked","params":{"id":"que_1","questions":[
+        {"question":"Which?","header":"W","options":choices,"custom":false},
+        {"question":"What else?","header":"E","options":choices,"multiple":true}]}}),
+    );
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Allow this command?"));
+    let hint = "Or tell OpenCode what to do instead…";
+    write(&mut h, hint, "Keep the logs");
+    press(&mut h, "Deny and send");
+    until(&mut h, "the question", |h| says(h, "Which?"));
+    assert_eq!(f.answer(&command), Some(json!({"deny":"Keep the logs"})));
+    assert!(says(&h, "The first"));
+    for absent in ["Type your answer", "Other"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent}");
+    }
+    press(&mut h, "Two");
+    press(&mut h, "Next");
+    press(&mut h, "One");
+    write(&mut h, "Type your answer", "A demo");
+    press(&mut h, "Submit");
+    until(&mut h, "the answer", |_| f.answer(&question).is_some());
+    assert_eq!(
+        f.answer(&question).unwrap()["picked"],
+        json!([{"options":[1],"other":""},{"options":[0],"other":"A demo"}])
+    );
     Ok(())
 }

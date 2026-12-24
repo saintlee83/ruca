@@ -24,6 +24,8 @@ pub(crate) mod appearance;
 mod asks;
 mod attach;
 mod automation_runs;
+mod background;
+pub(crate) use background::Queues;
 pub(crate) mod behavior;
 pub(crate) mod bot_cards;
 mod commands;
@@ -583,6 +585,7 @@ impl Chat {
         self.asks = Default::default();
         self.owner = None;
         self.plan.chat = None;
+        self.rewind.offered = false;
         self.mcp = Default::default();
     }
 
@@ -683,6 +686,7 @@ impl Chat {
             self.goal = options.goal;
             self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
+            self.rewind.offered = chats.rewinds(id)?;
             self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
@@ -1288,7 +1292,7 @@ impl Chat {
                         cwd,
                         previews: self.behavior.link_previews,
                     };
-                    if self.asks.card(ui, sessions, self.current, &mut text) {
+                    if self.asks.card(ui, sessions, self.current, agent, &mut text) {
                         self.updated = None;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
@@ -2681,9 +2685,7 @@ impl Chat {
             self.error = self.enqueue(sessions, steer).err().map(|e| e.to_string());
         } else if !active
             && !send
-            && !self.stalled
-            && !self.held
-            && self.editing.is_none()
+            && !self.queue_waits()
             && !submitting
             && self.before.is_none()
             // Find or Jump to latest can change the cursor after this frame's
@@ -2693,7 +2695,6 @@ impl Chat {
             && let (Some(chat), Some(next)) = (self.current, self.queued.first())
             && self.queue_state.can_dispatch(next)
         {
-            // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.
             let (id, revision) = (next.id, next.revision);
             let sessions = sessions.clone();
             self.pending = Some(Pending {
@@ -2703,7 +2704,11 @@ impl Chat {
                 request: Job::start(ui.ctx(), move || {
                     let worker = std::env::current_exe()?;
                     let chats = sessions.chats()?.attended();
-                    chats.queue_send(chat, id, revision, &worker)?;
+                    match chats.queue_send(chat, id, revision, &worker) {
+                        // Another sender was first, or somebody pauses or edits it: look again.
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        sent => _ = sent?,
+                    }
                     Ok(chat)
                 }),
             });

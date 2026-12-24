@@ -123,7 +123,7 @@ impl Store {
 }
 
 impl Chats {
-    fn ids(&self, sql: &str) -> io::Result<Vec<Uuid>> {
+    pub(super) fn ids(&self, sql: &str) -> io::Result<Vec<Uuid>> {
         let mut query = self.db.prepare(sql).map_err(db_err)?;
         let ids = query
             .query_map([], |r| r.get::<_, String>(0))

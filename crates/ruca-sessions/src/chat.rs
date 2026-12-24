@@ -1168,6 +1168,10 @@ impl Chats {
             prompt,
             &self.store.root.join(sid.to_string()),
         )?;
+        let previous = match previous {
+            None if provider == Provider::Codex => self.codex_fork(&info, &cmd)?,
+            previous => previous,
+        };
         let mut copilot = None;
         let mut open_code_1 = false;
         let mut password = None;
@@ -1617,6 +1621,7 @@ impl Chats {
                 if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
                     self.store_steps(sid, &taken)?;
                 }
+                self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
                 if provider == Provider::OpenCode {
                     answer_dirty |= open_code.update(&e, &mut answer, &mut completed)?;
                 }
@@ -1658,7 +1663,12 @@ impl Chats {
         }
         if let Some(server) = open_code_server {
             over = server.end(&mut child);
-            completed |= over && server.denied();
+            if over && server.denied() {
+                completed = true;
+                if parsed.is_ok() {
+                    let _ = self.note((info.id, sid), opencode_server::DENIED);
+                }
+            }
         }
         let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();
@@ -1699,6 +1709,7 @@ impl Chats {
         if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
             self.store_steps(sid, &taken)?;
         }
+        self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
         context.finish(provider);
         let _ = token_usage.save(&self.db, sid);
         Ok(())
