@@ -583,6 +583,20 @@ impl Terminal {
         news
     }
 
+    /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
+    /// that from what is printed while the window watches. Not knowing counts as working.
+    pub(crate) fn examine(&mut self) -> io::Result<()> {
+        self.poll();
+        if let Some(e) = self.error.take() {
+            return Err(io::Error::other(e));
+        }
+        if !self.ended && self.reported().is_none() {
+            let quiet = self.session.session.quiet_for()?;
+            self.working = quiet.is_none_or(|quiet| quiet < WORKING);
+        }
+        Ok(())
+    }
+
     /// The progress the pane's program reports with OSC 9;4, while it is not over.
     pub fn progress(&self) -> Option<(u8, u8)> {
         if self.ended {

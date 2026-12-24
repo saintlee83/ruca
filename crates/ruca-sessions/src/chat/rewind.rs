@@ -1,9 +1,11 @@
-//! Orca's Rewind to here: a Claude chat goes back to just before one of the user's messages.
+//! Orca's Rewind to here: a Claude or Codex chat goes back to just before one of the user's
+//! messages.
 //!
 //! Going back only changes the chat database and starts no agent. The chat then waits without a
-//! session of its own, and `chat_rewinds` says where its next turn forks Claude's earlier one.
-//! Claude's session is only read, never written to, and a turn that could not start leaves the
-//! fork for the next one to make.
+//! session of its own, and `chat_rewinds` says where its next turn forks the agent's earlier one.
+//! That session is only read, never written to, and a turn that could not start leaves the
+//! fork for the next one to make. Claude forks as it starts the turn. Codex forks in a step before
+//! it, after which the chat has a session again.
 use super::{Chats, Provider, Uuid, accounts, bots::inbox, context_usage, db_err, invalid, params};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -16,8 +18,12 @@ use std::{
     process::Command,
 };
 
-/// `chat_turn_ends`: the last message of a turn in Claude's session, and the folder Claude keeps
-/// that in. `chat_rewinds`: the session the chat's next turn forks, and the message it ends with.
+mod codex;
+pub(super) use codex::TOO_OLD;
+
+/// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
+/// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
+/// message or turn it ends with.
 /// `chat_rewound_turns`: turns that are gone, whose tokens were spent all the same.
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     // An earlier Ruca knows no fork and starts a new session, which then is the chat's.
@@ -67,7 +73,7 @@ const PICTURES: &str = "(WITH used(number,id) AS (
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
 
-/// A place in one of Claude's sessions.
+/// A place in one of the agent's sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Point {
     thread: String,
@@ -79,6 +85,7 @@ struct Point {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rewind {
     pub chat: Uuid,
+    pub agent: Provider,
     /// The turn of the message that returns to the composer, with its text and pictures.
     pub turn: u64,
     pub prompt: String,
@@ -87,7 +94,7 @@ pub struct Rewind {
     pub later: u64,
     /// Pictures of those.
     pub pictures: u64,
-    /// Where Claude goes on from. None when the next message starts a new session.
+    /// Where the agent goes on from. None when the next message starts a new session.
     from: Option<Point>,
     /// The chat's last turn, and how it ended.
     last: (u64, String, String),
@@ -114,9 +121,18 @@ pub(super) fn claude_home(cmd: &Command, cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Makes sure that Claude's session still has the message, and has not been summarized since:
-/// a fork can start from a summary, which would tell the agent what came later.
-fn check_session(point: &Point) -> io::Result<()> {
+fn gone(agent: Provider) -> io::Error {
+    invalid(&format!(
+        "{agent:?}'s own record of this conversation no longer has the place before that message. Choose another message, or start a new chat."
+    ))
+}
+
+/// Makes sure that the agent's session still has the place, and that Claude has not summarized it
+/// since: a fork can start from a summary, which would tell the agent what came later.
+fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
+    if agent == Provider::Codex {
+        return codex::check_session(point);
+    }
     let name = format!("{}.jsonl", point.thread);
     let here = format!("\"uuid\":\"{}\"", point.message);
     let folders = fs::read_dir(point.home.join("projects"))
@@ -142,9 +158,7 @@ fn check_session(point: &Point) -> io::Result<()> {
             return Ok(());
         }
     }
-    Err(invalid(
-        "Claude's own record of this conversation no longer has the place before that message. Choose another message, or start a new chat.",
-    ))
+    Err(gone(agent))
 }
 
 impl Chats {
@@ -167,6 +181,10 @@ impl Chats {
         let (Some(thread), Some(message), Some(home)) = (id("session_id"), id("uuid"), home) else {
             return Ok(());
         };
+        self.keep_end(turn, &thread, &message, home)
+    }
+
+    fn keep_end(&self, turn: Uuid, thread: &str, message: &str, home: &Path) -> io::Result<()> {
         self.db
             .execute(
                 "INSERT INTO chat_turn_ends(session,thread,message,home) VALUES(?,?,?,?)
@@ -217,8 +235,16 @@ impl Chats {
             }))
     }
 
-    /// Where Claude's conversation was before the turn. None where it had none to go on with.
-    fn before_turn(&self, chat: &str, turn: u64) -> io::Result<Option<Point>> {
+    /// Whether this kind of chat can go back at all.
+    pub fn rewinds(&self, chat: Uuid) -> io::Result<bool> {
+        let info = self.info(chat)?;
+        Ok(matches!(info.provider, Provider::Claude | Provider::Codex)
+            && info.imported.is_none()
+            && !self.managed(chat)?)
+    }
+
+    /// Where the agent's conversation was before the turn. None where it had none to go on with.
+    fn before_turn(&self, agent: Provider, chat: &str, turn: u64) -> io::Result<Option<Point>> {
         let before: Option<(u64, String)> = self
             .db
             .query_row(
@@ -253,9 +279,9 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some((thread, message, home)) = point else {
-            return Err(invalid(
-                "Ruca has no record of where Claude was before this message: the turn before it ran in an earlier Ruca, or ended before Claude answered. Choose another message.",
-            ));
+            return Err(invalid(&format!(
+                "Ruca has no record of where {agent:?} was before this message: the turn before it ran in an earlier Ruca, or ended before {agent:?} answered. Choose another message.",
+            )));
         };
         let home = serde_json::from_slice::<OsString>(&home)?.into();
         Ok(Some(Point {
@@ -268,7 +294,7 @@ impl Chats {
     fn rewind_in_snapshot(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
         let info = self.info(chat)?;
         let key = chat.to_string();
-        if info.provider != Provider::Claude || info.imported.is_some() || self.managed(chat)? {
+        if !self.rewinds(chat)? {
             return Err(invalid("This chat can't go back to an earlier message."));
         }
         if info.account.is_some_and(|account| !account.active) {
@@ -281,9 +307,10 @@ impl Chats {
         };
         if has("SELECT EXISTS(SELECT 1 FROM turns WHERE chat=? AND state IN ('queued','running'))")?
         {
-            return Err(invalid(
-                "Claude is working in this chat. Wait until it is done or stop it, then try again.",
-            ));
+            return Err(invalid(&format!(
+                "{:?} is working in this chat. Wait until it is done or stop it, then try again.",
+                info.provider
+            )));
         }
         if has("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE chat=?)")?
             || !self.pending_queue_recoveries(chat)?.is_empty()
@@ -337,12 +364,13 @@ impl Chats {
             .map_err(db_err)?;
         Ok(Rewind {
             chat,
+            agent: info.provider,
             turn,
             prompt,
             images,
             later,
             pictures,
-            from: self.before_turn(&key, turn)?,
+            from: self.before_turn(info.provider, &key, turn)?,
             last,
         })
     }
@@ -350,17 +378,27 @@ impl Chats {
     /// What going back to just before this message takes away, or why the chat can't.
     pub fn review_rewind(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
         self.reconcile(chat)?;
+        if self.info(chat)?.provider == Provider::Codex && self.rewinds(chat)? {
+            self.find_codex_end(chat, turn)?;
+        }
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let rewind = self.rewind_in_snapshot(chat, turn)?;
         tx.commit().map_err(db_err)?;
-        rewind.from.as_ref().map_or(Ok(()), check_session)?;
+        if let Some(from) = &rewind.from {
+            check_session(rewind.agent, from)?;
+            if rewind.agent == Provider::Codex {
+                codex::check_version()?;
+            }
+        }
         Ok(rewind)
     }
 
     /// Goes back as the user was `shown`, all of it or nothing.
     pub fn rewind(&self, shown: &Rewind) -> io::Result<()> {
         self.reconcile(shown.chat)?;
-        shown.from.as_ref().map_or(Ok(()), check_session)?;
+        if let Some(from) = &shown.from {
+            check_session(shown.agent, from)?;
+        }
         // No terminal takes the conversation up meanwhile.
         self.store.with_starts_paused(|| {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)

@@ -17,7 +17,7 @@ use std::{
 };
 
 /// The oldest version tried. One before it could leave out of a request what a yes would grant.
-const OLDEST: super::copilot::Version = (0, 180, 0);
+pub(super) const OLDEST: super::copilot::Version = (0, 180, 0);
 /// A diff or an image comes in one line.
 pub(super) const FRAME_LIMIT: usize = 32 * 1024 * 1024;
 const OPENING: Duration = Duration::from_secs(60);
@@ -56,20 +56,13 @@ pub(super) struct Opened {
     pub early: Vec<Value>,
 }
 
-/// Opens the chat's thread in an app-server with the program and environment of `exec`. None
-/// where this Codex cannot run the turn so; nothing was sent to the model then. `config` is what
-/// `exec` has as options for the bot's own tools.
-pub(super) fn open(
+/// Starts an app-server with the program and environment of `exec`, and the options in `config`.
+fn spawn(
     chats: &Chats,
     chat: &Conversation,
     exec: &Command,
     config: &[String],
-    previous: Option<&str>,
-    (permission, model): (Option<&str>, Option<&str>),
-) -> io::Result<Option<Opened>> {
-    let Some(sandbox) = sandbox(permission) else {
-        return Ok(None);
-    };
+) -> io::Result<(Child, Pipes)> {
     let mut cmd = Command::new(exec.get_program());
     for (name, value) in exec.get_envs() {
         match value {
@@ -87,10 +80,83 @@ pub(super) fn open(
     } else {
         cmd.spawn()?
     };
-    let mut pipes = (
+    let pipes = (
         child.stdin.take().unwrap(),
         BufReader::new(child.stdout.take().unwrap()),
     );
+    Ok((child, pipes))
+}
+
+/// Forks a thread with the settings it has, so that a turn of the fork runs as one of the thread
+/// would. `until` says where the fork ends. Gives the fork's id once Codex has it on disk;
+/// nothing is sent to the model.
+pub(super) fn fork(
+    chats: &Chats,
+    chat: &Conversation,
+    exec: &Command,
+    source: &str,
+    mut until: Value,
+) -> io::Result<String> {
+    let (mut child, mut pipes) = spawn(chats, chat, exec, &[])?;
+    // It fills up and stops Codex if nobody reads it.
+    let mut stderr = child.stderr.take().unwrap();
+    thread::spawn(move || io::copy(&mut stderr, &mut io::sink()));
+    until["threadId"] = source.into();
+    until["excludeTurns"] = true.into();
+    until["cwd"] = env::current_dir()?.to_str().into();
+    // The fork takes over a goal set in the CLI, which would start a turn by itself.
+    until["deferGoalContinuation"] = true.into();
+    let read = json!({"threadId":source,"includeTurns":false});
+    let (send, forked) = mpsc::channel();
+    thread::spawn(move || {
+        let fork = (|| {
+            let mut early = Vec::new();
+            if !greet(&mut pipes, &mut early)? {
+                return Err(invalid(super::rewind::TOO_OLD));
+            }
+            // A fork starts with the settings of a new thread, unless it is told others.
+            let from = call(&mut pipes, &mut early, 2, "thread/read", read)?;
+            until["model"] = from["thread"]["model"].clone();
+            until["modelProvider"] = from["thread"]["modelProvider"].clone();
+            if let Some(effort) = from["thread"]["reasoningEffort"].as_str() {
+                until["config"] = json!({"model_reasoning_effort":effort});
+            }
+            call(&mut pipes, &mut early, 3, "thread/fork", until)
+        })();
+        let _ = send.send(fork);
+        // Its input ends here, and with it the server.
+    });
+    let fork = match forked.recv_timeout(OPENING) {
+        Ok(fork) => fork,
+        Err(_) => Err(invalid("Codex did not answer")),
+    };
+    if fork.is_err() {
+        let _ = child.kill();
+    }
+    end(&mut child);
+    let _ = child.wait();
+    fork?["thread"]["id"]
+        .as_str()
+        .filter(|id| Provider::Codex.valid_session(id) && *id != source)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Codex made no new conversation"))
+}
+
+/// Opens the chat's thread in an app-server with the program and environment of `exec`. None
+/// where this Codex cannot run the turn so; nothing was sent to the model then. `config` is what
+/// `exec` has as options for the bot's own tools.
+pub(super) fn open(
+    chats: &Chats,
+    chat: &Conversation,
+    exec: &Command,
+    config: &[String],
+    previous: Option<&str>,
+    (permission, model): (Option<&str>, Option<&str>),
+) -> io::Result<Option<Opened>> {
+    let Some(sandbox) = sandbox(permission) else {
+        return Ok(None);
+    };
+    let (mut child, mut pipes) = spawn(chats, chat, exec, config)?;
     let mut params = json!({"model":model,"sandbox":sandbox,
         "approvalPolicy":"on-request","approvalsReviewer":"user",
         "cwd":env::current_dir()?.to_str()});
@@ -131,20 +197,28 @@ pub(super) fn open(
 
 fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<(Value, Vec<Value>)> {
     let mut early = Vec::new();
+    if !greet(pipes, &mut early)? {
+        return Err(invalid("This Codex cannot ask the user"));
+    }
+    let thread = call(pipes, &mut early, 2, method, params)?;
+    Ok((thread, early))
+}
+
+/// Whether the server is a Codex that Ruca can talk with.
+fn greet(pipes: &mut Pipes, early: &mut Vec<Value>) -> io::Result<bool> {
     let client = json!({"name":"ruca","title":"Ruca","version":env!("CARGO_PKG_VERSION")});
     // Without the experimental fields, a command's request does not say what else it would get.
     let about = json!({"clientInfo":client,"capabilities":{"experimentalApi":true,
         "requestAttestation":false,"optOutNotificationMethods":UNREAD}});
-    let server = call(pipes, &mut early, 1, "initialize", about)?;
+    let server = call(pipes, early, 1, "initialize", about)?;
     let version = server["userAgent"]
         .as_str()
         .and_then(|agent| read_version(agent.split_once('/')?.1));
     if version.is_none_or(|version| version < OLDEST) {
-        return Err(invalid("This Codex cannot ask the user"));
+        return Ok(false);
     }
     writeln!(pipes.0, "{}", json!({"method":"initialized"}))?;
-    let thread = call(pipes, &mut early, 2, method, params)?;
-    Ok((thread, early))
+    Ok(true)
 }
 
 fn call(
@@ -170,7 +244,11 @@ fn call(
         };
         if frame["id"] == id && frame["method"].is_null() {
             return match frame["result"].take() {
-                Value::Null => Err(invalid("Codex refused the request")),
+                Value::Null => Err(invalid(
+                    frame["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Codex refused the request"),
+                )),
                 result => Ok(result),
             };
         }
