@@ -99,7 +99,7 @@ impl Drop for ImageFiles {
     }
 }
 
-const DIRECTORY: &str = "provider-images";
+pub(super) const DIRECTORY: &str = "provider-images";
 pub(crate) fn cleanup(session_dir: &Path) -> io::Result<()> {
     match fs::remove_dir_all(session_dir.join(DIRECTORY)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 THREAD = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e"
 HELPER = "01a2a54d-0fdc-7303-a8c5-720a6d808d1f"
@@ -29,6 +30,8 @@ if "app-server" not in sys.argv:
         sys.exit("error: unexpected argument '--sandbox' found")
     note("ran", ["exec", prompt, sys.argv[1:]])
     emit({"type": "thread.started", "thread_id": THREAD})
+    while prompt == "steer-exec" and not Path("queued").exists():
+        time.sleep(0.01)
     emit({"type": "item.completed", "item": {"id": "item_1", "type": "mcp_tool_call", "server": "docs",
           "tool": "search", "status": "completed"}})
     emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "nobody to ask"}})
@@ -89,6 +92,23 @@ def reply():
     return said.get("result")
 
 
+def steered(refused=None):
+    """The next message the user sends into the turn."""
+    said = request("turn/steer")
+    given = said["params"]
+    assert (given["threadId"], given["expectedTurnId"]) == (THREAD, "t"), given
+    pictures = [Path(part["path"]).stat().st_size for part in given["input"][:-1]]
+    note("steered", [*pictures, given["input"][-1]["text"]])
+    answer = {"error": {"code": -32600, "message": refused}} if refused else {"result": {"turnId": "t"}}
+    emit({"id": said["id"], **answer})
+    return given["clientUserMessageId"], given["input"]
+
+
+def read(message=None, content=()):
+    for method in ("item/started", "item/completed"):
+        tell(method, item={"type": "userMessage", "id": f"u-{message}", "clientId": message, "content": content})
+
+
 def server(name, status, error=None, thread=THREAD):
     tell("mcpServer/startupStatus/updated", thread, name=name, status=status, error=error, failureReason=None)
 
@@ -116,6 +136,7 @@ command = {"kind": "command", "command": "/bin/zsh -lc 'echo \u202ehi'", "cwd": 
            "environmentId": "local", "reason": "Needs to write",
            "proposedExecpolicyAmendment": ["echo"], "availableDecisions": ["accept", "cancel"]}
 tell("turn/started", turn={"id": "t"})
+read()
 if mode == "command":
     item = {"type": "commandExecution", "id": "call_0", "command": command["command"]}
     tell("item/started", item={**item, "status": "inProgress"})
@@ -165,6 +186,33 @@ elif mode == "worker":
         pass
     os.kill(os.getppid(), signal.SIGKILL)
     note("replies", receive())
+elif mode == "steer-tool":
+    item = {"type": "commandExecution", "id": "call_0", "command": "make"}
+    tell("item/started", item={**item, "status": "inProgress"})
+    first, second = steered(), steered()
+    tell("item/completed", item={**item, "status": "completed", "exitCode": 0, "aggregatedOutput": ""})
+    read(*first)
+    read(*second)
+elif mode == "steer-late":
+    tell("item/completed", item={"type": "agentMessage", "id": "f", "text": "first"})
+    late = steered()
+    ask(0, COMMAND, **command)
+    reply()
+    read(*late)
+elif mode == "steer-refused":
+    steered("cannot steer a compact turn")
+    read(*steered())
+elif mode == "steer-unread":
+    steered()
+elif mode == "steer-failed":
+    steered()
+    finish("failed", {"message": "The model is gone"})
+elif mode == "steer-crash":
+    steered()
+    os.kill(os.getpid(), signal.SIGKILL)
+elif mode == "steer-stop":
+    steered()
+    signal.pause()
 elif mode == "reviewed":
     tell("item/autoApprovalReview/started", review={})
 elif mode == "limit":

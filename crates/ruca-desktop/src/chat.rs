@@ -10,7 +10,7 @@ use ruca_sessions::{
         bots::Bot,
         context_usage::ContextUsage,
         options::{permissions, takes_model},
-        queued::{self, Queued},
+        queued::Queued,
         steps,
     },
 };
@@ -2660,7 +2660,7 @@ impl Chat {
         // The turn that is to take the message, and why it waits for the turn's end instead.
         let mut steer = self.steerable().filter(|_| send && steer);
         if let Some(turn) = steer
-            && let Some(why) = queued::waits(&self.prompt, self.plan.chat == Some(true), turn.plan)
+            && let Some(why) = turn.waits(&self.prompt, self.plan.chat == Some(true))
         {
             crate::toast::info(ui.ctx(), format!("{why}."));
             steer = None;
