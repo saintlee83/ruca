@@ -159,11 +159,13 @@ Choose **Open in a window** to use a separate native WebView. Linux and Windows 
 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
-Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. OpenCode chats have none of these: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
+
+The list also shows the commands and monitors that Claude runs in the background, and **Stop all** ends everything in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 

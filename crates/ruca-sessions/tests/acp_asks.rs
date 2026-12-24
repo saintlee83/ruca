@@ -1,5 +1,5 @@
-//! Turns of Copilot and Gemini that ask over the Agent Client Protocol, through the detached
-//! worker and the database, with offline stand-ins.
+//! Turns of Copilot and Gemini that ask over the Agent Client Protocol, and of OpenCode 1 that
+//! ask over its server, through the detached worker and the database, with offline stand-ins.
 #![cfg(unix)]
 use ruca_sessions::{
     Store, Uuid,
@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/opencode.rs"]
+mod opencode;
+
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     if env::var_os("RUCA_ASKS_FIXTURE").is_some() {
@@ -27,12 +30,18 @@ fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> i
     let dir = root.path().canonicalize()?;
     let (agent, script): (_, &[u8]) = match provider {
         Provider::Gemini => ("gemini", include_bytes!("fixtures/image-provider.py")),
+        Provider::OpenCode => ("opencode", include_bytes!("fixtures/opencode-1.py")),
         _ => ("copilot", include_bytes!("fixtures/copilot.py")),
     };
-    fs::write(dir.join(agent), script)?;
-    fs::set_permissions(dir.join(agent), fs::Permissions::from_mode(0o700))?;
+    let bin = match provider {
+        Provider::OpenCode => dir.join("bin"),
+        _ => dir.clone(),
+    };
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join(agent), script)?;
+    fs::set_permissions(bin.join(agent), fs::Permissions::from_mode(0o700))?;
     let path = env::join_paths(
-        std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+        std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
     .unwrap();
     let output = Command::new(env::current_exe()?)

@@ -559,3 +559,64 @@ fn a_stop_that_comes_too_late_is_dropped() -> io::Result<()> {
     assert_eq!(left, 0);
     Ok(())
 }
+
+#[test]
+fn a_command_in_the_background_ends_when_claude_says_so() {
+    let bash = |id: &str| call(None, id, "Bash", json!({"command": format!("serve {id}")}));
+    let begun = |id: &str, behind: bool| {
+        json!({"type": "system", "subtype": "task_started", "task_id": format!("t-{id}"),
+            "tool_use_id": id, "task_type": "local_bash", "is_backgrounded": behind})
+    };
+    let answered = |id: &str, task: Value| {
+        result(
+            None,
+            id,
+            "Running",
+            false,
+            json!({"backgroundTaskId": task}),
+        )
+    };
+    let mut events = vec![
+        bash("web"),
+        begun("web", true),
+        answered("web", json!("t-web")),
+        // Claude waited for this one before it moved it, and for the last to its end.
+        bash("db"),
+        begun("db", false),
+        answered("db", json!("t-db")),
+        bash("ls"),
+        begun("ls", false),
+        answered("ls", Value::Null),
+    ];
+    let steps = told(Provider::Claude, &events);
+    let tasks: Vec<_> = steps.iter().map(Step::task).collect();
+    assert_eq!(tasks, [Some("t-web"), Some("t-db"), None]);
+    let ends: Vec<_> = steps.iter().map(|step| step.ended_ms.is_some()).collect();
+    assert_eq!(ends, [false, false, true]);
+    // Saved, a step from before reads as one that ended.
+    let saved = serde_json::to_string(&steps).unwrap();
+    assert_eq!(saved.matches("background").count(), 2);
+    let mut read: Vec<Step> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read, steps);
+    ended(&mut read, "completed");
+    let state = |step: &Step| step.background.as_ref().map(|command| command.state);
+    assert_eq!(state(&read[0]), Some(State::Unknown));
+
+    events.push(notified("web", "stopped", "Run the server"));
+    let failed = "Background command \"exit code 7\" failed with exit code 3";
+    events.push(notified("db", "failed", failed));
+    let steps = told(Provider::Claude, &events);
+    assert_eq!(state(&steps[0]), Some(State::Stopped));
+    assert_eq!(state(&steps[1]), Some(State::Failed));
+    assert_eq!((steps[0].failed, steps[0].exit), (false, None));
+    assert_eq!((steps[1].failed, steps[1].exit), (true, Some(3)));
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.task().is_none() && step.ended_ms.is_some())
+    );
+    assert_eq!(
+        exit("Background command \"x\" completed (exit code 0)"),
+        Some(0)
+    );
+}
