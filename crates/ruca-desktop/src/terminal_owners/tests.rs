@@ -11,15 +11,15 @@ use std::{
     path::Path,
 };
 
-struct Running {
-    id: Uuid,
-    db: Connection,
+pub(crate) struct Running {
+    pub id: Uuid,
+    pub db: Connection,
     _worker: File,
 }
 
 impl Running {
     // Publish a real record without executing a worker, then hold its lock.
-    fn start(app: &Desktop, cwd: &Path) -> io::Result<Self> {
+    pub(crate) fn start(app: &Desktop, cwd: &Path) -> io::Result<Self> {
         Self::record(app, cwd, None)
     }
 
@@ -57,7 +57,7 @@ impl Running {
         })
     }
 
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.db
             .query_row("SELECT stop FROM session", [], |r| r.get(0))
             .unwrap()
