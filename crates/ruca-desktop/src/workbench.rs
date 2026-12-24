@@ -3699,6 +3699,7 @@ impl Desktop {
             terminal_first,
             self.taps.tapped,
             changes_available,
+            self.composer_has_keyboard(ctx),
         ) else {
             return;
         };
@@ -3823,6 +3824,18 @@ impl Desktop {
             })
     }
 
+    /// Whether the message field of the chat in front has the keyboard.
+    fn composer_has_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.page == Page::Workbench
+            && matches!(
+                self.front_tab(),
+                Some(Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) | Tab::Room(..))
+            )
+            && self
+                .tab_content_input()
+                .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
     /// Command with plus, minus or zero sizes a focused picture, terminal
     /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
@@ -3854,18 +3867,7 @@ impl Desktop {
         {
             return;
         }
-        let input = match self.front_tab() {
-            Some(Tab::Draft(_) | Tab::Conversation(..) | Tab::Room(..)) => self.tab_content_input(),
-            Some(Tab::Chat) => self
-                .workspace
-                .as_ref()
-                .and_then(|w| self.chat_panes.get(w))
-                .and_then(|chat| chat.composer_input),
-            _ => None,
-        };
-        let chat = self.page == Page::Workbench
-            && !self.settings.chat_appearance.match_terminal
-            && input.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let chat = !self.settings.chat_appearance.match_terminal && self.composer_has_keyboard(ctx);
         let note = if chat {
             let size = self.settings.chat_appearance.step(step);
             format!("Chat text {size}px")
@@ -3984,7 +3986,8 @@ impl Desktop {
                 self.page = Page::Workbench;
                 self.activity_view = false;
                 self.sidebar_open = true;
-                self.list_cursor = Some(self.visible_workspace_position().unwrap_or(0));
+                let at = self.visible_workspace_position().unwrap_or(0);
+                self.list_cursor = self.card_order.get(at).cloned();
                 ui_focus_release(ctx);
             }
             Command::HistoryBack => self.step_history(true),

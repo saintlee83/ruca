@@ -1036,10 +1036,16 @@ pub(super) fn run_turn_if_requested() -> bool {
         if changed != 1 {
             return Err(invalid("turn already started"));
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let over = crate::resources::turn_tree::guard().ok();
         let scrub = bots::own_tools::launch::scrub;
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if over.is_some_and(|over| over.load(std::sync::atomic::Ordering::Acquire)) {
+            crate::resources::turn_tree::wait_for_end();
+        }
         match &result {
             Ok(()) => {
                 chats

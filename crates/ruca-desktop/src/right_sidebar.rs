@@ -238,7 +238,7 @@ pub(super) fn explorer_row_menu(
     }
     ui.menu_button("Open in", |ui| crate::sidebar::open_in_menu(ui, &full));
     if ui.button(crate::sidebar::REVEAL).clicked() {
-        crate::sidebar::reveal(&full);
+        crate::sidebar::reveal(ui.ctx(), &full);
         ui.close();
     }
     ui.separator();
