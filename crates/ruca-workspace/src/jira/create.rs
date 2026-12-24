@@ -344,6 +344,10 @@ impl Screen {
                     ),
                 }
             }
+            // `Jira::request` words a definite refusal this way; nothing was created.
+            Err(e) if e.to_string().starts_with("Jira returned HTTP") => {
+                Submission::Blocked(e.to_string())
+            }
             Err(e) => Submission::Unconfirmed(e.to_string()),
         }
     }

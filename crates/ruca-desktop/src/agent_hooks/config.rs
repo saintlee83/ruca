@@ -96,12 +96,17 @@ fn without_ruca(group: &str) -> Option<Option<String>> {
 
 fn entry(event: &Event) -> String {
     let command = serde_json::Value::from(agent_report::command(event.agent, event.state));
+    // Gemini counts milliseconds, and shows a hook without a name by its whole command.
+    let (timeout, name) = match event.agent {
+        super::GEMINI => ("5000", Some(("name", "\"ruca-status\""))),
+        _ => ("5", None),
+    };
     let hook = [
         ("type", "\"command\""),
         ("command", &command.to_string()),
-        ("timeout", "5"),
+        ("timeout", timeout),
     ];
-    let hooks = array([object(hook.into_iter(), 5)], 4);
+    let hooks = array([object(hook.into_iter().chain(name), 5)], 4);
     let matcher = event
         .matcher
         .map(|m| serde_json::Value::from(m).to_string());
@@ -193,7 +198,7 @@ fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 /// Edits `path` as a whole, keeping its permissions, and starts over when someone else saves
-/// it meanwhile.
+/// it meanwhile. One left empty is removed.
 // shortcut: a save between the last look and the rename is lost, as agents take no lock Ruca
 // could share; use one if they ever offer it.
 pub(super) fn update(
@@ -216,6 +221,12 @@ pub(super) fn update(
         let Some(after) = edit(before.as_deref().unwrap_or_default())? else {
             return Ok(());
         };
+        if after.is_empty() {
+            return match fs::remove_file(&target) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
         fs::create_dir_all(folder)?;
         let beside = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut partial = tempfile::NamedTempFile::new_in(beside)?;

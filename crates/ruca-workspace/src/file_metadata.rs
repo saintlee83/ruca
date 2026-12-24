@@ -90,9 +90,6 @@ pub fn preserve(source: &File, destination: &cap_std::fs::File) -> io::Result<()
 }
 
 #[cfg(windows)]
-pub(crate) use windows::has_own_rules;
-
-#[cfg(windows)]
 mod windows {
     use super::*;
     use std::os::windows::io::AsRawHandle;
@@ -100,9 +97,8 @@ mod windows {
         ERROR_HANDLE_EOF, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
     };
     use windows_sys::Win32::Security::{
-        ACE_HEADER, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetAce,
-        GetKernelObjectSecurity, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-        INHERITED_ACE, OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+        OWNER_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -144,41 +140,6 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         Ok(bytes)
-    }
-
-    /// Whether the access rules of this file or folder are more, or fewer, than those that its
-    /// folder gives to all that is in it.
-    pub fn has_own_rules(file: &File) -> io::Result<bool> {
-        let mut descriptor = security_descriptor(file)?;
-        let descriptor = descriptor.as_mut_ptr().cast();
-        let (mut control, mut revision) = (0, 0);
-        let (mut present, mut defaulted) = (0, 0);
-        let mut rules = std::ptr::null_mut();
-        // The descriptor lives until the end, and what is read from it points into it.
-        unsafe {
-            if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0
-                || GetSecurityDescriptorDacl(descriptor, &mut present, &mut rules, &mut defaulted)
-                    == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if control & SE_DACL_PROTECTED != 0 {
-                return Ok(true);
-            }
-            if present == 0 || rules.is_null() {
-                return Ok(false);
-            }
-            for at in 0..(*rules).AceCount {
-                let mut rule = std::ptr::null_mut();
-                if GetAce(rules, at.into(), &mut rule) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if u32::from((*rule.cast::<ACE_HEADER>()).AceFlags) & INHERITED_ACE == 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
     }
 
     pub fn verify(source: &File, destination: &File) -> io::Result<()> {
