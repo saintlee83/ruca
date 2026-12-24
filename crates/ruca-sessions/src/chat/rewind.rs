@@ -62,6 +62,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_approval_turns", "session", TURNS),
     ("chat_usage_limits", "session", TURNS),
     ("stopped_turns", "session", TURNS),
+    ("chat_send_now", "session", TURNS),
     ("chat_turn_ends", "session", TURNS),
     ("chat_mcp_servers", "turn", TURNS),
     ("turns", "session", TURNS),
