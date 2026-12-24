@@ -1793,3 +1793,32 @@ fn a_broken_project_does_not_hide_the_worktrees_of_the_others() {
             .success()
     );
 }
+
+#[test]
+fn git_failures_name_their_reason_in_the_json_error_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let work = root.join("main");
+    fs::write(work.join("value"), "base\n").unwrap();
+    git(&work, &["add", "value"]);
+    git(&work, &["commit", "-qm", "base"]);
+    git(&work, &["checkout", "-qb", "topic"]);
+    fs::write(work.join("value"), "topic\n").unwrap();
+    git(&work, &["commit", "-qam", "topic"]);
+    let topic = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["checkout", "-q", "-"]);
+    fs::write(work.join("value"), "main\n").unwrap();
+    git(&work, &["commit", "-qam", "main"]);
+    let message = |args: &[&str]| {
+        let out = run(root, args);
+        assert!(!out.status.success(), "{args:?}");
+        let error: Value = serde_json::from_slice(&out.stderr)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        error["error"]["message"].as_str().unwrap().to_owned()
+    };
+    let blame = message(&["git", "--worktree", "main", "blame", "absent"]);
+    assert!(blame.contains("absent"), "{blame}");
+    let merge = message(&["git", "--worktree", "main", "merge", &topic]);
+    assert!(merge.contains("CONFLICT"), "{merge}");
+}
