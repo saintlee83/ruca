@@ -5,7 +5,7 @@ use crate::{
     Project, SetupChoice, Store, egui,
     issues::{Start, workspaces::Task},
 };
-use ruca_workspace::{Workspace, github::pull_details::Header, lineage::Checkout};
+use ruca_workspace::{Workspace, github::pull_details::Header, gitlab::GitLab, lineage::Checkout};
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 /// Orca's longest wait for a base to be fetched.
@@ -208,12 +208,22 @@ impl Source {
                 && review.remote.is_some()
             {
                 let mut selected = self.review_head;
-                ui.checkbox(&mut selected,format!("Create from PR #{}",review.number))
-                    .on_hover_text("Fetch the selected pull request and create a new local branch at its exact commit.");
+                let (short, long) = if task.is_gitlab() {
+                    ("MR !", "merge request")
+                } else {
+                    ("PR #", "pull request")
+                };
+                ui.checkbox(
+                    &mut selected,
+                    format!("Create from {short}{}", review.number),
+                )
+                .on_hover_text(format!(
+                    "Fetch the selected {long} and create a new local branch at its exact commit."
+                ));
                 if selected {
                     *existing = false;
                     if review.fork {
-                        ui.weak("The PR may come from a fork. This local branch does not grant permission to push to the contributor’s branch.");
+                        ui.weak(format!("The {long} may come from a fork. This local branch does not grant permission to push to the contributor’s branch."));
                     }
                 }
                 if selected != self.review_head {
@@ -234,11 +244,20 @@ impl Source {
         ctx: &egui::Context,
     ) -> io::Result<Option<String>> {
         if self.review_head {
-            let review = self
+            let (task, review) = self
                 .task
                 .as_ref()
-                .and_then(|t| t.review.as_ref())
+                .and_then(|t| Some((t, t.review.as_ref()?)))
                 .ok_or_else(|| io::Error::other("Choose a pull request."))?;
+            if task.is_gitlab() {
+                return GitLab::fetch_merge_request_head(
+                    store.profile_dir(),
+                    &project.path,
+                    &task.url,
+                    review.head.as_deref(),
+                )
+                .map(Some);
+            }
             let remote = review
                 .remote
                 .ok_or_else(|| io::Error::other("Choose a PR from origin or upstream."))?;
@@ -315,6 +334,29 @@ impl Source {
 mod tests {
     use super::*;
     use crate::issues::workspaces::Review;
+
+    #[test]
+    fn a_merge_request_is_offered_by_its_own_name() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut source = Source {
+            task: Some(Task {
+                url: "https://gitlab.com/team/app/-/merge_requests/42".into(),
+                review: Some(Review {
+                    repo: "team/app".into(),
+                    number: 42,
+                    head: None,
+                    fork: true,
+                    remote: Some("origin"),
+                }),
+            }),
+            review_head: true,
+            ..Default::default()
+        };
+        let mut h = Harness::new_ui(|ui| source.controls(ui, &mut true, &mut None));
+        h.run_steps(2);
+        h.get_by_label("Create from MR !42");
+        h.get_by_label_contains("The merge request may come from a fork.");
+    }
 
     #[test]
     fn only_a_reviewable_head_suspends_the_original_setup_choice() {
