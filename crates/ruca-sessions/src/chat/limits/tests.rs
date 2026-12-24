@@ -228,6 +228,14 @@ fn the_setting_for_every_chat_gives_way_to_the_choice_for_one() -> io::Result<()
     assert!(!continues(true)? && !tried(true)?, "another message waits");
     chats.queue_edit(id, queued.id, queued.revision, None)?;
 
+    // Going on without the user would leave out the plan they asked for first.
+    let plan = |on| crate::chat::plans::set(&chats.db, &id.to_string(), on);
+    plan(true)?;
+    let limit = chats.usage_limit(id)?.unwrap();
+    let refused = chats.continue_limited(&limit, worker, Some(true));
+    assert!(refused.unwrap_err().to_string().contains("Plan mode"));
+    plan(false)?;
+
     assert!(tried(true)?);
     assert!(!continues(true)?, "an attempt is made once");
     Ok(())

@@ -204,6 +204,7 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    /// True when the composer's text goes to another draft from now on.
     pub fn attach(
         &mut self,
         host: Option<Host<'_>>,
@@ -211,12 +212,12 @@ impl Slot {
         current: Option<Uuid>,
         account: Option<&str>,
         prompt: &str,
-    ) {
+    ) -> bool {
         let Some(host) = host else {
             if self.record.is_some() {
                 *self = Self::default();
             }
-            return;
+            return false;
         };
         let key = Key::new(cwd, current, host.tab, account);
         if self
@@ -224,7 +225,7 @@ impl Slot {
             .as_ref()
             .is_some_and(|r| r.matches(host.client, key))
         {
-            return;
+            return false;
         }
         *self = Self {
             record: Some(host.client.open(key)),
@@ -233,6 +234,7 @@ impl Slot {
             prior_external: !prompt.is_empty(),
             ..Default::default()
         };
+        true
     }
 
     /// No partial restore of a launch seed, handoff, quoted selection
@@ -362,6 +364,11 @@ impl Slot {
             && self.excluded.is_none()
             && prompt.len() + added.len() <= MAX_BYTES
             && eligible(added)
+    }
+
+    /// The name this composer's draft has in the profile, while drafts are kept.
+    pub fn scope(&self) -> Option<String> {
+        self.record.as_ref().map(Record::scope)
     }
 
     pub fn ticket(&self) -> Option<worker::Ticket> {

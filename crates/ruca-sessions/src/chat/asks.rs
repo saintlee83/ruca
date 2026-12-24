@@ -3,7 +3,8 @@
 //! long it takes; any window of the profile can answer it, also one opened later. Without an
 //! answer nothing runs. [`super::questions`] is the narrower way for remote callers.
 use super::{
-    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, db_err, invalid, now, params,
+    Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, db_err, invalid, now,
+    params, plans,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,8 @@ const POLL: Duration = Duration::from_millis(200);
 /// A card has to show all of what would run.
 const REQUEST_LIMIT: usize = 512 * 1024;
 const MOST_WAITING: usize = 32;
+/// The tool that shows a plan and, once allowed, ends Plan mode.
+const PLANNED: &str = "ExitPlanMode";
 
 /// `chat_ask_turns`: the turns somebody can answer. `chat_asks`: a request is `pending`, then
 /// `answered`, then `done` once its worker took the answer, or `closed` if that never came.
@@ -77,6 +80,16 @@ pub struct Tool {
 pub enum Wants {
     Tool(Tool),
     Questions(Vec<Question>),
+    Plan(Plan),
+}
+
+/// The plan Claude would go on with. [`Answer::Once`] approves it, [`Answer::Deny`] keeps it
+/// planning.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// Markdown.
+    pub text: String,
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +120,8 @@ pub struct Ask {
     pub subagent: bool,
     /// None once it was answered or its turn ended.
     pub waiting: Option<Wants>,
+    /// The plan it showed, kept to read later.
+    pub plan: Option<String>,
     /// What became of it.
     pub said: String,
 }
@@ -156,6 +171,18 @@ impl Wants {
                 "Ruca could not show these questions. Ask them in your reply, and end your turn.",
             );
         }
+        if name == PLANNED {
+            let plan = text(&request["input"]["plan"]).ok_or(
+                "Ruca could not show this plan, so nobody approved it. Write the whole plan and call ExitPlanMode again.",
+            )?;
+            if plan.len() > PROMPT_LIMIT {
+                return Err(
+                    "This plan is too long to show the user in full. Shorten it and call ExitPlanMode again.",
+                );
+            }
+            let file = text(&request["input"]["planFilePath"]);
+            return Ok(Self::Plan(Plan { text: plan, file }));
+        }
         // What a call acts on is the first thing to read.
         let first = ["command", "file_path", "notebook_path", "path", "url"];
         let mut keys: Vec<&String> = input.keys().collect();
@@ -165,9 +192,8 @@ impl Wants {
             value => value.to_string(),
         };
         let rules = request["permission_suggestions"].as_array();
-        // Approving a plan is not a rule.
         let turn = rules
-            .filter(|_| request["suppress_always_allow_rule"] != true && name != "ExitPlanMode")
+            .filter(|_| request["suppress_always_allow_rule"] != true)
             .and_then(|rules| rules.iter().map(covers).collect::<Option<Vec<_>>>())
             .map(|lines| lines.concat())
             .unwrap_or_default();
@@ -192,6 +218,7 @@ impl Wants {
                 let asked: Vec<_> = asked.iter().map(|q| q.text.as_str()).collect();
                 asked.join(" · ")
             }
+            Self::Plan(_) => "Claude's plan".to_owned(),
         }
     }
 
@@ -205,6 +232,11 @@ impl Wants {
             (Self::Tool(tool), Answer::Deny(None)) => format!("You denied {}", tool.name),
             (Self::Tool(tool), Answer::Deny(Some(words))) if words.len() <= PROMPT_LIMIT => {
                 format!("You denied {}: {words}", tool.name)
+            }
+            (Self::Plan(_), Answer::Once) => "You approved the plan".to_owned(),
+            (Self::Plan(_), Answer::Deny(None)) => "You asked Claude to keep planning".to_owned(),
+            (Self::Plan(_), Answer::Deny(Some(words))) if words.len() <= PROMPT_LIMIT => {
+                format!("You asked Claude to keep planning: {words}")
             }
             (Self::Questions(asked), Answer::Picked(picked)) => {
                 let answers = answers(asked, picked)?;
@@ -309,6 +341,16 @@ fn decision(request: &Value, answer: &Answer) -> Value {
             }
             allowed["updatedPermissions"] = rules;
         }
+        (Wants::Plan(_), Answer::Deny(Some(words))) => {
+            return denial(&format!(
+                "The user asked you to keep planning and said:\n{words}"
+            ));
+        }
+        (Wants::Plan(_), Answer::Deny(None)) => {
+            return denial(
+                "The user asked you to keep planning. Revise the plan and call ExitPlanMode again.",
+            );
+        }
         (_, Answer::Deny(Some(words))) => {
             return denial(&format!("The user denied this action and said:\n{words}"));
         }
@@ -341,15 +383,18 @@ pub(super) struct Asker(Sender<Said>);
 enum Said {
     Asked(Value),
     Withdrawn(Value),
+    /// Claude is in Plan mode from now on, or no longer.
+    Planning(bool),
     Over,
 }
 
 impl Asker {
     /// Sends the prompt, then the answers. The thread gives back whether the prompt was sent.
+    /// `mode`: whether the chat has full access, and whether this turn starts in Plan mode.
     pub fn start(
         store: Store,
         turn: (Uuid, Uuid),
-        full_access: bool,
+        mode: (bool, bool),
         input: ChildStdin,
         prompt: String,
     ) -> (Self, JoinHandle<io::Result<()>>) {
@@ -358,7 +403,10 @@ impl Asker {
             let mut desk = Desk {
                 store,
                 turn,
-                full_access,
+                full_access: mode.0,
+                planned: mode.1,
+                approved: false,
+                planning: mode.1,
                 input,
                 waiting: vec![],
             };
@@ -381,6 +429,9 @@ impl Asker {
                 (Said::Asked(frame.clone()), true)
             }
             Some("control_cancel_request") => (Said::Withdrawn(frame["request_id"].clone()), true),
+            Some("system") if frame["permissionMode"].is_string() => {
+                (Said::Planning(frame["permissionMode"] == "plan"), false)
+            }
             // What still waits belongs to a subagent; without any, Claude's input ends here.
             Some("result") => (Said::Over, false),
             _ => return Ok(false),
@@ -401,6 +452,11 @@ struct Desk {
     /// The chat and the turn's session.
     turn: (Uuid, Uuid),
     full_access: bool,
+    /// This turn started in Plan mode, and whether the user has approved a plan since.
+    planned: bool,
+    approved: bool,
+    /// Claude is in Plan mode now.
+    planning: bool,
     input: ChildStdin,
     waiting: Vec<Waiting>,
 }
@@ -420,6 +476,10 @@ impl Desk {
             }
             match said {
                 Ok(Said::Over) => over = true,
+                Ok(Said::Planning(on)) => {
+                    // Whatever mode it reports, a planned turn waits for the approval.
+                    self.planning = on || (self.planned && !self.approved);
+                }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.at(&id) {
                         let gone = self.waiting.remove(at);
@@ -430,10 +490,22 @@ impl Desk {
                 }
                 // Asked again, it keeps the card it has.
                 Ok(Said::Asked(frame)) if self.at(&frame["request_id"]).is_some() => {}
-                Ok(Said::Asked(frame)) => match self.open(chats.as_ref(), &frame) {
-                    Ok(item) => self.waiting.push(Waiting { item, frame }),
-                    Err(why) => self.write(&respond(&frame, denial(&why))),
-                },
+                Ok(Said::Asked(mut frame)) => {
+                    if self.planning
+                        && let Some(request) = frame["request"].as_object_mut()
+                    {
+                        // Leave for more than one call can end Plan mode.
+                        request.remove("permission_suggestions");
+                    }
+                    if let Some(decision) = self.settled(&frame["request"]) {
+                        self.write(&respond(&frame, decision));
+                        continue;
+                    }
+                    match self.open(chats.as_ref(), &frame) {
+                        Ok(item) => self.waiting.push(Waiting { item, frame }),
+                        Err(why) => self.write(&respond(&frame, denial(&why))),
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -442,7 +514,16 @@ impl Desk {
                 // A failed read is tried again: it is no answer.
                 match chats.take_answer(asked.item, &asked.frame["request"]) {
                     Ok(None) | Err(_) => self.waiting.push(asked),
-                    Ok(Some(decision)) => self.write(&respond(&asked.frame, decision)),
+                    Ok(Some(decision)) => {
+                        let request = &asked.frame["request"];
+                        if decision["behavior"] == "allow"
+                            && request["tool_name"] == PLANNED
+                            && request["agent_id"].is_null()
+                        {
+                            self.leave_plan(chats);
+                        }
+                        self.write(&respond(&asked.frame, decision));
+                    }
                 }
             }
         }
@@ -462,15 +543,64 @@ impl Desk {
             .and_then(|()| self.input.flush());
     }
 
+    /// What is decided without the user: no edit while planning, and full access otherwise.
+    fn settled(&self, request: &Value) -> Option<Value> {
+        let tool = request["tool_name"].as_str()?;
+        let why = request["decision_reason_type"].as_str();
+        if ["AskUserQuestion", PLANNED].contains(&tool) || !request["input"].is_object() {
+            return None;
+        }
+        if self.planning {
+            // Claude's own reason, or an edit for a version that gives none.
+            let edits = ["Write", "Edit", "MultiEdit", "NotebookEdit"].contains(&tool);
+            return (why == Some("mode") || edits).then(|| {
+                denial("You are in Plan mode: change nothing yet. Put it in your plan and call ExitPlanMode to show the plan to the user.")
+            });
+        }
+        if !self.full_access || request["requires_user_interaction"] == true {
+            return None;
+        }
+        // A turn that started in full access asks only for what the user's own rules say to ask.
+        let ruled = why == Some("rule") || !request["matched_ask_rule"].is_null();
+        Some(if self.approved && !ruled {
+            json!({"behavior":"allow","updatedInput":request["input"]})
+        } else {
+            denial(
+                "This chat runs with full access, where Ruca does not ask the user. Tell them what needs their approval: they can choose Ask for approval and send a message.",
+            )
+        })
+    }
+
+    /// The user approved the plan: the turn goes on with what the chat permits by now.
+    fn leave_plan(&mut self, chats: &Chats) {
+        self.planning = false;
+        if !self.planned || self.approved {
+            // Claude went into Plan mode by itself, and goes back to its mode by itself.
+            return;
+        }
+        let (chat, _) = self.turn;
+        let options = chats.stored_options(chat).unwrap_or_default();
+        let permission = options.permission.as_deref();
+        self.full_access = permission == Some("full-access");
+        self.approved = true;
+        // Left on, the next message is planned again.
+        let _ = chats.set_plan_mode(chat, false);
+        // With full access Claude asks and the desk allows: a Claude started with leave to skip
+        // permissions could use it while planning.
+        let mode = if permission == Some("accept-edits") {
+            "acceptEdits"
+        } else {
+            "default"
+        };
+        self.write(
+            &json!({"type":"control_request","request_id":"leave-plan-mode",
+            "request":{"subtype":"set_permission_mode","mode":mode}}),
+        );
+    }
+
     fn open(&self, chats: Option<&Chats>, frame: &Value) -> Result<Uuid, String> {
         let request = &frame["request"];
         let wants = Wants::read(request)?;
-        let personal = matches!(wants, Wants::Questions(_))
-            || request["tool_name"] == "ExitPlanMode"
-            || request["requires_user_interaction"] == true;
-        if self.full_access && !personal {
-            return Err("This chat runs with full access, where Ruca does not ask the user. Tell them what needs their approval: they can choose Ask for approval and send a message.".to_owned());
-        }
         if self.waiting.len() >= MOST_WAITING {
             return Err("Too many requests wait for the user. Try again later.".to_owned());
         }
@@ -484,7 +614,7 @@ impl Desk {
         const UNSHOWN: &str = "Ruca could not show this request to the user, so it was refused.";
         chats
             .ok_or(UNSHOWN)?
-            .add_ask(self.turn, &wants.label(), &body)
+            .add_ask(self.turn, &wants, &body)
             .map_err(|_| UNSHOWN.to_owned())
     }
 }
@@ -531,10 +661,11 @@ impl Chats {
             .map_err(db_err)
     }
 
-    fn add_ask(&self, turn: (Uuid, Uuid), label: &str, request: &str) -> io::Result<Uuid> {
+    fn add_ask(&self, turn: (Uuid, Uuid), wants: &Wants, request: &str) -> io::Result<Uuid> {
         let item = Uuid::new_v4();
-        let added = self
-            .db
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let added = tx
             .execute(
                 "INSERT INTO chat_asks(item,chat,session,created,label,request,state)
                  SELECT ?1,chat,session,?4,?5,?6,'pending' FROM turns
@@ -544,7 +675,7 @@ impl Chats {
                     turn.0.to_string(),
                     turn.1.to_string(),
                     now(),
-                    label,
+                    wants.label(),
                     request
                 ],
             )
@@ -552,6 +683,10 @@ impl Chats {
         if added != 1 {
             return Err(invalid("The turn has ended"));
         }
+        if let Wants::Plan(plan) = wants {
+            plans::keep(&tx, item, &plan.text)?;
+        }
+        tx.commit().map_err(db_err)?;
         Ok(item)
     }
 
@@ -639,8 +774,9 @@ impl Chats {
         let mut query = self
             .db
             .prepare_cached(
-                "SELECT a.item,t.number,a.created,a.label,a.request,a.state,a.said
+                "SELECT a.item,t.number,a.created,a.label,a.request,a.state,a.said,p.plan
                  FROM chat_asks a JOIN turns t ON t.session=a.session
+                 LEFT JOIN chat_plans p ON p.id=a.item
                  WHERE a.chat=?1 AND (a.state='pending' OR t.number BETWEEN ?2 AND ?3)
                  ORDER BY a.rowid",
             )
@@ -664,6 +800,7 @@ impl Chats {
                 at_ms: row.get(2).map_err(db_err)?,
                 subagent: text(&request["agent_id"]).is_some(),
                 waiting: Wants::read(&request).ok(),
+                plan: row.get(7).map_err(db_err)?,
                 said: match said {
                     Some(said) if state == "closed" => {
                         format!("{said} · The turn ended before Claude got this answer")

@@ -19,8 +19,27 @@ struct Raw {
 fn invalid_sample() -> io::Error {
     io::Error::other("Invalid process resource counter")
 }
-pub(crate) fn birth(pid: u32) -> Option<u64> {
+/// When the process started, on a clock of its system: with its ID it names one process.
+pub fn birth(pid: u32) -> Option<u64> {
     native::read(pid).ok().map(|r| r.born)
+}
+
+/// The processes from `pid` up to `root` and with it, or nothing when it does not run below it.
+pub(crate) fn ancestry(root: (u32, u64), pid: u32) -> Option<Vec<u32>> {
+    let mut chain = vec![pid];
+    let mut row = native::read(pid).ok()?;
+    let mut at = pid;
+    while at != root.0 {
+        let parent = row.parent.filter(|_| chain.len() < 64)?;
+        let above = native::read(parent).ok()?;
+        // Its parent is gone, and another process has the number.
+        if above.born > row.born {
+            return None;
+        }
+        chain.push(parent);
+        (at, row) = (parent, above);
+    }
+    (row.born == root.1).then_some(chain)
 }
 
 /// Use the same kernel clock for the headless app row and its selected PTY trees.
@@ -151,6 +170,11 @@ fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
         "SELECT worker,worker_born,pid,born FROM resource_root WHERE EXISTS(SELECT 1 FROM session WHERE state='running')",
         [],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
         .optional().map_err(db_err)
+}
+
+/// The program a running session started, by process ID and birth.
+pub(crate) fn program(session: &Session) -> io::Result<Option<(u32, u64)>> {
+    Ok(identity(session)?.map(|(_, _, pid, born)| (pid, born)))
 }
 
 /// Evidence about the original program only. Do not infer an agent from the

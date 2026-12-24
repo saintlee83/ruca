@@ -11,17 +11,19 @@ pub(super) enum Action {
     Permissions,
     Clear,
     Goal,
+    Plan,
     Resume,
 }
 
 /// What Ruca answers itself, by name.
-const OWN: [(&str, Action); 7] = [
+const OWN: [(&str, Action); 8] = [
     ("new", Action::New),
     ("model", Action::Model),
     ("effort", Action::Effort),
     ("permissions", Action::Permissions),
     ("clear", Action::Clear),
     ("goal", Action::Goal),
+    ("plan", Action::Plan),
     ("resume", Action::Resume),
 ];
 
@@ -101,6 +103,8 @@ impl Chat {
             add(claude && (context || !needs_context), name, about);
         }
         add(idle, "goal", "Set or view the goal");
+        let plan = own && self.plan_mode(agent).is_some();
+        add(plan, "plan", "Switch to Plan mode");
         add(true, "resume", "Open Agent Session History");
         rows
     }
@@ -121,6 +125,7 @@ impl Chat {
             Action::Effort => agent == Provider::Codex,
             Action::Permissions => agent != Provider::OpenCode,
             Action::Model => takes_model(agent),
+            Action::Plan => agent == Provider::Claude,
             _ => true,
         };
         known.then(|| (name, action, rest.trim().to_owned()))
@@ -154,7 +159,7 @@ impl Chat {
             });
             return true;
         }
-        if !rest.is_empty() && !matches!(action, Action::Goal | Action::Resume) {
+        if !rest.is_empty() && !matches!(action, Action::Goal | Action::Plan | Action::Resume) {
             self.error = Some(format!(
                 "Send /{name} on its own, then write your message. Your text is still here."
             ));
@@ -181,6 +186,12 @@ impl Chat {
                 self.prompt = rest;
                 self.return_pasted();
                 return ends;
+            }
+            Action::Plan => {
+                self.prompt = rest;
+                self.return_pasted();
+                // Without Plan mode the message is not sent.
+                return !self.set_plan_mode(sessions, true) || self.prompt.is_empty();
             }
             Action::Model | Action::Effort | Action::Permissions => {
                 self.commands.open = Some(action);

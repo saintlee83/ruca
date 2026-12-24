@@ -248,3 +248,39 @@ fn a_click_opens_the_exact_chat_else_its_workspace_else_nothing() -> io::Result<
     assert!(h.query_by_label("Jump to latest").is_none());
     Ok(())
 }
+
+#[test]
+fn a_chat_that_asks_goes_by_agent_needs_input() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let mut app = Desktop::new(Store::new(profile.clone()))?;
+    app.settings.notify_complete = false;
+    let chat = app
+        .sessions
+        .chats()?
+        .create(temp.path(), Provider::Claude)?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+    let told = |app: &mut Desktop| {
+        db.execute(
+            "INSERT INTO chat_asks(item,chat,session,created,label,state)
+             VALUES(?,?,'s',1,'Bash','pending')",
+            [Uuid::new_v4().to_string(), chat.to_string()],
+        )
+        .unwrap();
+        let input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let out = egui::Context::default().run(input, |ctx| poll(app, ctx));
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(_)))
+    };
+    assert!(!told(&mut app), "it waited before the window opened");
+    assert!(told(&mut app));
+    app.settings.notify_complete = true;
+    app.settings.notify_needs_input = false;
+    assert!(!told(&mut app));
+    Ok(())
+}

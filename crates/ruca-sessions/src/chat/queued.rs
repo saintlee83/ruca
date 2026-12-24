@@ -40,6 +40,9 @@ pub struct Queued {
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
+    /// Written in Plan mode, which it is sent in whatever the chat is in by then.
+    #[serde(skip)]
+    pub plan: bool,
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Queued> {
@@ -52,6 +55,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Queued> {
         image_attachments: serde_json::from_str(&stored).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
         })?,
+        plan: r.get(4)?,
     })
 }
 
@@ -126,7 +130,19 @@ impl Chats {
             return Err(invalid("Imported chats are read-only"));
         }
         super::images::validate(&self.db, chat, images)?;
-        self.insert_queued(chat, prompt, images)
+        if !self.attended || self.plan_mode(chat)? != Some(true) {
+            return self.insert_queued(chat, prompt, images);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        let mut queued = self.insert_queued(chat, prompt, images)?;
+        super::plans::set(&tx, &queued.id.to_string(), true)?;
+        queued.plan = true;
+        tx.commit().map_err(db_err)?;
+        Ok(queued)
     }
 
     /// Idempotent admission for a paired sender. A retry after editing, removal
@@ -212,6 +228,7 @@ impl Chats {
             revision: 1,
             prompt,
             image_attachments: images.to_vec(),
+            plan: false,
         })
     }
     /// Cheap status sampling without materializing the prompt text or image list.
@@ -238,7 +255,7 @@ impl Chats {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT id,revision,prompt,image_ids FROM chat_prompts WHERE chat=?1 ORDER BY created,id",
+                "SELECT id,revision,prompt,image_ids,EXISTS(SELECT 1 FROM chat_plans p WHERE p.id=chat_prompts.id) FROM chat_prompts WHERE chat=?1 ORDER BY created,id",
             )
             .map_err(db_err)?;
         stmt.query_map([chat.to_string()], row)
@@ -384,7 +401,7 @@ impl Chats {
         let queued = self
             .db
             .query_row(
-                "SELECT id,revision,prompt,image_ids FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",
+                "SELECT id,revision,prompt,image_ids,EXISTS(SELECT 1 FROM chat_plans p WHERE p.id=chat_prompts.id) FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",
                 params![chat.to_string(), id.to_string(), revision],
                 row,
             )

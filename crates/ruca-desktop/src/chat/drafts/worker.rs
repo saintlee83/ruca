@@ -104,6 +104,11 @@ impl Record {
         self.binding.key == key && Arc::ptr_eq(&self.client.status, &client.status)
     }
 
+    pub fn scope(&self) -> String {
+        let key = self.binding.key.0;
+        key.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     pub fn take(&self, empty: bool) -> Option<String> {
         if self.client.failed() || self.client.revoked() {
             // Keep the unread snapshot as a guard against blind replacement.
