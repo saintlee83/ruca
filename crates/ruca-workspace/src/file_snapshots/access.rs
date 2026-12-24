@@ -128,7 +128,7 @@ pub(super) fn open_to_others(file: &File) -> bool {
 
 /// Whether only this account and root can change the objects of a repository. Git takes the name
 /// of an object for its content, so another account could give a snapshot other files.
-pub(super) fn keeps_others_out(objects: &Path) -> bool {
+pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: only asks for a number.
     let me = unsafe { libc::geteuid() };
@@ -136,15 +136,22 @@ pub(super) fn keeps_others_out(objects: &Path) -> bool {
         let own_group = || meta.gid() == me && has_own_group(me);
         !shared(meta.uid(), meta.mode(), me, own_group)
     };
-    fn inside(folder: &Path, safe: &impl Fn(&fs::Metadata) -> bool) -> io::Result<bool> {
+    fn inside(
+        folder: &Path,
+        safe: &impl Fn(&fs::Metadata) -> bool,
+        until: Instant,
+    ) -> io::Result<bool> {
         if open_to_others(&File::open(folder)?) {
             return Ok(false);
         }
         for entry in fs::read_dir(folder)? {
+            if Instant::now() >= until {
+                return Err(ErrorKind::TimedOut.into());
+            }
             let entry = entry?;
             let meta = entry.metadata()?;
             let kept = if meta.is_dir() {
-                inside(&entry.path(), safe)?
+                inside(&entry.path(), safe, until)?
             } else {
                 meta.is_file() && safe(&meta)
             };
@@ -159,7 +166,13 @@ pub(super) fn keeps_others_out(objects: &Path) -> bool {
         |folder: &Path| fs::metadata(folder).is_ok_and(|m| safe(&m) || m.mode() & 0o1000 != 0);
     // Git would also read the repositories that this file names.
     let borrows = objects.join("info/alternates").symlink_metadata().is_ok();
-    !borrows && objects.ancestors().skip(1).all(above) && inside(objects, &safe).unwrap_or(false)
+    if borrows || !objects.ancestors().skip(1).all(above) {
+        return Ok(false);
+    }
+    match inside(objects, &safe, until) {
+        Err(e) if e.kind() != ErrorKind::TimedOut => Ok(false),
+        kept => kept,
+    }
 }
 
 /// Whether this file or folder has rules of its own. Also if nobody can say.

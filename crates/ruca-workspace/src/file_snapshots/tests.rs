@@ -806,6 +806,8 @@ fn an_object_that_another_account_could_replace_is_not_borrowed() {
         f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
     };
     let (one, bad) = (object("one"), object("bad"));
+    let late = access::keeps_others_out(&f.at(".git/objects"), Instant::now());
+    assert!(late.is_err_and(|e| e.kind() == ErrorKind::TimedOut));
     let borrows = || {
         let store = fs::read_dir(f.root.path().join("profile").join(FOLDER)).unwrap();
         let store = store.flatten().map(|entry| entry.path());

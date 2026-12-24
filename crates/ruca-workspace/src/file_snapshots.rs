@@ -453,7 +453,7 @@ impl Snapshots {
             fs::write(&attributes, ATTRIBUTES)?;
         }
         // Without them a snapshot copies all files into Ruca's own repository.
-        let lent = access::keeps_others_out(&objects)
+        let lent = access::keeps_others_out(&objects, until)?
             .then(|| objects.into_os_string().into_encoded_bytes())
             // Git reads one path a line.
             .filter(|lent| !lent.contains(&b'\n'))
