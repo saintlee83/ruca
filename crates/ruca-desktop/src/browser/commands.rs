@@ -125,13 +125,6 @@ impl Browser {
         self.committed.as_ref()?.host_str()
     }
 
-    pub(super) fn zoom(&self) -> f64 {
-        self.site()
-            .and_then(|host| self.zooms.get(host))
-            .copied()
-            .unwrap_or(1.)
-    }
-
     pub(super) fn apply(&mut self, ctx: &Context, action: Action) {
         use Action::*;
         match action {
@@ -148,22 +141,7 @@ impl Browser {
             }
             CloseFind => self.find.close(&self.page),
             StopPicking => self.annotate.stop(),
-            ZoomIn | ZoomOut | ZoomReset => {
-                if let Some(site) = self.site().map(str::to_owned) {
-                    let next = match action {
-                        ZoomIn => self.zoom() + 0.1,
-                        ZoomOut => self.zoom() - 0.1,
-                        _ => 1.,
-                    }
-                    .clamp(0.3, 3.);
-                    if (next - 1.).abs() < 0.01 {
-                        self.zooms.remove(&site);
-                    } else {
-                        self.zooms.insert(site, next);
-                    }
-                    self.apply_zoom();
-                }
-            }
+            ZoomIn | ZoomOut | ZoomReset => self.zoom_site(ctx, action),
             Reload | HardReload if self.failure.is_some() || self.page.view.is_none() => {
                 self.retry()
             }
@@ -179,14 +157,6 @@ impl Browser {
             }
         }
         ctx.request_repaint();
-    }
-
-    pub(super) fn apply_zoom(&mut self) {
-        if let Some(view) = &self.page.view
-            && let Err(error) = view.zoom(self.zoom())
-        {
-            self.error = Some(error.to_string());
-        }
     }
 
     pub(super) fn browser_input(&self, id: egui::Id) -> bool {
@@ -282,7 +252,6 @@ impl Browser {
                         }
                     }
                     if finished {
-                        self.apply_zoom();
                         self.find.loaded();
                         // A local page has its files from the workspace, and none for its tab.
                         if self.local_root.is_none()
