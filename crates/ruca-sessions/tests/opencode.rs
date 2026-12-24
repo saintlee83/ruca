@@ -20,6 +20,7 @@ fn run(dir: &Path, args: &[&str], success: bool) -> String {
         .current_dir(dir)
         .env("RUCA_HOME", dir.join("profile"))
         .env("PWD", "/")
+        .env("ANTHROPIC_API_KEY", "synthetic")
         .env("PATH", std::env::join_paths(path).unwrap())
         .env("NATIVE_TEST_ID", native(RECORDING))
         .args(args)
@@ -209,4 +210,47 @@ fn opencode_1_chats_run_without_the_options_of_version_2() {
         .collect();
     let count = |first: &str| asked.iter().filter(|args| args[0] == first).count();
     assert_eq!((count("run"), count("--version")), (7, 7));
+}
+
+#[test]
+fn nothing_opencode_is_asked_in_a_handoff_sees_the_senders_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("bin")).unwrap();
+    fs::write(dir.join("recording"), RECORDING_1).unwrap();
+    let exe = dir.join("bin/opencode");
+    fs::write(&exe, include_bytes!("fixtures/opencode-1.py")).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let bot = |name| {
+        let new = ["bot", "register", "--name", name, "--purpose", "Work."];
+        let rest = ["--cwd", ".", "--provider", "opencode"];
+        run(dir, &[&new[..], &rest].concat(), true)
+    };
+    let (from, to) = (bot("sender"), bot("target"));
+    let prompt = ["--name", "task", "--prompt", "First question."];
+    run(
+        dir,
+        &[&["bot", "save-prompt", &to], &prompt[..]].concat(),
+        true,
+    );
+    let pair = ["--from", &from, "--to", &to];
+    run(dir, &[&["bot", "allow-handoff"], &pair[..]].concat(), true);
+    let task = ["bot", "run", &from, "--prompt", "First question.", "--wait"];
+    let task: Value = serde_json::from_str(&run(dir, &task, true)).unwrap();
+    let keys = || {
+        let keys = fs::read_to_string(dir.join("keys")).unwrap();
+        fs::remove_file(dir.join("keys")).unwrap();
+        let mut keys: Vec<_> = keys.lines().map(str::to_owned).collect();
+        keys.sort();
+        keys
+    };
+    let asked = |key| ["--version", "export", "models", "run"].map(|what| format!("{what} {key}"));
+    assert_eq!(keys(), asked("synthetic"));
+
+    let key = "b0f1c5a4-6a55-4c0e-9d0a-0d3b6a3f8a11";
+    let send = ["bot", "send", "--type", "handoff", "--saved", "task"];
+    let about = ["--parent", task["chat"].as_str().unwrap()];
+    let rest = ["--request-id", key, "--wait"];
+    run(dir, &[&send[..], &pair, &about, &rest].concat(), true);
+    assert_eq!(keys(), asked("None"));
 }

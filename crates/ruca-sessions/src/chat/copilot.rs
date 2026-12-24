@@ -52,8 +52,8 @@ pub(super) fn ask_version(probe: &mut Command) -> io::Result<Option<Version>> {
 }
 
 /// Completes the command that starts Copilot, once it is a version that can hold the turn.
-pub(super) fn command(cmd: &mut Command) -> io::Result<Version> {
-    let mut probe = Command::new(cmd.get_program());
+pub(super) fn command(agent: &super::delegation::Agent, cmd: &mut Command) -> io::Result<Version> {
+    let mut probe = agent.command();
     for name in PERMISSION_ENV {
         cmd.env_remove(name);
         probe.env_remove(name);

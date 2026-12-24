@@ -1,6 +1,6 @@
 //! OpenCode by `opencode run`. Version 2 has a server for each run (`--standalone`) and an `api`
 //! command, version 1 neither. Both print the same events.
-use super::*;
+use super::{delegation::Agent, *};
 use indexmap::IndexMap;
 use serde_json::Value;
 
@@ -10,16 +10,14 @@ pub(super) fn session_id(id: &str) -> bool {
     })
 }
 
-/// Whether `exe` says it is OpenCode 1. The name does not tell: both are installed as `opencode`.
-pub(super) fn is_first(exe: &Path) -> io::Result<bool> {
-    let mut probe = Command::new(exe);
-    shell_env::apply(&mut probe);
-    Ok(copilot::ask_version(&mut probe)?.is_some_and(|version| version.0 < 2))
+/// Whether it says it is OpenCode 1. The name does not tell: both are installed as `opencode`.
+pub(super) fn is_first(agent: &Agent) -> io::Result<bool> {
+    Ok(copilot::ask_version(&mut agent.command())?.is_some_and(|version| version.0 < 2))
 }
 
 /// Completes the command that sends a turn, to OpenCode 1 if `first`.
 pub(super) fn command(
-    exe: &Path,
+    agent: &Agent,
     cmd: &mut Command,
     first: bool,
     cwd: &Path,
@@ -29,7 +27,7 @@ pub(super) fn command(
         // OpenCode 2 creates a session when --session names an unknown ID. Check the local
         // session metadata before handing the CLI a prompt meant for an existing conversation.
         let param = format!("sessionID={id}");
-        let session = api(exe, cwd, &["session.get", "--param", &param], 256 * 1024)?;
+        let session = api(agent, cwd, &["session.get", "--param", &param], 256 * 1024)?;
         if session.is_none_or(|v| v["data"]["id"] != id) {
             return Err(invalid("saved OpenCode session is unavailable"));
         }
@@ -61,12 +59,11 @@ pub(super) fn ended(diagnostics: &str) -> Option<io::Error> {
 }
 
 /// What OpenCode 1 prints for `args`; none when it refuses or says more than `limit` bytes.
-fn printed(exe: &Path, args: &[&str], limit: u64) -> io::Result<Option<String>> {
+fn printed(agent: &Agent, args: &[&str], limit: u64) -> io::Result<Option<String>> {
     // It ends before a pipe has taken a long text, which cuts it off. A file takes it at once.
     let mut file = tempfile::tempfile()?;
-    let mut cmd = Command::new(exe);
-    shell_env::apply(&mut cmd);
-    let status = cmd
+    let status = agent
+        .command()
         .env_remove("PWD")
         .args(args)
         .stdin(Stdio::null())
@@ -104,11 +101,10 @@ fn listed_window(list: &str, model: &str) -> Option<u64> {
 }
 
 /// Asks OpenCode's own API; none when it refuses or says more than `limit` bytes.
-fn api(exe: &Path, cwd: &Path, request: &[&str], limit: usize) -> io::Result<Option<Value>> {
-    let mut lookup = Command::new(exe);
+fn api(agent: &Agent, cwd: &Path, request: &[&str], limit: usize) -> io::Result<Option<Value>> {
     // A variable of the user's can say where OpenCode keeps its sessions.
-    shell_env::apply(&mut lookup);
-    let mut lookup = lookup
+    let mut lookup = agent
+        .command()
         .current_dir(cwd)
         .args(["api", "--standalone"])
         .args(request)
@@ -143,7 +139,7 @@ pub(super) fn named(model: &Value) -> Option<String> {
 /// The model that wrote a message, and its context window by OpenCode's own model list unless
 /// it is `known` already.
 pub(super) fn window(
-    exe: &Path,
+    agent: &Agent,
     first: bool,
     session: &str,
     message: &str,
@@ -152,14 +148,14 @@ pub(super) fn window(
     const LIMIT: usize = 32 * 1024 * 1024;
     if first {
         let model = wrote(
-            &printed(exe, &["export", session], LIMIT as u64).ok()??,
+            &printed(agent, &["export", session], LIMIT as u64).ok()??,
             message,
         )?;
         if known.as_ref().is_some_and(|known| known.0 == model) {
             return known;
         }
         let provider = model.split_once('/')?.0;
-        let list = printed(exe, &["models", provider, "--verbose"], LIMIT as u64).ok()??;
+        let list = printed(agent, &["models", provider, "--verbose"], LIMIT as u64).ok()??;
         let size = listed_window(&list, &model)?;
         return Some((model, size));
     }
@@ -175,11 +171,11 @@ pub(super) fn window(
         "--param",
         &message,
     ];
-    let model = named(&api(exe, cwd, &request, LIMIT).ok()??["data"]["model"])?;
+    let model = named(&api(agent, cwd, &request, LIMIT).ok()??["data"]["model"])?;
     if known.as_ref().is_some_and(|known| known.0 == model) {
         return known;
     }
-    let list = api(exe, cwd, &["model.list"], LIMIT).ok()??;
+    let list = api(agent, cwd, &["model.list"], LIMIT).ok()??;
     let mut models = list["data"].as_array()?.iter();
     let found = models.find(|info| named(info).as_ref() == Some(&model))?;
     let size = found["limit"]["context"]

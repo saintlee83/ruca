@@ -1132,12 +1132,11 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
-        let exe = provider.executable()?;
-        let mut cmd = Command::new(&exe);
-        shell_env::apply(&mut cmd);
-        if handoff {
-            delegation::provider_environment(&mut cmd);
-        }
+        let agent = delegation::Agent {
+            exe: provider.executable()?,
+            handoff,
+        };
+        let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
@@ -1170,12 +1169,12 @@ impl Chats {
         let mut open_code_1 = false;
         let mut password = None;
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
+            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                open_code_1 = opencode::is_first(&exe)?;
-                context.open_code(&exe, open_code_1);
+                open_code_1 = opencode::is_first(&agent)?;
+                context.open_code(&agent, open_code_1);
                 if open_code_1 {
                     // It takes PWD for its folder, which here is the one Ruca was started in.
                     cmd.env_remove("PWD");
@@ -1184,7 +1183,7 @@ impl Chats {
                     password = Some(opencode_server::command(&mut cmd));
                 } else {
                     let (cwd, previous) = (Path::new("."), previous.as_deref());
-                    opencode::command(&exe, &mut cmd, open_code_1, cwd, previous)?;
+                    opencode::command(&agent, &mut cmd, open_code_1, cwd, previous)?;
                     if let Some(model) = &options.model {
                         cmd.arg("--model").arg(model);
                     }
@@ -1247,7 +1246,7 @@ impl Chats {
                     options::permission_args(provider, options.permission.as_deref())
                 });
                 if !look.is_empty() {
-                    schedule::look_around::check_claude(&exe)?;
+                    schedule::look_around::check_claude(&agent.exe)?;
                     cmd.args(look);
                 }
                 if let Some(model) = &options.model {
