@@ -377,46 +377,53 @@ impl Snapshots {
             return Err(invalid("This folder is not in a Git repository."));
         }
         let dir = pin(&folder)?;
-        let ignored = |path: &Path| -> io::Result<bool> {
-            let mut git = git_in(&dir)?;
-            git.args(["check-ignore", "-q"]).arg(path);
-            Ok(output(&mut git, &[], until)?.1)
-        };
-        if ignored(Path::new("."))? {
+        if output(git_in(&dir)?.args(["check-ignore", "-q", "."]), &[], until)?.1 {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
         let profile = crate::canonical_path(profile)?;
-        // A snapshot would keep the snapshots, and change what the next one finds.
-        if let Ok(inside) = profile.strip_prefix(&folder)
-            && !ignored(&Path::new(".").join(inside))?
-        {
+        // An agent that may only write here could make Git run a command of its own, by the
+        // configuration of the snapshots.
+        if profile.starts_with(&folder) {
             return Err(invalid(
-                "Ruca keeps its own data in this folder, and Git does not ignore it.",
+                "Ruca keeps its own data in this folder, where an agent can change it.",
             ));
         }
         let said = run(
             git_in(&dir)?.args([
                 "rev-parse",
                 "--show-toplevel",
+                "--absolute-git-dir",
                 "--git-path",
                 "objects",
                 "--git-path",
-                "index.lock",
+                "index",
                 "--show-object-format",
             ]),
             &[],
             until,
         )?;
         let said: Vec<_> = git::git_line(&said)?.split('\n').collect();
-        let [top, objects, index_lock, format] = said[..] else {
+        let [top, own, objects, index, format] = said[..] else {
             return Err(invalid(
                 "The path of this folder has a line break, so its files have no snapshots.",
             ));
         };
         let top = crate::canonical_path(Path::new(top))?;
         let objects = crate::canonical_path(&folder.join(objects))?;
-        let index_lock = folder.join(index_lock);
+        // What Git lists says which files are new, and a rewind deletes those.
+        for said in [&top.join(".git"), Path::new(own), &folder.join(index)] {
+            let file = match File::open(said) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                file => file?,
+            };
+            if access::open_to_others(&file) {
+                return Err(invalid(
+                    "Other accounts can change this repository's Git data, so its files have no snapshots.",
+                ));
+            }
+        }
+        let index_lock = folder.join(format!("{index}.lock"));
 
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;

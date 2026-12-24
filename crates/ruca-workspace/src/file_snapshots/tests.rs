@@ -660,20 +660,38 @@ fn what_has_access_rules_is_left_alone() {
 }
 
 #[test]
-fn a_profile_in_the_workspace_has_to_be_ignored() {
+fn a_profile_in_the_workspace_keeps_no_snapshots() {
+    let f = Fixture::new();
+    f.write(".gitignore", "/own/");
+    let snapshots = Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
+    let error = snapshots.err().unwrap();
+    assert!(error.to_string().contains("own data"), "{error}");
+}
+
+#[test]
+fn git_data_that_other_accounts_can_change_gives_no_snapshot() {
     let f = Fixture::new();
     f.write("file", "one");
-    let open = || Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
-    let error = open().err().unwrap();
-    assert!(error.to_string().contains("does not ignore"), "{error}");
-    f.write(".gitignore", "/own/");
-    let name = Uuid::new_v4();
-    open().unwrap().take(name).unwrap();
-    f.write("file", "two");
-    let snapshots = open().unwrap();
-    let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
-    assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    f.git(&["worktree", "add", "-q", "../linked"]);
+    let linked = f.root.path().join("linked");
+    let open = |folder: &Path| Snapshots::open(&f.root.path().join("profile"), folder, soon());
+    for (folder, path) in [
+        (f.at(""), ".git"),
+        (f.at(""), ".git/index"),
+        (linked.clone(), ".git"),
+        (linked.clone(), "../work/.git/worktrees/linked"),
+        (linked, "../work/.git/worktrees/linked/index"),
+    ] {
+        drop(open(&folder).unwrap());
+        let path = folder.join(path);
+        let usual = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let error = open(&folder).err().unwrap();
+        assert!(error.to_string().contains("Git data"), "{path:?} {error}");
+        fs::set_permissions(&path, usual).unwrap();
+    }
 }
 
 #[test]
