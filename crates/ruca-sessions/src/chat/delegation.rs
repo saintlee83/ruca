@@ -48,6 +48,9 @@ impl Agent {
         if self.handoff {
             provider_environment(&mut cmd);
         }
+        // It names the folder Ruca was started in. OpenCode 1 would work there and run the plugins
+        // of the project in it.
+        cmd.env_remove("PWD");
         cmd
     }
 }

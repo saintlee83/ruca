@@ -10,7 +10,7 @@ use ruca_sessions::{
         bots::Bot,
         context_usage::ContextUsage,
         options::{permissions, takes_model},
-        queued::{self, Queued},
+        queued::Queued,
         steps,
     },
 };
@@ -48,6 +48,7 @@ mod pictures;
 mod plan;
 mod queue;
 mod reply;
+mod rewind;
 pub(crate) mod room;
 pub(crate) mod shell_variables;
 mod steers;
@@ -138,6 +139,7 @@ pub(super) struct Chat {
     /// `/resume` asked for the session history, with what to search it for.
     pub(crate) history: Option<String>,
     replies: reply::Replies,
+    rewind: rewind::State,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
@@ -286,6 +288,7 @@ impl Chat {
             || self.continuation.waiting()
             || self.limit.waiting()
             || self.commands.clearing()
+            || self.rewind.waiting()
     }
 
     /// Keeps the queued messages until the user sends them.
@@ -476,6 +479,7 @@ impl Default for Chat {
             commands: Default::default(),
             history: None,
             replies: Default::default(),
+            rewind: Default::default(),
             older_active: None,
             updated: None,
             loaded: false,
@@ -654,6 +658,11 @@ impl Chat {
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
+            let stops = chats.subagent_stops(id)?;
+            if self.subagents.stops != stops {
+                self.subagents.stops = stops;
+                self.transcript.reflow();
+            }
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
@@ -674,6 +683,7 @@ impl Chat {
             self.goal = options.goal;
             self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
+            self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
             if self.mcp.open {
@@ -920,8 +930,11 @@ impl Chat {
             self.updated = None;
         }
         self.poll_clear(ui.ctx());
-        let continuing =
-            self.continuation.waiting() || self.limit.waiting() || self.commands.clearing();
+        self.show_rewind(ui.ctx(), sessions);
+        let continuing = self.continuation.waiting()
+            || self.limit.waiting()
+            || self.commands.clearing()
+            || self.rewind.waiting();
         let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current)
             || self
@@ -1194,6 +1207,7 @@ impl Chat {
         let queues = active && self.current.is_some();
         let editable = !viewing
             && self.pending.is_none()
+            && !self.rewind.returns_to(self.current)
             && (!active || queues)
             && (self.before.is_none() || (replying_on_older_page && self.older_active.is_some()));
         // An older page cannot replace the identity of a failed attempt.
@@ -1213,6 +1227,8 @@ impl Chat {
         let mut continue_turn = false;
         let mut open_find = false;
         let mut reply_to = None;
+        let mut rewind_to = None;
+        let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
         let mut queue_action = None;
@@ -2055,7 +2071,7 @@ impl Chat {
                     area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
-                let dock = subagents::dock::running(&self.turns);
+                let dock = subagents::dock::running(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
                     let origin = ui.max_rect().top();
@@ -2183,9 +2199,15 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
+                                                let mut back = false;
+                                                let rewind = can_rewind.map(|on| (on, &mut back));
                                                 let (reply, find) = reply::menu(
                                                     ui, &message, body, can_reply, None, None,
+                                                    rewind,
                                                 );
+                                                if back {
+                                                    rewind_to = Some(t.number);
+                                                }
                                                 open_find |= find;
                                                 if reply {
                                                     reply_to = Some((t.number, None));
@@ -2301,6 +2323,7 @@ impl Chat {
                                             false,
                                             Some(&message),
                                             files,
+                                            None,
                                         );
                                         open_find |= find;
                                         if let Some(action) = message.file() {
@@ -2370,6 +2393,7 @@ impl Chat {
                                         can_reply,
                                         Some(&message),
                                         assets.and_then(|scope| scope.files),
+                                        None,
                                     );
                                     if let Some(action) = message.file() {
                                         self.file_action = Some(action);
@@ -2565,6 +2589,11 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
+        if let Some(id) = self.current
+            && let Err(error) = self.subagents.stop(sessions, id)
+        {
+            self.error = Some(error.to_string());
+        }
         if let Some(action) = queue_action {
             if let Err(error) = self.queue_action(ui.ctx(), sessions, action) {
                 self.error = Some(error.to_string());
@@ -2584,6 +2613,9 @@ impl Chat {
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
             ui.ctx().request_repaint();
+        }
+        if let Some(turn) = rewind_to {
+            self.ask_rewind(ui.ctx(), sessions, turn);
         }
         if open_find {
             self.open_find();
@@ -2639,7 +2671,7 @@ impl Chat {
         // The turn that is to take the message, and why it waits for the turn's end instead.
         let mut steer = self.steerable().filter(|_| send && steer);
         if let Some(turn) = steer
-            && let Some(why) = queued::waits(&self.prompt, self.plan.chat == Some(true), turn.plan)
+            && let Some(why) = turn.waits(&self.prompt, self.plan.chat == Some(true))
         {
             crate::toast::info(ui.ctx(), format!("{why}."));
             steer = None;
@@ -3013,7 +3045,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
         return;
     }
     let icon = match step.action.as_str() {
-        "Ran" => Icon::Terminal,
+        "Ran" | "Monitor" => Icon::Terminal,
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
         ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
@@ -3040,16 +3072,25 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                 .color(ink),
         );
         let clock = timing::clock(step, live, timing::now_ms());
+        let background = timing::background(step);
         if !step.target.is_empty() {
             // Room for the exit code and the time after a long target.
-            let beside = [(step.failed, 60.0), (clock.is_some(), 80.0)];
+            let beside = [
+                (step.failed, 60.0),
+                (clock.is_some(), 80.0),
+                (background.is_some(), 240.0),
+            ];
             let beside: f32 = beside.iter().filter(|b| b.0).map(|b| b.1).sum();
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             let room = (ui.available_width() - beside).max(40.0);
             let target = controls::truncated(ui, &step.target, font, p.foreground, room);
             ui.add(egui::Label::new(target));
         }
-        if step.failed {
+        if let Some(state) = background {
+            ui.label(RichText::new(state).size(12.0).color(p.muted_foreground));
+        }
+        // The state says of a background command that it failed, but not its exit code.
+        if step.failed && (step.background.is_none() || step.exit.is_some()) {
             let said = step
                 .exit
                 .map_or_else(|| "Failed".to_owned(), |code| format!("exit {code}"));

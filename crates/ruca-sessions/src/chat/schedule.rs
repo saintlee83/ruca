@@ -10,6 +10,7 @@ pub(super) mod new_run;
 pub mod options;
 pub(crate) mod precheck;
 mod reuse;
+pub mod tidy_up;
 pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
@@ -65,10 +66,11 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=15 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=18 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
               'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','bot_look_seen','bot_settings',
-              'bot_look_chats','chat_asks','chat_plans','chat_steers','chat_mcp_servers','bot_tools')",
+              'bot_look_chats','chat_asks','chat_plans','chat_steers','chat_mcp_servers','chat_rewinds',
+              'chat_subagent_stops','bot_tidy_ups','bot_tools')",
             [],
             |r| r.get(0),
         )
@@ -86,13 +88,16 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::groups::seen::schema(&tx)?;
     super::idle_compaction::schema(&tx)?;
     look_around::schema(&tx)?;
+    tidy_up::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
     super::asks::schema(&tx)?;
     super::plans::schema(&tx)?;
     super::queued::steers::schema(&tx)?;
+    super::subagents::stops::schema(&tx)?;
     super::mcp_servers::schema(&tx)?;
     super::bots::settings::schema(&tx)?;
     super::bots::own_tools::schema(&tx)?;
+    super::rewind::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
 

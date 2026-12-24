@@ -5,7 +5,7 @@ use super::{
 };
 use egui::{Align, Layout, RichText};
 pub(super) use ruca_sessions::chat::queued::Steerable;
-use ruca_sessions::chat::queued::{Delivery, EditAction, EditHold, QueueReview, waits};
+use ruca_sessions::chat::queued::{Delivery, EditAction, EditHold, QueueReview};
 use std::time::{Duration, Instant};
 
 /// The same short-lived edit hold is honored by the paired client and
@@ -256,7 +256,7 @@ impl State {
                                     if let Some(turn) = self.steerable.filter(|_| !paused)
                                         && steers::button(
                                             ui,
-                                            waits(&queued.prompt, queued.plan, turn.plan),
+                                            turn.waits(&queued.prompt, queued.plan),
                                         )
                                     {
                                         action = Some(Action::Steer(queued.id));

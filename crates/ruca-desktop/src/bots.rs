@@ -118,6 +118,7 @@ impl Desktop {
 
     pub(crate) fn finish_tidy_ups(&mut self) {
         self.bot_list.panel.stop_tidying();
+        self.bot_list.nightly = Default::default();
         memory::tidy::finish();
     }
 

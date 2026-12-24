@@ -1,6 +1,6 @@
-//! Orca's Tidy-up, done only when the owner asks: an agent proposes which facts to merge,
-//! reword or drop, and the lines the owner accepts are written at once. Its answer is
-//! untrusted, so it can only name the facts it was given.
+//! Orca's Tidy-up: an agent proposes which facts to merge, reword or drop, and the lines the
+//! owner accepts, or a nightly run keeps, are written at once. Its answer is untrusted, so it
+//! can only name the facts it was given.
 use super::*;
 use std::collections::HashSet;
 
@@ -95,7 +95,7 @@ impl Snapshot {
             facts.push_str(&format!("{line}\n"));
         }
         Ok(format!(
-            r#"Propose how to tidy an assistant's saved facts. The owner reviews every proposal.
+            r#"Propose how to tidy an assistant's saved facts.
 
 Rules:
 - Merge facts that repeat each other into one that keeps every detail.
@@ -157,9 +157,25 @@ impl Chats {
     /// Writes the accepted changes, all or none, each with its own history to undo. Returns
     /// false, with nothing written, when the facts are no longer those of `seen`.
     pub fn apply_tidy(&self, bot: Uuid, seen: &Snapshot, accepted: &[Change]) -> io::Result<bool> {
-        check(accepted, &seen.facts)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let written = self.write_tidy(&tx, bot, seen, accepted)?;
+        if written {
+            prune(&tx, &bot.to_string())?;
+            tx.commit().map_err(db_err)?;
+        }
+        Ok(written)
+    }
+
+    /// The same, inside the caller's transaction, which an error has to end.
+    pub(in crate::chat) fn write_tidy(
+        &self,
+        tx: &Transaction<'_>,
+        bot: Uuid,
+        seen: &Snapshot,
+        accepted: &[Change],
+    ) -> io::Result<bool> {
+        check(accepted, &seen.facts)?;
         let versions = |facts: &[Fact]| -> Vec<_> {
             facts.iter().map(|f| (f.id.clone(), f.version)).collect()
         };
@@ -175,7 +191,7 @@ impl Chats {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(db_err)?;
-            record(&tx, &bot, id, Some(&old), new, origin).map(|_| ())
+            record(tx, &bot, id, Some(&old), new, origin).map(|_| ())
         };
         for change in accepted {
             let ids = change.facts();
@@ -206,8 +222,6 @@ impl Chats {
                 write(id, Some(text))?;
             }
         }
-        prune(&tx, &bot)?;
-        tx.commit().map_err(db_err)?;
         Ok(true)
     }
 }

@@ -102,8 +102,10 @@ impl Chats {
         let Some(row) = latest else {
             return Ok(result);
         };
-        let Some(thread) = self.thread(id)? else {
-            return Ok(result);
+        let (thread, fork) = match (self.thread(id)?, self.pending_fork(id)?) {
+            (Some(thread), _) => (thread, None),
+            (None, Some((thread, message))) => (thread, Some(message)),
+            (None, None) => return Ok(result),
         };
         if !self.independent_chat(id)? || !owner.provider.valid_session(&thread)
             || thread.parse::<Uuid>().is_ok_and(|s|s.is_nil())
@@ -115,7 +117,7 @@ impl Chats {
         result.version = Some(hex::encode(
             digest(
                 &SHA256,
-                &serde_json::to_vec(&(owner, row, thread, boundary))?,
+                &serde_json::to_vec(&(owner, row, thread, fork, boundary))?,
             )
             .as_ref(),
         ));
@@ -159,7 +161,8 @@ impl Chats {
             let after_turn=current.last_turn.ok_or_else(changed)?;
             tx.execute("INSERT INTO chat_context_clears(request,chat,version,after_turn) VALUES(?,?,?,?)",
                 params![request.to_string(),&key,version,after_turn]).map_err(db_err)?;
-            if tx.execute("UPDATE chats SET thread=NULL WHERE id=? AND thread IS NOT NULL",[&key]).map_err(db_err)?!=1{
+            if tx.execute("UPDATE chats SET thread=NULL WHERE id=? AND thread IS NOT NULL",[&key]).map_err(db_err)?
+                +tx.execute("DELETE FROM chat_rewinds WHERE chat=?",[&key]).map_err(db_err)?==0{
                 return Err(changed());
             }
             context_usage::forget(&tx,&key)?;

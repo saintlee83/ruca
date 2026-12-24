@@ -11,7 +11,7 @@ mod holds;
 pub use holds::{EditAction, EditHold, is_edit_held};
 pub(super) mod steers;
 use std::{io, path::Path};
-pub use steers::{Steerable, waits};
+pub use steers::Steerable;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

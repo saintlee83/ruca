@@ -177,10 +177,7 @@ pub(super) fn receipt(
 }
 
 impl Chats {
-    pub(in crate::chat::queued) fn pending_queue_recoveries(
-        &self,
-        chat: Uuid,
-    ) -> io::Result<Vec<Uuid>> {
+    pub(in crate::chat) fn pending_queue_recoveries(&self, chat: Uuid) -> io::Result<Vec<Uuid>> {
         if !installed(&self.db)? {
             return Ok(vec![]);
         }

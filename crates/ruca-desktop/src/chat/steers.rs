@@ -119,7 +119,7 @@ impl Bubble<'_> {
             let authored = super::documents::authored(&shown);
             self.pictures
                 .references(ui, self.assets, self.turn.session, false, authored);
-            find = reply::menu(ui, &message, body, false, None, None).1;
+            find = reply::menu(ui, &message, body, false, None, None, None).1;
             if long {
                 let label = if whole { "Show less" } else { "Show more" };
                 if ui.link(label).clicked() && !self.unfolded.remove(&key) {
@@ -136,7 +136,7 @@ impl Bubble<'_> {
                     }
                 }
                 Fate::Unknown => {
-                    let said = "The turn ended before Ruca could tell whether Claude read this. Send it again if you still need it.";
+                    let said = "The turn ended before Ruca could tell whether the agent read this. Send it again if you still need it.";
                     let said = RichText::new(said).size(11.0).color(p.destructive);
                     ui.add(egui::Label::new(said).wrap());
                 }

@@ -21,7 +21,7 @@ pub struct Contents {
     pub groups: u64,
 }
 
-pub(super) const CHATS: &str =
+pub(in crate::chat) const CHATS: &str =
     "(SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1
     UNION SELECT chat FROM bot_group_chats WHERE bot=?1)";
 const SCHEDULES: &str = "(SELECT id FROM bot_schedules WHERE bot=?1)";
@@ -69,6 +69,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_look_focus", "bot", "(?1)"),
     ("bot_settings", "bot", "(?1)"),
     ("bot_tools", "bot", "(?1)"),
+    ("bot_tidy_ups", "bot", "(?1)"),
     ("bot_chat_seen", "bot", "(?1)"),
     ("bot_board_seen", "bot", "(?1)"),
     ("bot_session_starts", "bot", "(?1)"),
@@ -79,7 +80,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_work", "bot", "(?1)"),
 ];
 
-pub(super) fn count(db: &Connection, sql: &str, key: &str) -> io::Result<u64> {
+pub(in crate::chat) fn count(db: &Connection, sql: &str, key: &str) -> io::Result<u64> {
     db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
 }
 

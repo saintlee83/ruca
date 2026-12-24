@@ -2,8 +2,10 @@
 //! permissions, and its questions. A request is kept as `method`, `params` and, for a file change,
 //! the `changes` its item named. A yes grants only what the card shows, and only for this once or
 //! for the turn: what Codex offers for the whole session or for good is not taken. The desk that
-//! waits for the answers also serves the agents of `asks/acp.rs`.
+//! waits for the answers also sends the user's messages into the turn, and serves the agents of
+//! `asks/acp.rs`.
 use super::*;
+use crate::chat::images::ImageFiles;
 use std::collections::HashMap;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -279,6 +281,8 @@ pub(super) enum Said {
     Withdrawn(Value),
     /// To the agent, as it is.
     Write(Value),
+    /// Codex's turn runs and takes messages from now on: `turn/steer` without the message.
+    Began(Value),
 }
 
 impl Asker {
@@ -317,6 +321,11 @@ impl Asker {
         };
         let said = match (frame["method"].as_str(), &frame["id"]) {
             (Some("serverRequest/resolved"), _) => Said::Withdrawn(params["requestId"].clone()),
+            (Some("turn/started"), _) if params["threadId"] == self.thread => {
+                let turn = json!({"threadId":self.thread,"expectedTurnId":params["turn"]["id"]});
+                let _ = self.said.send(Said::Began(turn));
+                return false;
+            }
             (Some("item/started"), _) if params["item"]["type"] == "fileChange" => {
                 let item = &params["item"];
                 self.changes
@@ -367,6 +376,10 @@ pub(super) struct Desk {
     provider: Provider,
     input: Box<dyn Write + Send>,
     waiting: Vec<Waiting>,
+    /// What [`Said::Began`] brought.
+    steer: Option<Value>,
+    /// The pictures of the messages sent into the turn, kept until it is over.
+    pictures: Vec<ImageFiles>,
 }
 
 impl Desk {
@@ -382,13 +395,15 @@ impl Desk {
             provider,
             input,
             waiting: vec![],
+            steer: None,
+            pictures: vec![],
         }
     }
 
     pub fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         loop {
-            let said = if self.waiting.is_empty() {
+            let said = if self.waiting.is_empty() && self.steer.is_none() {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 frames.recv_timeout(POLL)
@@ -399,6 +414,12 @@ impl Desk {
             match said {
                 Ok(Said::Write(frame)) => {
                     let _ = self.write(&frame);
+                }
+                Ok(Said::Began(turn)) => {
+                    if let Some(chats) = &chats {
+                        let _ = chats.open_steers(self.turn.1, false);
+                    }
+                    self.steer = Some(turn);
                 }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.waiting.iter().position(|asked| asked.id == id) {
@@ -426,9 +447,10 @@ impl Desk {
                 },
                 Err(RecvTimeoutError::Timeout) => {}
                 // The turn is over: the server withdraws what still waits.
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
             let Some(chats) = &chats else { continue };
+            self.steer(chats);
             for asked in std::mem::take(&mut self.waiting) {
                 // A failed read is tried again: it is no answer.
                 match chats.take_answer(asked.item, &asked.request) {
@@ -439,6 +461,30 @@ impl Desk {
                 }
             }
         }
+        if let Some(chats) = chats.filter(|_| self.steer.is_some()) {
+            // Should it fail, the end of the turn does the same.
+            let _ = chats.close_steers(self.turn.1);
+        }
+    }
+
+    /// Writes the next message the user sent into the turn, one for each look. Codex names it by
+    /// its id once the model gets it, or refuses it.
+    fn steer(&mut self, chats: &Chats) {
+        let Some(mut params) = self.steer.clone() else {
+            return;
+        };
+        let Ok(Some(message)) = chats.take_steer(self.turn.1) else {
+            return;
+        };
+        let id = message.id.to_string();
+        let Ok((input, pictures)) = chats.steer_input(self.turn, &message) else {
+            let _ = chats.return_steer(self.turn.1, &id);
+            return;
+        };
+        self.pictures.extend(pictures);
+        params["clientUserMessageId"] = id.as_str().into();
+        params["input"] = input;
+        let _ = self.write(&json!({"id":id,"method":"turn/steer","params":params}));
     }
 
     fn respond(&mut self, id: &Value, reply: &Value) -> io::Result<()> {

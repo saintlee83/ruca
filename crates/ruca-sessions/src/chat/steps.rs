@@ -5,7 +5,7 @@ use super::{
     Provider,
     edits::{self, Edit},
     opened_pulls,
-    subagents::{self, Subagent},
+    subagents::{self, Background, Subagent},
     timing,
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,9 @@ pub struct Step {
     /// The subagent the call started, with what it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Box<Subagent>>,
+    /// How a command stands that Claude runs in the background, beside the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     /// The whole command of a call that creates a pull request, until its result comes.
     #[serde(skip)]
     pub creates: Option<String>,
@@ -72,7 +75,7 @@ pub struct Steer {
 }
 
 /// A tool's result: the id of the call it answers, what came back, whether it was an error, and
-/// what it says about an edit and about a subagent.
+/// what it says about an edit and about a subagent or a command in the background.
 type Answer = (String, String, bool, edits::Outcome, subagents::Reply);
 
 /// The most of a tool's output that is kept.
@@ -174,8 +177,10 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
             Some(kept) => {
                 // What a subagent did so far is not in the call that is told again.
                 let agent = kept.agent.take().or(step.agent);
+                let background = kept.background.take().or(step.background);
                 *kept = Step {
                     agent,
+                    background,
                     started_ms: kept.started_ms.or(step.started_ms),
                     ended_ms: kept.ended_ms.or(step.ended_ms),
                     ..step
@@ -275,6 +280,9 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool
             }
             (step.output, step.failed, changed) = (output(&text), failed, true);
             step.ended_ms.get_or_insert(now);
+            if let Some(task) = reply.task {
+                step.background.get_or_insert(Background::of(task));
+            }
             if let Some(edit) = &mut step.edit {
                 edit.settle(outcome, failed);
                 // The card says it; Claude's words only repeat the lines.

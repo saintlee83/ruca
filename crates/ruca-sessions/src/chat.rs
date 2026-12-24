@@ -44,6 +44,7 @@ pub mod queued;
 pub mod quick;
 mod references;
 pub mod reply;
+pub mod rewind;
 pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
@@ -1241,6 +1242,8 @@ impl Chats {
                 }
                 if asks {
                     cmd.args(["--permission-prompt-tool", "stdio"]);
+                    // Says when it is idle, so whether another reply follows. Others ignore it.
+                    cmd.env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
                 }
                 cmd.args(if plan {
                     &plans::ARGS
@@ -1256,9 +1259,7 @@ impl Chats {
                     cmd.arg("--model").arg(model);
                 }
                 cmd.args(extra.iter().flat_map(|arg| &arg.argv));
-                if let Some(id) = &previous {
-                    cmd.args(["--resume", id]);
-                }
+                cmd.args(self.claude_resume(info.id, previous.as_deref())?);
             }
             Provider::Gemini => {
                 cmd.env("NO_BROWSER", "true");
@@ -1313,6 +1314,10 @@ impl Chats {
             }
             None => (cmd.spawn()?, None, None),
         };
+        // An account's folder is only set as its Claude starts.
+        let claude = (provider == Provider::Claude)
+            .then(|| rewind::claude_home(&cmd, &info.cwd))
+            .flatten();
         let (mut input, mut events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
@@ -1424,6 +1429,7 @@ impl Chats {
         let mut taken: Vec<steps::Step> = Vec::new();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
+        // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
             self.db
@@ -1474,7 +1480,7 @@ impl Chats {
                 {
                     continue;
                 }
-                if asker.is_some() && e["type"] == "command_lifecycle" {
+                if asks && e["type"] == "command_lifecycle" {
                     if self.steer_reported(sid, &e, &mut taken, answer.len())? {
                         // The reply before it does not answer it.
                         completed = false;
@@ -1487,6 +1493,9 @@ impl Chats {
                 limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
                     self.store_steps(sid, &taken)?;
+                }
+                if provider == Provider::Claude {
+                    self.turn_reached(sid, &e, claude.as_deref())?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
@@ -1508,9 +1517,11 @@ impl Chats {
                     }
                     (Provider::Codex, "turn.completed") => {
                         completed = true;
+                        read_out = true;
                         (None, None)
                     }
                     (Provider::Codex, "turn.failed") => {
+                        read_out = true;
                         return Err(io::Error::other(
                             e["error"]["message"]
                                 .as_str()
@@ -1521,7 +1532,9 @@ impl Chats {
                     (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
-                            let error = e["result"].as_str().unwrap_or("Claude turn failed");
+                            // A session it can't go on with is only told in the second.
+                            let error = e["result"].as_str().or(e["errors"][0].as_str());
+                            let error = error.unwrap_or("Claude turn failed");
                             if asker.is_none() || !self.has_unread_steers(sid)? {
                                 return Err(io::Error::other(error));
                             }
@@ -1592,7 +1605,8 @@ impl Chats {
                     last_update = Some(Instant::now());
                 }
             }
-            read_out = true;
+            // A Codex that died may have read a message without saying so.
+            read_out |= server.is_none();
             failed.map_or(Ok(()), |error| Err(io::Error::other(error)))
         })();
         if let Err(error) = &parsed {
@@ -1610,7 +1624,7 @@ impl Chats {
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
         if asks && read_out {
-            // Claude is gone and said nothing of them, so it did not read them.
+            // The turn is over and nothing was said of them, so they were not read.
             self.return_unread_steers(sid)?;
         }
         if answer_dirty {

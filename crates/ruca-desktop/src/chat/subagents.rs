@@ -10,8 +10,11 @@ use super::{
 };
 use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
-use ruca_sessions::chat::subagents::{State, Subagent, Text};
-use std::{collections::HashSet, ops::Range, path::Path};
+use ruca_sessions::{
+    Store, Uuid,
+    chat::subagents::{State, Stops, Subagent, Text},
+};
+use std::{collections::HashSet, io, ops::Range, path::Path};
 
 pub(super) mod dock;
 
@@ -29,6 +32,77 @@ pub(super) struct Folds {
     /// The row the next frame scrolls to.
     reveal: Option<Key>,
     prompts: HashSet<Key>,
+    /// The running turn, if what it runs beside itself can be stopped.
+    pub stops: Option<Stops>,
+    /// The steps whose Stop was pressed.
+    pressed: Vec<String>,
+}
+
+/// What the Stop of a running subagent or background command does.
+#[derive(Clone)]
+enum Stop {
+    Offered,
+    Asked,
+    /// It can be pressed again, after what went wrong.
+    Refused(String),
+}
+
+impl Folds {
+    /// The step's id and its Stop, if what it started can be stopped.
+    fn stoppable(&self, session: Uuid, step: &Step) -> Option<(String, Stop)> {
+        let stops = self.stops.as_ref().filter(|s| s.session == session)?;
+        step.task()?;
+        let id = step.id.clone()?;
+        let stop = match stops.asked.get(&id) {
+            None => Stop::Offered,
+            Some(None) => Stop::Asked,
+            Some(Some(why)) => Stop::Refused(why.clone()),
+        };
+        Some((id, stop))
+    }
+
+    /// Asks Claude for the stops that were pressed.
+    pub(super) fn stop(&mut self, sessions: &Store, chat: Uuid) -> io::Result<()> {
+        let pressed = std::mem::take(&mut self.pressed);
+        if let Some(stops) = self.stops.as_mut().filter(|_| !pressed.is_empty()) {
+            let chats = sessions.chats()?;
+            for id in pressed {
+                // False when it ended meanwhile or another window asked, which the next read shows.
+                chats.stop_subagent(chat, stops.session, &id)?;
+                stops.asked.insert(id, None);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Draws a row with a Stop at its end, and tells whether that was pressed.
+fn stop_button<R>(
+    ui: &mut Ui,
+    name: &str,
+    stop: &Stop,
+    height: f32,
+    row: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    ui.horizontal(|ui| {
+        let room = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
+        let shown = ui.allocate_ui(vec2(room, height), row).inner;
+        let ready = !matches!(stop, Stop::Asked);
+        let button = ui.add_enabled_ui(ready, |ui| {
+            let label = format!("Stop {name}");
+            controls::small_icon_button_tip(ui, Icon::Square, &label, "Stop")
+        });
+        let button = button.inner.on_disabled_hover_text("Stopping…");
+        (shown, button.clicked())
+    })
+    .inner
+}
+
+fn refused(ui: &mut Ui, stop: &Stop) {
+    if let Stop::Refused(why) = stop {
+        let ink = appearance::palette(ui).destructive;
+        ui.label(RichText::new(why).size(12.0).color(ink));
+    }
 }
 
 /// Draws the steps of one turn.
@@ -65,14 +139,21 @@ fn role(role: &str) -> String {
 
 /// What stands beside a subagent's name: its type, how it stands and for how long, its tool calls
 /// and the tokens it used.
-fn facts(agent: &Subagent, clock: Option<String>) -> String {
+fn facts(agent: &Subagent, clock: Option<String>, stopping: bool) -> String {
     let calls = agent.calls.map(|count| match count {
         1 => "1 tool call".to_owned(),
         count => format!("{count} tool calls"),
     });
     [
         Some(role(&agent.role)).filter(|role| !role.is_empty() && agent.role != agent.name),
-        Some(status(agent.state).to_owned()),
+        Some(
+            if stopping {
+                "Stopping…"
+            } else {
+                status(agent.state)
+            }
+            .to_owned(),
+        ),
         clock,
         calls,
         agent
@@ -255,7 +336,8 @@ impl Steps<'_> {
             if let Some(agent) = &step.agent {
                 let live = live && agent.state == State::Working;
                 let clock = timing::clock(step, live, timing::now_ms());
-                self.agent(ui, agent, clock, place, live);
+                let stop = self.folds.stoppable(self.turn.session, step);
+                self.agent(ui, agent, (clock, stop), place, live);
             } else if let Some(edit) = landed(step) {
                 let card = ((self.turn.number, place.clone()), false);
                 if let Some(open) = self.cards.card(ui, card, edit, self.cwd) {
@@ -264,7 +346,12 @@ impl Steps<'_> {
             } else if step.action == steps::MESSAGE {
                 self.words(ui, step.detail.as_deref().unwrap_or(""), place);
             } else {
-                step_line(ui, step, live);
+                let line = ui.scope(|ui| step_line(ui, step, live)).response;
+                // The dock leads to a background command.
+                let key = (self.turn.number, place.clone());
+                if self.folds.reveal.as_ref() == Some(&key) {
+                    line.scroll_to_me(Some(egui::Align::Min));
+                }
             }
         });
         place.pop();
@@ -285,13 +372,25 @@ impl Steps<'_> {
         &mut self,
         ui: &mut Ui,
         agent: &Subagent,
-        clock: Option<String>,
+        (clock, stop): (Option<String>, Option<(String, Stop)>),
         place: &mut Place,
         live: bool,
     ) {
         let key = (self.turn.number, place.clone());
         let open = self.folds.open.contains(&key);
-        let row = row(ui, &agent.name, &facts(agent, clock), agent.state, open);
+        let stopping = matches!(stop, Some((_, Stop::Asked)));
+        let facts = facts(agent, clock, stopping);
+        let row = |ui: &mut Ui| row(ui, &agent.name, &facts, agent.state, open);
+        let row = if let Some((id, stop)) = stop {
+            let (row, pressed) = stop_button(ui, &agent.name, &stop, 24.0, row);
+            refused(ui, &stop);
+            if pressed {
+                self.folds.pressed.push(id);
+            }
+            row
+        } else {
+            row(ui)
+        };
         if row.clicked() {
             flip(&mut self.folds.open, key.clone());
         }

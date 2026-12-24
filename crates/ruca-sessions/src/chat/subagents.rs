@@ -4,12 +4,18 @@
 //! Claude gives a subagent's own tool calls, what it said between them and the tokens it used. Codex names a subagent, its
 //! prompt and how it stands, OpenCode a finished one with its result, neither what it did. Gemini's
 //! stream shows a tool call like any other, so it keeps its line.
+//!
+//! The commands Claude runs in the background are told in the same events, so they are kept here
+//! too, each on the step of its call.
 use super::{
     Provider,
     steps::{self, Step},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub(super) mod stops;
+pub use stops::Stops;
 
 /// The steps kept for one subagent, and for all of a turn's together, beside the turn's own.
 const LIMIT: usize = 100;
@@ -54,9 +60,38 @@ pub struct Subagent {
     pub tokens: Option<u64>,
     /// Its final reply, or why it failed.
     pub answer: Text,
-    /// The id by which Codex's later events name it.
+    /// The id by which Codex's later events name it, and Claude's request to stop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+}
+
+/// A command that runs beside the turn: its call is answered as soon as it has started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Background {
+    pub state: State,
+    /// Claude's id for it, also in the request to stop it.
+    pub task: String,
+}
+
+impl Background {
+    pub(super) fn of(task: String) -> Self {
+        Self {
+            state: State::Working,
+            task,
+        }
+    }
+}
+
+impl Step {
+    /// The id by which Claude can be asked to stop what the call started, while that runs.
+    pub fn task(&self) -> Option<&str> {
+        let (state, task) = match (&self.agent, &self.background) {
+            (Some(agent), _) => (agent.state, agent.thread.as_deref()),
+            (_, Some(command)) => (command.state, Some(&*command.task)),
+            _ => return None,
+        };
+        task.filter(|_| state == State::Working)
+    }
 }
 
 /// A long text, of which only the start may have been kept.
@@ -86,6 +121,8 @@ pub(super) struct Reply {
     text: Text,
     calls: Option<usize>,
     tokens: Option<u64>,
+    /// The command goes on in the background under this id, also one Claude moved there itself.
+    pub task: Option<String>,
 }
 
 pub(super) fn reply(result: &Value, words: &str) -> Reply {
@@ -105,6 +142,7 @@ pub(super) fn reply(result: &Value, words: &str) -> Reply {
         text: Text::of(&text),
         calls: count(&result["totalToolUseCount"]),
         tokens: tokens(&result["totalTokens"]),
+        task: result["backgroundTaskId"].as_str().map(str::to_owned),
     }
 }
 
@@ -307,7 +345,25 @@ pub(super) fn nest(steps: &mut [Step], parent: &str, event: &Value, found: Vec<S
 /// Takes what an event says about how a subagent stands.
 pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> bool {
     match provider {
-        // The end of a background subagent, and of any other before its call is answered.
+        Provider::Claude if event["type"] == "system" && event["subtype"] == "task_started" => {
+            let id = event["tool_use_id"].as_str().unwrap_or("");
+            let (Some((step, _)), Some(task)) = (find(steps, id, 0), event["task_id"].as_str())
+            else {
+                return false;
+            };
+            if let Some(agent) = &mut step.agent {
+                agent.thread = Some(task.to_owned());
+                return true;
+            }
+            // A command that takes a few seconds is told as a task too while the turn waits for it.
+            let behind = event["task_type"] == "local_bash" && event["is_backgrounded"] == true;
+            if behind {
+                step.background = Some(Background::of(task.to_owned()));
+            }
+            behind
+        }
+        // The end of what runs in the background, and of any other subagent before its call is
+        // answered.
         Provider::Claude
             if event["type"] == "system" && event["subtype"] == "task_notification" =>
         {
@@ -318,11 +374,23 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
                 _ => return false,
             };
             let id = event["tool_use_id"].as_str().unwrap_or("");
-            // A command in the background ends the same way.
-            let Some(agent) = find(steps, id, 0).and_then(|(step, _)| step.agent.as_mut()) else {
+            let Some((step, _)) = find(steps, id, 0) else {
                 return false;
             };
-            let answer = Text::of(event["summary"].as_str().unwrap_or(""));
+            if let Some(command) = &mut step.background {
+                command.state = state;
+                step.failed = state == State::Failed;
+                step.exit = exit(event["summary"].as_str().unwrap_or(""));
+                return true;
+            }
+            let Some(agent) = &mut step.agent else {
+                return false;
+            };
+            let answer = match state {
+                // What it was started for, not a reply.
+                State::Stopped => Text::default(),
+                _ => Text::of(event["summary"].as_str().unwrap_or("")),
+            };
             agent.tokens = tokens(&event["usage"]["total_tokens"]).or(agent.tokens);
             agent.end(state, answer, count(&event["usage"]["tool_uses"]));
             true
@@ -368,33 +436,51 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
     }
 }
 
-/// Ends each subagent's step when the subagent ended, which is not when its call was answered:
-/// one in the background is answered at once.
+/// The code a command ended with. Claude tells it only in the sentence that names the command,
+/// at its end.
+fn exit(summary: &str) -> Option<i64> {
+    let (_, code) = summary.rsplit_once("exit code ")?;
+    code.trim_end_matches(')').parse().ok()
+}
+
+/// Ends the step of a subagent or a background command when that ended, which is not when its
+/// call was answered: one in the background is answered at once.
 pub(super) fn clock(steps: &mut [Step], now: u64) {
     for step in steps {
+        let agent = step.agent.as_ref().map(|agent| agent.state);
+        let state = agent.or(step.background.as_ref().map(|command| command.state));
+        match state {
+            Some(State::Working) => step.ended_ms = None,
+            Some(_) => _ = step.ended_ms.get_or_insert(now),
+            None => {}
+        }
         if let Some(agent) = &mut step.agent {
-            if agent.state == State::Working {
-                step.ended_ms = None;
-            } else {
-                step.ended_ms.get_or_insert(now);
-            }
             clock(&mut agent.steps, now);
         }
     }
 }
 
-/// No subagent outlives its turn here, so one still working in a turn that is over ended with it.
+/// No subagent and no command outlives its turn here, so one still working in a turn that is over
+/// ended with it.
 pub(super) fn ended(steps: &mut [Step], turn: &str) {
     let state = match turn {
         "queued" | "running" => return,
         "completed" => State::Unknown,
         _ => State::Stopped,
     };
-    all(steps, &mut |agent| {
-        if agent.state == State::Working {
-            agent.state = state;
+    for step in steps {
+        if let Some(command) = &mut step.background
+            && command.state == State::Working
+        {
+            command.state = state;
         }
-    });
+        if let Some(agent) = &mut step.agent {
+            if agent.state == State::Working {
+                agent.state = state;
+            }
+            ended(&mut agent.steps, turn);
+        }
+    }
 }
 
 #[cfg(test)]

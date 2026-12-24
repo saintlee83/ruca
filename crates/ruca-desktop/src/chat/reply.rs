@@ -78,6 +78,11 @@ impl Replies {
         self.landing = None;
     }
 
+    /// Drops a quote of a turn that went, from `turn` on.
+    pub fn forget(&mut self, chat: Uuid, turn: u64) {
+        self.targets.retain(|t| t.chat != chat || t.turn < turn);
+    }
+
     pub fn leave(&mut self) {
         self.focus = false;
         self.landing = None;
@@ -318,6 +323,7 @@ pub(super) fn menu(
     enabled: bool,
     message: Option<&super::message::Message>,
     files: Option<crate::terminal::LinkWorkspace<'_>>,
+    rewind: Option<(bool, &mut bool)>,
 ) -> (bool, bool) {
     let mut reply = false;
     let mut find = false;
@@ -348,6 +354,15 @@ pub(super) fn menu(
             if ui.button("Find in chat").clicked() {
                 find = true;
                 ui.close();
+            }
+            if let Some((idle, asked)) = rewind {
+                let button = ui
+                    .add_enabled(idle, egui::Button::new("Rewind to here"))
+                    .on_disabled_hover_text("Available when chat is idle");
+                if button.clicked() {
+                    *asked = true;
+                    ui.close();
+                }
             }
         });
     if popup.as_ref().is_none_or(|p| p.response.should_close())
