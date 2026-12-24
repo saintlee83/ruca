@@ -203,3 +203,50 @@ fn a_codex_plugin_s_skills_are_listed_and_open() -> io::Result<()> {
     h.get_by_label_contains("Plugin skill · Codex plugin · viz");
     Ok(())
 }
+
+#[test]
+fn a_search_without_a_match_does_not_say_there_are_no_skills() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    h.state_mut().skills.search = "nothing like it".into();
+    h.run_steps(3);
+    h.get_by_label("No skill matches the current search and filters.");
+    assert!(h.query_by_label("No skills found").is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skill_that_cannot_be_read_is_named_on_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    let broken = root.path().join("home/.claude/skills/broken");
+    std::fs::create_dir(&broken)?;
+    std::os::unix::fs::symlink("SKILL.md", broken.join("SKILL.md"))?;
+    press(&mut h, "Refresh");
+    until(&mut h, |h| {
+        h.query_by_label_contains("Could not read ").is_some()
+    });
+    h.get_by_label("2 skills");
+    Ok(())
+}
+
+#[test]
+fn a_row_opens_by_keyboard_and_a_long_skill_shows_its_start() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    let file = root.path().join("home/.claude/skills/pdf/SKILL.md");
+    let text = std::fs::read_to_string(&file)?;
+    let long = format!(
+        "{text}Its first words\n\n<!--{}-->\n",
+        "x".repeat(300 << 10)
+    );
+    std::fs::write(&file, long)?;
+    h.get_by_label("Inspect skill: pdf").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    until(&mut h, |h| h.query_by_label("Its first words").is_some());
+    h.get_by_label("About this skill");
+    h.get_by_label_contains("Only the start is shown.");
+    Ok(())
+}
