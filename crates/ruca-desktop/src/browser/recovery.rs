@@ -1,6 +1,6 @@
 //! Retry the approved navigation, never whatever happens to be in a draft
 //! address bar. The existing workspace Ports reader supplies server readiness.
-use super::{Browser, Page, Url, address, egui, may_visit};
+use super::{Browser, Page, Url, address, egui, inline, may_visit};
 use std::time::Instant;
 
 pub(super) struct Failure {
@@ -37,7 +37,8 @@ impl Browser {
         if !may_visit(raw, local) {
             return None;
         }
-        if local {
+        // A document the page made itself is shown as what it is, and never saved.
+        if local || inline(raw) {
             Url::parse(raw).ok()
         } else {
             address(raw).ok()
@@ -313,6 +314,24 @@ mod tests {
         assert!(page.page.empty);
         page.apply(&ctx, super::super::Action::Reload);
         assert_eq!(page.page.wanted.as_ref().map(Url::as_str), Some(home));
+    }
+
+    #[test]
+    fn a_document_a_page_made_itself_replaces_the_address_and_is_not_saved() {
+        let ctx = egui::Context::default();
+        for made in ["blob:https://example.org/12b96204", "about:blank"] {
+            let mut page = Browser::default();
+            page.restore("https://example.org/");
+            page.page.wanted = None;
+            let (tx, rx) = std::sync::mpsc::channel();
+            page.page.told = Some(rx);
+            for event in [super::super::Told::Started, super::super::Told::Finished] {
+                tx.send(event(made.into())).unwrap();
+            }
+            page.receive(&ctx, None);
+            assert_eq!((page.address(), &*page.url), (Some(made), made));
+            assert!(page.saved_address().is_none() && page.external_address().is_none());
+        }
     }
 
     #[test]
