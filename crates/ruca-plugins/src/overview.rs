@@ -239,6 +239,21 @@ mod tests {
     }
 
     #[test]
+    fn the_list_and_logs_are_read_while_a_plugin_runs() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("plugin");
+        let store = Store::new(temp.path().join("profile"));
+        write(&folder, json!([]), WORKS)?;
+        install_folder(&store, &folder)?;
+        // What a run holds until its changes are saved.
+        let db = Connection::open(store.profile_dir().join("plugin-workers.sqlite3")).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(only(&store)?.name, "Counter");
+        crate::owner_logs(&store, "acme.counter", None, false)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_failed_run_shows_until_one_works() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let folder = temp.path().join("plugin");

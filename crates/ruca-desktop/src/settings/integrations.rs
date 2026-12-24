@@ -4,7 +4,6 @@ use crate::job::Job;
 use ruca_workspace::{
     Store,
     accounts::{Accounts, Service},
-    diagnostics,
     github::{
         checks::refresh::{Cadence, Policy},
         lookup::{self, Lookup},
@@ -58,7 +57,6 @@ fn account_label(accounts: &Accounts, project: Option<&Path>) -> Option<String> 
 }
 
 fn snapshot(store: &Store, project: Option<&Path>) -> io::Result<Snapshot> {
-    let search = diagnostics::search_path()?;
     let accounts = store
         .accounts()?
         .into_iter()
@@ -66,8 +64,8 @@ fn snapshot(store: &Store, project: Option<&Path>) -> io::Result<Snapshot> {
         .collect();
     Ok(Snapshot {
         accounts,
-        gh: diagnostics::locate("gh", &search),
-        glab: diagnostics::locate("glab", &search),
+        gh: super::tool("gh"),
+        glab: super::tool("glab"),
         policy: store.github_check_policy()?,
     })
 }

@@ -280,6 +280,29 @@ impl Store {
             Ok(plan)
         })
     }
+    /// A new checkout does not take over the name, notes, pin or archive mark of one that was
+    /// at its path before and was removed outside Ruca.
+    pub(crate) fn forget_previous(&self, p: &Project, path: &Path) -> io::Result<()> {
+        self.change_catalog_if(|c| {
+            // An archived checkout still comes back to its path.
+            let returns = c
+                .checkout_archives
+                .get(&p.path)
+                .is_some_and(|rows| rows.contains_key(path));
+            let known = !returns
+                && (c
+                    .metadata
+                    .get(&p.path)
+                    .is_some_and(|rows| rows.contains_key(path))
+                    || c.archived
+                        .get(&p.path)
+                        .is_some_and(|rows| rows.contains(path)));
+            if known {
+                Self::forget_removed(c, p, path);
+            }
+            Ok(((), known))
+        })
+    }
     fn forget_removed(c: &mut Catalog, p: &Project, path: &Path) {
         if let Some(entries) = c.checkout_archives.get_mut(&p.path) {
             entries.remove(path);
@@ -352,6 +375,16 @@ fn has_local_files(path: &Path) -> io::Result<bool> {
     let status = child.wait()?;
     match n? {
         0 if !status.success() => Err(io::Error::other("Could not check worktree status")),
-        n => Ok(n != 0),
+        0 => {
+            // Neither this status nor `git worktree remove` looks at what is marked
+            // assume-unchanged or skip-worktree.
+            let index = git::checked(
+                git::git(path)
+                    .args(["ls-files", "--stage", "-v", "-z"])
+                    .output()?,
+            )?;
+            Ok(!force::hidden(path, &index).is_empty())
+        }
+        _ => Ok(true),
     }
 }

@@ -295,7 +295,7 @@ impl Looking {
             Some(focus) if !self.sent || self.keeping.is_some() => {
                 // A write under way has an older text and must not come last.
                 let limit = std::time::Duration::from_secs(3);
-                self.keeping.iter().for_each(|job| job.settle(limit));
+                self.keeping.iter().for_each(|job| drop(job.settle(limit)));
                 sessions.chats()?.set_look_focus(bot, focus)
             }
             _ => Ok(()),
