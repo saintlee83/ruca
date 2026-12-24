@@ -399,3 +399,81 @@ fn snapshots_and_copies_that_nobody_needs_go() {
     assert!(!copies.exists());
     assert_eq!(places(), 1);
 }
+
+#[test]
+fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    // The mode then, the mode now if it is still there, and the restored one, with and without
+    // what the snapshot says about modes.
+    let files = [
+        ("secret", 0o600, None, 0o600, 0o600),
+        ("tool", 0o700, None, 0o700, 0o700),
+        ("plain", 0o644, None, 0o644, 0o600),
+        ("script", 0o755, None, 0o755, 0o700),
+        ("shared", 0o664, None, 0o664, 0o600),
+        ("owner-runs", 0o744, None, 0o744, 0o700),
+        ("special", 0o6755, None, 0o755, 0o700),
+        ("narrowed", 0o644, Some(0o600), 0o600, 0o600),
+        ("widened", 0o600, Some(0o644), 0o600, 0o600),
+        ("same", 0o644, Some(0o644), 0o644, 0o600),
+        ("special-now", 0o755, Some(0o6755), 0o755, 0o700),
+    ];
+    let change = || {
+        for (path, _, now, ..) in files {
+            fs::remove_file(f.at(path)).unwrap();
+            if let Some(now) = now {
+                f.write(path, "two");
+                set(path, now);
+            }
+        }
+    };
+    for (path, then, ..) in files {
+        f.write(path, "one");
+        set(path, then);
+    }
+    let name = f.take();
+    let snapshots = f.open().unwrap();
+    let reference = format!("{REFS}{name}");
+    let old = snapshots.ask(&["ls-tree", &reference], &[]).unwrap();
+    let old = String::from_utf8(old).unwrap();
+    let old: String = old
+        .split_inclusive('\n')
+        .filter(|line| !line.ends_with("\tmodes\n"))
+        .collect();
+    assert_eq!(old.lines().count(), 2);
+
+    change();
+    let plan = snapshots.plan(name).unwrap();
+    let restored = snapshots.restore(name, &plan).unwrap();
+    for (path, .., expected, _) in files {
+        assert_eq!(mode(&f.at(path)), expected, "{path}");
+        assert_eq!(fs::read(f.at(path)).unwrap(), b"one");
+    }
+    let copies = snapshots.plan(name).unwrap().unfinished.unwrap();
+    assert_eq!(mode(&copies.join("special-now")), 0o755);
+    restored.undo().unwrap();
+    for (path, _, now, ..) in files {
+        match now {
+            Some(now) => assert_eq!(mode(&f.at(path)), now & 0o777, "{path}"),
+            None => assert!(!f.at(path).exists()),
+        }
+    }
+
+    let old = snapshots.line(&["mktree"], old.as_bytes()).unwrap();
+    snapshots
+        .ask(&["update-ref", &reference, &old], &[])
+        .unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    for (path, .., expected) in files {
+        assert_eq!(mode(&f.at(path)), expected, "{path}");
+    }
+
+    // Before it has its content, too.
+    restore::create(&snapshots.dir().unwrap(), Path::new("fresh")).unwrap();
+    assert_eq!(mode(&f.at("fresh")), 0o600);
+}

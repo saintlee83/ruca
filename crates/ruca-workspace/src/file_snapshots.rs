@@ -88,7 +88,8 @@ impl Plan {
 }
 
 enum Found {
-    Take(u64),
+    /// With its size and permission bits.
+    Take(u64, u32),
     Gone,
     Leave,
 }
@@ -336,7 +337,7 @@ impl Snapshots {
                 let found = match at.symlink_metadata() {
                     Ok(meta) if meta.is_dir() => match at.join(".git").symlink_metadata() {
                         Ok(_) => Found::Leave,
-                        Err(_) => Found::Take(0),
+                        Err(_) => Found::Take(0, 0),
                     },
                     Ok(_) => Found::Gone,
                     Err(e) if e.kind() == ErrorKind::NotFound => Found::Gone,
@@ -345,7 +346,7 @@ impl Snapshots {
                 folders.insert(parent.to_vec(), found);
             }
             match folders[parent] {
-                Found::Take(_) => (),
+                Found::Take(..) => (),
                 Found::Gone => return Ok(Found::Gone),
                 Found::Leave => return Ok(Found::Leave),
             }
@@ -363,28 +364,29 @@ impl Snapshots {
             Err(e) => return Err(e),
         };
         #[cfg(unix)]
-        let readable = {
+        let mode = {
             use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o444 != 0
+            meta.permissions().mode() & 0o777
         };
         #[cfg(not(unix))]
-        let readable = true;
+        let mode = 0o644;
         let take = if meta.is_file() {
-            readable && meta.len() <= FILE_LIMIT
+            mode & 0o444 != 0 && meta.len() <= FILE_LIMIT
         } else {
             // Windows lets only some users make links.
             cfg!(unix) && meta.is_symlink()
         };
         Ok(if take {
-            Found::Take(meta.len())
+            Found::Take(meta.len(), mode)
         } else {
             Found::Leave
         })
     }
 
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
-    /// tree, with what is there but was not kept.
-    fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>)> {
+    /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
+    /// say: three octal digits and the path for each such file.
+    fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let list = |args: &[&str]| {
             run(
                 comparison::command(&self.folder)
@@ -404,15 +406,25 @@ impl Snapshots {
         let had = self.ask(&["ls-files", "-z"], &[])?;
         let mut had: BTreeSet<&[u8]> = paths(&had).collect();
         let (mut left, mut folders) = (BTreeSet::new(), BTreeMap::new());
-        let (mut again, mut new) = (vec![], vec![]);
+        let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
         for path in listed {
             // No Git runs here that would notice the time.
             if Instant::now() >= self.until {
                 return Err(ErrorKind::TimedOut.into());
             }
             match self.look(path, &mut folders)? {
-                Found::Take(_) if had.remove(path) => again.push(path),
-                Found::Take(size) => new.push((path, size)),
+                Found::Take(size, mode) => {
+                    if mode != if mode & 0o100 == 0 { 0o644 } else { 0o755 } {
+                        modes.extend(format!("{mode:03o}").bytes());
+                        modes.extend(path);
+                        modes.push(0);
+                    }
+                    if had.remove(path) {
+                        again.push(path);
+                    } else {
+                        new.push((path, size));
+                    }
+                }
                 Found::Leave => {
                     left.insert(path.to_vec());
                 }
@@ -451,13 +463,13 @@ impl Snapshots {
                 let _ = fs::remove_file(self.place.join("git/index"));
                 Err(e)
             }
-            tree => Ok((tree?, left)),
+            tree => Ok((tree?, left, modes)),
         }
     }
 
     /// Keeps the files as they are now under this name.
     pub fn take(&self, name: Uuid) -> io::Result<()> {
-        let (files, mut left) = self.keep(&[])?;
+        let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
             comparison::command(&self.folder).args([
@@ -488,9 +500,12 @@ impl Snapshots {
         }
         let list = joined(left.iter().map(Vec::as_slice));
         let left = self.line(&["hash-object", "-w", "--stdin"], &list)?;
-        let both = format!("040000 tree {files}\tfiles\0100644 blob {left}\tleft\0");
-        let both = self.line(&["mktree", "-z"], both.as_bytes())?;
-        self.ask(&["update-ref", &format!("{REFS}{name}"), &both], &[])?;
+        let modes = self.line(&["hash-object", "-w", "--stdin"], &modes)?;
+        let all = format!(
+            "040000 tree {files}\tfiles\0100644 blob {left}\tleft\0100644 blob {modes}\tmodes\0"
+        );
+        let all = self.line(&["mktree", "-z"], all.as_bytes())?;
+        self.ask(&["update-ref", &format!("{REFS}{name}"), &all], &[])?;
         Ok(())
     }
 
@@ -522,7 +537,7 @@ impl Snapshots {
             .ask(&["cat-file", "blob", &before_left], &[])
             .map_err(gone)?;
         let before_left: BTreeSet<Vec<u8>> = paths(&before_left).map(<[u8]>::to_vec).collect();
-        let (now, now_left) = self.keep(&had)?;
+        let (now, now_left, _) = self.keep(&had)?;
         let raw = self.ask(
             &[
                 "diff-tree",

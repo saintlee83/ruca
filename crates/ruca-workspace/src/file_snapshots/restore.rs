@@ -70,6 +70,28 @@ fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// A new file that nobody else can read until it gets its own permissions.
+pub(super) fn create(dir: &Dir, at: &Path) -> io::Result<cap_std::fs::File> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    dir.open_with(at, &options)
+}
+
+/// Without setuid, setgid and sticky: they were given to a file, not to what Ruca writes.
+fn plain(permissions: cap_std::fs::Permissions) -> cap_std::fs::Permissions {
+    #[cfg(unix)]
+    let permissions = {
+        use cap_std::fs::PermissionsExt;
+        cap_std::fs::Permissions::from_mode(permissions.mode() & 0o777)
+    };
+    permissions
+}
+
 /// Puts the file, or link, at `from` in this place, whole or not at all.
 fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
     check_parents(dir, path)?;
@@ -90,10 +112,10 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
             dir.symlink_contents(fs::read_link(from)?, &new)?;
         } else {
             let mut from = File::open(from)?;
-            let mut to = dir.create(&new)?;
+            let mut to = create(dir, &new)?;
             io::copy(&mut from, &mut to)?;
             let permissions = from.metadata()?.permissions();
-            to.set_permissions(cap_std::fs::Permissions::from_std(permissions))?;
+            to.set_permissions(plain(cap_std::fs::Permissions::from_std(permissions)))?;
         }
         dir.rename(&new, dir, at)
     })();
@@ -179,7 +201,22 @@ impl Restored<'_> {
 
 impl Snapshots {
     /// The new content of every file, ready to be moved into its place.
-    fn stage(&self, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
+    fn stage(&self, name: Uuid, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        let modes = self
+            .ask(&["cat-file", "blob", &format!("{REFS}{name}:modes")], &[])
+            .ok();
+        #[cfg(unix)]
+        let modes: Option<BTreeMap<&[u8], u32>> = modes.as_deref().map(|list| {
+            paths(list)
+                .filter_map(|entry| {
+                    let (mode, path) = entry.split_at_checked(3)?;
+                    let mode = std::str::from_utf8(mode).ok()?;
+                    Some((path, u32::from_str_radix(mode, 8).ok()?))
+                })
+                .collect()
+        });
+        let staged = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
         let mut ids = String::new();
         let puts: Vec<_> = changes
             .iter()
@@ -215,32 +252,34 @@ impl Snapshots {
                     std::os::unix::fs::symlink(local(&target)?, &new)?;
                 }
             } else {
-                let mut file = File::create(&new)?;
+                let mut file = create(&staged, at)?;
                 if io::copy(&mut content, &mut file)? != size {
                     return Err(ErrorKind::UnexpectedEof.into());
                 }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mut mode = file.metadata()?.permissions().mode();
-                    // Who else may read it is not in the snapshot, so the file of now says it.
-                    if let Ok(now) = dir.symlink_metadata(at)
-                        && now.is_file()
-                    {
-                        use cap_std::fs::PermissionsExt;
-                        mode = now.permissions().mode();
-                    }
-                    mode &= !0o111;
+                    use cap_std::fs::PermissionsExt;
+                    let then = match &modes {
+                        Some(modes) => modes.get(path.as_slice()).copied().unwrap_or(0o755),
+                        // An older snapshot doesn't say who else could read the file.
+                        None => 0o700,
+                    };
+                    // Nobody gets to read or write it who could not both then and now.
+                    let now = match dir.symlink_metadata(at) {
+                        Ok(now) if now.is_file() => now.permissions().mode(),
+                        _ => 0o777,
+                    };
+                    let mut mode = then & now & 0o666;
                     if kind == "100755" {
-                        mode |= (mode & 0o444) >> 2;
+                        mode |= then & (now & 0o444) >> 2;
                     }
-                    file.set_permissions(fs::Permissions::from_mode(mode))?;
+                    file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
                 }
             }
             contents.read_exact(&mut [0])?;
         }
         #[cfg(not(unix))]
-        let _ = dir;
+        let _ = (name, dir);
         Ok(())
     }
 
@@ -258,7 +297,10 @@ impl Snapshots {
                 #[cfg(unix)]
                 copies.symlink_contents(dir.read_link_contents(at)?, at)?;
             } else {
-                dir.copy(at, &copies, at)?;
+                let mut from = dir.open(at)?;
+                let mut to = create(&copies, at)?;
+                io::copy(&mut from, &mut to)?;
+                to.set_permissions(plain(from.metadata()?.permissions()))?;
             }
         }
         Ok(())
@@ -281,7 +323,7 @@ impl Snapshots {
             .join(format!("{folder}-{}{UNFINISHED}", Uuid::new_v4()));
         directory(&before)?;
         let ready = (|| {
-            self.stage(&dir, &shown.changes, &staged)?;
+            self.stage(name, &dir, &shown.changes, &staged)?;
             self.copy(&dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.
