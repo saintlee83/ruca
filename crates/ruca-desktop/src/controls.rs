@@ -721,6 +721,28 @@ pub fn confirm(
     body: &str,
     action: &str,
 ) -> Option<Answer> {
+    confirm_with(ctx, id, title, body, action, true)
+}
+
+/// [`confirm`] for a question that comes every time: without Don't ask again.
+pub fn confirm_always(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+) -> Option<Answer> {
+    confirm_with(ctx, id, title, body, action, false)
+}
+
+fn confirm_with(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+    can_remember: bool,
+) -> Option<Answer> {
     let remember_id = egui::Id::new(("confirm-remember", id));
     let mut remember = ctx
         .data(|d| d.get_temp::<bool>(remember_id))
@@ -734,7 +756,9 @@ pub fn confirm(
             ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.checkbox(&mut remember, "Don't ask again");
+                if can_remember {
+                    ui.checkbox(&mut remember, "Don't ask again");
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if destructive_button(ui, true, action).clicked() {
                         answer = Some(Answer::Confirm { remember });

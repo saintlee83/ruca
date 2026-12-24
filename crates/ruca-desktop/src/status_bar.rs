@@ -6,7 +6,7 @@ use crate::icons::{self, Icon};
 use crate::tabs::Tab;
 use crate::theme::{self, STATUS_BAR_HEIGHT};
 use eframe::egui::{self, Align, Frame, Label, Layout, Margin, RichText, Sense, vec2};
-pub(crate) use resources::Usage;
+pub(crate) use resources::{Usage, foreground};
 
 /// Orca's status bar segments that its menu shows and hides, by the key kept in the settings.
 const SEGMENTS: [(&str, &str); 4] = [
@@ -187,6 +187,7 @@ impl Desktop {
                     });
                 });
                 if let (Some(commit), Some(workspace)) = (open_commit, self.workspace.clone()) {
+                    self.page = crate::Page::Workbench;
                     self.benches
                         .entry(workspace)
                         .or_default()
@@ -303,6 +304,51 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_blamed_commit_opens_from_a_page_that_covers_the_workbench() -> std::io::Result<()> {
+        use crate::{Desktop, Navigation, Page, Tab};
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "one\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Tester"],
+            &["config", "user.email", "tester@example.com"],
+            &["add", "."],
+            &["commit", "-q", "-m", "init"],
+        ] {
+            let git = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()?;
+            assert!(git.status.success(), "{git:?}");
+        }
+        let store = ruca_workspace::Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(eframe::egui::vec2(1280., 800.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        crate::configure_style(&h.ctx);
+        h.state_mut().next = Some(Navigation::File("readme".into()));
+        h.run_steps(3);
+        h.state_mut().reveal_line = Some(("readme".into(), 1));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.query_by_label_contains("Tester, ").is_none() {
+            assert!(std::time::Instant::now() < until, "no blame");
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.state_mut().page = Page::Tasks;
+        h.run_steps(2);
+        h.get_by_label_contains("Tester, ").click();
+        h.run_steps(3);
+        assert!(matches!(h.state().front_tab(), Some(Tab::CommitDiff(_))));
+        assert_eq!(h.state().page, Page::Workbench);
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn keep_awake_follows_its_setting_while_the_status_bar_is_hidden() -> std::io::Result<()> {

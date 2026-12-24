@@ -602,16 +602,16 @@ impl Chats {
             .map_err(db_err)
     }
     fn reconcile(&self, id: Uuid) -> io::Result<()> {
-        let active: Option<(String, u64)> = self
+        let active: Option<(String, u64, bool)> = self
             .db
             .query_row(
-                "SELECT session,created FROM turns WHERE chat=? AND state IN ('queued','running')",
+                "SELECT session,created,state='queued' FROM turns WHERE chat=? AND state IN ('queued','running')",
                 [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(db_err)?;
-        if let Some((sid, created)) = active {
+        if let Some((sid, created, queued)) = active {
             let ended = match self.store.open(sid.parse().map_err(io::Error::other)?) {
                 Ok(s) => {
                     let ended = !matches!(s.info()?.state, State::Starting | State::Running);
@@ -621,7 +621,10 @@ impl Chats {
                     ended
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    now().saturating_sub(created) > START_WAIT.as_millis() as u64
+                    let wait = START_WAIT.as_millis() as u64;
+                    // A clock moved back leaves a turn that never started in the future.
+                    now().saturating_sub(created) > wait
+                        || (queued && created.saturating_sub(now()) > wait)
                 }
                 Err(e) => return Err(e),
             };
@@ -1039,6 +1042,8 @@ pub(super) fn run_turn_if_requested() -> bool {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let over = crate::resources::turn_tree::guard().ok();
         let scrub = bots::own_tools::launch::scrub;
+        // Without one the turn goes ahead, and Rewind says that there is none.
+        let _ = chats.snapshot_files(sid);
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
@@ -1079,6 +1084,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                 crate::outlast(end)?;
             }
         }
+        let _ = chats.tidy_snapshots(sid);
         result
     })();
     if let Err(e) = result {

@@ -597,8 +597,17 @@ impl Chats {
         }
         tx.commit().map_err(db_err)?;
         // Each reserved turn has its own durable admission. A retry only reads the original receipt.
-        for (sid, bot) in launches {
-            if let Err(e) = self.start_provider_turn(sid, &bot.cwd, bot.provider, worker) {
+        for (at, (sid, bot)) in launches.iter().enumerate() {
+            // A reader ends a turn without a worker after START_WAIT, which the earlier members use up.
+            for (waiting, _) in &launches[at..] {
+                self.db
+                    .execute(
+                        "UPDATE turns SET created=? WHERE session=? AND state='queued'",
+                        params![now(), waiting.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+            if let Err(e) = self.start_provider_turn(*sid, &bot.cwd, bot.provider, worker) {
                 self.db.execute("UPDATE turns SET state='failed',error=? WHERE session=? AND state='queued'",params![e.to_string(),sid.to_string()]).map_err(db_err)?;
             }
         }

@@ -69,6 +69,23 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
         None => path.as_os_str().serialize(out),
     }
 }
+/// Ends the program when its output cannot be written, without a message when the reader closed it,
+/// as `head` does.
+pub fn written(result: io::Result<()>) {
+    let Err(error) = result else { return };
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        // What a shell reports for a tool that SIGPIPE ended.
+        std::process::exit(141);
+    }
+    eprintln!("Could not write the output: {error}");
+    std::process::exit(1);
+}
+/// What the command lines have instead of the `println!` of std, as that panics when the output was
+/// closed.
+pub fn print_line(line: std::fmt::Arguments<'_>) {
+    use io::Write;
+    written(writeln!(io::stdout().lock(), "{line}"));
+}
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
@@ -478,7 +495,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
-            return Err(io::Error::other("This folder is being deleted"));
+            return Err(io::Error::other(
+                "This folder is being deleted, or its files are being put back. Try again in a moment",
+            ));
         }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
@@ -743,7 +762,8 @@ impl Session {
         };
         let probe = state == State::Running
             || (state == State::Starting
-                && now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64);
+                // Either way, as the clock can have moved back.
+                && now().abs_diff(created_ms) > START_WAIT.as_millis() as u64);
         let state = if probe {
             let lock = fs::File::options()
                 .read(true)
