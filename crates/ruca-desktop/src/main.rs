@@ -896,6 +896,7 @@ struct Desktop {
     blame: blame::Blame,
     usage: status_bar::Usage,
     storage_notice: storage_notice::Monitor,
+    cleanup: sidebar::cleanup::Cleanup,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
@@ -1226,6 +1227,7 @@ impl Desktop {
             blame: Default::default(),
             usage: Default::default(),
             storage_notice: Default::default(),
+            cleanup: Default::default(),
             stats: None,
             rebinding: None,
             shortcut_search: String::new(),
@@ -1433,7 +1435,19 @@ impl Desktop {
         self.select_project(project, self.workspace.clone());
     }
 
+    /// A worktree whose files are going would vanish under the user.
+    fn vanishes(&mut self, workspace: &Path) -> bool {
+        let deleted = self.cleanup.deletes(workspace);
+        if deleted {
+            self.error = Some("This workspace is being deleted.".into());
+        }
+        deleted
+    }
+
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
+        if preferred.as_ref().is_some_and(|path| self.vanishes(path)) {
+            return;
+        }
         let previous = self.workspace.take();
         let mut folder_tools = std::mem::take(&mut self.folder_tools);
         self.project = project;
@@ -1479,6 +1493,9 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        if self.vanishes(&path) {
+            return;
+        }
         // Keep the per-tab choice, but release the previous editor's Git
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
@@ -3591,6 +3608,7 @@ impl Desktop {
         }
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
+        self.delete_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
@@ -3662,6 +3680,7 @@ impl Desktop {
         self.updates.show(ctx);
         self.dialog(ctx);
         self.prompt_dialog(ctx);
+        self.cleanup_frame(ctx);
         self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
@@ -3692,6 +3711,7 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
+        self.cleanup.finish();
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -3766,7 +3786,8 @@ mod tests {
 
     /// Git runs off the UI thread: keeps drawing until the window shows `label`.
     fn wait_for(harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str) {
-        for _ in 0..200 {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             harness.run_steps(2);
             if harness.query_by_label(label).is_some() {
                 return;

@@ -415,6 +415,9 @@ impl Store {
         let reservation = policy
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
+            return Err(io::Error::other("This folder is being deleted"));
+        }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
             && self.root.join(id.to_string()).try_exists()?
@@ -543,6 +546,9 @@ impl Store {
                     .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
                     .env_remove("NO_COLOR")
                     .env_remove("CODEX_CI");
+                let profile = Path::new(&boot.profile);
+                let named = env::var_os(agent_report::PLUGIN_VARIABLE);
+                agent_report::offer_plugin(&mut command, profile, named);
                 for key in ["FORCE_COLOR", "CLICOLOR"] {
                     if env::var_os(key).is_some_and(|value| value == "0") {
                         command.env_remove(key);

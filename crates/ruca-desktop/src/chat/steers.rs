@@ -46,6 +46,13 @@ pub(super) fn pieces<'a>(steps: &'a [Step], answer: &'a str) -> Vec<Piece<'a>> {
     pieces
 }
 
+/// What the agent said last, after all it read.
+pub(super) fn last_reply(turn: &Turn) -> &str {
+    pieces(&turn.steps, &turn.answer)
+        .pop()
+        .map_or("", |piece| piece.answer)
+}
+
 /// The messages of a turn in the order they are shown, for Find: its prompt is part 0, then the
 /// answer and the message of each piece take turns.
 pub(super) fn answer_part(piece: usize) -> usize {

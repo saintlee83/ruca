@@ -159,6 +159,11 @@ elif mode in ("steer-late", "steer-failed"):
     lifecycle(late, "started")
     ask(1, "Bash", command)
     reply()
+elif mode == "steer-cut":
+    late = steered()
+    finish("first")
+    lifecycle(late, "started")
+    sys.exit(0)
 elif mode == "steer-unread":
     steered()
     finish("done")

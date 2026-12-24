@@ -210,6 +210,9 @@ impl Desktop {
                 }
             });
         self.resource_confirmation(ctx, &inventory);
+        if std::mem::take(&mut self.usage.cleanup) {
+            self.open_cleanup(ctx);
+        }
     }
 }
 

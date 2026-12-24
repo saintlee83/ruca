@@ -18,6 +18,7 @@ fn managed_terminals_isolate_parent_log_preferences_and_keep_startup_overrides()
     let root = tmp.path();
     let profile = root.join("profile");
     let store = Store::at(&profile).unwrap();
+    ruca_sessions::agent_report::set_plugin(&profile, true).unwrap();
     for name in ["login-shell", "codex", "claude"] {
         let file = root.join(name);
         fs::write(
@@ -30,6 +31,7 @@ if test "${NO_COLOR+x}" = x || test "$FORCE_COLOR" = 0 || test "$CLICOLOR" = 0 |
     exit 0
 fi
 test "$TERM_PROGRAM" = Ruca && test -n "$TERM_PROGRAM_VERSION" || exit 23
+test "$OPENCODE_TUI_CONFIG" = "$RUCA_HOME/agent-hooks/opencode-tui.json" || exit 24
 printf '\033[38;2;12;34;56mA\033[38;5;141mB\033[0m|%s|%s' "$FORCE_COLOR" "$CLICOLOR"
 "#,
         )

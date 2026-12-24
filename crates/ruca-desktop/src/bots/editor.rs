@@ -17,13 +17,13 @@ use std::{io, path::PathBuf};
 
 pub(crate) struct NewBot {
     edit: Option<(Uuid, String)>,
-    name: String,
-    purpose: String,
+    pub(super) name: String,
+    pub(super) purpose: String,
     watches: String,
     does: String,
     reports: String,
     provider: Provider,
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     settings: Settings,
     import: Option<import::Taken>,
     error: Option<String>,
@@ -70,6 +70,10 @@ impl NewBot {
             import: None,
             error: None,
         })
+    }
+
+    pub(super) fn edits(&self, bot: Uuid) -> bool {
+        self.edit.as_ref().is_some_and(|(id, _)| *id == bot)
     }
 
     fn role(&self) -> Role {
@@ -171,7 +175,7 @@ impl NewBot {
         ctx: &egui::Context,
         providers: &[Provider],
         places: &[PathBuf],
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let p = theme::palette(ctx);
         let editing = self.edit.is_some();
         let title = match (&self.import, editing) {
@@ -180,7 +184,7 @@ impl NewBot {
             _ => "New bot",
         };
         let saving = self.import.as_ref().is_some_and(import::Taken::saving);
-        let mut save = false;
+        let (mut save, mut delete) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("new-bot"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -286,9 +290,10 @@ impl NewBot {
                     if controls::ghost_button(ui, !saving, "Cancel").clicked() {
                         ui.close();
                     }
+                    delete = editing && controls::ghost_button(ui, true, "Delete bot…").clicked();
                 });
             });
-        (save, modal.should_close() && !saving)
+        (save, delete, modal.should_close() && !saving)
     }
 }
 
@@ -382,8 +387,14 @@ impl Desktop {
         let Some(mut draft) = self.new_bot.take() else {
             return;
         };
-        let (save, close) = draft.show(ctx, &self.bot_providers(), &self.bot_places());
+        let (save, delete, close) = draft.show(ctx, &self.bot_providers(), &self.bot_places());
         if close {
+            return;
+        }
+        if delete && let Some((id, _)) = draft.edit {
+            // Kept below the question, so that Cancel loses no typed change.
+            self.new_bot = Some(draft);
+            self.bot_action(ctx, super::Ask::Delete(id));
             return;
         }
         let imported = draft.import.as_mut().and_then(import::Taken::saved);
@@ -426,7 +437,9 @@ impl Desktop {
                 if let Some(visit) = visit {
                     self.settings.bots_folded = false;
                     self.clear_bot_filters();
-                    self.request_bot(visit);
+                    if !self.made_for_hand_over(visit.bot) {
+                        self.request_bot(visit);
+                    }
                 }
                 ctx.request_repaint();
             }

@@ -93,6 +93,22 @@ fn a_message_read_after_the_reply_gets_one_of_its_own_that_can_ask() -> io::Resu
 }
 
 #[test]
+fn a_message_that_got_no_reply_does_not_pass_for_answered() -> io::Result<()> {
+    alone(
+        "steers::a_message_that_got_no_reply_does_not_pass_for_answered",
+        |f| {
+            f.send("steer-cut")?;
+            f.steer("one more")?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("failed", "first"));
+            assert_eq!(placed(&turn), [("one more", 5, false)]);
+            assert!(f.queue()?.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn what_claude_never_read_is_queued_again() -> io::Result<()> {
     alone("steers::what_claude_never_read_is_queued_again", |f| {
         f.send("steer-unread")?;

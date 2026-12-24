@@ -113,6 +113,47 @@ fn first_prompt(db: &Connection, id: Uuid, max: usize) -> io::Result<String> {
     ))
 }
 
+fn write(db: &Connection, id: Uuid, label: Option<&str>, revision: u64) -> io::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_chat_titles(
+            chat TEXT PRIMARY KEY,label TEXT,revision INTEGER NOT NULL CHECK(revision>0)
+         )",
+    )
+    .map_err(db_err)?;
+    db.execute(
+        "INSERT INTO native_chat_titles(chat,label,revision) VALUES(?1,?2,?3)
+         ON CONFLICT(chat) DO UPDATE SET label=excluded.label,revision=excluded.revision",
+        params![id.to_string(), label, revision],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// A search over the chats reads them again.
+fn relisted(db: &Connection) -> io::Result<()> {
+    if has(db, "chat_search_control")? {
+        db.execute(
+            "UPDATE chat_search_control SET generation=generation+1 WHERE enabled=1",
+            [],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Names a chat that loses the bot or group its name came from. One it was given stays.
+/// Caller holds the transaction.
+pub(super) fn keep(db: &Connection, id: Uuid, name: &str) -> io::Result<()> {
+    let old = read(db, id)?;
+    if old.title.is_none()
+        && let Some(name) = vault_titles::display_text(name, 96)
+    {
+        write(db, id, Some(&name), old.revision + 1)?;
+        relisted(db)?;
+    }
+    Ok(())
+}
+
 impl Chats {
     pub fn chat_title(&self, id: Uuid) -> io::Result<Title> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
@@ -174,18 +215,7 @@ impl Chats {
             .revision
             .checked_add(1)
             .ok_or_else(|| invalid("Title revision exhausted"))?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS native_chat_titles(
-                chat TEXT PRIMARY KEY,label TEXT,revision INTEGER NOT NULL CHECK(revision>0)
-             )",
-        )
-        .map_err(db_err)?;
-        tx.execute(
-            "INSERT INTO native_chat_titles(chat,label,revision) VALUES(?1,?2,?3)
-             ON CONFLICT(chat) DO UPDATE SET label=excluded.label,revision=excluded.revision",
-            params![id.to_string(), title, revision],
-        )
-        .map_err(db_err)?;
+        write(&tx, id, title.as_deref(), revision)?;
         if generated {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS native_chat_generated_titles(
@@ -200,9 +230,7 @@ impl Chats {
             )
             .map_err(db_err)?;
         }
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_search_control')",[],|row|row.get::<_,bool>(0)).map_err(db_err)?{
-            tx.execute("UPDATE chat_search_control SET generation=generation+1 WHERE enabled=1",[]).map_err(db_err)?;
-        }
+        relisted(&tx)?;
         tx.commit().map_err(db_err)?;
         Ok(Title {
             typed: title.is_some() && !generated,
