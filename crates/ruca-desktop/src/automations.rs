@@ -13,7 +13,7 @@ use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
-use ruca_sessions::chat::schedule::{Run, Schedule, WaitingRun, local::BotTarget};
+use ruca_sessions::chat::schedule::{PauseReason, Run, Schedule, WaitingRun, local::BotTarget};
 use ruca_sessions::chat::{Chats, Provider};
 use ruca_workspace::simplified_path;
 use std::io;
@@ -154,6 +154,8 @@ pub(crate) struct Automations {
     /// The create or edit dialog.
     editor: Option<Editor>,
     error: Option<String>,
+    /// Why the scheduler starts nothing by itself, for as long as nobody resumes it.
+    paused: Option<PauseReason>,
     /// The confirmed operation is conditional on the exact reviewed row.
     deleting: Option<Schedule>,
     /// Runs started by hand. A new run creates its worktree first.
@@ -267,6 +269,19 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
         });
     }
     Ok((rows, bots))
+}
+
+/// What the page says while no automation starts, for schedules of every workspace.
+fn paused_notice(reason: PauseReason) -> &'static str {
+    match reason {
+        PauseReason::Operator => "Automations are paused, so none starts by itself.",
+        PauseReason::UncleanHostDeath => {
+            "Ruca ended unexpectedly while it started an automation, so none starts by itself now. Look at the last run, then resume."
+        }
+        PauseReason::Pressure => {
+            "An automation’s agent started very many processes, so no automation starts by itself now. Look at the last run, then resume."
+        }
+    }
 }
 
 fn place(path: &Path) -> String {
@@ -444,8 +459,10 @@ impl Desktop {
                 .as_ref()
                 .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5))
         {
-            match read(&chats) {
-                Ok((rows, bots)) => {
+            let found = read(&chats).and_then(|read| Ok((read, chats.scheduler_status()?)));
+            match found {
+                Ok(((rows, bots), paused)) => {
+                    page.paused = paused.map(|pause| pause.reason);
                     page.listed = Some((Instant::now(), rows));
                     page.bots = bots;
                     if refresh == runs::Refresh::Manual {
@@ -462,6 +479,15 @@ impl Desktop {
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| ui.colored_label(p.destructive, error));
+        }
+        let mut resume = false;
+        if let Some(reason) = page.paused {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.colored_label(p.status_warning, paused_notice(reason));
+                    resume = ui.button("Resume automations").clicked();
+                });
         }
         let rows = page.listed.as_ref().map_or(&[][..], |(_, rows)| &rows[..]);
         let now = std::time::SystemTime::now()
@@ -929,8 +955,13 @@ impl Desktop {
                         .map(drop)
                 }));
         }
-        let changed = saved || toggle.is_some() || delete.is_some();
+        let changed = saved || resume || toggle.is_some() || delete.is_some();
         let result = (|| -> io::Result<()> {
+            if resume {
+                chats.resume_scheduler_state()?;
+                // What is due starts now, not at the next pass.
+                self.dispatched_at = None;
+            }
             if let Some(schedule) = toggle {
                 chats.set_reviewed_schedule_enabled(&schedule, !schedule.enabled)?;
             }
@@ -1089,6 +1120,19 @@ impl Desktop {
             .collect()
     }
 
+    /// Ruca is closing. A run cut off while it starts would look like a crash, and pause every
+    /// automation until someone resumes them.
+    pub(crate) fn finish_automation_starts(&self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        let left = || end.saturating_duration_since(Instant::now());
+        if let Some(job) = &self.dispatching {
+            job.settle(left());
+        }
+        for job in &self.automations.starting {
+            job.settle(left());
+        }
+    }
+
     /// Starts the automations that are due, about every half minute, while the app runs.
     pub(crate) fn dispatch_automations(&mut self, ctx: &egui::Context) {
         self.finish_run_now();
@@ -1192,6 +1236,51 @@ mod tests {
         assert_eq!(at("0 9 * * 1-5"), "Weekdays at 09:00");
         assert_eq!(at("0 14 * * 1"), "Weekly on Monday at 14:00");
         assert_eq!(at("*/5 * * * *"), "*/5 * * * *");
+    }
+
+    #[test]
+    fn a_paused_scheduler_says_so_and_can_be_resumed() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let chats = h.state().sessions.chats()?;
+        chats.pause_scheduler()?;
+        h.state_mut().page = crate::Page::Automations;
+        h.run_steps(4);
+        h.get_by_label_contains("Automations are paused");
+        h.get_by_label("Resume automations").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Resume automations").is_none());
+        assert_eq!(chats.scheduler_status()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_ruca_lets_a_starting_automation_finish() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ended = done.clone();
+        let count = move || {
+            std::thread::sleep(Duration::from_millis(200));
+            ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let by_hand = count.clone();
+        app.automations
+            .starting
+            .push(crate::job::Job::start(&ctx, move || {
+                by_hand();
+                Ok(())
+            }));
+        app.dispatching = Some(crate::job::Job::start(&ctx, move || {
+            count();
+            Err(io::Error::other("nothing ran"))
+        }));
+        eframe::App::on_exit(app, None);
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 2);
+        Ok(())
     }
 
     #[test]

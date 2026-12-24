@@ -3891,6 +3891,7 @@ impl eframe::App for Desktop {
         self.finish_project_saves();
         self.finish_look_focus();
         self.poll_formatting(format::LIMIT);
+        self.finish_automation_starts();
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
