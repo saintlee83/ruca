@@ -115,10 +115,11 @@ impl World {
     fn pids(&self, id: Uuid, name: &str) -> io::Result<Pids> {
         let pids = self.dir.join(name);
         let found = until(|| {
+            // First, as a turn can write it and be over in between.
+            let turn = self.last(id)?;
             if let Ok(text) = fs::read_to_string(&pids) {
                 return Ok(Some(serde_json::from_str(&text)?));
             }
-            let turn = self.last(id)?;
             assert!(["queued", "running"].contains(&&*turn.state), "{turn:?}");
             Ok(None)
         })?;
