@@ -258,6 +258,9 @@ impl Desktop {
         let sessions = self.sessions.clone();
         let owner = workspace.clone();
         let rows = self.settings.scrollback_rows;
+        #[cfg(unix)]
+        let trust =
+            (self.settings.agent_workspace_trust).then(|| (self.store.clone(), ctx.clone()));
         #[cfg(test)]
         let fixture = ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::new("next-test-shell")));
         self.queue_terminal(
@@ -273,6 +276,11 @@ impl Desktop {
                     return Terminal::attach(sessions.open(id)?);
                 }
                 let cwd = directory.resolve(&owner)?;
+                #[cfg(unix)]
+                if let Some((store, ctx)) = trust {
+                    let argv = source.map_or_else(|| argv.clone(), TerminalChat::command);
+                    crate::agent_hooks::trust::before_start(&ctx, store, &owner, &cwd, &argv);
+                }
                 if let Some(source) = source {
                     let session =
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;

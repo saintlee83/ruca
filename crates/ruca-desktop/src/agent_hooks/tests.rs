@@ -33,10 +33,16 @@ fn only_events_the_release_knows_are_written() -> io::Result<()> {
 #[test]
 fn a_test_cannot_reach_the_real_config() {
     // The refusal comes before the file is looked at.
-    let real = std::env::home_dir().unwrap().join(".claude");
-    let path = real.join("settings.json");
-    let refused = config::update(&path, |_| panic!("it was read")).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    let real = std::env::home_dir().unwrap();
+    for path in [
+        ".claude/settings.json",
+        ".claude/.claude.json",
+        ".claude.json",
+        ".codex/config.toml",
+    ] {
+        let refused = config::update(&real.join(path), |_| panic!("it was read")).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{path}");
+    }
     let mut hooks = Hooks::default();
     hooks.start(true, Path::new("/nonexistent"));
     assert_eq!(hooks.root, None);
