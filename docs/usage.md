@@ -16,9 +16,15 @@ cargo run --locked -p ruca-desktop
 
 On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app. A running terminal can stay alive and reconnect when you return.
 
-Open **Getting started** from the sidebar, **Settings → General** or the macOS Help menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
+Open **Getting started** from the sidebar, **Settings → General** or **Help** in the application menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
 
 When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
+
+### Application menu
+
+macOS shows the application, **Edit**, **View**, **Window** and **Help** menus in its menu bar. On Linux and Windows the same entries are in Ruca's window: choose **Application menu** (…) at the left end of the title row, above the app rail. **File** holds Settings, Restart and Exit there, and **Help** shows the running version under **About Ruca**. Each entry shows its current shortcut from **Settings → Shortcuts**.
+
+With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
 
 ### Desktop recovery
 
@@ -185,7 +191,7 @@ Stopping a turn, of any agent, also ends the commands and servers the agent star
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
-While Ruca runs, the queue of a chat also goes on when you look at something else. In a chat that is not on screen the next message is sent after a turn that completed. If the turn failed, reached a usage limit or was stopped, if a message could not be sent, or if you left a message in the middle of an edit, the queue waits until you open the chat. Messages left over when Ruca was closed wait too, until you open the chat or a new turn starts in it.
+While Ruca runs, the queue of a chat also goes on when you look at something else. The next message is sent after a turn that completed. If the turn failed, reached a usage limit, was stopped or ended because the agent was killed, the queue waits, on screen or not, and says why above its messages. **Resume queue** sends the first message, and the others follow it. **Send now** sends one of them first. You can also edit or delete them, or write something new: the queue goes on after that turn. What you queue after you pressed **Stop**, while the turn is still ending, is sent without waiting. Messages left over when Ruca was closed wait in the same way. If a chat continues by itself when its usage limit resets, its queue goes on after that. If a message could not be sent, or if you left a message in the middle of an edit, the queue waits until you open the chat.
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
@@ -340,7 +346,7 @@ Open **Automations → Runs** to search recent executions and filter by automati
 
 ### Settings
 
-Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
+Open Settings from the gear menu, from the application menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
 
 **General** shows the running version and whether this build has a configured update source. Search for **Workspace directory** or **Folder per project** to open the corresponding control inside **Workspace folder**. The General breadcrumb takes you back.
 

@@ -763,7 +763,10 @@ impl Chats {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match self.store.open(turn.session) {
-                Ok(session) => return session.stop(),
+                Ok(session) => {
+                    queued::upcoming::stop_asked(&self.db, turn.session)?;
+                    return session.stop();
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(20))
                 }
