@@ -201,10 +201,17 @@ impl PtySession {
             .name("ruca-pty-input".into())
             .spawn(move || {
                 for bytes in rx {
-                    if let Err(err) = writer.write_all(&bytes) {
-                        *write_error.lock().unwrap() = Some(err.to_string());
-                        writer_updated();
-                        break;
+                    match writer.write_all(&bytes) {
+                        Ok(()) => {}
+                        // The program is ending or closed its terminal: what was typed is
+                        // lost, but the session ends with the program's own exit code.
+                        #[cfg(unix)]
+                        Err(err) if err.raw_os_error() == Some(libc::EIO) => {}
+                        Err(err) => {
+                            *write_error.lock().unwrap() = Some(err.to_string());
+                            writer_updated();
+                            break;
+                        }
                     }
                 }
             })?;
