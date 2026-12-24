@@ -1042,7 +1042,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                 // A completion reader skips a time that is long past, so each try takes a new one.
                 let sql = "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'";
                 let end = || chats.db.execute(sql, params![now(), sid.to_string()]);
-                crate::outlast(|| false, end)?;
+                crate::outlast(end)?;
             }
             Err(e) => {
                 // Stopping the PTY can close the provider pipe before
@@ -1067,7 +1067,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                     let values = params![state, error, now(), sid.to_string()];
                     chats.db.execute(sql, values)
                 };
-                crate::outlast(|| false, end)?;
+                crate::outlast(end)?;
             }
         }
         result
@@ -1089,7 +1089,7 @@ impl Chats {
     /// A write of the turn that runs. Its agent waits at a full pipe meanwhile, and stopping the
     /// session ends this process too.
     fn keep(&self, sql: &str, values: &[&dyn rusqlite::ToSql]) -> io::Result<()> {
-        crate::outlast(|| false, || self.db.execute(sql, values)).map(drop)
+        crate::outlast(|| self.db.execute(sql, values)).map(drop)
     }
 
     fn run_provider(&self, sid: Uuid) -> io::Result<()> {
