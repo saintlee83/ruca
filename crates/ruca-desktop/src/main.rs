@@ -6084,9 +6084,15 @@ mod tests {
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
-        // The page reports on the machine and on the open workspace.
+        // The page reports on the machine and on the open workspace, once that was looked at.
         harness.get_by_label("Diagnostics");
-        harness.get_by_label_contains("available on the workspace volume");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let space = "available on the workspace volume";
+        while harness.query_by_label_contains(space).is_none() {
+            assert!(std::time::Instant::now() < until, "no diagnostics");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         harness.state_mut().settings_pane = settings::Pane::Agents;
         // The rows are below the texts of the page, and only what is in view can be clicked.
         harness.set_size(egui::vec2(1280.0, 1200.0));
