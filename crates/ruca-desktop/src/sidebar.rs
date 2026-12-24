@@ -5,6 +5,7 @@ mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
 mod options;
+pub(crate) mod picked;
 mod sections;
 mod visibility;
 pub(crate) use card_drop::Placement;
@@ -2395,6 +2396,9 @@ impl Desktop {
         let mut open = None;
         let mut toggle = None;
         let mut order = Vec::new();
+        let mut shown = vec![];
+        let mut pick = None;
+        let mut delete_picked = false;
         let mut ordered_paths = std::collections::BTreeSet::new();
         let mut review_conflicts = None;
         let mut open_link = None;
@@ -2772,6 +2776,12 @@ impl Desktop {
                 if first {
                     order.push((project.clone(), w.path.clone()));
                 }
+                let repeated = card.repeated;
+                shown.push(picked::Shown {
+                    project,
+                    workspace: w,
+                    repeated,
+                });
                 let selected = card.current;
                 let asleep = self.asleep(&w.path);
                 card.asleep = asleep;
@@ -2793,7 +2803,6 @@ impl Desktop {
                     .iter()
                     .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
-                let repeated = card.repeated;
                 if !preferences.activity {
                     card.agents.clear();
                 }
@@ -2835,6 +2844,20 @@ impl Desktop {
                 };
                 let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, content);
                 let control_clicked = hit.is_some();
+                let gesture = picked::Gesture::of(ui);
+                // Command or Ctrl and Shift only select.
+                let selects = gesture != picked::Gesture::Plain;
+                let this = picked::Shown {
+                    project,
+                    workspace: w,
+                    repeated,
+                };
+                let is_picked = self.picked.has(&this);
+                if card.clicked() && !control_clicked {
+                    pick = Some((this.place(), gesture));
+                } else if card.secondary_clicked() && !is_picked {
+                    pick = Some((this.place(), picked::Gesture::Plain));
+                }
                 return_to_input |= matches!(
                     hit,
                     Some(
@@ -2873,7 +2896,7 @@ impl Desktop {
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && !control_clicked && card.double_clicked() {
+                if current && !control_clicked && !selects && card.double_clicked() {
                     renaming = Some((w.path.clone(), repeated, card_title(w, meta).to_owned()));
                 }
                 if let Some((path, occurrence, text)) = &mut renaming
@@ -2931,6 +2954,18 @@ impl Desktop {
                         );
                         ui.ctx().request_repaint();
                     }
+                }
+                if is_picked {
+                    let left = card.rect.left() + lineage::indent(card.rect, depth);
+                    ui.painter().rect(
+                        card.rect.with_min_x(left),
+                        8,
+                        p.ring.gamma_multiply(0.14),
+                        (1.0, p.ring),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.ctx()
+                        .accesskit_node_builder(card.id, |node| node.set_description("Selected"));
                 }
                 if first && self.list_cursor == Some(order.len() - 1) {
                     ui.painter()
@@ -3015,17 +3050,28 @@ impl Desktop {
                 });
                 drag.row(&lane, index, w, depth, Some(&card));
                 // A card leads back to the workbench, as in Orca.
-                if card.clicked() && !control_clicked {
+                if card.clicked() && !control_clicked && !selects {
                     leave_page = true;
                     wake |= selected && asleep;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
-                if card.clicked() && !control_clicked && !selected {
+                if card.clicked() && !control_clicked && !selects && !selected {
                     if current {
                         open_workspace = Some(w.path.clone());
                     } else {
                         open = Some((project.clone(), w.path.clone()));
                     }
+                }
+                if self.picked.several_with(&this) {
+                    let label = format!("Delete {} Workspaces", self.picked.count());
+                    card.context_menu(|ui| {
+                        let button = ui.button(RichText::new(label).color(p.destructive));
+                        if button.clicked() {
+                            delete_picked = true;
+                            ui.close();
+                        }
+                    });
+                    continue;
                 }
                 if !current {
                     // The other actions go through the open project.
@@ -3223,6 +3269,15 @@ impl Desktop {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
         }
         let placement = drag.finish(ui, p, self);
+        let mut picked = self.picked.clone();
+        if picked::left(ui) {
+            picked.clear();
+        }
+        picked.follow(&shown, pick);
+        self.picked = picked;
+        if delete_picked {
+            self.open_cleanup_of(ui.ctx(), self.picked.chosen());
+        }
         if let Some(url) = open_link
             && let Err(error) = self.browser.open(&url, ui.ctx())
         {
