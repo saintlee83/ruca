@@ -7,6 +7,7 @@ use ruca_sessions::{
         Chats, Provider, Turn,
         asks::{Answer, Ask, Picked, Wants, form::Entry},
         mcp_servers::Status,
+        steps::{COMPACTED, COMPACTING},
     },
 };
 use serde_json::{Value, json};
@@ -19,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/codex_compaction.rs"]
+mod compaction;
 #[path = "asks/codex_pictures.rs"]
 mod pictures;
 #[path = "asks/codex_steers.rs"]

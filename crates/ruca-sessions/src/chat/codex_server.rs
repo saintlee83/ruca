@@ -365,6 +365,11 @@ impl Server {
             "item/started" if params["item"]["type"] == "userMessage" => {
                 Some(steered(&params["item"]["clientId"], "started"))
             }
+            // Not for a subagent's thread, whose compaction leaves the chat's history as it was.
+            "item/started" | "item/completed" if params["item"]["type"] == "contextCompaction" => {
+                Some(json!({"type":method.replace('/', "."),
+                    "item":{"type":"context_compaction","id":params["item"]["id"]}}))
+            }
             "item/started" | "item/completed" => told(method, params),
             "turn/completed" if params["turn"]["status"] == "completed" => {
                 self.over = true;
