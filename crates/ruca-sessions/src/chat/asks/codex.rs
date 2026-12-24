@@ -1,0 +1,458 @@
+//! What Codex asks in a turn over its app-server: to run a command, to change files, for more
+//! permissions, and its questions. A request is kept as `method`, `params` and, for a file change,
+//! the `changes` its item named. A yes grants only what the card shows, and only for this once or
+//! for the turn: what Codex offers for the whole session or for good is not taken.
+use super::*;
+use std::collections::HashMap;
+
+const COMMAND: &str = "item/commandExecution/requestApproval";
+const FILES: &str = "item/fileChange/requestApproval";
+const PERMISSIONS: &str = "item/permissions/requestApproval";
+const QUESTIONS: &str = "item/tool/requestUserInput";
+const ELICITATION: &str = "mcpServer/elicitation/request";
+
+/// Fields that grant nothing with the answers given here.
+const PLAIN: [&str; 12] = [
+    "threadId",
+    "turnId",
+    "itemId",
+    "startedAtMs",
+    "approvalId",
+    "kind",
+    "reason",
+    "commandActions",
+    "proposedExecpolicyAmendment",
+    "proposedNetworkPolicyAmendments",
+    "availableDecisions",
+    "cwd",
+];
+
+pub(super) fn asked(request: &Value) -> bool {
+    request["method"].is_string()
+}
+
+/// Reads a request, or says why it is refused.
+pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
+    let params = &request["params"];
+    let mut input = Vec::new();
+    let mut turn = Vec::new();
+    let mut known = PLAIN.to_vec();
+    let name = match request["method"].as_str() {
+        Some(COMMAND) => {
+            known.extend(["command", "networkApprovalContext", "additionalPermissions"]);
+            let offered = &params["availableDecisions"];
+            let once = offered
+                .as_array()
+                .is_none_or(|all| all.iter().any(|decision| decision == "accept"));
+            if !once {
+                return Err("it cannot be allowed for one time only");
+            }
+            let network = &params["networkApprovalContext"];
+            let command = text(&params["command"]);
+            let name = match params["kind"].as_str() {
+                None | Some("command") if !network.is_null() => "network access",
+                None | Some("command") => "this command",
+                Some("writeStdin") => "input to a running terminal",
+                Some(_) => return Err("Ruca does not know this kind of command"),
+            };
+            if command.is_none() && network.is_null() {
+                return Err("it does not say which command would run");
+            }
+            input.extend(command.map(|command| ("command".to_owned(), command)));
+            if !network.is_null() {
+                input.push(("network".to_owned(), network_said(network)));
+            }
+            let more = permissions(&params["additionalPermissions"]);
+            if !more.is_empty() {
+                input.push(("also allows".to_owned(), more.join("\n")));
+            }
+            name
+        }
+        Some(FILES) => {
+            known.push("grantRoot");
+            if !params["grantRoot"].is_null() {
+                return Err("it would also allow later changes in a whole folder");
+            }
+            input = changes(&request["changes"])
+                .ok_or("Codex did not say which files would change, and how")?;
+            "these file changes"
+        }
+        Some(PERMISSIONS) => {
+            known.push("permissions");
+            turn = permissions(&params["permissions"]);
+            if turn.is_empty() {
+                return Err("it does not say which permissions it needs");
+            }
+            input.push(("permissions".to_owned(), turn.join("\n")));
+            "more permissions"
+        }
+        Some(QUESTIONS) => return questions(&params["questions"]),
+        Some(ELICITATION) => return Err("Ruca cannot show what an MCP server asks for yet"),
+        _ => return Err("Ruca does not know this kind of request"),
+    };
+    if let Some(cwd) = text(&params["cwd"]) {
+        input.push(("directory".to_owned(), cwd));
+    }
+    // A field of a later version is shown as it is.
+    let rest = params.as_object().into_iter().flatten();
+    let rest = rest.filter(|(key, value)| !known.contains(&key.as_str()) && !value.is_null());
+    let rest = rest.filter(|(key, value)| *key != "environmentId" || *value != "local");
+    input.extend(rest.map(|(key, value)| (key.clone(), value.to_string())));
+    Ok(Wants::Tool(Tool {
+        title: None,
+        name: name.to_owned(),
+        description: None,
+        reason: text(&params["reason"]),
+        path: None,
+        input,
+        once: turn.is_empty(),
+        turn,
+        words: false,
+    }))
+}
+
+fn network_said(context: &Value) -> String {
+    let parts = (context["protocol"].as_str(), context["host"].as_str());
+    match (parts, context.as_object().map(Map::len)) {
+        ((Some(protocol), Some(host)), Some(2)) => format!("{host} ({protocol})"),
+        _ => context.to_string(),
+    }
+}
+
+/// Each permission of a profile on a line, in Codex's own form where this version has no words.
+fn permissions(profile: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut add = |line: String| {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    };
+    let Some(profile) = profile.as_object() else {
+        if !profile.is_null() {
+            add(profile.to_string());
+        }
+        return lines;
+    };
+    for (key, value) in profile.iter().filter(|(_, value)| !value.is_null()) {
+        let files = value.as_object().filter(|_| key == "fileSystem");
+        if key == "network" && *value == json!({"enabled":true}) {
+            add("network access".to_owned());
+        } else if let Some(files) = files {
+            for (key, value) in files.iter().filter(|(_, value)| !value.is_null()) {
+                match (key.as_str(), value.as_array()) {
+                    ("read" | "write", Some(paths)) => {
+                        for path in paths {
+                            let said = path.as_str().map_or(path.to_string(), str::to_owned);
+                            add(format!("{key} {said}"));
+                        }
+                    }
+                    ("entries", Some(entries)) => entries.iter().for_each(|entry| {
+                        add(entry_said(entry).unwrap_or_else(|| entry.to_string()));
+                    }),
+                    _ => add(format!("{key}: {value}")),
+                }
+            }
+        } else {
+            add(format!("{key}: {value}"));
+        }
+    }
+    lines
+}
+
+fn entry_said(entry: &Value) -> Option<String> {
+    let path = match entry["path"]["type"].as_str()? {
+        "path" => entry["path"]["path"].as_str(),
+        "glob_pattern" => entry["path"]["pattern"].as_str(),
+        _ => None,
+    };
+    Some(format!("{} {}", entry["access"].as_str()?, path?))
+}
+
+/// The files first, so that a long diff does not hide the next one.
+fn changes(all: &Value) -> Option<Vec<(String, String)>> {
+    let all = all.as_array().filter(|all| !all.is_empty())?;
+    let mut rows = Vec::new();
+    for change in all {
+        let path = text(&change["path"])?;
+        let kind = change["kind"]["type"].as_str()?;
+        let said = match &change["kind"]["move_path"] {
+            Value::Null => format!("{kind} {path}"),
+            to => format!("{kind} {path} → {}", to.as_str()?),
+        };
+        let diff = change["diff"].as_str()?;
+        rows.push((
+            said,
+            if diff.is_empty() { "(empty)" } else { diff }.to_owned(),
+        ));
+    }
+    if rows.len() > 1 {
+        let files: Vec<_> = rows.iter().map(|(said, _)| said.as_str()).collect();
+        rows.insert(0, ("files".to_owned(), files.join("\n")));
+    }
+    Some(rows)
+}
+
+fn questions(asked: &Value) -> Result<Wants, &'static str> {
+    const UNREADABLE: &str = "Ruca could not read its questions";
+    let all = asked.as_array().ok_or(UNREADABLE)?;
+    if all.iter().any(|question| question["isSecret"] != false) {
+        return Err("it asks for a secret, which Ruca would keep in the conversation");
+    }
+    let ids: Option<BTreeSet<_>> = all.iter().map(|q| text(&q["id"])).collect();
+    if ids.is_none_or(|ids| ids.len() != all.len()) {
+        return Err(UNREADABLE);
+    }
+    super::questions(&json!({"questions":asked}))
+        .map(Wants::Questions)
+        .ok_or(UNREADABLE)
+}
+
+/// What Codex is told instead of a yes. It goes on with the turn.
+pub(super) fn refusal(request: &Value) -> Value {
+    match request["method"].as_str() {
+        Some(COMMAND | FILES) => json!({"decision":"decline"}),
+        Some(PERMISSIONS) => json!({"permissions":{},"scope":"turn"}),
+        Some(QUESTIONS) => json!({"answers":{}}),
+        Some(ELICITATION) => json!({"action":"decline","content":null,"_meta":null}),
+        _ => json!({"error":{"code":-32601,"message":"Ruca does not support this request"}}),
+    }
+}
+
+/// What Codex is told. Only an answer this request offers grants anything.
+pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
+    let wants = read(request).ok();
+    let Some(wants) = wants.filter(|wants| wants.said(answer).is_some()) else {
+        return refusal(request);
+    };
+    match (wants, answer) {
+        (Wants::Tool(_), Answer::Once) => json!({"decision":"accept"}),
+        (Wants::Tool(_), Answer::Turn) => {
+            let mut granted = request["params"]["permissions"].clone();
+            if let Some(granted) = granted.as_object_mut() {
+                granted.retain(|_, value| !value.is_null());
+            }
+            json!({"permissions":granted,"scope":"turn"})
+        }
+        (Wants::Questions(asked), Answer::Picked(picked)) => {
+            let mut answers = Map::new();
+            for (index, (question, picked)) in asked.iter().zip(picked).enumerate() {
+                let options = picked.options.iter();
+                let mut said: Vec<_> = options
+                    .filter_map(|&option| Some(question.options.get(option)?.label.as_str()))
+                    .collect();
+                said.extend(Some(picked.other.trim()).filter(|other| !other.is_empty()));
+                if let Some(id) = request["params"]["questions"][index]["id"].as_str()
+                    && !said.is_empty()
+                {
+                    answers.insert(id.to_owned(), json!({"answers":said}));
+                }
+            }
+            json!({"answers":answers})
+        }
+        _ => refusal(request),
+    }
+}
+
+fn respond(id: &Value, reply: &Value) -> Value {
+    match &reply["error"] {
+        Value::Null => json!({"id":id,"result":reply}),
+        error => json!({"id":id,"error":error}),
+    }
+}
+
+/// The server's input, held open until the turn ends.
+pub(in crate::chat) struct Asker {
+    said: Sender<Said>,
+    thread: String,
+    /// What each file change under way would do, by its thread and item.
+    changes: HashMap<(String, String), Value>,
+}
+
+enum Said {
+    Asked(Value, Value),
+    Withdrawn(Value),
+}
+
+impl Asker {
+    /// Sends `start`, then the answers. The thread gives back whether `start` was sent.
+    pub fn start(
+        store: Store,
+        turn: (Uuid, Uuid),
+        thread: String,
+        input: ChildStdin,
+        start: Value,
+    ) -> (Self, JoinHandle<io::Result<()>>) {
+        let (said, frames) = mpsc::channel();
+        let work = move || {
+            let mut desk = Desk {
+                store,
+                turn,
+                input,
+                waiting: vec![],
+            };
+            let sent = desk.write(&start);
+            desk.run(&frames);
+            sent
+        };
+        let asker = Self {
+            said,
+            thread,
+            changes: HashMap::new(),
+        };
+        (asker, thread::spawn(work))
+    }
+
+    /// Whether the frame was a request to the user, or the end of one.
+    pub fn takes(&mut self, frame: &Value) -> bool {
+        let params = &frame["params"];
+        let of = |item: &Value| {
+            let thread = params["threadId"].as_str().unwrap_or_default();
+            (
+                thread.to_owned(),
+                item.as_str().unwrap_or_default().to_owned(),
+            )
+        };
+        let said = match (frame["method"].as_str(), &frame["id"]) {
+            (Some("serverRequest/resolved"), _) => Said::Withdrawn(params["requestId"].clone()),
+            (Some("item/started"), _) if params["item"]["type"] == "fileChange" => {
+                let item = &params["item"];
+                self.changes
+                    .insert(of(&item["id"]), item["changes"].clone());
+                return false;
+            }
+            (Some("item/fileChange/patchUpdated"), _) => {
+                self.changes
+                    .insert(of(&params["itemId"]), params["changes"].clone());
+                return false;
+            }
+            (Some("item/completed"), _) => {
+                self.changes.remove(&of(&params["item"]["id"]));
+                return false;
+            }
+            (Some(method), id) if !id.is_null() => {
+                let mut request = json!({"method":method,"params":params});
+                if method == FILES {
+                    let changes = self.changes.get(&of(&params["itemId"]));
+                    request["changes"] = changes.cloned().unwrap_or_default();
+                }
+                if params["threadId"]
+                    .as_str()
+                    .is_some_and(|id| id != self.thread)
+                {
+                    request["agent_id"] = params["threadId"].clone();
+                }
+                Said::Asked(id.clone(), request)
+            }
+            _ => return false,
+        };
+        // It fails only once the server's input is gone, which its reader sees too.
+        let _ = self.said.send(said);
+        true
+    }
+}
+
+struct Waiting {
+    id: Value,
+    item: Uuid,
+    request: Value,
+}
+
+struct Desk {
+    store: Store,
+    /// The chat and the turn's session.
+    turn: (Uuid, Uuid),
+    input: ChildStdin,
+    waiting: Vec<Waiting>,
+}
+
+impl Desk {
+    fn run(&mut self, frames: &Receiver<Said>) {
+        let mut chats = None;
+        loop {
+            let said = if self.waiting.is_empty() {
+                frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                frames.recv_timeout(POLL)
+            };
+            if chats.is_none() {
+                chats = self.store.chats().ok();
+            }
+            match said {
+                Ok(Said::Withdrawn(id)) => {
+                    if let Some(at) = self.waiting.iter().position(|asked| asked.id == id) {
+                        let gone = self.waiting.remove(at);
+                        if let Some(chats) = &chats {
+                            let _ = chats.close_ask(gone.item);
+                        }
+                    }
+                }
+                // Asked again, it keeps the card it has.
+                Ok(Said::Asked(id, _)) if self.waiting.iter().any(|asked| asked.id == id) => {}
+                Ok(Said::Asked(id, request)) => match self.open(chats.as_ref(), &request) {
+                    Ok(item) => self.waiting.push(Waiting { id, item, request }),
+                    Err(why) => {
+                        // A refusal has no words for Codex, so the user reads them.
+                        if let Some(chats) = &chats {
+                            let _ = chats.note_refused(self.turn, why);
+                        }
+                        let _ = self.write(&respond(&id, &refusal(&request)));
+                    }
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                // The turn is over: the server withdraws what still waits.
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let Some(chats) = &chats else { continue };
+            for asked in std::mem::take(&mut self.waiting) {
+                // A failed read is tried again: it is no answer.
+                match chats.take_answer(asked.item, &asked.request) {
+                    Ok(None) | Err(_) => self.waiting.push(asked),
+                    Ok(Some(decision)) => {
+                        let _ = self.write(&respond(&asked.id, &decision));
+                    }
+                }
+            }
+        }
+    }
+
+    fn write(&mut self, frame: &Value) -> io::Result<()> {
+        self.input.write_all(format!("{frame}\n").as_bytes())?;
+        self.input.flush()
+    }
+
+    fn open(&self, chats: Option<&Chats>, request: &Value) -> Result<Uuid, &'static str> {
+        let wants = read(request)?;
+        if self.waiting.len() >= MOST_WAITING {
+            return Err("too many requests wait for you already");
+        }
+        let body = request.to_string();
+        if body.len() > REQUEST_LIMIT {
+            return Err("it is too long to show in full");
+        }
+        const UNSHOWN: &str = "Ruca could not show it";
+        let chats = chats.ok_or(UNSHOWN)?;
+        chats.add_ask(self.turn, &wants, &body).map_err(|_| UNSHOWN)
+    }
+}
+
+impl Chats {
+    fn note_refused(&self, turn: (Uuid, Uuid), why: &str) -> io::Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+                 VALUES(?,?,?,?,'','done',?)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    turn.0.to_string(),
+                    turn.1.to_string(),
+                    now(),
+                    format!("Ruca refused a request from Codex: {why}")
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

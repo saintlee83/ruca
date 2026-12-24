@@ -84,6 +84,9 @@ pub(super) struct ImageFiles {
     paths: Vec<PathBuf>,
 }
 impl ImageFiles {
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
     pub(super) fn add_args(&self, command: &mut Command, flag: &str) {
         for path in &self.paths {
             command.arg(flag).arg(path);

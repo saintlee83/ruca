@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Offline Codex 0.180, as `exec --json` and as `app-server`. It runs nothing; it records the replies."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+THREAD = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e"
+HELPER = "01a2a54d-0fdc-7303-a8c5-720a6d808d1f"
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False), flush=True)
+
+
+def note(name, value):
+    with open(name, "a", encoding="utf-8") as f:
+        f.write(json.dumps(value) + "\n")
+
+
+def setting(name, default):
+    return Path(name).read_text().strip() if Path(name).exists() else default
+
+
+if "app-server" not in sys.argv:
+    prompt = sys.stdin.read()
+    if "resume" in sys.argv and "--sandbox" in sys.argv[sys.argv.index("resume"):]:
+        sys.exit("error: unexpected argument '--sandbox' found")
+    note("ran", ["exec", prompt, sys.argv[1:]])
+    emit({"type": "thread.started", "thread_id": THREAD})
+    emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "nobody to ask"}})
+    emit({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 2}})
+    sys.exit(0)
+
+
+def receive():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+
+
+def request(method):
+    said = receive()
+    assert said["method"] == method, said
+    return said
+
+
+hello = request("initialize")
+assert hello["params"]["capabilities"]["experimentalApi"] is True
+emit({"id": hello["id"], "result": {"userAgent": f"ruca/{setting('version', '0.180.0')} (test) (ruca; 1)"}})
+assert receive() == {"method": "initialized"}
+opening = receive()
+given = opening["params"]
+note("opened", opening)
+if Path("silent").exists():
+    sys.exit(1)
+emit({"method": "thread/started", "params": {"thread": {"id": THREAD}}})
+emit({"id": opening["id"], "result": {
+    "thread": {"id": THREAD}, "approvalPolicy": "on-request",
+    "approvalsReviewer": setting("reviewer", "user"),
+    "sandbox": {"type": {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[given["sandbox"]]}}})
+start = request("turn/start")
+note("ran", ["server", start["params"]])
+mode = start["params"]["input"][-1]["text"]
+if mode == "refused start":
+    emit({"id": start["id"], "error": {"code": -32600, "message": "The model is gone"}})
+    receive()
+emit({"id": start["id"], "result": {"turn": {"id": "t"}}})
+print("a hook printed this", flush=True)
+
+
+def tell(method, thread=THREAD, **params):
+    emit({"method": method, "params": {"threadId": thread, "turnId": "t", **params}})
+
+
+def ask(number, method, thread=THREAD, **params):
+    emit({"id": number, "method": method, "params": {
+        "threadId": thread, "turnId": "t", "itemId": f"call_{number}", "startedAtMs": 1, **params}})
+
+
+def reply():
+    said = receive()
+    note("replies", said)
+    tell("serverRequest/resolved", requestId=said["id"])
+    return said.get("result")
+
+
+def finish(status="completed", error=None):
+    tell("thread/tokenUsage/updated", tokenUsage={"total": {
+        "inputTokens": 30, "cachedInputTokens": 20, "outputTokens": 7, "reasoningOutputTokens": 3}})
+    tell("item/completed", item={"type": "agentMessage", "id": "m", "text": "done"})
+    tell("turn/completed", turn={"id": "t", "status": status, "error": error})
+    # The server stays until its input ends.
+    if sys.stdin.readline():
+        note("late", True)
+
+
+COMMAND = "item/commandExecution/requestApproval"
+FILES = "item/fileChange/requestApproval"
+command = {"kind": "command", "command": "/bin/zsh -lc 'echo \u202ehi'", "cwd": "/work",
+           "environmentId": "local", "reason": "Needs to write",
+           "proposedExecpolicyAmendment": ["echo"], "availableDecisions": ["accept", "cancel"]}
+tell("turn/started", turn={"id": "t"})
+if mode == "command":
+    item = {"type": "commandExecution", "id": "call_0", "command": command["command"]}
+    tell("item/started", item={**item, "status": "inProgress"})
+    ask(0, COMMAND, **command, additionalPermissions={
+        "network": {"enabled": True},
+        "fileSystem": {"read": None, "write": ["/etc"], "entries": [
+            {"path": {"type": "path", "path": "/etc"}, "access": "write"}]}})
+    accepted = reply() == {"decision": "accept"}
+    tell("item/completed", item={**item, "status": "completed" if accepted else "declined",
+                                 "exitCode": 0 if accepted else None, "aggregatedOutput": "hi"})
+elif mode == "files":
+    changes = [{"path": "/work/a", "kind": {"type": "add"}, "diff": "one\n"},
+               {"path": "/work/b", "kind": {"type": "update", "move_path": "/work/c"}, "diff": "@@\n-x\n+y\n"}]
+    tell("item/started", thread=HELPER, item={
+        "type": "fileChange", "id": "call_0", "changes": changes, "status": "inProgress"})
+    ask(0, FILES, thread=HELPER, reason=None, grantRoot=None)
+    reply()
+elif mode == "more":
+    ask("p", "item/permissions/requestApproval", cwd="/work", reason="Fetch",
+        permissions={"network": {"enabled": True}, "fileSystem": None})
+    reply()
+    choices = [{"label": "A", "description": "first"}, {"label": "B", "description": ""}]
+    ask("q", "item/tool/requestUserInput", isBlocking=False, questions=[
+        {"id": "one", "header": "H", "question": "Which?", "isOther": True, "isSecret": False, "options": choices},
+        {"id": "two", "header": "H", "question": "Why?", "isOther": True, "isSecret": False, "options": None}])
+    reply()
+elif mode == "refused":
+    ask(1, FILES, reason=None, grantRoot=None)
+    ask(2, "item/tool/requestUserInput", questions=[
+        {"id": "s", "question": "Password?", "isSecret": True, "options": None}])
+    ask(3, "mcpServer/elicitation/request", mode="form", message="Name?")
+    ask(4, "later/kind", power="all")
+    for _ in range(4):
+        reply()
+elif mode in ("stop", "crash", "withdrawn"):
+    ask(0, COMMAND, **command)
+    if mode == "crash":
+        while not Path("asked").exists():
+            pass
+        os.kill(os.getpid(), signal.SIGKILL)
+    while mode == "stop" or not Path("withdraw").exists():
+        signal.pause() if mode == "stop" else None
+    tell("serverRequest/resolved", requestId=0)
+elif mode == "worker":
+    ask(0, COMMAND, **command)
+    while not Path("asked").exists():
+        pass
+    os.kill(os.getppid(), signal.SIGKILL)
+    note("replies", receive())
+elif mode == "reviewed":
+    tell("item/autoApprovalReview/started", review={})
+elif mode == "limit":
+    finish("failed", {"message": "You've hit your usage limit. Try again later."})
+elif mode == "broken":
+    print('{"id": 1, "method"', flush=True)
+finish()
