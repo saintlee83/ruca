@@ -267,6 +267,40 @@ impl Pulls {
         self.list_stale = true;
         self.holds_work().then_some(self)
     }
+    /// What is left of the page of a removed project: a write that still has to report, then
+    /// its failure. True once there is nothing more to say.
+    pub(crate) fn detached(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.read.is_some() {
+            return true;
+        }
+        if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
+            self.pending = None;
+            match reply {
+                Ok(Reply::Merge(Err(error))) | Err(error) => self.error = Some(error),
+                Ok(_) => self.error = None,
+            }
+        }
+        let waiting = self.pending.is_some();
+        if !waiting && self.error.is_none() {
+            return true;
+        }
+        let mut close = false;
+        egui::Frame::new().inner_margin(12).show(ui, |ui| {
+            ui.heading("Project removed");
+            if let Some(detail) = &self.detail {
+                let rev = detail.revision();
+                ui.label(format!("{} #{}", rev.repo, rev.number));
+            }
+            if let Some(error) = self.error.as_ref().filter(|_| !waiting) {
+                ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
+                close = controls::ghost_button(ui, true, "Close").clicked();
+            } else {
+                ui.spinner();
+                ui.label("Waiting for GitHub to confirm the submitted change…");
+            }
+        });
+        close
+    }
     #[cfg(test)]
     pub(crate) fn drafting(path: &Path, title: &str) -> Self {
         let mut pulls = Self::unloaded_tasks(path);

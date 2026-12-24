@@ -85,7 +85,11 @@ impl Scope {
     }
 
     pub(crate) fn editing(&self) -> bool {
-        self.batch.as_ref().is_some_and(|b| matches!(&b.detail,Some((_,Detail::Issue(_,panel))) if !panel.can_refresh_automatically()))
+        let detail = self.batch.as_ref().and_then(|batch| batch.detail.as_ref());
+        detail.is_some_and(|(_, detail)| match detail {
+            Detail::Issue(_, panel) => !panel.can_refresh_automatically(),
+            Detail::Pull(pulls) => pulls.holds_work(),
+        })
     }
     pub(crate) fn leave(&mut self) {
         self.batch = None;
@@ -123,9 +127,11 @@ impl Scope {
         if let Some((project, detail)) = &mut batch.detail
             && !present(&project.path)
         {
-            if let Detail::Issue(row, panel) = detail
-                && !panel.detached(ui, row)
-            {
+            let retired = match detail {
+                Detail::Issue(row, panel) => panel.detached(ui, row),
+                Detail::Pull(pulls) => pulls.detached(ui),
+            };
+            if !retired {
                 return false;
             }
             batch.detail = None;
@@ -954,6 +960,63 @@ mod tests {
         h.get_by_label("Discard drafts").click();
         h.run_steps(3);
         assert!(!h.state().project_tasks.active());
+        Ok(())
+    }
+
+    #[test]
+    fn removing_the_project_of_an_open_pull_request_still_reports_a_merge_under_way()
+    -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for refused in [true, false] {
+            let root = tmp.path().join(refused.to_string());
+            std::fs::create_dir(&root)?;
+            let mut app = app(&root)?;
+            loaded(&mut app);
+            let removed = app.projects[0].clone();
+            let mut h = Harness::builder()
+                .with_size(vec2(960., 620.))
+                .build_ui_state(
+                    |ui, app: &mut Desktop| {
+                        app.selected_tasks(ui);
+                    },
+                    app,
+                );
+            let (reply, replies) = std::sync::mpsc::channel();
+            let pulls = Pulls::merging(&removed.path, &h.ctx, replies);
+            let batch = h.state_mut().project_tasks.batch.as_mut().unwrap();
+            batch.detail = Some((removed.clone(), Detail::Pull(Box::new(pulls))));
+            // Nothing else may take the place of the page meanwhile.
+            assert!(h.state().project_tasks.editing());
+            h.state_mut().projects.retain(|p| p.path != removed.path);
+            h.run_steps(3);
+            h.get_by_label("Project removed");
+            h.get_by_label("Waiting for GitHub to confirm the submitted change…");
+            let result = if refused {
+                Err(io::Error::other("It conflicts."))
+            } else {
+                Ok(())
+            };
+            reply.send(result).unwrap();
+            let waiting = |h: &Harness<'_, Desktop>| {
+                let label = "Waiting for GitHub to confirm the submitted change…";
+                h.query_by_label(label).is_some()
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while waiting(&h) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                h.run_steps(1);
+            }
+            if refused {
+                h.get_by_label("owner/repo #7");
+                h.get_by_label("It conflicts.");
+                h.get_by_label("Close").click();
+            }
+            h.run_steps(3);
+            // Back to the list of the projects that are left.
+            h.get_by_label("web #8 Second");
+            assert_eq!(h.state().project_tasks.selected.len(), 1);
+        }
         Ok(())
     }
 }
