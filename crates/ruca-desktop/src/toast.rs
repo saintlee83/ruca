@@ -59,6 +59,19 @@ pub fn info(ctx: &egui::Context, text: impl Into<String>) {
     );
 }
 
+/// Something that went wrong beside an action that worked. It is said nowhere else, so it
+/// stays until it is closed.
+pub fn warning(ctx: &egui::Context, text: impl Into<String>) {
+    push(
+        ctx,
+        Notice {
+            text: text.into(),
+            stays: f64::INFINITY,
+            ..Default::default()
+        },
+    );
+}
+
 /// Orca's toast with a description and an action, staying `stays` seconds. It replaces one
 /// with the same `key`; [`acted`] says when its action was clicked.
 pub fn action(
@@ -163,8 +176,14 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
             .inner_margin(Margin::symmetric(12, 10))
             .shadow(ctx.style().visuals.popup_shadow)
     };
-    egui::Area::new(egui::Id::new("ruca-toast-stack"))
+    // A screen reader reads a notice out when it comes, as the web's live regions.
+    let say = |id: egui::Id, live: egui::accesskit::Live| {
+        ctx.accesskit_node_builder(id, |node| node.set_live(live));
+    };
+    let stack = egui::Area::new(egui::Id::new("ruca-toast-stack"))
         .order(egui::Order::Foreground)
+        // Its buttons take the keyboard, the stack itself has nothing to press.
+        .sense(egui::Sense::CLICK)
         .anchor(
             Align2::RIGHT_BOTTOM,
             vec2(-16.0, -(STATUS_BAR_HEIGHT + 12.0)),
@@ -175,7 +194,8 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
             if let Some(text) = &shown_error {
                 card(theme::mix(p.destructive, 0.5, p.popover)).show(ui, |ui| {
                     ui.set_width(336.0);
-                    ui.label(RichText::new(text).size(13.0).color(p.destructive));
+                    let said = ui.label(RichText::new(text).size(13.0).color(p.destructive));
+                    say(said.id, egui::accesskit::Live::Assertive);
                     ui.horizontal(|ui| {
                         if ui.small_button("Copy error details").clicked() {
                             ui.ctx().copy_text(text.clone());
@@ -197,7 +217,7 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                     let mut title = |ui: &mut egui::Ui| {
                         let text = RichText::new(&notice.text).size(13.0).color(p.foreground);
                         if more.details.is_empty() && more.link.is_none() {
-                            ui.label(text);
+                            say(ui.label(text).id, egui::accesskit::Live::Polite);
                         } else {
                             // Orca's chevron after the title opens what the card holds back.
                             let chevron = if more.open {
@@ -206,10 +226,10 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                                 Icon::ChevronRight
                             };
                             let icon = icons::widget(chevron, 12.0, p.muted_foreground);
-                            if ui
-                                .add(egui::Button::new((text, icon)).frame(false))
-                                .clicked()
-                            {
+                            let title = ui.add(egui::Button::new((text, icon)).frame(false));
+                            ctx.accesskit_node_builder(title.id, |n| n.set_expanded(more.open));
+                            say(title.id, egui::accesskit::Live::Polite);
+                            if title.clicked() {
                                 folded = Some(at);
                             }
                         }
@@ -266,7 +286,7 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                                     ui.spacing_mut().interact_size.y = 0.0;
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(detail);
+                                        say(ui.label(detail).id, egui::accesskit::Live::Polite);
                                         if ui.link(RichText::new(label).size(12.0)).clicked() {
                                             clicked(key);
                                             done = Some(at);
@@ -274,9 +294,7 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                                     });
                                 });
                             }
-                            None => {
-                                ui.label(detail);
-                            }
+                            None => say(ui.label(detail).id, egui::accesskit::Live::Polite),
                         }
                     }
                     if let Some((label, key)) = notice.action.as_ref().filter(|_| beside.is_none())
@@ -333,11 +351,64 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                 }
             });
         });
+    // As Orca's, a notice does not leave while it is read or one of its buttons has the focus.
+    let layer = stack.response.layer_id;
+    let focused = ctx.memory(|m| m.focused());
+    let read = ctx
+        .pointer_hover_pos()
+        .is_some_and(|at| stack.response.rect.contains(at))
+        || focused.is_some_and(|id| ctx.read_response(id).is_some_and(|r| r.layer_id == layer));
+    if read {
+        let passed = ctx.input(|i| f64::from(i.unstable_dt));
+        ctx.data_mut(|d| {
+            for notice in d.get_temp_mut_or_default::<Vec<Notice>>(notices_id()) {
+                notice.shown_at += passed;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_is_read_out_and_waits_while_its_button_has_the_focus() {
+        use egui::accesskit::Live;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = egui_kittest::Harness::builder()
+            .with_step_dt(0.5)
+            .build(|ctx| show(ctx, &mut Some("It broke".into()), false));
+        action(
+            &h.ctx,
+            "Kept",
+            "The draft is here.",
+            "Reopen",
+            "reopen",
+            4.0,
+        );
+        warning(&h.ctx, "Could not save its source");
+        h.run_steps(2);
+        for (text, live) in [
+            ("It broke", Live::Assertive),
+            ("Kept", Live::Polite),
+            ("The draft is here.", Live::Polite),
+        ] {
+            assert_eq!(h.get_by_label(text).accesskit_node().live(), live, "{text}");
+        }
+        h.get_by_label("Reopen").focus();
+        h.run_steps(20);
+        h.get_by_label("Reopen");
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        h.run_steps(20);
+        assert!(h.query_by_label("Reopen").is_none());
+        // Only its Close button takes away what is said nowhere else.
+        h.get_by_label("Could not save its source");
+        h.get_by_label("Close").focus();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.query_by_label("Could not save its source").is_none());
+    }
 
     #[test]
     fn a_notice_leaves_after_a_few_seconds_and_an_error_waits_to_be_read() {
