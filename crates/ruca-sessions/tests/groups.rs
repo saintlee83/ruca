@@ -907,6 +907,62 @@ fn a_paused_member_says_so_and_the_others_answer_with_their_own_settings() {
 }
 
 #[test]
+fn a_run_stops_when_its_folder_is_gone_and_explains_one_that_was_replaced() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    let wait = "WAIT_FIXTURE";
+    f.ok(&["bot", "save-prompt", &bot, "--name", wait, "--prompt", wait]);
+    let cli = |args: &[&str]| f.cmd(&[&["run", "--cwd", "a"], args].concat());
+    let start = || {
+        let (run, task) = (key(), key());
+        for args in [
+            &["create", "--objective", wait, "--id", &run][..],
+            &[
+                "task-add", &run, "--bot", &bot, "--saved", wait, "--id", &task,
+            ],
+        ] {
+            check(cli(args).output().unwrap());
+        }
+        let started = check(cli(&["start", &run, &task]).output().unwrap());
+        let worker: Value = serde_json::from_str(&started).unwrap();
+        (run, worker)
+    };
+    let ((first, stopped), (second, other)) = (start(), start());
+    let end = Instant::now() + Duration::from_secs(90);
+    while fs::read_to_string(f.path("a/count")).unwrap_or_default() != "run\nrun\n" {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let asked = |worker: &Value| {
+        let id = worker["session"].as_str().unwrap().parse().unwrap();
+        store.open(id).unwrap().stop_requested().unwrap()
+    };
+
+    fs::rename(f.path("a"), f.path("moved")).unwrap();
+    let run: Value =
+        serde_json::from_str(&check(cli(&["stop", &first]).output().unwrap())).unwrap();
+    assert_eq!(run["state"], "stopped");
+    assert!(asked(&stopped) && !asked(&other));
+
+    fs::create_dir(f.path("a")).unwrap();
+    let refused = cli(&["stop", &second]).output().unwrap();
+    let message = String::from_utf8_lossy(&refused.stderr);
+    let chat = other["task"]["chat"].as_str().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        message.contains(&format!("`ruca-session chat cancel {chat}`")),
+        "{message}"
+    );
+    assert!(!asked(&other));
+    f.ok(&["chat", "cancel", chat]);
+    while !cli(&["stop", &second]).output().unwrap().status.success() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn coordinate_exits_with_an_error_unless_the_run_completed() {
     let f = Fixture::new();
     let bot = f.bot("a");
