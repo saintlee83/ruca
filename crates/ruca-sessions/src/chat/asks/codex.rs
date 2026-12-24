@@ -1,7 +1,8 @@
 //! What Codex asks in a turn over its app-server: to run a command, to change files, for more
 //! permissions, and its questions. A request is kept as `method`, `params` and, for a file change,
 //! the `changes` its item named. A yes grants only what the card shows, and only for this once or
-//! for the turn: what Codex offers for the whole session or for good is not taken.
+//! for the turn: what Codex offers for the whole session or for good is not taken. The desk that
+//! waits for the answers also serves the agents of `asks/acp.rs`.
 use super::*;
 use std::collections::HashMap;
 
@@ -87,6 +88,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
             "more permissions"
         }
         Some(QUESTIONS) => return questions(&params["questions"]),
+        Some(acp::METHOD) => return acp::read(request),
         Some(ELICITATION) => return Err("Ruca cannot show what an MCP server asks for yet"),
         _ => return Err("Ruca does not know this kind of request"),
     };
@@ -213,6 +215,7 @@ pub(super) fn refusal(request: &Value) -> Value {
         Some(COMMAND | FILES) => json!({"decision":"decline"}),
         Some(PERMISSIONS) => json!({"permissions":{},"scope":"turn"}),
         Some(QUESTIONS) => json!({"answers":{}}),
+        Some(acp::METHOD) => acp::refusal(request),
         Some(ELICITATION) => json!({"action":"decline","content":null,"_meta":null}),
         _ => json!({"error":{"code":-32601,"message":"Ruca does not support this request"}}),
     }
@@ -220,6 +223,9 @@ pub(super) fn refusal(request: &Value) -> Value {
 
 /// What Codex is told. Only an answer this request offers grants anything.
 pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
+    if request["method"] == acp::METHOD {
+        return acp::decision(request, answer);
+    }
     let wants = read(request).ok();
     let Some(wants) = wants.filter(|wants| wants.said(answer).is_some()) else {
         return refusal(request);
@@ -268,9 +274,11 @@ pub(in crate::chat) struct Asker {
     changes: HashMap<(String, String), Value>,
 }
 
-enum Said {
+pub(super) enum Said {
     Asked(Value, Value),
     Withdrawn(Value),
+    /// To the agent, as it is.
+    Write(Value),
 }
 
 impl Asker {
@@ -284,12 +292,7 @@ impl Asker {
     ) -> (Self, JoinHandle<io::Result<()>>) {
         let (said, frames) = mpsc::channel();
         let work = move || {
-            let mut desk = Desk {
-                store,
-                turn,
-                input,
-                waiting: vec![],
-            };
+            let mut desk = Desk::new(store, turn, Provider::Codex, Box::new(input));
             let sent = desk.write(&start);
             desk.run(&frames);
             sent
@@ -357,16 +360,32 @@ struct Waiting {
     request: Value,
 }
 
-struct Desk {
+pub(super) struct Desk {
     store: Store,
     /// The chat and the turn's session.
     turn: (Uuid, Uuid),
-    input: ChildStdin,
+    provider: Provider,
+    input: Box<dyn Write + Send>,
     waiting: Vec<Waiting>,
 }
 
 impl Desk {
-    fn run(&mut self, frames: &Receiver<Said>) {
+    pub fn new(
+        store: Store,
+        turn: (Uuid, Uuid),
+        provider: Provider,
+        input: Box<dyn Write + Send>,
+    ) -> Self {
+        Self {
+            store,
+            turn,
+            provider,
+            input,
+            waiting: vec![],
+        }
+    }
+
+    pub fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         loop {
             let said = if self.waiting.is_empty() {
@@ -378,11 +397,18 @@ impl Desk {
                 chats = self.store.chats().ok();
             }
             match said {
+                Ok(Said::Write(frame)) => {
+                    let _ = self.write(&frame);
+                }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.waiting.iter().position(|asked| asked.id == id) {
                         let gone = self.waiting.remove(at);
                         if let Some(chats) = &chats {
                             let _ = chats.close_ask(gone.item);
+                        }
+                        // Codex settled it itself; the others wait for an answer still.
+                        if self.provider != Provider::Codex {
+                            let _ = self.respond(&gone.id, &acp::cancelled());
                         }
                     }
                 }
@@ -393,9 +419,9 @@ impl Desk {
                     Err(why) => {
                         // A refusal has no words for Codex, so the user reads them.
                         if let Some(chats) = &chats {
-                            let _ = chats.note_refused(self.turn, why);
+                            let _ = chats.note_refused(self.turn, self.provider, why);
                         }
-                        let _ = self.write(&respond(&id, &refusal(&request)));
+                        let _ = self.respond(&id, &refusal(&request));
                     }
                 },
                 Err(RecvTimeoutError::Timeout) => {}
@@ -408,11 +434,19 @@ impl Desk {
                 match chats.take_answer(asked.item, &asked.request) {
                     Ok(None) | Err(_) => self.waiting.push(asked),
                     Ok(Some(decision)) => {
-                        let _ = self.write(&respond(&asked.id, &decision));
+                        let _ = self.respond(&asked.id, &decision);
                     }
                 }
             }
         }
+    }
+
+    fn respond(&mut self, id: &Value, reply: &Value) -> io::Result<()> {
+        let mut frame = respond(id, reply);
+        if self.provider != Provider::Codex {
+            frame["jsonrpc"] = "2.0".into();
+        }
+        self.write(&frame)
     }
 
     fn write(&mut self, frame: &Value) -> io::Result<()> {
@@ -436,7 +470,12 @@ impl Desk {
 }
 
 impl Chats {
-    fn note_refused(&self, turn: (Uuid, Uuid), why: &str) -> io::Result<()> {
+    fn note_refused(&self, turn: (Uuid, Uuid), provider: Provider, why: &str) -> io::Result<()> {
+        let agent = match provider {
+            Provider::Copilot => "Copilot",
+            Provider::Gemini => "Gemini",
+            _ => "Codex",
+        };
         self.db
             .execute(
                 "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
@@ -446,7 +485,7 @@ impl Chats {
                     turn.0.to_string(),
                     turn.1.to_string(),
                     now(),
-                    format!("Ruca refused a request from Codex: {why}")
+                    format!("Ruca refused a request from {agent}: {why}")
                 ],
             )
             .map_err(db_err)?;

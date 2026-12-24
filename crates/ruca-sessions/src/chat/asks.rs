@@ -1,8 +1,8 @@
 //! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or its questions. Claude's are here, Codex's in `asks/codex.rs`. The worker writes each request
-//! down and waits, however long it takes; any window of the profile can answer it, also one opened
-//! later. Without an answer nothing runs. [`super::questions`] is the narrower way for remote
-//! callers.
+//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, and Copilot's and Gemini's in
+//! `asks/acp.rs`. The worker writes each request down and waits, however long it takes; any window
+//! of the profile can answer it, also one opened later. Without an answer nothing runs.
+//! [`super::questions`] is the narrower way for remote callers.
 use super::{
     Admission, Chats, Connection, PROMPT_LIMIT, Provider, Store, Uuid, codex_server, db_err,
     invalid, now, params, plans, queued::steers,
@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+pub(super) mod acp;
 pub(super) mod codex;
 
 const POLL: Duration = Duration::from_millis(200);
@@ -166,6 +167,27 @@ fn covers(rule: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// Every argument of a call. What it acts on is the first thing to read.
+fn arguments(input: &Map<String, Value>) -> Vec<(String, String)> {
+    let first = [
+        "command",
+        "file_path",
+        "fileName",
+        "notebook_path",
+        "path",
+        "url",
+    ];
+    let mut keys: Vec<&String> = input.keys().collect();
+    keys.sort_by_key(|key| first.iter().position(|f| f == key).unwrap_or(first.len()));
+    let said = |key: &String| match &input[key] {
+        Value::String(text) => text.clone(),
+        value => value.to_string(),
+    };
+    keys.into_iter()
+        .map(|key| (key.clone(), said(key)))
+        .collect()
+}
+
 impl Wants {
     /// Reads a `can_use_tool` request, or says why it cannot be shown.
     fn read(request: &Value) -> Result<Self, &'static str> {
@@ -193,14 +215,6 @@ impl Wants {
             let file = text(&request["input"]["planFilePath"]);
             return Ok(Self::Plan(Plan { text: plan, file }));
         }
-        // What a call acts on is the first thing to read.
-        let first = ["command", "file_path", "notebook_path", "path", "url"];
-        let mut keys: Vec<&String> = input.keys().collect();
-        keys.sort_by_key(|key| first.iter().position(|f| f == key).unwrap_or(first.len()));
-        let said = |key: &String| match &input[key] {
-            Value::String(text) => text.clone(),
-            value => value.to_string(),
-        };
         let rules = request["permission_suggestions"].as_array();
         let turn = rules
             .filter(|_| request["suppress_always_allow_rule"] != true)
@@ -212,10 +226,7 @@ impl Wants {
             description: text(&request["description"]),
             reason: text(&request["decision_reason"]),
             path: text(&request["blocked_path"]),
-            input: keys
-                .into_iter()
-                .map(|key| (key.clone(), said(key)))
-                .collect(),
+            input: arguments(input),
             turn,
             once: true,
             words: true,
@@ -723,7 +734,11 @@ impl Chats {
             Provider::Codex => {
                 codex_server::sandbox(self.stored_options(chat)?.permission.as_deref()).is_some()
             }
-            _ => false,
+            // Gemini asks only in a turn with pictures: its others run without the protocol.
+            Provider::Copilot | Provider::Gemini => {
+                self.stored_options(chat)?.permission.as_deref() != Some("full-access")
+            }
+            Provider::OpenCode | Provider::Unsupported => false,
         };
         Ok(able && !self.managed(chat)?)
     }

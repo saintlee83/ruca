@@ -338,3 +338,29 @@ fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
     assert_eq!(f.answer(&more), Some(json!("turn")));
     Ok(())
 }
+
+#[test]
+fn a_copilot_card_shows_the_command_and_offers_one_time_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let item = f.ask("this command", json!({}));
+    let request = json!({"method":"session/request_permission","params":{
+        "toolCall":{"title":"Tidy\u{202e} up","kind":"execute","rawInput":{"command":"rm -r build"}},
+        "options":[{"optionId":"a","kind":"allow_once"},{"optionId":"b","kind":"allow_always"},
+            {"optionId":"c","kind":"reject_once"}]}});
+    f.db.execute(
+        "UPDATE chat_asks SET request=? WHERE item=?",
+        [&request.to_string(), &item],
+    )
+    .unwrap();
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Allow this command?"));
+    assert!(says(&h, "Tidy⟨U+202E⟩ up") && says(&h, "rm -r build"));
+    for absent in ["Allow for the rest of this turn", "Deny and send"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent}");
+    }
+    press(&mut h, "Allow");
+    until(&mut h, "the row", |h| says(h, "You allowed this command"));
+    assert_eq!(f.answer(&item), Some(json!("once")));
+    Ok(())
+}

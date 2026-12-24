@@ -2,7 +2,9 @@
 //! each turn, which opens the saved session again. Terminals and chats share Copilot's session
 //! store, so either can continue what the other began.
 use super::{
-    Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid, db_err,
+    Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid,
+    asks::acp::Asker,
+    db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
     invalid, params, steps, subagents,
@@ -67,10 +69,16 @@ struct Peer<W, R> {
     input: W,
     output: R,
     last: u64,
+    /// Once somebody can answer what Copilot asks. It has the input then.
+    asker: Option<Asker>,
 }
 
 impl<W: Write, R: BufRead> Peer<W, R> {
     fn send(&mut self, value: &Value) -> io::Result<()> {
+        if let Some(asker) = &self.asker {
+            asker.send(value);
+            return Ok(());
+        }
         let mut line = serde_json::to_vec(value)?;
         line.push(b'\n');
         self.input.write_all(&line)?;
@@ -106,6 +114,9 @@ impl<W: Write, R: BufRead> Peer<W, R> {
         self.send(&json!({"jsonrpc":"2.0","id":self.last,"method":method,"params":params}))?;
         loop {
             let frame = self.read()?;
+            if self.asker.as_mut().is_some_and(|asker| asker.takes(&frame)) {
+                continue;
+            }
             match (frame["method"].as_str(), frame.get("id")) {
                 (Some("session/request_permission"), Some(id)) => {
                     let outcome = refusal(&frame["params"]);
@@ -163,14 +174,16 @@ fn failure(error: &Value) -> io::Error {
     io::Error::other(format!("Copilot: {said}"))
 }
 
-/// Nobody can answer during a turn, so what Copilot asks for is refused, by its kind and never
-/// by its name.
-fn refusal(asked: &Value) -> Value {
-    let refuse = asked["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
+/// How a request nobody allows is refused: by its kind and never by its name, and not with an
+/// option that another one could be taken for.
+pub(super) fn refusal(asked: &Value) -> Value {
+    let offered = || asked["options"].as_array().into_iter().flatten();
+    let refuse = offered()
         .find(|option| option["kind"] == "reject_once")
+        .filter(|refuse| {
+            let same = offered().filter(|option| option["optionId"] == refuse["optionId"]);
+            same.count() == 1
+        })
         .and_then(|option| option["optionId"].as_str());
     match refuse {
         Some(id) => json!({"outcome":"selected","optionId":id}),
@@ -253,7 +266,7 @@ fn prepare<W: Write, R: BufRead>(
             "Full access needs Copilot CLI 1.0.119 or later. Update Copilot, or choose Ask for approval",
         ));
     }
-    // Older versions ask for each permission, and every request is refused.
+    // Older versions ask for each permission.
     Ok(None)
 }
 
@@ -403,7 +416,7 @@ impl Chats {
         previous: Option<&str>,
         (full_access, version): (bool, Version),
         message: Message,
-        (input, output): (impl Write, impl BufRead),
+        (input, output): (impl Write + Send + 'static, impl BufRead),
     ) -> io::Result<()> {
         let blocks = match message {
             Message::Stdin(text) => vec![json!({"type":"text","text":text})],
@@ -416,9 +429,10 @@ impl Chats {
             )));
         }
         let mut peer = Peer {
-            input,
+            input: Box::new(input) as Box<dyn Write + Send>,
             output,
             last: 0,
+            asker: None,
         };
         let init = peer.request(
             "initialize",
@@ -491,6 +505,13 @@ impl Chats {
         let mut apart = false;
         let mut last_update: Option<Instant> = None;
         let prompt = json!({"sessionId":session,"prompt":blocks});
+        if !full_access && self.asks_enabled(sid)? {
+            let input = std::mem::replace(&mut peer.input, Box::new(io::sink()));
+            let turn = (chat.id, sid);
+            let store = self.store.clone();
+            let asker = Asker::start(store, turn, Provider::Copilot, session, input);
+            peer.asker = Some(asker);
+        }
         let outcome = peer.request("session/prompt", prompt, |event| {
             if event["sessionId"] != session {
                 return Ok(());

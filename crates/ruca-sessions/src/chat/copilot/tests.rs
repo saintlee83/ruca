@@ -9,6 +9,7 @@ fn peer(lines: &[Value]) -> Peer<Vec<u8>, Cursor<Vec<u8>>> {
         input: vec![],
         output: Cursor::new(said.into_bytes()),
         last: 0,
+        asker: None,
     }
 }
 
@@ -112,6 +113,10 @@ fn what_copilot_asks_for_is_refused_by_kind_and_never_allowed() {
             json!([{"optionId":"reject","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]),
         ),
         ask(8, json!([{"optionId":"yes","kind":"allow_always"}])),
+        ask(
+            10,
+            json!([{"optionId":"x","kind":"allow_once"},{"optionId":"x","kind":"reject_once"}]),
+        ),
         json!({"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}),
         json!({"jsonrpc":"2.0","id":1,"result":{}}),
     ]);
@@ -123,7 +128,8 @@ fn what_copilot_asks_for_is_refused_by_kind_and_never_allowed() {
         json!({"outcome":"selected","optionId":"no"})
     );
     assert_eq!(sent[2]["result"]["outcome"], json!({"outcome":"cancelled"}));
-    assert_eq!(sent[3]["error"]["code"], -32601);
+    assert_eq!(sent[3]["result"]["outcome"], json!({"outcome":"cancelled"}));
+    assert_eq!(sent[4]["error"]["code"], -32601);
 }
 
 #[test]
