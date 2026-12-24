@@ -1,5 +1,5 @@
 use super::{
-    Ask, Catalog, Desktop, Icon, Visit,
+    Ask, Catalog, Desktop, Icon, Preferences, Visit,
     catalog::{Listed, Show, Sort, requires_attention, unread, working},
     controls, icons, theme,
 };
@@ -73,7 +73,8 @@ impl Desktop {
                     }
                 });
                 let options = controls::small_icon_button(ui, Icon::Sliders, "Bot options");
-                if self.settings.bots.show != Show::All || self.settings.bots.workspace_only {
+                let prefs = &self.settings.bots;
+                if prefs.show != Show::All || prefs.workspace_only || prefs.hide_paused {
                     ui.painter().circle_filled(
                         options.rect.right_top() + vec2(-3., 3.),
                         2.5,
@@ -130,6 +131,7 @@ impl Desktop {
             ui.selectable_value(&mut prefs.show, show, show.label());
         }
         ui.checkbox(&mut prefs.workspace_only, "Current workspace only");
+        ui.checkbox(&mut prefs.hide_paused, "Hide paused bots");
         ui.separator();
         let label = if prefs.above_projects {
             "Move below Projects"
@@ -250,7 +252,37 @@ impl Desktop {
         let shown = self
             .bot_list
             .filtered(&self.settings.bots, &self.settings.hidden_bots, active);
-        if shown.is_empty() && groups.is_empty() {
+        let prefs = &self.settings.bots;
+        let paused = if prefs.hide_paused {
+            let all = Preferences {
+                hide_paused: false,
+                ..prefs.clone()
+            };
+            let all = self
+                .bot_list
+                .filtered(&all, &self.settings.hidden_bots, active);
+            all.len() - shown.len()
+        } else {
+            0
+        };
+        let nothing = shown.is_empty() && groups.is_empty();
+        let searching = self
+            .bot_list
+            .search
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+        if paused > 0 && (nothing || searching) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(match (searching, paused) {
+                    (false, _) => "Paused bots are hidden.".to_owned(),
+                    (true, 1) => "1 paused match".to_owned(),
+                    (true, count) => format!("{count} paused matches"),
+                });
+                if ui.small_button("Show paused bots").clicked() {
+                    self.settings.bots.hide_paused = false;
+                }
+            });
+        } else if nothing {
             if self.bot_list.visible(&self.settings).next().is_none() {
                 ui.weak("All bots are hidden.");
                 if ui.small_button("Manage hidden bots").clicked() {
@@ -419,6 +451,10 @@ impl Desktop {
                     ui.separator();
                     if controls::menu_item(ui, Icon::EyeOff, "Hide from sidebar").clicked() {
                         *asked = Some(Ask::Hide(bot.id));
+                        ui.close();
+                    }
+                    if controls::menu_item(ui, Icon::Trash2, "Delete bot…").clicked() {
+                        *asked = Some(Ask::Delete(bot.id));
                         ui.close();
                     }
                 });

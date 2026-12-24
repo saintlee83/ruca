@@ -180,7 +180,7 @@ fn empty(db: &Connection, id: Uuid) -> io::Result<bool> {
     Ok(true)
 }
 
-fn fence(tx: &Transaction<'_>) -> io::Result<()> {
+pub(super) fn fence(tx: &Transaction<'_>) -> io::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS retired_bots(bot TEXT PRIMARY KEY,revision TEXT NOT NULL);",
     )

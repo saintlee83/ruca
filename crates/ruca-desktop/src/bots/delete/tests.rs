@@ -1,0 +1,250 @@
+use super::*;
+use crate::bots::{
+    HOME, Visit,
+    groups::tests::secondary,
+    tests::{Window, pressed, setup, wait},
+};
+use egui_kittest::kittest::{By, Queryable};
+use std::{io, path::Path};
+
+fn turn(root: &Path, chat: Uuid, state: &str) -> io::Result<()> {
+    let db = rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3"))
+        .map_err(io::Error::other)?;
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,'Go','All built',?,?)",
+        rusqlite::params![
+            chat.to_string(),
+            Uuid::new_v4().to_string(),
+            state,
+            crate::sidebar::now_ms() + 60_000
+        ],
+    )
+    .map_err(io::Error::other)?;
+    Ok(())
+}
+
+fn says(h: &Window, text: &'static str) -> bool {
+    h.query_all(
+        By::new().predicate(move |node| node.value().is_some_and(|value| value.contains(text))),
+    )
+    .next()
+    .is_some()
+}
+
+fn ask(h: &mut Window, bot: &str) {
+    secondary(h, bot);
+    pressed(h, "Delete bot…");
+}
+
+#[test]
+fn a_bot_is_deleted_from_its_row_after_one_question_and_its_open_chat_goes_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let home = chats.open_bot_thread(zebra, HOME)?;
+    let blank = chats.open_bot_thread(zebra, "Blank")?;
+    turn(root.path(), home, "completed")?;
+    chats.edit_memory(zebra, None, Some("Likes tests"), None)?;
+    let team: Uuid = chats
+        .create_group("Team", &[zebra, alpine])?
+        .id
+        .parse()
+        .unwrap();
+    let cwd = chats.bot(zebra)?.cwd;
+    h.state_mut()
+        .request_bot(Visit::recorded(zebra, cwd.clone(), blank, "Blank".into()));
+    h.state_mut().request_bot(Visit::home(zebra, cwd));
+    let replies = &mut h.state_mut().settings.bots.group_replies;
+    replies.insert(team, Replies::Bot(zebra));
+    h.state_mut().settings.bots.order = vec![zebra, alpine];
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.state().bot_list.groups.row(team).is_some());
+    assert_eq!(h.state().benches[&a].list.len(), 2);
+
+    ask(&mut h, "Zebra");
+    wait(&mut h, |h| {
+        says(
+            h,
+            "This deletes its settings and 1 memory. It also leaves 1 group.",
+        )
+    });
+    assert!(says(&h, "Delete Zebra?"));
+    assert!(says(
+        &h,
+        "The files in its folder are not touched. Its 1 chat stays as an ordinary chat."
+    ));
+    pressed(&mut h, "Cancel");
+    assert!(h.state().bot_list.deleting.is_none());
+    assert_eq!(chats.memory_facts(zebra, None, 9)?.len(), 1);
+    assert_eq!(h.state().benches[&a].list.len(), 2);
+
+    // What was added since the question is not deleted unseen.
+    ask(&mut h, "Zebra");
+    wait(&mut h, |h| says(h, "1 memory"));
+    chats.edit_memory(zebra, None, Some("Likes docs"), None)?;
+    pressed(&mut h, "Delete bot");
+    wait(&mut h, |h| {
+        says(h, "Nothing was deleted") && says(h, "2 memories")
+    });
+    chats.bot(zebra)?;
+    pressed(&mut h, "Delete bot");
+    wait(&mut h, |h| h.state().bot_list.deleting.is_none());
+    assert!(chats.bot(zebra).is_err());
+    wait(&mut h, |h| h.query_all_by_label("Zebra").next().is_none());
+    h.get_by_label("Alpine");
+    let app = h.state();
+    let tabs = &app.benches[&a];
+    assert!(matches!(tabs.list.as_slice(), [Tab::Conversation(id, _)] if *id == home));
+    assert!(app.settings.bots.group_replies.is_empty());
+    assert_eq!(app.settings.bots.order, [alpine]);
+    assert_eq!(app.error, None);
+    // The chat in front is an ordinary one now.
+    h.run_steps(5);
+    wait(&mut h, |h| h.state().bot_list.panel.shown().is_none());
+    assert_eq!(chats.history(home, None, 9)?.len(), 1);
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_bot_at_work_is_kept_and_the_dialog_says_why() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let home = chats.open_bot_thread(zebra, HOME)?;
+    turn(root.path(), home, "queued")?;
+    ask(&mut h, "Zebra");
+    wait(&mut h, |h| says(h, "This bot is working."));
+    pressed(&mut h, "Delete bot");
+    assert!(
+        h.state()
+            .bot_list
+            .deleting
+            .as_ref()
+            .unwrap()
+            .delete
+            .is_none()
+    );
+    pressed(&mut h, "Cancel");
+    chats.bot(zebra)?;
+    Ok(())
+}
+
+#[test]
+fn deleting_from_the_editor_keeps_typed_changes_until_the_bot_is_gone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, _) = setup(root.path())?;
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .bot_action(&ctx, crate::bots::Ask::Edit(zebra));
+    h.run_steps(3);
+    pressed(&mut h, "Delete bot…");
+    wait(&mut h, |h| says(h, "This deletes its settings."));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().bot_list.deleting.is_none());
+    assert!(h.state().new_bot.is_some());
+    pressed(&mut h, "Delete bot…");
+    wait(&mut h, |h| says(h, "This deletes its settings."));
+    pressed(&mut h, "Delete bot");
+    wait(&mut h, |h| h.state().bot_list.deleting.is_none());
+    assert!(h.state().new_bot.is_none());
+    assert!(h.state().sessions.chats()?.bot(zebra).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_group_with_messages_goes_with_its_open_rooms() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let team: Uuid = chats
+        .create_group("Team", &[zebra, alpine])?
+        .id
+        .parse()
+        .unwrap();
+    chats.new_group_room(team, "Side")?;
+    chats.post_group(
+        ruca_sessions::chat::groups::Message {
+            group: team,
+            room: Some(team),
+            revision: 1,
+            request: Uuid::new_v4(),
+            text: "Only a note".into(),
+            audience: ruca_sessions::chat::groups::Audience::OwnerNote,
+            reply_to: None,
+        },
+        Path::new(""),
+    )?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| h.state().bot_list.groups.row(team).is_some());
+    pressed(&mut h, "Team");
+    assert_eq!(h.state().benches[&a].list.len(), 1);
+    secondary(&mut h, "Side");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .group_action(&ctx, crate::bots::groups::Ask::Delete(team));
+    wait(&mut h, |h| {
+        says(h, "This deletes 2 threads with 1 message.")
+    });
+    assert!(says(&h, "Its bots are not deleted."));
+    pressed(&mut h, "Cancel");
+    chats.group(team)?;
+    h.state_mut()
+        .group_action(&ctx, crate::bots::groups::Ask::Delete(team));
+    wait(&mut h, |h| says(h, "with 1 message."));
+    pressed(&mut h, "Delete group");
+    wait(&mut h, |h| h.state().bot_list.groups.row(team).is_none());
+    assert!(chats.group(team).is_err());
+    assert!(h.state().benches[&a].list.is_empty());
+    assert_eq!(chats.bots()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn paused_bots_can_be_hidden_and_say_so_when_they_would_be_found() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _, zebra, alpine) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    chats.pause_bot(zebra, true)?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| {
+        h.state().bot_list.rows.iter().any(|row| row.bot.paused)
+    });
+    h.get_by_label("Zebra");
+    pressed(&mut h, "Bot options");
+    pressed(&mut h, "Hide paused bots");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Zebra").is_none());
+    h.get_by_label("Alpine");
+    assert!(!says(&h, "Paused bots are hidden."));
+    let saved = serde_json::to_string(&h.state().settings.bots)?;
+    let saved: crate::bots::Preferences = serde_json::from_str(&saved)?;
+    assert!(saved.hide_paused);
+    assert!(!serde_json::from_str::<crate::bots::Preferences>("{}")?.hide_paused);
+    // It still counts where bots that need the owner are counted.
+    let app = h.state();
+    assert_eq!(app.bot_list.visible(&app.settings).count(), 2);
+
+    h.state_mut().bot_list.search = Some("zeb".into());
+    h.run_steps(3);
+    assert!(says(&h, "1 paused match"));
+    assert!(!says(&h, "No matching bots."));
+    h.state_mut().bot_list.search = Some("nothing like it".into());
+    h.run_steps(3);
+    assert!(says(&h, "No matching bots."));
+    h.state_mut().bot_list.search = None;
+
+    chats.pause_bot(alpine, true)?;
+    h.state_mut().bot_list.invalidate();
+    wait(&mut h, |h| says(h, "Paused bots are hidden."));
+    assert!(!says(&h, "No matching bots."));
+    pressed(&mut h, "Show paused bots");
+    h.get_by_label("Zebra");
+    h.get_by_label("Alpine");
+    assert!(!h.state().settings.bots.hide_paused);
+    Ok(())
+}
