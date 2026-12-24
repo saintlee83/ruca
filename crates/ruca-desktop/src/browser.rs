@@ -32,6 +32,8 @@ mod recovery;
 #[cfg(target_os = "macos")]
 mod upload;
 #[cfg(target_os = "macos")]
+mod zoom;
+#[cfg(target_os = "macos")]
 use commands::Action;
 
 use eframe::egui;
@@ -433,6 +435,8 @@ pub(crate) struct Page {
     shown: Option<egui::Rect>,
     /// The appearance the view was last given.
     dark: Option<bool>,
+    /// The zoom the view was last given.
+    zoom: Option<f64>,
 }
 
 /// What the page reports: a link that asked for a window, or an address starting or done
@@ -743,11 +747,9 @@ pub struct Browser {
     explicit: Option<Url>,
     #[cfg(target_os = "macos")]
     address_composing: bool,
-    /// The page is loading; each site's zoom, by host.
+    /// The page is loading.
     #[cfg(target_os = "macos")]
     loading: bool,
-    #[cfg(target_os = "macos")]
-    zooms: std::collections::HashMap<String, f64>,
     /// Orca's Viewport Size: the page drawn at a device's size, centered.
     #[cfg(target_os = "macos")]
     viewport: Option<(f32, f32)>,
@@ -953,6 +955,7 @@ impl Browser {
             ctx.request_repaint();
         }
         self.page.dress(self.dark(ctx));
+        self.apply_zoom(ctx);
         if let (Some(native), Some(view)) = (&mut self.page.native, &self.page.view) {
             native.keys(view, place.is_some(), self.find.open);
         }
@@ -992,7 +995,7 @@ impl Browser {
         let (mut go, mut window) = (false, false);
         let p = crate::theme::palette(ui.ctx());
         use crate::icons::Icon;
-        let zoom = self.zoom();
+        let zoom = self.zoom(ui.ctx());
         let site = self.site().map(str::to_owned);
         let mut action = None;
         let (back, forward) = view.map(native::history).unwrap_or_default();
