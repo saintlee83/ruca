@@ -162,6 +162,16 @@ impl Attachment {
         Some((*state, std::mem::take(new)))
     }
 
+    /// Whether [`Self::take_said`] has something to tell.
+    pub fn has_said(&self) -> bool {
+        self.parser.callbacks().7.is_some()
+    }
+
+    /// Whoever said it is gone, or was not that agent.
+    pub fn forget_said(&mut self) {
+        self.parser.callbacks_mut().7 = None;
+    }
+
     /// Prefer the owner's current state over the limited replay horizon.
     pub fn kitty_flags(&self) -> u8 {
         self.owner_keyboard.unwrap_or_else(|| {
