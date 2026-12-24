@@ -1,7 +1,7 @@
 //! The settings pages that need no file of their own, each a list of groups.
 use super::{
     Desktop, Icon, RichText, Ui, calendar_date, controls, diagnose, egui, end_row_before_combo,
-    group, quiet, row, scrollback, shortcuts, theme, worked_for,
+    group, named, quiet, row, scrollback, shortcuts, theme, worked_for,
 };
 use crate::shortcuts::Command;
 
@@ -23,10 +23,13 @@ impl Desktop {
                 },
                 "none" => "No prefix will be applied".to_owned(),
                 _ => {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.branch_prefix)
-                            .hint_text("e.g. feature/")
-                            .desired_width(200.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.branch_prefix)
+                                .hint_text("e.g. feature/")
+                                .desired_width(200.0),
+                        ),
+                        "Branch prefix",
                     );
                     "New worktrees' branch names start with it.".to_owned()
                 }
@@ -102,10 +105,13 @@ impl Desktop {
                                 ui.selectable_value(chosen, (*id).to_owned(), *id);
                             }
                         });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.source_control_model)
-                            .hint_text("model")
-                            .desired_width(140.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.source_control_model)
+                                .hint_text("model")
+                                .desired_width(140.0),
+                        ),
+                        "Source Control model",
                     );
                 },
             );
@@ -120,11 +126,14 @@ impl Desktop {
                 let recipes = &mut self.settings.action_recipes;
                 for (key, title) in crate::recipes::ACTIONS {
                     ui.label(RichText::new(title).size(13.5));
-                    ui.add(
-                        egui::TextEdit::multiline(recipes.entry(key.to_owned()).or_default())
-                            .hint_text("{basePrompt}")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(recipes.entry(key.to_owned()).or_default())
+                                .hint_text("{basePrompt}")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        ),
+                        title,
                     );
                 }
                 recipes.retain(|_, t| !t.trim().is_empty());
@@ -154,16 +163,22 @@ impl Desktop {
                 },
             );
             if custom {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.terminal_shell)
-                        .hint_text("/bin/zsh")
-                        .desired_width(320.0),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.terminal_shell)
+                            .hint_text("/bin/zsh")
+                            .desired_width(320.0),
+                    ),
+                    "Custom shell program",
                 );
                 row(ui, "Shell arguments", "", |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.shell_arguments)
-                            .hint_text("-l")
-                            .desired_width(200.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.shell_arguments)
+                                .hint_text("-l")
+                                .desired_width(200.0),
+                        ),
+                        "Shell arguments",
                     );
                 });
             }
@@ -175,17 +190,23 @@ impl Desktop {
                 "Font size",
                 "Default terminal font size for new panes and live updates.",
                 |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.settings.terminal_font_size, 9.0..=24.0)
-                            .step_by(1.0),
+                    named(
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.terminal_font_size, 9.0..=24.0)
+                                .step_by(1.0),
+                        ),
+                        "Font size",
                     );
                 },
             );
             row(ui, "Font family", "", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
-                        .hint_text("JetBrains Mono (built-in)")
-                        .desired_width(200.0),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
+                            .hint_text("JetBrains Mono (built-in)")
+                            .desired_width(200.0),
+                    ),
+                    "Font family",
                 );
                 end_row_before_combo(ui);
                 let chooser = egui::ComboBox::from_id_salt("terminal-font-weight")
@@ -228,9 +249,12 @@ impl Desktop {
             }
             crate::terminal::font_preview(ui);
             row(ui, "Line height", "", |ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.settings.terminal_line_height, 0.8..=2.0)
-                        .step_by(0.05),
+                named(
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.terminal_line_height, 0.8..=2.0)
+                            .step_by(0.05),
+                    ),
+                    "Line height",
                 );
             });
         });
@@ -269,15 +293,21 @@ impl Desktop {
                 ),
             ] {
                 row(ui, label, about, |ui| {
-                    ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0));
+                    named(
+                        ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0)),
+                        label,
+                    );
                 });
             }
         });
         group(ui, "Terminal panes", |ui| {
             row(ui, "Inactive pane opacity", "Dim unfocused panes.", |ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.settings.inactive_pane_opacity, 0.0..=1.0)
-                        .step_by(0.05),
+                named(
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.inactive_pane_opacity, 0.0..=1.0)
+                            .step_by(0.05),
+                    ),
+                    "Inactive pane opacity",
                 );
             });
         });
@@ -339,10 +369,13 @@ impl Desktop {
                 "Word separators",
                 "Characters that end a word when you double-click to select.",
                 |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.word_separators)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(200.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.word_separators)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(200.0),
+                        ),
+                        "Word separators",
                     );
                 },
             );
@@ -391,7 +424,9 @@ impl Desktop {
                 self.quick_edit = Some((Some(index), command));
             }
             if let Some(index) = remove {
-                self.settings.quick_commands.remove(index);
+                let command = self.settings.quick_commands[index].clone();
+                self.error = None;
+                self.prompt = Some(crate::sidebar::Prompt::DeleteQuickCommand(command));
             }
             controls::rule(ui);
             if ui.button("Add Quick Command").clicked() {
@@ -417,9 +452,15 @@ impl Desktop {
                     "Autosave delay",
                     "How long Ruca waits after your last edit before saving automatically.",
                     |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.autosave_delay_ms, 200..=10_000)
+                        named(
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.settings.autosave_delay_ms,
+                                    200..=10_000,
+                                )
                                 .suffix(" ms"),
+                            ),
+                            "Autosave delay",
                         );
                     },
                 );
@@ -453,15 +494,18 @@ impl Desktop {
                 "Editor font family",
                 "Font used by file editors and diff views. Leave empty to follow the terminal font.",
                 |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.editor_font_family)
-                            .hint_text("Same as terminal font")
-                            .desired_width(220.0),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.editor_font_family)
+                                .hint_text("Same as terminal font")
+                                .desired_width(220.0),
+                        ),
+                        "Editor font family",
                     );
                 },
             );
             let family = self.settings.editor_font_family.trim();
-            if !family.is_empty() && theme::find_font(family, "Regular").is_none() {
+            if !family.is_empty() && !theme::editor_family_found(ui.ctx()) {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!("No {family} font file was found; the terminal font is used."),
@@ -625,10 +669,13 @@ impl Desktop {
         // Orca's Find shortcuts and its status filters.
         ui.add_space(16.0);
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.shortcut_search)
-                    .hint_text("Search command or keys")
-                    .desired_width(240.0),
+            named(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.shortcut_search)
+                        .hint_text("Search command or keys")
+                        .desired_width(240.0),
+                ),
+                "Search shortcuts",
             );
             if !self.shortcut_search.is_empty()
                 && controls::small_icon_button(ui, Icon::Close, "Clear shortcut search").clicked()
@@ -796,14 +843,30 @@ impl Desktop {
         let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
             at.elapsed().as_secs() < 5 && *path == self.workspace
         };
-        if !self.diagnostics.as_ref().is_some_and(read) {
-            let checks = diagnose(self.workspace.as_deref());
-            let now = std::time::Instant::now();
-            self.diagnostics = Some((now, self.workspace.clone(), checks));
+        // It runs Git and gh, so off the UI thread.
+        if let Some((path, job)) = &self.diagnosing
+            && let Some(checks) = job.poll()
+        {
+            let checks = checks.unwrap_or_else(|e| vec![("fail".to_owned(), e.to_string())]);
+            self.diagnostics = Some((std::time::Instant::now(), path.clone(), checks));
+            self.diagnosing = None;
         }
+        if self.diagnosing.is_none() && !self.diagnostics.as_ref().is_some_and(read) {
+            let path = self.workspace.clone();
+            let of = path.clone();
+            let job = crate::job::Job::start(ui.ctx(), move || Ok(diagnose(of.as_deref())));
+            self.diagnosing = Some((path, job));
+        }
+        let shown = self
+            .diagnostics
+            .as_ref()
+            .filter(|(_, path, _)| *path == self.workspace);
         group(ui, "Diagnostics", |ui| {
             let p = theme::palette(ui.ctx());
-            for (status, message) in self.diagnostics.iter().flat_map(|d| &d.2) {
+            if shown.is_none() {
+                quiet(ui, "Checking…");
+            }
+            for (status, message) in shown.iter().flat_map(|d| &d.2) {
                 let (mark, color) = match status.as_str() {
                     "pass" => ("OK", p.git_added),
                     "fail" => ("Failed", p.destructive),

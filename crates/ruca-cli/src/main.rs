@@ -725,11 +725,26 @@ fn catalog(
         if !project.path.try_exists()? {
             continue;
         }
-        for workspace in store.workspaces(&project, archived)? {
-            entries.push((project.clone(), workspace));
+        match store.workspaces(&project, archived) {
+            Ok(rows) => entries.extend(rows.into_iter().map(|w| (project.clone(), w))),
+            Err(e) => eprintln!("ruca: left out {}: {e}", project.path.display()),
         }
     }
     Ok(entries)
+}
+
+/// As in the desktop: only after the checkout is gone, so a refused removal leaves them running.
+fn stop_sessions(store: &Store, checkout: &Path) -> io::Result<()> {
+    if !store.profile_dir().join("sessions").try_exists()? {
+        return Ok(());
+    }
+    let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+    for info in sessions.list()? {
+        if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
+            sessions.open(info.id)?.stop()?;
+        }
+    }
+    Ok(())
 }
 
 fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Workspace)> {
@@ -854,6 +869,12 @@ fn run(cli: Cli) -> io::Result<i32> {
                 &results,
                 results.iter().map(|r| r.label()),
             )?;
+            if !results
+                .iter()
+                .all(|r| matches!(r, ruca_workspace::file_import::Item::Imported { .. }))
+            {
+                return Ok(1);
+            }
         }
         Command::Folder(a) => folder::run(&store, a, cli.json)?,
         Command::Artifact(options) => options.run(&store, cli.json)?,
@@ -1638,6 +1659,12 @@ fn run(cli: Cli) -> io::Result<i32> {
         }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
             let plan = store.remove_linked_worktree(&p, &w.path, &expect_head)?;
+            stop_sessions(&store, &w.path).map_err(|e| {
+                io::Error::other(format!(
+                    "Removed {}, but its terminals and agents may still run: {e}",
+                    w.path.display()
+                ))
+            })?;
             print(cli.json, "removed", &plan.workspace, [w.path.display()])?;
         }
         Command::Worktree(Worktree::Activate { worktree }) => {

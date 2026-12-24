@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) static SERVER: OnceLock<String> = OnceLock::new();
@@ -236,7 +236,8 @@ impl Fixture {
     }
 
     fn wait(&mut self, label: &str) {
-        for _ in 0..1000 {
+        let until = Instant::now() + LIMIT;
+        while Instant::now() < until {
             self.window.run_steps(2);
             if self.window.query_by_label_contains(label).is_some() {
                 return;
@@ -248,7 +249,8 @@ impl Fixture {
 
     /// Source Control offers exactly this, its status read again.
     fn wait_offer(&mut self, label: &str) {
-        for _ in 0..1000 {
+        let until = Instant::now() + LIMIT;
+        while Instant::now() < until {
             self.window.run_steps(2);
             if self.window.query_by_label(label).is_some() {
                 return;
@@ -335,7 +337,8 @@ impl Fixture {
 
     /// The pane went on to read the pull request that was created.
     fn wait_created(&mut self) {
-        for _ in 0..1000 {
+        let until = Instant::now() + LIMIT;
+        while Instant::now() < until {
             self.window.run_steps(2);
             if self.window.state().review.pulls_changed.is_some()
                 && self.window.query_by_label(FORM).is_none()
@@ -349,6 +352,8 @@ impl Fixture {
 }
 
 const PUSH: &str = "Push & Create PR";
+/// For real pushes on a busy machine.
+const LIMIT: Duration = Duration::from_secs(90);
 
 #[test]
 fn an_unpublished_branch_is_pushed_and_created_once_on_a_double_click() {

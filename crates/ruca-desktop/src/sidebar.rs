@@ -132,6 +132,7 @@ pub(crate) enum Prompt {
     /// forced deletion where that may override it.
     Delete(Removal, Option<Box<force_delete::ForceDelete>>),
     RemoveProject(Project),
+    DeleteQuickCommand(crate::state::QuickCommand),
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
         target: Option<(PathBuf, bool)>,
@@ -175,7 +176,7 @@ pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
 };
 
 /// Shows the folder, or the file in its folder, in the system's file manager.
-pub(crate) fn reveal(path: &Path) {
+pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     let file = path.is_file();
     let mut command;
     if cfg!(target_os = "macos") {
@@ -196,8 +197,25 @@ pub(crate) fn reveal(path: &Path) {
         command = std::process::Command::new("xdg-open");
         command.arg(path.parent().filter(|_| file).unwrap_or(path));
     }
-    // Waited for off the UI thread so the helper process is reaped.
-    std::thread::spawn(move || drop(command.status()));
+    // Explorer reports a failure even when it opened the folder.
+    launch(ctx, command, path, cfg!(windows));
+}
+
+/// Runs `command` off the UI thread, reaps it and says when it could not open `path`.
+fn launch(ctx: &egui::Context, mut command: std::process::Command, path: &Path, spawned: bool) {
+    let ctx = ctx.clone();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let failed = format!("Could not open {}", name.to_string_lossy());
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let why = match command.status() {
+            // An app that ran for a while did open, however it ended.
+            Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
+            Ok(status) => format!("The command ended with {status}."),
+            Err(error) => error.to_string(),
+        };
+        crate::toast::info(&ctx, format!("{failed}. {why}"));
+    });
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.
@@ -230,8 +248,8 @@ pub(crate) const OPEN_IN: &str = "open-in";
 pub(crate) const CUSTOMIZE_APPS: &str = "open-in-customize";
 
 /// Runs a custom app's Terminal command with the path after it, as a shell would.
-fn launch_command(command: &str, path: &Path) {
-    let mut shell = if cfg!(windows) {
+fn launch_command(ctx: &egui::Context, command: &str, path: &Path) {
+    let shell = if cfg!(windows) {
         let mut shell = std::process::Command::new("cmd");
         shell
             .arg("/C")
@@ -246,8 +264,7 @@ fn launch_command(command: &str, path: &Path) {
             .arg(path);
         shell
     };
-    // Waited for off the UI thread so the launcher is reaped.
-    std::thread::spawn(move || drop(shell.status()));
+    launch(ctx, shell, path, false);
 }
 
 /// Orca's Open in submenu: the file manager, the chosen apps, then Customize apps....
@@ -261,7 +278,7 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         "File Manager"
     };
     if controls::menu_item(ui, Icon::FolderOpen, manager).clicked() {
-        reveal(path);
+        reveal(ui.ctx(), path);
         ui.close();
     }
     ui.separator();
@@ -272,14 +289,13 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
             let mut command = std::process::Command::new(launcher);
             command.arg(path);
-            // Waited for off the UI thread so the launcher is reaped.
-            std::thread::spawn(move || drop(command.status()));
+            launch(ui.ctx(), command, path, false);
             ui.close();
         }
     }
     for (name, command) in &apps.custom {
         if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
-            launch_command(command, path);
+            launch_command(ui.ctx(), command, path);
             ui.close();
         }
     }
@@ -293,7 +309,7 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
 /// The entries every card, project row and file shares: where it is, Open in, its path.
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
-        reveal(path);
+        reveal(ui.ctx(), path);
         ui.close();
     }
     ui.menu_button("Open in", |ui| open_in_menu(ui, path));
@@ -2430,16 +2446,18 @@ impl Desktop {
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
         // The keys belong to a dialog over the list, such as the one that deletes a card.
-        if let Some(at) = self.list_cursor
-            && ui.memory(|m| m.top_modal_layer().is_none())
-        {
+        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
                 ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_pressed());
-            if elsewhere || count == 0 {
+            let on = self.list_position().filter(|_| !elsewhere);
+            // A row that left the list takes the cursor with it: the keys never act on the
+            // workspace that took its place.
+            if on.is_none() {
                 self.list_cursor = None;
-            } else {
+            }
+            if let Some(mut at) = on {
                 let none = egui::Modifiers::NONE;
                 let [up, down, home, end, enter, escape] = ctx.input_mut(|i| {
                     [
@@ -2456,7 +2474,6 @@ impl Desktop {
                     i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
                         || i.consume_key(none, Key::Delete)
                 });
-                let mut at = at.min(count - 1);
                 if up {
                     at = (at + count - 1) % count;
                 }
@@ -2469,10 +2486,14 @@ impl Desktop {
                 if end {
                     at = count - 1;
                 }
-                self.list_cursor = Some(at);
                 let (project, path) = self.card_order[at].clone();
+                self.list_cursor = Some((project.clone(), path.clone()));
                 if delete && self.project.as_ref() == Some(&project) {
                     request = Some(Request::Delete(path.clone()));
+                } else if delete {
+                    let first =
+                        format!("Open a workspace of {} before deleting one.", project.name);
+                    crate::toast::info(&ctx, first);
                 }
                 if enter {
                     self.list_cursor = None;
@@ -2535,7 +2556,8 @@ impl Desktop {
                     let group = &self.groups[group];
                     let key = group_key(&group.id);
                     let expanded = !self.collapsed.contains(&key);
-                    let (rect, response) = controls::row(ui, 28.0, false, true, fill, &group.name);
+                    let id = ui.id().with(("project-group", &group.id));
+                    let (rect, response) = controls::keyed_row(ui, id, 28.0, fill, &group.name);
                     group_rects.push((group.id.clone(), rect));
                     let middle = rect.center().y;
                     // A group inside another sits under it, indented.
@@ -2616,7 +2638,8 @@ impl Desktop {
                 let current = self.project.as_ref() == Some(project);
                 let git = project.kind == ProjectKind::Git;
                 let expanded = !self.collapsed.contains(&project.path);
-                let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
+                let id = ui.id().with(("project-header", &project.path));
+                let (rect, response) = controls::keyed_row(ui, id, 28.0, fill, &project.name);
                 // Orca's project order: a header is dragged to its place among the others.
                 let response = response.interact(Sense::click_and_drag());
                 if response.drag_started() || response.dragged() || response.drag_stopped() {
@@ -2676,11 +2699,14 @@ impl Desktop {
                     let scanning = self.listings_job.is_some();
                     retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
                 }
-                // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
-                let hovering = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pos| rect.contains(pos));
+                // Orca's hover actions: the project's menu and a new workspace in it, before the
+                // arrow. They stay while the menu is open, with the pointer on it.
+                let menu_id = id.with("actions");
+                let hovering = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    || ui
+                        .ctx()
+                        .pointer_hover_pos()
+                        .is_some_and(|pos| rect.contains(pos));
                 let mut menu_button = None;
                 if hovering {
                     let actions =
@@ -2714,7 +2740,7 @@ impl Desktop {
                 };
                 response.context_menu(&mut items);
                 if let Some(menu) = &menu_button {
-                    egui::Popup::menu(menu).show(&mut items);
+                    egui::Popup::menu(menu).id(menu_id).show(&mut items);
                 }
                 if !expanded {
                     continue;
@@ -2971,7 +2997,7 @@ impl Desktop {
                     ui.ctx()
                         .accesskit_node_builder(card.id, |node| node.set_description("Selected"));
                 }
-                if first && self.list_cursor == Some(order.len() - 1) {
+                if first && self.list_cursor.as_ref() == order.last() {
                     ui.painter()
                         .rect_stroke(card.rect, 8, (1.5, p.ring), egui::StrokeKind::Inside);
                 }
@@ -3196,11 +3222,12 @@ impl Desktop {
                                 let id = ui.id().with(("parent-search", &w.path));
                                 let mut search: String =
                                     ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                                ui.add(
+                                let field = ui.add(
                                     egui::TextEdit::singleline(&mut search)
                                         .hint_text("Search worktrees...")
                                         .desired_width(220.0),
                                 );
+                                crate::settings::named(field, "Search worktrees");
                                 let needle = search.to_lowercase();
                                 let mut any = false;
                                 for other in workspaces.iter().filter(|o| {
@@ -3745,6 +3772,12 @@ impl Desktop {
                 self.card_order[(at + if forward { 1 } else { count - 1 }) % count].clone();
             self.next = Some(Navigation::Open(project, path));
         }
+    }
+
+    /// Where the card the list's keyboard is on is now.
+    pub(crate) fn list_position(&self) -> Option<usize> {
+        let on = self.list_cursor.as_ref()?;
+        self.card_order.iter().position(|card| card == on)
     }
 
     /// `worktree.palette`: type part of a name, pick a workspace of any project.
@@ -4368,6 +4401,12 @@ impl Desktop {
                         quiet(ui, "It can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
+                    Prompt::DeleteQuickCommand(command) => {
+                        ui.heading(format!("Delete {}?", command.name()));
+                        let gone = "This quick command will be removed from your saved list.";
+                        quiet(ui, gone.into());
+                        (Some("Delete"), true)
+                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
@@ -4498,6 +4537,13 @@ impl Desktop {
                     .and_then(|_| self.store.groups())
                     .map(|groups| self.groups = groups)
             }
+            Some(Prompt::DeleteQuickCommand(command)) => {
+                let saved = &mut self.settings.quick_commands;
+                if let Some(at) = saved.iter().position(|c| *c == command) {
+                    saved.remove(at);
+                }
+                Ok(())
+            }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
                 self.settings
                     .external_worktrees
@@ -4508,6 +4554,9 @@ impl Desktop {
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());
                 self.settings.parallel_setup.remove(key.as_ref());
+                // Added again it must show, and the filter must not keep an empty list.
+                self.settings.hidden_projects.retain(|p| *p != key);
+                self.settings.project_filter.retain(|p| *p != key);
                 self.search.forget(&project.path);
                 self.next = Some(Navigation::Refresh);
             }),

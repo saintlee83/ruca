@@ -137,7 +137,7 @@ fn main() -> eframe::Result {
         Ok(store) => {
             let limit = ruca_sessions::desktop::ANSWER_LIMIT;
             match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
-                Ok(single_instance::Claim::Owner(instance)) => Some(instance),
+                Ok(single_instance::Claim::Owner(instance)) => Some(*instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
                 Ok(single_instance::Claim::Unguarded(e)) => {
                     eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
@@ -914,6 +914,7 @@ struct Desktop {
     mission_control_read: shortcuts::Probe,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
+    diagnosing: Option<(Option<PathBuf>, job::Job<Vec<settings::Check>>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -1091,7 +1092,7 @@ struct Desktop {
     jump_to_top: bool,
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
-    list_cursor: Option<usize>,
+    list_cursor: Option<(Project, PathBuf)>,
     /// The cards selected with a modifier, to be deleted together.
     picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
@@ -1240,6 +1241,7 @@ impl Desktop {
             mission_control: None,
             mission_control_read: Default::default(),
             diagnostics: None,
+            diagnosing: None,
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
@@ -3344,6 +3346,17 @@ impl Desktop {
         }
     }
 
+    /// What the window shows of the open workspace, which Git may not know.
+    fn files_on_screen(&self) -> Vec<PathBuf> {
+        let explorer = self.explorer.iter().flat_map(|e| e.shown());
+        let previewed = self.workspace.iter().flat_map(|root| {
+            let images = self.md_images.values();
+            images.map(move |image| root.join(&image.path))
+        });
+        let pictures = self.pictures.keys().cloned();
+        explorer.chain(pictures).chain(previewed).collect()
+    }
+
     /// Follows what other programs, an agent in a terminal first of all, change in the open
     /// workspace: the tree, the documents without edits and the source control panel.
     fn follow_disk(&mut self, ctx: &egui::Context) {
@@ -3351,20 +3364,26 @@ impl Desktop {
             return;
         }
         if self.watched != self.workspace {
-            // Asked once per workspace: one that cannot be watched is refreshed by hand.
             self.watched.clone_from(&self.workspace);
             self.watch = self
                 .workspace
                 .as_ref()
-                .and_then(|root| watch::Watch::start(ctx, root).ok());
+                .map(|root| watch::Watch::start(ctx, root));
+        }
+        let root = self.workspace.as_deref();
+        if let Some(mut watch) = self.watch.take() {
+            watch.look(ctx, || self.files_on_screen());
+            self.watch = Some(watch);
+        }
+        for (_, watch) in self.folder_tools.watches(root) {
+            watch.look(ctx, Vec::new);
         }
         let outer = self.watch.as_ref();
-        let attached = self.folder_tools.watches(self.workspace.as_deref());
         // At most once a second, however many files change.
         let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
         if !wait.is_zero() {
             if outer.is_some_and(watch::Watch::pending)
-                || attached.clone().any(|(_, watch)| watch.pending())
+                || self.folder_tools.watches(root).any(|(_, w)| w.pending())
             {
                 ctx.request_repaint_after(wait);
             }
@@ -3372,6 +3391,7 @@ impl Desktop {
         }
         // Drain every flag even when one edit was observed by several watchers.
         let workspace_changed = outer.is_some_and(watch::Watch::take);
+        let attached = self.folder_tools.watches(root);
         let changed: Vec<_> = attached.filter(|(_, watch)| watch.take()).collect();
         if workspace_changed || !changed.is_empty() {
             self.watched_at = std::time::Instant::now();
@@ -3646,6 +3666,7 @@ impl Desktop {
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
+        self.hold_awake(self.wants_awake());
         if self.settings.status_bar {
             self.status_bar(ctx);
         } else {
@@ -9400,10 +9421,10 @@ mod tests {
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         harness.key_press_modifiers(shift, egui::Key::Num0);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(0));
+        assert_eq!(harness.state().list_position(), Some(0));
         harness.key_press(egui::Key::ArrowDown);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(1));
+        assert_eq!(harness.state().list_position(), Some(1));
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
@@ -10103,8 +10124,14 @@ mod tests {
         let note = root.path().join("note.txt");
         std::fs::write(&note, "n")?;
         drop(&mut harness, &note, egui::pos2(1200.0, 400.0));
-        let shown = harness.state().workspace.clone().unwrap();
-        assert!(shown.join("note.txt").is_file());
+        // It is copied off the UI thread.
+        let copied = harness.state().workspace.clone().unwrap().join("note.txt");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !copied.is_file() {
+            assert!(std::time::Instant::now() < end, "not copied");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         Ok(())
     }
 

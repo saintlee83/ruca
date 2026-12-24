@@ -3,7 +3,7 @@
 pub(crate) mod alignment;
 mod header;
 mod hunks;
-mod ink;
+pub(crate) mod ink;
 pub(crate) use hunks::Hunks;
 mod pick;
 #[cfg(test)]

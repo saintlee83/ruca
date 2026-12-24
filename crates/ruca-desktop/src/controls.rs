@@ -3,7 +3,7 @@
 use crate::icons::{self, Icon};
 use crate::theme::{self, RADIUS};
 use eframe::egui::{
-    self, Color32, FontId, Frame, Galley, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
+    self, Color32, FontId, Frame, Galley, Id, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo,
     WidgetType, text::LayoutJob, vec2,
 };
 use std::sync::Arc;
@@ -658,12 +658,31 @@ pub fn row(
     fill: RowFill,
     label: &str,
 ) -> (Rect, Response) {
+    let (id, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    (rect, row_at(ui, id, rect, [current, enabled], fill, label))
+}
+
+/// [`row`] with its own ID. A list whose rows come and go needs one: an open menu or a drag
+/// otherwise passes to the row that takes this one's place.
+pub fn keyed_row(ui: &mut Ui, id: Id, height: f32, fill: RowFill, label: &str) -> (Rect, Response) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    (rect, row_at(ui, id, rect, [false, true], fill, label))
+}
+
+fn row_at(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    [current, enabled]: [bool; 2],
+    fill: RowFill,
+    label: &str,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let response = ui.interact(rect, id, sense);
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, current, label));
     if ui.is_rect_visible(rect) {
@@ -674,7 +693,7 @@ pub fn row(
             ui.painter().rect_filled(rect, RADIUS, fill.hover);
         }
     }
-    (rect, response)
+    response
 }
 
 /// The single affirmative action of a flow.

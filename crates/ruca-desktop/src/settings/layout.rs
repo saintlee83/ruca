@@ -1,6 +1,6 @@
 //! The groups and rows every settings page is laid out with.
 use crate::{controls, theme};
-use eframe::egui::{Margin, RichText, Ui};
+use eframe::egui::{Margin, Response, RichText, Ui};
 
 pub(crate) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
@@ -75,6 +75,13 @@ pub(crate) fn end_row_before_combo(ui: &mut Ui) {
     if ui.available_size_before_wrap().x < 120.0 {
         ui.end_row();
     }
+}
+
+/// Names a field for a screen reader: a hint is no name, and the text beside it is not tied to it.
+pub(crate) fn named(field: Response, name: &str) -> Response {
+    let ctx = &field.ctx;
+    ctx.accesskit_node_builder(field.id, |node| node.set_label(name));
+    field
 }
 
 pub(crate) fn quiet(ui: &mut Ui, text: &str) {

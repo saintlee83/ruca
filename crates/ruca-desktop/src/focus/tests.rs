@@ -265,12 +265,13 @@ fn a_dialog_keeps_its_keys_from_the_list_and_the_page_under_it() -> io::Result<(
         h.state_mut().prompt = Some(crate::sidebar::Prompt::Trash(path));
         h.run_steps(5);
     };
-    h.state_mut().list_cursor = Some(0);
+    let card = h.state().card_order[0].clone();
+    h.state_mut().list_cursor = Some(card.clone());
     ask(&mut h);
     h.key_press(Key::Escape);
     h.run_steps(5);
     assert!(h.state().prompt.is_none());
-    assert_eq!(h.state().list_cursor, Some(0));
+    assert!(h.state().list_cursor == Some(card));
     h.state_mut().list_cursor = None;
     h.state_mut().page = crate::Page::Skills;
     ask(&mut h);

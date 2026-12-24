@@ -138,7 +138,7 @@ When another tool changes an edited file, choose **Compare** to see the disk ver
 
 In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
 
-Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
 ### Review changes
 
@@ -180,6 +180,8 @@ An MCP server that Claude or Codex uses can ask you for something while the agen
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
 
 The list also shows the commands and monitors that Claude runs in the background, and **Stop all** ends everything in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
+
+Stopping a turn, of any agent, also ends the commands and servers the agent started for it, even those it put in the background. The same happens when the turn fails or its agent crashes. On macOS and Linux, a command that an agent left running in the background when its turn completed goes on; stop it where you would stop any other program. Other chats and terminals that the agent opened through Ruca go on too.
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
@@ -285,6 +287,8 @@ Open a fresh terminal after updating Ruca to pick up its color environment. The 
 Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
 
 ### Terminal activity
+
+On macOS and Linux, Ruca shows whether an agent in its terminals works, is done or waits for you, and can notify you when it needs input. It follows Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI, also when you start them by hand in a shell. **Settings → Agents → Agent status hooks** is on by default. It adds Ruca’s own entries to the hooks in the `settings.json` of Claude Code and Gemini, and a file `ruca.json` to Copilot’s `hooks` folder. Turning it off removes exactly those, and a file Ruca cannot read safely stays as it is. An agent that already runs may need a restart to pick up a change. Codex needs no hooks and reports with the setting off too.
 
 Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
 
