@@ -3045,6 +3045,7 @@ impl Desktop {
                 };
                 if preview {
                     draw(ui);
+                    self.open_preview_link(ui.ctx(), &root, &dir);
                     if focused
                         && (save
                             | ui.input_mut(|i| {
@@ -3061,6 +3062,7 @@ impl Desktop {
                     .resizable(true)
                     .frame(Frame::new())
                     .show_inside(ui, draw);
+                self.open_preview_link(ui.ctx(), &root, &dir);
             }
         }
         let Some(explorer) = &mut self.explorer else {
@@ -3603,6 +3605,26 @@ impl Desktop {
         {
             self.review.notes.entry(workspace).or_default().push(note);
             crate::toast::info(ui.ctx(), "Added review note");
+        }
+    }
+
+    /// Opens the file a clicked link of a Markdown preview names, seen from the document's own
+    /// folder `dir`.
+    fn open_preview_link(&mut self, ctx: &egui::Context, workspace: &Path, dir: &Path) {
+        let link = ctx.data_mut(|d| d.remove_temp::<String>(crate::markdown::clicked_link()));
+        let (Some(href), Some(explorer)) = (link, &self.explorer) else {
+            return;
+        };
+        let scope = crate::terminal::LinkWorkspace {
+            path: workspace,
+            root: &explorer.root,
+        };
+        match crate::chat::file_link_from(&href, scope, &workspace.join(dir)) {
+            Some(file) => self.request_terminal_file(file),
+            None => {
+                self.error =
+                    Some("This link does not identify a file in the current workspace.".into());
+            }
         }
     }
 

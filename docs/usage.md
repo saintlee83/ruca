@@ -292,6 +292,8 @@ Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipbo
 
 ### Terminal activity
 
+On macOS and Linux, Ruca shows whether an agent in its terminals works, is done or waits for you, and can notify you when it needs input. It follows Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI, also when you start them by hand in a shell. **Settings → Agents → Agent status hooks** is on by default. It adds Ruca’s own entries to the hooks in the `settings.json` of Claude Code and Gemini, and a file `ruca.json` to Copilot’s `hooks` folder. Turning it off removes exactly those, and a file Ruca cannot read safely stays as it is. An agent that already runs may need a restart to pick up a change. Codex needs no hooks and reports with the setting off too.
+
 Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
 
 Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. Locations such as `src/main.rs:24:7`, grep context lines and Git rename summaries can take you to the source. Relative paths use the shell’s most recent valid directory report.

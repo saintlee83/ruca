@@ -13,6 +13,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Frame, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io;
@@ -20,6 +21,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use unicode_normalization::UnicodeNormalization;
 
 /// Listing and searching stop here: a larger workspace is covered in part.
 const MAX_FILES: usize = 50_000;
@@ -55,14 +57,24 @@ pub fn files(root: &Path) -> (Vec<PathBuf>, bool) {
     (files, partial)
 }
 
+/// A name as it is compared: small letters, and composed as a keyboard types them. macOS keeps
+/// the decomposed names some programs write.
+fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        text.nfc().collect::<String>().to_lowercase()
+    }
+}
+
 /// How well a path answers what was typed; lower is better. A file name that starts with it
 /// comes first, then one that holds it, then the folders, and last the letters in order, as
 /// `wbrs` finds `workbench.rs`.
 fn rank(path: &Path, query: &str) -> Option<u8> {
-    let whole = crate::slash_path(path).to_ascii_lowercase();
+    let whole = fold(&crate::slash_path(path));
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .map(|name| fold(&name.to_string_lossy()))
         .unwrap_or_default();
     if name.starts_with(query) {
         Some(0)
@@ -81,7 +93,7 @@ fn rank(path: &Path, query: &str) -> Option<u8> {
 
 /// The best `limit` answers to `query`, best first and shorter paths before longer ones.
 pub fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let query = crate::slash_path(Path::new(query.trim())).to_ascii_lowercase();
+    let query = fold(&crate::slash_path(Path::new(query.trim())));
     let mut ranked: Vec<_> = files
         .iter()
         .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
@@ -132,39 +144,57 @@ impl Options {
         regex::RegexBuilder::new(&body)
             .case_insensitive(!self.case)
             .multi_line(true)
+            .crlf(true)
             .size_limit(1 << 20)
             .build()
             .map_err(|_| "Invalid regular expression".to_owned())
     }
 }
 
-/// A comma-separated list of globs as patterns over a workspace path: `*` within a folder,
-/// `**` across folders, and a glob without a slash also matching a name anywhere.
-fn globs(list: &str) -> Vec<regex::Regex> {
-    crate::slash_path(Path::new(list))
-        .split(',')
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .filter_map(|glob| {
-            let mut body = String::new();
-            let mut chars = glob.trim_start_matches("./").chars().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    '*' if chars.peek() == Some(&'*') => {
-                        chars.next();
-                        body.push_str(".*");
-                    }
-                    '*' => body.push_str("[^/]*"),
-                    '?' => body.push_str("[^/]"),
-                    c => body.push_str(&regex::escape(&c.to_string())),
-                }
+/// A comma-separated list of globs, split where a comma is not in braces, in a class or escaped.
+fn patterns(list: &str) -> Vec<String> {
+    let list = crate::slash_path(Path::new(list));
+    let mut patterns = vec![String::new()];
+    let (mut escaped, mut braces, mut class) = (false, 0usize, false);
+    for c in list.chars() {
+        match c {
+            _ if escaped => {}
+            '[' => class = true,
+            ']' => class = false,
+            '{' if !class => braces += 1,
+            '}' if !class => braces = braces.saturating_sub(1),
+            ',' if !class && braces == 0 => {
+                patterns.push(String::new());
+                continue;
             }
-            // A folder named alone takes what is inside it.
-            let tail = if glob.contains('*') { "" } else { "(/.*)?" };
-            let anywhere = if glob.contains('/') { "^" } else { "(^|.*/)" };
-            regex::Regex::new(&format!("{anywhere}{body}{tail}$")).ok()
-        })
-        .collect()
+            _ => {}
+        }
+        escaped = c == '\\' && !escaped;
+        patterns.last_mut().expect("one at least").push(c);
+    }
+    let trimmed = patterns.iter().map(|glob| glob.trim().to_owned());
+    trimmed.filter(|glob| !glob.is_empty()).collect()
+}
+
+/// Globs over workspace paths, read as ripgrep reads them for Orca: a line of `.gitignore`
+/// each, so that a folder named takes what is inside it.
+fn globs(patterns: &[String]) -> io::Result<Option<Gitignore>> {
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let mut globs = GitignoreBuilder::new("");
+    globs.allow_unclosed_class(false);
+    for glob in patterns {
+        let line = match glob.strip_prefix("./") {
+            Some(rest) => format!("/{rest}"),
+            None if glob.starts_with('#') => format!("\\{glob}"),
+            None => glob.clone(),
+        };
+        globs
+            .add_line(None, &line)
+            .map_err(|_| io::Error::other(format!("Invalid file pattern: {glob}")))?;
+    }
+    globs.build().map(Some).map_err(io::Error::other)
 }
 
 /// The lines under `root` that match `query` as `options` say, and whether the search
@@ -172,15 +202,22 @@ fn globs(list: &str) -> Vec<regex::Regex> {
 // shortcut: one thread reads every file on each search, search in parallel or keep an index when workspaces outgrow it.
 fn grep(root: &Path, query: &str, options: &Options, cancelled: &AtomicBool) -> io::Result<Lines> {
     let pattern = options.pattern(query).map_err(io::Error::other)?;
-    let (include, exclude) = (globs(&options.include), globs(&options.exclude));
+    // `!` among the files to include leaves some out, as in Orca.
+    let (left_out, include): (Vec<_>, Vec<_>) = patterns(&options.include)
+        .into_iter()
+        .partition(|glob| glob.starts_with('!'));
+    let mut exclude = patterns(&options.exclude);
+    exclude.extend(left_out.iter().map(|glob| glob[1..].to_owned()));
+    let (include, exclude) = (globs(&include)?, globs(&exclude)?);
+    let named =
+        |globs: &Gitignore, path: &Path| globs.matched_path_or_any_parents(path, false).is_ignore();
     let mut hits = Vec::new();
     for path in walk(root).take(MAX_FILES) {
         if cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let shown = crate::slash_path(&path);
-        if (!include.is_empty() && !include.iter().any(|g| g.is_match(&shown)))
-            || exclude.iter().any(|g| g.is_match(&shown))
+        if include.as_ref().is_some_and(|globs| !named(globs, &path))
+            || exclude.as_ref().is_some_and(|globs| named(globs, &path))
         {
             continue;
         }
@@ -253,7 +290,7 @@ type FileRows = Vec<(PathBuf, &'static str)>;
 /// recent files that match, then the best other matches; and how many more match.
 fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) -> (FileRows, usize) {
     let query = query.trim();
-    let wanted = query.to_ascii_lowercase();
+    let wanted = fold(query);
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
@@ -552,7 +589,17 @@ impl Search {
     }
 
     pub fn find_in(&mut self, folder: &Path) {
-        self.draft.options.include = format!("{}/**", crate::slash_path(folder));
+        // The folder's own name, whatever it holds. In a class rather than after a backslash,
+        // which is a slash on Windows.
+        let mut include = String::new();
+        for c in crate::slash_path(folder).chars() {
+            match c {
+                '\\' => include.push_str(r"\\"),
+                '*' | '?' | '[' | '{' | '}' | ',' => include.extend(['[', c, ']']),
+                _ => include.push(c),
+            }
+        }
+        self.draft.options.include = format!("/{include}/**");
         self.find();
     }
 
@@ -1805,6 +1852,83 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_name_is_found_however_its_letters_are_composed() {
+        let decomposed: String = "문서/Café 계획.md".nfd().collect();
+        let files = [PathBuf::from(&decomposed), PathBuf::from("other.md")];
+        for typed in ["계획", "CAFÉ", "문서/"] {
+            assert_eq!(matches(&files, typed, 9), files[..1], "{typed}");
+            let (rows, more) = file_rows(Path::new("/w"), &files, &files[..1], typed);
+            assert_eq!((rows.len(), more), (1, 0), "{typed}");
+        }
+    }
+
+    #[test]
+    fn globs_name_the_files_ripgrep_would_take() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        for path in [
+            "top.ts",
+            "src/a.ts",
+            "src/deep/b.tsx",
+            "src/a,b {c}/c.rs",
+            "vendor/d.ts",
+            "src/vendor/e.ts",
+        ] {
+            let full = root.path().join(path);
+            fs::create_dir_all(full.parent().unwrap())?;
+            fs::write(full, "needle\r\n")?;
+        }
+        let find = |include: &str, exclude: &str| {
+            let options = Options {
+                regex: true,
+                include: include.into(),
+                exclude: exclude.into(),
+                ..Default::default()
+            };
+            // The line's end is found in a file with Windows line endings too.
+            let (hits, _) = grep(root.path(), "needle$", &options, &AtomicBool::new(false))?;
+            let mut paths: Vec<_> = hits
+                .iter()
+                .map(|hit| crate::slash_path(&hit.path).into_owned())
+                .collect();
+            paths.sort();
+            io::Result::Ok(paths)
+        };
+        assert_eq!(find("", "")?.len(), 6);
+        assert_eq!(
+            find("**/*.ts", "")?,
+            ["src/a.ts", "src/vendor/e.ts", "top.ts", "vendor/d.ts"]
+        );
+        assert_eq!(find("src/**/*.ts", "")?, ["src/a.ts", "src/vendor/e.ts"]);
+        assert_eq!(
+            find("*.{tsx,rs}", "")?,
+            ["src/a,b {c}/c.rs", "src/deep/b.tsx"]
+        );
+        assert_eq!(find("**/*.ts", "**/vendor/**")?, ["src/a.ts", "top.ts"]);
+        assert_eq!(find("*.ts, !vendor", "")?, ["src/a.ts", "top.ts"]);
+        assert_eq!(find("./vendor", "")?, ["vendor/d.ts"]);
+        assert_eq!(
+            find("[", "").unwrap_err().to_string(),
+            "Invalid file pattern: ["
+        );
+        let mut search = Search::default();
+        search.find_in(Path::new("vendor"));
+        assert_eq!(find(&search.draft.options.include, "")?, ["vendor/d.ts"]);
+        // The brackets would otherwise stand for the first folder.
+        let mut folders = vec!["s", "src/a,b {c}", "[src]", "[!a]"];
+        if cfg!(unix) {
+            folders.extend([r"a\b", "a*?"]);
+        }
+        for folder in folders {
+            fs::create_dir_all(root.path().join(folder))?;
+            fs::write(root.path().join(folder).join("c.rs"), "needle\n")?;
+            search.find_in(Path::new(folder));
+            let include = &search.draft.options.include;
+            assert_eq!(find(include, "")?, [format!("{folder}/c.rs")], "{include}");
+        }
+        Ok(())
+    }
+
     fn hit(path: &str, line: usize, text: &str, word: &str) -> Hit {
         let at = text.find(word).unwrap_or(0);
         Hit {
@@ -1886,7 +2010,7 @@ mod tests {
         search.select(project, Path::new("2"));
         assert_eq!(search.draft.options.include, "");
         search.select(project, Path::new("1"));
-        assert_eq!(search.draft.options.include, "src/**");
+        assert_eq!(search.draft.options.include, "/src/**");
         assert!(search.draft.text);
         search.forget(Path::new("2"));
         search.select(project, Path::new("2"));

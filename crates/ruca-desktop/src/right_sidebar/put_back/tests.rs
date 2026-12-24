@@ -89,6 +89,14 @@ fn undo_puts_back_a_deleted_file_and_a_batch_with_a_folder() -> io::Result<()> {
     assert_eq!(fs::read_dir(trash)?.count(), 0);
     // It was undone once; there is nothing left to undo.
     assert!(h.state().tree_undo.is_none());
+
+    // Picked with Shift the folder comes first, and what is in it is gone with it.
+    throw(&mut h, &["docs", "docs/guide.md", "notes"])?;
+    assert!(names(&h).is_empty());
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("docs/guide.md"))?, "guide");
+    assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
     Ok(())
 }
 
@@ -96,8 +104,12 @@ fn undo_puts_back_a_deleted_file_and_a_batch_with_a_folder() -> io::Result<()> {
 fn a_batch_that_stops_part_way_can_be_undone() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir, _) = window(root.path())?;
-    assert!(throw(&mut h, &["notes", "missing"]).is_err());
+    assert!(throw(&mut h, &["notes", "missing", "docs"]).is_err());
     assert!(!dir.join("notes").exists());
+    // The dialog stays for what is left.
+    assert!(
+        matches!(&h.state().prompt, Some(Prompt::TrashMany(left)) if left == &[PathBuf::from("docs")])
+    );
     h.state_mut().prompt = None;
     undo(&mut h);
     assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
