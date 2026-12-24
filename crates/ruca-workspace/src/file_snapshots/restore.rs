@@ -1,9 +1,6 @@
 //! Putting a snapshot back. Every file it replaces or deletes is copied first, and goes back when
 //! something fails on the way.
 use super::*;
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-
-const RULED: &str = "Files made in this folder get access rules for other accounts, which Rewind can't keep. Use the chat alone, or restore the files with Git.";
 
 /// The files as they are on disk, by what other names could reach them: on some systems a name in
 /// other letters is the same file.
@@ -11,7 +8,6 @@ pub(super) struct OtherNames(BTreeSet<Vec<u8>>);
 
 #[cfg(unix)]
 fn known_by(dir: &Dir, path: &[u8]) -> Option<Vec<u8>> {
-    use cap_std::fs::MetadataExt;
     let meta = dir.symlink_metadata(local(path).ok()?).ok()?;
     // Hard links are files of their own here.
     (meta.nlink() == 1).then(|| format!("{}:{}", meta.dev(), meta.ino()).into())
@@ -34,21 +30,16 @@ impl OtherNames {
     }
 }
 
-fn name(path: &[u8]) -> io::Result<&Path> {
-    Ok(local(path)?.file_name().unwrap_or_default().as_ref())
-}
-
 /// Opens a folder in the one it is in, which leads through no link.
 fn step(at: &Dir, folder: &[u8]) -> io::Result<Dir> {
     let name = name(folder)?;
-    at.open_dir_nofollow(name)
-        .map_err(|e| match at.symlink_metadata(name) {
-            Ok(meta) if !meta.is_dir() => invalid(format!(
-                "{} is no longer a folder",
-                String::from_utf8_lossy(folder)
-            )),
-            _ => e,
-        })
+    folder_in(at, name).map_err(|e| match at.symlink_metadata(name) {
+        Ok(meta) if !meta.is_dir() => invalid(format!(
+            "{} is no longer a folder",
+            String::from_utf8_lossy(folder)
+        )),
+        _ => e,
+    })
 }
 
 /// The workspace and the folders in it that a path is in, the outermost first. What is done there
@@ -194,7 +185,8 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
         } else {
             let mut from = File::open(from)?;
             let mut to = create(&dir, &new)?;
-            if access::born_ruled(&to)? {
+            // On Windows it has those of its folder, as any new file.
+            if cfg!(unix) && access::ruled(&to.try_clone()?.into_std()) {
                 return Err(invalid(RULED));
             }
             io::copy(&mut from, &mut to)?;
@@ -406,14 +398,6 @@ impl Snapshots {
     /// Puts the snapshot back as `shown`, all of it or nothing.
     pub fn restore(&self, name: Uuid, shown: &Plan) -> io::Result<Restored<'_>> {
         let dir = &self.dir;
-        // Before anything goes: what is then put here could not come back either. A folder in
-        // this one with such rules is left alone.
-        let probe = PathBuf::from(format!(".ruca-{}", Uuid::new_v4()));
-        let ruled = create(dir, &probe).and_then(|file| access::born_ruled(&file));
-        let _ = dir.remove_file(&probe);
-        if ruled? {
-            return Err(invalid(RULED));
-        }
         let staged = self.place.join("staged");
         match fs::remove_dir_all(&staged) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),

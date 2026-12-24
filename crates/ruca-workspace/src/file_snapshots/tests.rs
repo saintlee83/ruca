@@ -590,6 +590,36 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
     assert!(pin(&f.at("")).is_err());
+
+    // Nor does the snapshot take the permissions of what is there.
+    let notes = moved.join("notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o600)).unwrap();
+    let name = Uuid::new_v4();
+    snapshots.take(name).unwrap();
+    fs::remove_file(&notes).unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(
+        notes.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn another_folder_at_the_same_path_has_no_snapshots() {
+    let f = Fixture::new();
+    f.write("notes", "one");
+    let name = f.take();
+    let store = |f: &Fixture| f.open().unwrap().place.clone();
+    let first = store(&f);
+    fs::rename(f.at(""), f.root.path().join("moved")).unwrap();
+    fs::create_dir(f.at("")).unwrap();
+    f.git(&["init", "-q"]);
+    let error = f.open().unwrap().plan(name).unwrap_err().to_string();
+    assert_eq!(error, GONE);
+    f.open().unwrap().tidy(&BTreeSet::new()).unwrap();
+    assert!(!first.exists());
+    assert!(store(&f).exists());
 }
 
 #[test]
@@ -613,15 +643,37 @@ fn what_has_access_rules_is_left_alone() {
     let now = ["file", "gone", "ruled", "later", "folder/file"].map(read);
     assert_eq!(now, ["one", "one", "two", "two", "two"]);
 
-    // Every new file here would get such rules, so nothing is touched.
+    // Nor is anything, when the workspace has some.
     f.write("file", "three");
     fs::remove_file(f.at("gone")).unwrap();
     f.write("new", "three");
+    let plan = f.plan(name);
     admit(&f.at(""));
     let before = f.files();
     let snapshots = f.open().unwrap();
-    let plan = snapshots.plan(name).unwrap();
-    let error = snapshots.restore(name, &plan).err().unwrap();
-    assert!(error.to_string().contains("access rules"), "{error}");
+    for error in [
+        snapshots.plan(name).err().unwrap(),
+        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.take(Uuid::new_v4()).err().unwrap(),
+    ] {
+        assert!(error.to_string().contains("access rules"), "{error}");
+    }
     assert_eq!(f.files(), before);
+}
+
+#[test]
+fn a_profile_in_the_workspace_has_to_be_ignored() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    let open = || Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
+    let error = open().err().unwrap();
+    assert!(error.to_string().contains("does not ignore"), "{error}");
+    f.write(".gitignore", "/own/");
+    let name = Uuid::new_v4();
+    open().unwrap().take(name).unwrap();
+    f.write("file", "two");
+    let snapshots = open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
 }
