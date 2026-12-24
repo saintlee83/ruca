@@ -4045,11 +4045,11 @@ impl Desktop {
                 }
             }
             if let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt
-                && force.poll(ctx, &held)
+                && let Some(error) = force.poll(ctx, &held)
             {
                 self.prompt = None;
-                self.error = None;
                 self.force_deleted(&path);
+                self.error = error;
                 return;
             }
         }

@@ -3,17 +3,10 @@
 use super::scan::Reads;
 use super::*;
 
-/// What was confirmed, checked again right before the deletion.
-#[derive(Clone)]
-pub(super) enum Approval {
-    /// Holds nothing local: the ordinary deletion, for this commit.
-    Ordinary(String),
-    /// Everything a forced deletion was shown to lose, by its digest.
-    Forced([u8; 32]),
-}
-
 pub(super) struct Plan {
-    pub approval: Approval,
+    /// The digest of all that was confirmed, compared again right before the deletion. Git's
+    /// own deletion would miss edits in files it was told not to check.
+    pub approval: [u8; 32],
     /// What goes for good.
     pub lost: Vec<String>,
     pub stays: Vec<String>,
@@ -65,19 +58,11 @@ pub(super) fn plan(
         unsaved: vec![],
         terminals: terminals.to_vec(),
     };
-    let ordinary = plan.lost.is_empty()
-        && plan.unfinished.is_none()
-        && plan.children.is_empty()
-        && plan.branch.is_some();
     let rescue = force_delete::rescue(&plan);
     let mut lost = force_delete::summary(&plan, &held);
     lost.extend(rescue.iter().map(|_| force_delete::loose(&plan)));
     Ok(Plan {
-        approval: if ordinary {
-            Approval::Ordinary(plan.head.clone())
-        } else {
-            Approval::Forced(plan.digest())
-        },
+        approval: plan.digest(),
         lost,
         stays: force_delete::stays(&plan),
         rescue,
@@ -145,7 +130,8 @@ pub(super) enum State {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Outcome {
-    Deleted,
+    /// With what kept Ruca from recording it.
+    Deleted(Option<String>),
     Kept(String),
     Partly(String),
 }
@@ -169,50 +155,29 @@ pub(super) fn delete(
     project: &Project,
     path: &Path,
     terminals: &[Uuid],
-    approval: &Approval,
+    approval: &[u8; 32],
 ) -> Outcome {
-    const CHANGED: &str = "It was changed since it was confirmed. Review it again.";
     let mut begun = false;
     // No session can start in the worktree between this look and the deletion.
     let result = sessions.with_starts_paused(|| {
         force_delete::check_runs(sessions, path, terminals)?;
-        match approval {
-            Approval::Ordinary(head) => {
-                begun = true;
-                store
-                    .remove_linked_worktree(project, path, head)
-                    .map(drop)
-                    // Its own checks refused.
-                    .map_err(|e| match e.kind() {
-                        io::ErrorKind::InvalidInput => io::Error::new(e.kind(), CHANGED),
-                        _ => e,
-                    })
-            }
-            Approval::Forced(digest) => {
-                let now = store.preview_force_removal(project, path)?;
-                if now.digest() != *digest {
-                    return Err(io::Error::other(CHANGED));
-                }
-                begun = true;
-                store.force_remove_worktree(project, &now)
-            }
+        let now = store.preview_force_removal(project, path)?;
+        if now.digest() != *approval {
+            return Err(io::Error::other(
+                "It was changed since it was confirmed. Review it again.",
+            ));
         }
+        begun = true;
+        store.force_remove_worktree(project, &now)
     });
-    let Err(e) = result else {
-        return Outcome::Deleted;
+    let why = match result {
+        Ok(unrecorded) => return Outcome::Deleted(unrecorded),
+        Err(e) => e.to_string(),
     };
-    let why = e.to_string();
-    let refused = why.strip_prefix("Nothing was deleted: ");
-    let partly = begun
-        && match approval {
-            // Git says this only once it has started to delete.
-            Approval::Ordinary(_) => why.contains("failed to delete"),
-            Approval::Forced(_) => refused.is_none(),
-        };
-    if partly {
-        Outcome::Partly(why)
-    } else {
-        Outcome::Kept(refused.unwrap_or(&why).to_owned())
+    match why.strip_prefix("Nothing was deleted: ") {
+        Some(refused) => Outcome::Kept(refused.to_owned()),
+        None if begun => Outcome::Partly(why),
+        None => Outcome::Kept(why),
     }
 }
 
@@ -248,10 +213,18 @@ impl Run {
         Self { items }
     }
 
-    pub fn deleting(&self) -> bool {
+    /// The one that is being deleted.
+    pub fn deleting(&self) -> Option<&Chosen<State>> {
         self.items
             .iter()
-            .any(|item| matches!(item.state, State::Deleting(..)))
+            .find(|item| matches!(item.state, State::Deleting(..)))
+    }
+
+    /// Lets the deletion that has begun end, when no frame will come any more.
+    pub fn finish(&self) {
+        if let Some(State::Deleting(job, _)) = self.deleting().map(|item| &item.state) {
+            job.settle(std::time::Duration::MAX);
+        }
     }
 
     pub fn finished(&self) -> bool {
@@ -298,17 +271,24 @@ impl Desktop {
             let Some(result) = job.poll() else {
                 return false;
             };
-            let gone = matches!(result, Ok(Outcome::Deleted));
+            let mut unrecorded = None;
             item.state = match result {
-                Ok(Outcome::Deleted) => State::Deleted(rescue.take()),
+                Ok(Outcome::Deleted(why)) => {
+                    unrecorded = why;
+                    State::Deleted(rescue.take())
+                }
                 Ok(Outcome::Kept(why)) => State::Kept(why),
                 Ok(Outcome::Partly(why)) => State::Partly(why),
                 Err(e) => State::Partly(format!("{e} Look at its folder.")),
             };
+            let gone = matches!(item.state, State::Deleted(_));
             let (project, path) = (item.project.clone(), item.path.clone());
             changed = true;
             if gone {
                 self.cleaned(&project, &path);
+            }
+            if let Some(why) = unrecorded {
+                self.error = Some(force_delete::unrecorded(&path, &why));
             }
         }
         // What waits for the deletions goes first: opening another workspace, or closing.
@@ -331,7 +311,7 @@ impl Desktop {
             }
             let (store, sessions) = (self.store.clone(), self.sessions.clone());
             let (project, path) = (item.project.clone(), item.path.clone());
-            let (terminals, approval) = (item.terminals.clone(), plan.approval.clone());
+            let (terminals, approval) = (item.terminals.clone(), plan.approval);
             let rescue = plan.rescue.take();
             let job = Job::start(ctx, move || {
                 Ok(delete(

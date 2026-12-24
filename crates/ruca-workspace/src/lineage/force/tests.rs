@@ -55,7 +55,7 @@ impl Fixture {
     fn show(&self) -> io::Result<ForcePlan> {
         self.store.preview_force_removal(&self.project, &self.path)
     }
-    fn delete(&self, shown: &ForcePlan) -> io::Result<()> {
+    fn delete(&self, shown: &ForcePlan) -> io::Result<Option<String>> {
         self.store.force_remove_worktree(&self.project, shown)
     }
     fn refusal(&self) -> String {
@@ -407,5 +407,22 @@ fn the_digest_of_a_plan_changes_with_anything_the_plan_holds() -> io::Result<()>
     assert_eq!(f.show()?.digest(), shown);
     fs::write(f.path.join("built"), "y")?;
     assert_ne!(f.show()?.digest(), shown);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_that_is_gone_is_not_called_kept_when_the_catalog_cannot_be_saved() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    let (shown, profile) = (f.show()?, f.store.profile_dir());
+    // Made before, as its folder takes no new file below.
+    drop(activity::try_exclusive(profile, &f.path)?);
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o555))?;
+    let held = fs::write(profile.join("probe"), "x").is_err();
+    let deleted = f.delete(&shown);
+    fs::set_permissions(profile, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(deleted?.is_some(), held);
+    assert!(!f.path.exists() && !f.listed()?);
     Ok(())
 }

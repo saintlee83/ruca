@@ -1424,7 +1424,19 @@ impl Desktop {
         self.select_project(project, self.workspace.clone());
     }
 
+    /// A worktree whose files are going would vanish under the user.
+    fn vanishes(&mut self, workspace: &Path) -> bool {
+        let deleted = self.cleanup.deletes(workspace);
+        if deleted {
+            self.error = Some("This workspace is being deleted.".into());
+        }
+        deleted
+    }
+
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
+        if preferred.as_ref().is_some_and(|path| self.vanishes(path)) {
+            return;
+        }
         let previous = self.workspace.take();
         let mut folder_tools = std::mem::take(&mut self.folder_tools);
         self.project = project;
@@ -1470,6 +1482,9 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        if self.vanishes(&path) {
+            return;
+        }
         // Keep the per-tab choice, but release the previous editor's Git
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
@@ -3668,6 +3683,7 @@ impl eframe::App for Desktop {
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
+        self.cleanup.finish();
         self.finish_window_writes();
         #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");

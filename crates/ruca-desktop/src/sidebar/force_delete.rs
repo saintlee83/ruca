@@ -15,7 +15,7 @@ enum Step {
     Ready(Arc<ForcePlan>),
     /// Not offered, and why.
     Refused(String),
-    Deleting(Job<()>, Arc<ForcePlan>),
+    Deleting(Job<Option<String>>, Arc<ForcePlan>),
 }
 
 pub(crate) struct ForceDelete {
@@ -111,6 +111,13 @@ pub(super) fn rescue(plan: &ForcePlan) -> Option<String> {
         .then(|| format!("git branch rescued {}", plan.head))
 }
 
+pub(super) fn unrecorded(path: &Path, why: &str) -> String {
+    format!(
+        "{} is deleted, but Ruca could not record it: {why}",
+        path.display()
+    )
+}
+
 /// Commits that no branch keeps.
 pub(super) fn loose(plan: &ForcePlan) -> String {
     format!(
@@ -189,8 +196,8 @@ impl ForceDelete {
         matches!(self.step, Step::Ready(_))
     }
 
-    /// Takes in what a job reported. True once the worktree is gone.
-    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> bool {
+    /// Takes in what a job reported. Once the worktree is gone, what went wrong after it.
+    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> Option<Option<String>> {
         match &self.step {
             Step::Reading(job) => match job.poll() {
                 Some(Ok(plan)) => self.step = Step::Ready(Arc::new(plan)),
@@ -198,7 +205,7 @@ impl ForceDelete {
                 None => (),
             },
             Step::Deleting(job, plan) => match job.poll() {
-                Some(Ok(())) => {
+                Some(Ok(why)) => {
                     if let Some(command) = rescue(plan) {
                         crate::toast::card(
                             ctx,
@@ -213,7 +220,7 @@ impl ForceDelete {
                             f64::INFINITY,
                         );
                     }
-                    return true;
+                    return Some(why.map(|why| unrecorded(&plan.path, &why)));
                 }
                 Some(Err(e)) => {
                     // What is there now is read again, for a new confirmation.
@@ -224,7 +231,7 @@ impl ForceDelete {
             },
             _ => (),
         }
-        false
+        None
     }
 
     /// Deletes what was shown, and nothing else.

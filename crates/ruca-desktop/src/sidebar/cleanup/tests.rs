@@ -245,23 +245,12 @@ fn a_run_goes_on_behind_a_closed_dialog_and_can_be_stopped_between_two() -> io::
     let ctx = h.ctx.clone();
     assert!(h.state_mut().step_cleanup(&ctx));
     assert!(h.state().cleanup.deleting());
-    // No workspace opens while a worktree is deleted.
-    let main = h.state().project.clone().unwrap().path;
-    h.state_mut().next = Some(Navigation::Workspace(main));
-    let went = |h: &Window| h.state().next.is_none();
-    while h.state().cleanup.deleting() {
-        assert!(!went(&h));
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        h.step();
-    }
-    until(&mut h, went);
     h.state_mut().cleanup.run.as_mut().unwrap().stop();
     end(&mut h);
     let run = h.state().cleanup.run.as_ref().unwrap();
     let first = &run.items[0];
     assert!(matches!(first.state, State::Deleted(None)) && !first.path.join("readme").exists());
-    // The next one may have begun in the frame that opened the workspace.
-    assert_eq!(run.counts().deleted + run.counts().kept, 2);
+    assert_eq!((run.counts().deleted, run.counts().kept), (1, 1));
 
     for (_, path) in at.iter().filter(|(_, path)| path.join("readme").exists()) {
         let project = h.state().project.clone().unwrap();
@@ -288,7 +277,7 @@ fn stopping_keeps_what_has_not_begun_and_the_open_workspace_stays() -> io::Resul
     let run = app.cleanup.run.as_ref().unwrap();
     assert!(matches!(&run.items[0].state, State::Kept(why) if why.contains("open now")));
     // The second had begun, and goes to its end.
-    assert!(run.deleting());
+    assert!(run.deleting().is_some());
     end(&mut h);
     assert!(open.join("readme").is_file());
     assert_eq!(h.state().cleanup.run.as_ref().unwrap().counts().deleted, 1);
@@ -364,7 +353,8 @@ fn a_parent_goes_before_its_child_which_then_stands_alone() -> io::Result<()> {
 }
 
 #[test]
-fn a_run_in_the_worktree_keeps_it_and_a_deletion_git_gave_up_is_called_partial() -> io::Result<()> {
+fn a_run_in_the_worktree_keeps_it_and_a_deletion_that_stopped_is_called_partial() -> io::Result<()>
+{
     let root = tempfile::tempdir()?;
     let (h, at) = worktrees(root.path(), &["second"])?;
     let app = h.state();
@@ -382,7 +372,6 @@ fn a_run_in_the_worktree_keeps_it_and_a_deletion_git_gave_up_is_called_partial()
     let look = |path: &Path| run::plan(&app.store, &app.sessions, &project, path, &[]);
 
     let plan = look(&at["topic"])?;
-    // An ordinary deletion refuses by itself what was added since.
     fs::write(at["topic"].join("new"), "x")?;
     assert!(
         matches!(delete(&at["topic"], &plan), run::Outcome::Kept(why) if why.contains("changed since"))
@@ -440,5 +429,67 @@ fn a_long_list_draws_only_the_rows_in_sight() -> io::Result<()> {
     h.run_steps(3);
     let drawn = h.query_all_by_label_contains("row ").count();
     assert!((5..30).contains(&drawn), "{drawn}");
+    Ok(())
+}
+
+#[test]
+fn an_edit_git_was_told_not_to_see_keeps_the_worktree() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (h, at) = worktrees(root.path(), &[])?;
+    let app = h.state();
+    let (project, path) = (app.project.clone().unwrap(), &at["topic"]);
+    let plan = run::plan(&app.store, &app.sessions, &project, path, &[])?;
+    assert!(plan.lost.is_empty());
+    git(path, &["update-index", "--assume-unchanged", "readme"])?;
+    fs::write(path.join("readme"), "only here")?;
+    let outcome = run::delete(
+        &app.store,
+        &app.sessions,
+        &project,
+        path,
+        &[],
+        &plan.approval,
+    );
+    assert!(matches!(outcome, run::Outcome::Kept(why) if why.contains("changed since")));
+    assert_eq!(fs::read(path.join("readme"))?, b"only here");
+    Ok(())
+}
+
+#[test]
+fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second"])?;
+    let (end, ended) = std::sync::mpsc::channel();
+    let (project, path) = (h.state().project.clone().unwrap(), at["topic"].clone());
+    let job = Job::start(&h.ctx, move || {
+        ended.recv().map_err(io::Error::other)?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(run::Outcome::Deleted(None))
+    });
+    let app = h.state_mut();
+    app.cleanup.run = Some(Run {
+        items: vec![Chosen {
+            project: project.clone(),
+            path: path.clone(),
+            title: "topic".into(),
+            terminals: vec![],
+            state: State::Deleting(job, None),
+        }],
+    });
+    app.select_project(Some(project.clone()), Some(at["second"].clone()));
+    assert_eq!(app.workspace.as_ref(), Some(&at["second"]));
+    app.select_project(Some(project), Some(path.clone()));
+    assert!(app.error.take().unwrap().contains("being deleted"));
+    app.select_workspace(path);
+    assert!(app.error.take().unwrap().contains("being deleted"));
+    // What was open stays open.
+    assert_eq!(app.workspace.as_ref(), Some(&at["second"]));
+    assert!(app.explorer.is_some());
+
+    end.send(()).unwrap();
+    app.cleanup.finish();
+    let items = &app.cleanup.run.as_ref().unwrap().items;
+    // Its result was there, and was taken: nothing is left to wait for.
+    assert!(matches!(&items[0].state, State::Deleting(job, _) if job.poll().is_some()));
     Ok(())
 }

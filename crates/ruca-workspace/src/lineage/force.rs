@@ -411,39 +411,53 @@ impl Store {
     }
 
     /// Deletes the worktree and the work in it if all of it is still as `shown`. Its branch
-    /// stays, and its children stay on their own.
-    pub fn force_remove_worktree(&self, p: &Project, shown: &ForcePlan) -> io::Result<()> {
+    /// stays, and its children stay on their own. Returns why Ruca could not record it, for a
+    /// worktree that is gone all the same.
+    pub fn force_remove_worktree(
+        &self,
+        p: &Project,
+        shown: &ForcePlan,
+    ) -> io::Result<Option<String>> {
         let path = &shown.path;
         let untouched =
             |e: io::Error| io::Error::new(e.kind(), format!("Nothing was deleted: {e}"));
         let _git_mutation = activity::try_exclusive(self.profile_dir(), path).map_err(untouched)?;
-        self.change_catalog(|c| {
-            let now = self.force_plan(c, p, path).map_err(untouched)?;
-            if now != *shown {
-                return Err(invalid(
-                    "Nothing was deleted: something in this worktree was added or changed since. Review it again.",
-                ));
-            }
-            let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
-            let root = scoped::root(path).map_err(untouched)?;
-            let mut left = now.entries;
-            let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
-            let all = files(&left);
-            // Git's own file goes last, so a deletion that stops leaves the worktree listed.
-            let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
-            if let Err(e) = cleared {
-                let left = match files(&left) {
-                    0 => String::new(),
-                    n => format!(" {n} of {all} files are left in {}.", path.display()),
-                };
-                return Err(io::Error::other(format!(
-                    "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
-                )));
-            }
-            // What `git worktree remove` does last.
-            admin.remove_open_dir_all().map_err(|e| {
-                io::Error::other(format!("The files are deleted, but Git kept the worktree: {e}"))
-            })?;
+        // The catalog is free again while the files go, which can take a while: windows write to
+        // it from their frames.
+        let mut left = self
+            .change_catalog_if(|c| {
+                let now = self.force_plan(c, p, path)?;
+                if now != *shown {
+                    return Err(invalid(
+                        "something in this worktree was added or changed since. Review it again.",
+                    ));
+                }
+                Ok((now.entries, false))
+            })
+            .map_err(untouched)?;
+        let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
+        let root = scoped::root(path).map_err(untouched)?;
+        let files =
+            |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
+        let all = files(&left);
+        // Git's own file goes last, so a deletion that stops leaves the worktree listed.
+        let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
+        if let Err(e) = cleared {
+            let left = match files(&left) {
+                0 => String::new(),
+                n => format!(" {n} of {all} files are left in {}.", path.display()),
+            };
+            return Err(io::Error::other(format!(
+                "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
+            )));
+        }
+        // What `git worktree remove` does last.
+        admin.remove_open_dir_all().map_err(|e| {
+            io::Error::other(format!(
+                "The files are deleted, but Git kept the worktree: {e}"
+            ))
+        })?;
+        let recorded = self.change_catalog(|c| {
             for child in &shown.children {
                 if let Some(tree) = c.worktree_lineage.get_mut(&p.path) {
                     tree.set(&p.path, child, None)?;
@@ -454,7 +468,8 @@ impl Store {
             }
             Self::forget_removed(c, p, path);
             Ok(())
-        })
+        });
+        Ok(recorded.err().map(|e| e.to_string()))
     }
 }
 

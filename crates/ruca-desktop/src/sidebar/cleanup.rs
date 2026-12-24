@@ -175,7 +175,21 @@ pub(crate) struct Cleanup {
 impl Cleanup {
     /// Whether a worktree is being deleted right now.
     pub(crate) fn deleting(&self) -> bool {
-        self.run.as_ref().is_some_and(Run::deleting)
+        self.run
+            .as_ref()
+            .is_some_and(|run| run.deleting().is_some())
+    }
+
+    /// Whether it is this one. Its files go one by one.
+    pub(crate) fn deletes(&self, path: &Path) -> bool {
+        let item = self.run.as_ref().and_then(Run::deleting);
+        item.is_some_and(|item| item.path == path)
+    }
+
+    pub(crate) fn finish(&self) {
+        if let Some(run) = &self.run {
+            run.finish();
+        }
     }
 
     fn close(&mut self) {
