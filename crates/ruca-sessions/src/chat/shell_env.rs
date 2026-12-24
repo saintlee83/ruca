@@ -193,6 +193,13 @@ pub(super) fn apply(cmd: &mut Command) {
         if let Some(name) = key.to_str().and_then(|key| key.strip_prefix(PREFIX)) {
             cmd.env(name, value).env_remove(&key);
         }
+        // The turn reads these itself, for its bot's tools.
+        if key
+            .to_string_lossy()
+            .starts_with(bots::own_tools::launch::PREFIX)
+        {
+            cmd.env_remove(&key);
+        }
     }
 }
 
@@ -214,6 +221,8 @@ impl Chats {
             )
             .map_err(db_err)?;
         let shell = settled();
+        let tools = self.lent_to_tools(turn, |name| shell.variables.get(name).cloned())?;
+        let tools = tools.into_iter().map(|(name, value)| (name.into(), value));
         Ok(select(&shell.variables, &shell.names, shared)
             .into_iter()
             .map(|(name, value)| match OPEN.contains(&name.as_str()) {
@@ -221,6 +230,7 @@ impl Chats {
                 true => (name.into(), value),
                 false => (format!("{PREFIX}{name}").into(), value),
             })
+            .chain(tools)
             .collect())
     }
 }

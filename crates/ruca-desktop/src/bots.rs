@@ -20,6 +20,7 @@ mod settings;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod visit;
 
 pub(crate) use catalog::Catalog;
