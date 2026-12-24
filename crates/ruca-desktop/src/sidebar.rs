@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct ProjectPage {
     pub icon: marks::Editor,
     pub setup: crate::settings::setup::Editor,
+    pub mcp: crate::settings::mcp::Configs,
     pub project: Project,
     pub name: String,
     pub base: String,
@@ -4470,6 +4471,7 @@ impl Desktop {
         ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
             setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
+            mcp: Default::default(),
             shared: base
                 .as_ref()
                 .map(|s| s.symlink_paths.clone())
