@@ -1,6 +1,6 @@
 //! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, and Copilot's and Gemini's in
-//! `asks/acp.rs`. The worker writes each request down and waits, however long it takes; any window
+//! or its questions. Claude's are here, Codex's in `asks/codex.rs`, Copilot's and Gemini's in
+//! `asks/acp.rs`, and OpenCode 1's in `asks/opencode.rs`. The worker writes each request down and waits, however long it takes; any window
 //! of the profile can answer it, also one opened later. Without an answer nothing runs.
 //! [`super::questions`] is the narrower way for remote callers.
 use super::{
@@ -22,6 +22,7 @@ use std::{
 
 pub(super) mod acp;
 pub(super) mod codex;
+pub(super) mod opencode;
 
 const POLL: Duration = Duration::from_millis(200);
 /// A card has to show all of what would run.
@@ -744,7 +745,9 @@ impl Chats {
             Provider::Copilot | Provider::Gemini => {
                 self.stored_options(chat)?.permission.as_deref() != Some("full-access")
             }
-            Provider::OpenCode | Provider::Unsupported => false,
+            // It has no permission mode here and asks by its own settings. Version 2 does not ask.
+            Provider::OpenCode => true,
+            Provider::Unsupported => false,
         };
         Ok(able && !self.managed(chat)?)
     }

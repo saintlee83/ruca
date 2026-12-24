@@ -21,7 +21,8 @@ fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> 
         (Provider::Copilot, Some("full-access"), false),
         (Provider::Gemini, Some("accept-edits"), true),
         (Provider::Gemini, Some("full-access"), false),
-        (Provider::OpenCode, Some("ask"), false),
+        (Provider::OpenCode, None, true),
+        (Provider::OpenCode, Some("full-access"), true),
     ] {
         let chat = chats.create(temp.path(), provider)?;
         chats.set_permission(chat, mode)?;
