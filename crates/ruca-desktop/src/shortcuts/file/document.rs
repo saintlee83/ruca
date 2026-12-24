@@ -1,6 +1,8 @@
 //! Version 1 of keybindings.json. A common section is overlaid by the current
 //! platform. Keep the original object so editing one binding preserves the rest.
-use super::super::{Bound, Chord, Chords, Command, Key, UNBOUND, bindings, defaults, held, name};
+use super::super::{
+    Bound, Chord, Chords, Command, Key, UNBOUND, bindings, defaults, fixed, held, name,
+};
 use super::chord::{bindings_for, format_binding};
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value, json};
@@ -215,6 +217,13 @@ impl Document {
             }
         }
         validate(&chords)?;
+        for (command, modifiers, key, title) in fixed::overlaps(&chords) {
+            let chord = format_binding(&Chord::of_binding(modifiers, Some(key)))?;
+            warnings.push(format!(
+                "{chord} is assigned to {}, but Ruca also uses it for {title:?}. Choose other keys.",
+                command.action()
+            ));
+        }
         Ok(Self {
             root,
             chords,

@@ -4,12 +4,12 @@ use super::*;
 fn platform_overrides_common_but_other_platforms_survive() {
     let initial = serde_json::json!({
         "version":1,
-        "keybindings":{"view.tasks":"F6","tab.newTerminal":"Mod+Y"},
+        "keybindings":{"view.tasks":"F6","tab.newTerminal":"Mod+J"},
         "platforms":{(document::PLATFORM):{"view.tasks":"F8"},"other":{"view.tasks":"F5"}}
     });
     let original = Document::parse(initial.to_string().as_bytes()).unwrap();
     assert_eq!(current(&original.chords, Command::OpenTasks)[0].key, "F8");
-    assert_eq!(current(&original.chords, Command::NewTerminal)[0].key, "Y");
+    assert_eq!(current(&original.chords, Command::NewTerminal)[0].key, "J");
     assert_eq!(original.warnings.len(), 1);
     let edited = original.edited(Some((Command::OpenTasks, None))).unwrap();
     let doc = Document::parse(&edited).unwrap();
@@ -17,6 +17,13 @@ fn platform_overrides_common_but_other_platforms_survive() {
     let tree: serde_json::Value = serde_json::from_slice(&edited).unwrap();
     assert_eq!(tree["platforms"]["other"], initial["platforms"]["other"]);
     assert_eq!(tree["keybindings"], initial["keybindings"]);
+}
+#[test]
+fn keys_ruca_uses_for_something_else_are_taken_with_a_warning() {
+    let file = serde_json::json!({"keybindings":{"sidebar.left.toggle":"Mod+S"}});
+    let doc = Document::parse(file.to_string().as_bytes()).unwrap();
+    assert_eq!(current(&doc.chords, Command::ToggleSidebar)[0].key, "S");
+    assert!(doc.warnings[0].contains("Save file"), "{:?}", doc.warnings);
 }
 #[test]
 fn initial_writes_restore_on_startup() -> io::Result<()> {
