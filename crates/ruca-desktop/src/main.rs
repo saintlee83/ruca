@@ -5,6 +5,7 @@ mod activity;
 mod agent_hooks;
 mod agent_list;
 mod agent_marks;
+mod app_menu;
 mod artifacts;
 mod automations;
 mod blame;
@@ -872,6 +873,7 @@ struct Desktop {
     window_close: lifecycle::WindowClose,
     #[cfg(target_os = "macos")]
     mac_menu: Option<mac_menu::Bar>,
+    app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -913,6 +915,7 @@ struct Desktop {
     mission_control_read: shortcuts::Probe,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
+    diagnosing: Option<(Option<PathBuf>, job::Job<Vec<settings::Check>>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -1090,7 +1093,7 @@ struct Desktop {
     jump_to_top: bool,
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
-    list_cursor: Option<usize>,
+    list_cursor: Option<(Project, PathBuf)>,
     /// The cards selected with a modifier, to be deleted together.
     picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
@@ -1204,6 +1207,7 @@ impl Desktop {
             window_close: lifecycle::WindowClose::default(),
             #[cfg(target_os = "macos")]
             mac_menu: None,
+            app_menu: app_menu::AppMenu::new(!cfg!(target_os = "macos")),
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -1239,6 +1243,7 @@ impl Desktop {
             mission_control: None,
             mission_control_read: Default::default(),
             diagnostics: None,
+            diagnosing: None,
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
@@ -3510,6 +3515,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
@@ -3663,6 +3669,7 @@ impl Desktop {
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
+        self.hold_awake(self.wants_awake());
         if self.settings.status_bar {
             self.status_bar(ctx);
         } else {
@@ -4737,7 +4744,9 @@ mod tests {
         assert!(rail(&harness).left() > 0.0);
         // The list's header still leaves the window buttons their room.
         let freed = (rail::WIDTH - theme::TRAFFIC_LIGHTS).max(0.0);
-        assert_eq!(toggle(&harness), toggled - freed);
+        // Off macOS the Application menu moves there from the rail's top.
+        let menu = if cfg!(target_os = "macos") { 0.0 } else { 32.0 };
+        assert_eq!(toggle(&harness), toggled - freed + menu);
         point(&mut harness, 640.0);
         assert!(rail(&harness).right() <= 0.0);
         assert_eq!(options(&harness), beside - rail::WIDTH);
@@ -9416,10 +9425,10 @@ mod tests {
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         harness.key_press_modifiers(shift, egui::Key::Num0);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(0));
+        assert_eq!(harness.state().list_position(), Some(0));
         harness.key_press(egui::Key::ArrowDown);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(1));
+        assert_eq!(harness.state().list_position(), Some(1));
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");

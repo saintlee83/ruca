@@ -345,7 +345,8 @@ impl Desktop {
             Lane::Review(status) => (status.label(), None),
             Lane::Project(_) | Lane::All => unreachable!(),
         };
-        let (rect, response) = controls::row(ui, 28., false, true, fill, label);
+        let (rect, response) =
+            controls::keyed_row(ui, ui.id().with(lane.fold_key(self)), 28., fill, label);
         let center = rect.center().y;
         let left = pos2(rect.left() + 14., center);
         if lane == &Lane::Pinned {
