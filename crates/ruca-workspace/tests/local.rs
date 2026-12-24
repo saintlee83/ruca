@@ -444,6 +444,59 @@ fn a_bare_repository_is_refused_plainly() -> io::Result<()> {
 }
 
 #[test]
+fn a_worktree_goes_where_one_was_deleted_by_hand() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let root = canonical_path(temp.path())?;
+    let make = |branch: &str, folder: &str| {
+        store.create_worktree(&project, branch, Some(&root.join(folder)))
+    };
+    let registered = |folder: &str| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.path)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("worktree ") && line.ends_with(&format!("/{folder}")))
+            .count()
+    };
+    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
+        make(folder, folder)?;
+    }
+    git(
+        &project.path,
+        &["worktree", "lock", root.join("locked").to_str().unwrap()],
+    );
+    fs::create_dir(project.path.join(".git/worktrees/modules/modules"))?;
+    let record = temp.path().join("profile/worktree-removals/one");
+    fs::create_dir_all(&record)?;
+    let working = serde_json::json!({"working": root.join("interrupted")});
+    fs::write(record.join("record.json"), working.to_string())?;
+    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
+        fs::remove_dir_all(root.join(folder))?;
+    }
+
+    // With a new branch, and with the one the missing folder had checked out.
+    make("again", "gone")?;
+    assert!(root.join("gone/file").exists());
+    fs::remove_dir_all(root.join("gone"))?;
+    store.create_worktree_on_branch(&project, "again", Some(&root.join("gone")), None)?;
+    assert_eq!((registered("gone"), registered("other")), (1, 1));
+
+    for folder in ["locked", "modules", "interrupted"] {
+        let error = make(&format!("{folder}-again"), folder).unwrap_err();
+        assert!(error.to_string().contains("is a missing but"), "{error}");
+        assert_eq!(registered(folder), 1);
+        assert!(!root.join(folder).exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_base_git_does_not_know_and_a_repository_without_a_commit_are_said_plainly() -> io::Result<()> {
     let temp = tempdir()?;
     let (store, project) = project_with_a_file(temp.path())?;
