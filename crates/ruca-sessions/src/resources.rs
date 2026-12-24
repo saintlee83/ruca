@@ -311,7 +311,7 @@ fn measure_with(
     // Even when a terminal starts another managed PTY, its worker belongs to the other
     // session. Only read local identity records for this boundary, never its process details.
     let mut boundaries = HashSet::new();
-    activity::visit_bound_with(
+    let unreadable = activity::visit_bound_with(
         profile,
         dirs,
         include_chats,
@@ -323,8 +323,16 @@ fn measure_with(
             Ok(())
         },
         |workspace, s, interactive, _, cwd, chats| {
-            if !interactive && !include_chats || s.info()?.state != State::Running {
+            if !interactive && !include_chats {
                 return Ok(());
+            }
+            match s.info() {
+                Ok(info) if info.state == State::Running => {}
+                Ok(_) => return Ok(()),
+                Err(_) => {
+                    result.missing_terminals += 1;
+                    return Ok(());
+                }
             }
             let chat = if interactive {
                 None
@@ -363,6 +371,7 @@ fn measure_with(
             Ok(())
         },
     )?;
+    result.missing_terminals += unreadable;
     if roots.is_empty() {
         return Ok(result);
     }

@@ -17,7 +17,8 @@ mod window_title;
 #[derive(Default)]
 pub(super) struct Feed {
     rows: HashMap<Uuid, Cached>,
-    job: Option<Job<Vec<(Uuid, PathBuf, Snapshot)>>>,
+    /// What was read, and the chats that could not be.
+    job: Option<Job<(Vec<(Uuid, PathBuf, Snapshot)>, Vec<Uuid>)>>,
     requested: BTreeMap<Uuid, PathBuf>,
     last: Option<Instant>,
     started: Started,
@@ -223,14 +224,20 @@ impl Desktop {
         if let Some(result) = feed.job.as_ref().and_then(Job::poll) {
             feed.job = None;
             if targets == feed.requested
-                && let Ok(rows) = result
+                && let Ok((rows, unreadable)) = result
             {
                 for (_, path, snapshot) in &rows {
                     if let Some(tabs) = self.benches.get_mut(path) {
                         tabs.last_activity_at = tabs.last_activity_at.max(snapshot.finished_ms);
                     }
                 }
+                // One that cannot be read keeps its last state, and the others go on.
+                let kept: Vec<_> = unreadable
+                    .into_iter()
+                    .filter_map(|id| Some((id, feed.rows.remove(&id)?)))
+                    .collect();
                 feed.accept(rows, active);
+                feed.rows.extend(kept);
             }
         }
         let delay = if self.activity_view || answering || feed.rows.values().any(Cached::working) {
@@ -255,15 +262,18 @@ impl Desktop {
         let sessions = self.sessions.clone();
         feed.job = Some(Job::start(ctx, move || {
             let chats = sessions.chats()?;
-            let mut rows = Vec::new();
+            let (mut rows, mut unreadable) = (Vec::new(), Vec::new());
             for (id, path) in targets {
-                if let Ok(owner) = path.canonicalize()
-                    && let Some(snapshot) = chats.activity_snapshot(id, &owner)?
-                {
-                    rows.push((id, path, snapshot));
+                let Ok(owner) = path.canonicalize() else {
+                    continue;
+                };
+                match chats.activity_snapshot(id, &owner) {
+                    Ok(Some(snapshot)) => rows.push((id, path, snapshot)),
+                    Ok(None) => {}
+                    Err(_) => unreadable.push(id),
                 }
             }
-            Ok(rows)
+            Ok((rows, unreadable))
         }));
     }
 

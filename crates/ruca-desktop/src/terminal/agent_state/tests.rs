@@ -413,3 +413,63 @@ fn a_tab_is_named_after_the_conversation_the_agent_has_open() -> io::Result<()> 
     named(&mut f, &program);
     Ok(())
 }
+
+#[test]
+fn a_turn_that_ends_behind_another_program_s_window_is_told_and_stays_unread() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let ctx = egui::Context::default();
+    crate::configure_style(&ctx);
+    let draw = |f: &mut Fixture, focused| {
+        let input = egui::RawInput {
+            focused,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| f.pane().show(ui));
+        });
+    };
+    f.says("working");
+    draw(&mut f, false);
+    f.look();
+    f.says("done");
+    draw(&mut f, false);
+    assert!(f.look(), "the pane is in front, but the user is elsewhere");
+    draw(&mut f, false);
+    assert!(f.pane().unseen, "nobody has looked yet");
+    draw(&mut f, true);
+    assert!(!f.pane().unseen);
+    f.says("working");
+    f.look();
+    f.says("done");
+    draw(&mut f, true);
+    assert!(!f.look(), "seen as it ended");
+    Ok(())
+}
+
+#[test]
+fn a_bell_and_the_end_of_its_turn_are_one_notification() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    f.app.settings.notify_bell = true;
+    let sent = || crate::notify::SENT.take();
+    f.says("working");
+    f.look();
+    sent();
+    f.prints("\x07");
+    f.says("done");
+    f.look();
+    assert_eq!(sent().len(), 1);
+    f.prints("\x07");
+    f.look();
+    assert_eq!(sent(), Vec::<String>::new(), "told a moment ago");
+    // A question is told all the same.
+    f.says("waiting");
+    f.look();
+    let said = sent();
+    assert!(
+        matches!(&said[..], [one] if one.ends_with("needs your input.")),
+        "{said:?}"
+    );
+    Ok(())
+}
