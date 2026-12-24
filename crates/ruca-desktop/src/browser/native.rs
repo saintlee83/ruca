@@ -5,6 +5,7 @@ use super::{
     annotate::page::{Mark, Overlay, Place},
     commands::{Action, Overrides},
     egui,
+    links::{Host, RucaBrowserLinks},
     page_menu::RucaBrowserMenus,
 };
 use block2::RcBlock;
@@ -14,7 +15,7 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject, Sel},
     sel,
 };
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSView};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView};
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_web_kit::{
     WKFindConfiguration, WKFindResult, WKNavigation, WKNavigationDelegate, WKWebView,
@@ -40,6 +41,8 @@ struct Input {
     // A page script cannot manufacture an AppKit click. Permit a single
     // new tab shortly after a real primary click or keyboard activation.
     gesture: Cell<Option<Instant>>,
+    // When a press outside the page took its keys, as one on a menu's button does.
+    left: Cell<Option<Instant>>,
     overrides: Cell<Overrides>,
     engine: RefCell<String>,
     // While the user picks an element, clicks are Ruca's and the page gets none of them. A
@@ -52,10 +55,22 @@ struct Input {
 
 impl Input {
     fn claim(&self, now: Instant) -> bool {
-        self.gesture
-            .take()
-            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
+        recent(self.gesture.take(), now)
     }
+
+    /// The user pressed somewhere in the window while the page `had` the keys or not.
+    fn pressed(&self, inside: bool, had: bool, now: Instant) {
+        self.left.set((!inside && had).then_some(now));
+    }
+
+    /// Whether the page had the keys until just now, when something came to cover it.
+    fn had_keys(&self, has: bool, now: Instant) -> bool {
+        recent(self.left.take(), now) || has
+    }
+}
+
+fn recent(at: Option<Instant>, now: Instant) -> bool {
+    at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
 }
 
 #[derive(Clone)]
@@ -75,9 +90,13 @@ impl Sink {
     }
 
     pub fn window(&self, url: String) {
-        if self.input.claim(Instant::now()) {
+        if self.clicked() {
             self.tell(Told::Window(url));
         }
+    }
+
+    fn clicked(&self) -> bool {
+        self.input.claim(Instant::now())
     }
 
     /// The search engine a menu names.
@@ -223,6 +242,15 @@ impl Native {
         ends: impl Fn(String, Option<PathBuf>, bool) + 'static,
     ) -> Option<Self> {
         let web = view.webview();
+        let (asks, clicks) = (sink.clone(), sink.clone());
+        let host = Rc::new(Host {
+            tell: Box::new(move |_, asked| asks.tell(Told::Dialog(asked))),
+            clicked: Box::new(move || clicks.clicked()),
+            local,
+            alone: false,
+        });
+        // The delegate that follows keeps this one.
+        let _links = RucaBrowserLinks::install(view, host.clone())?;
         // SAFETY: These are the original weak delegate and its replacement
         // for this exact WKWebView. Both have strong owners until teardown.
         let original = unsafe { web.navigationDelegate()? };
@@ -248,7 +276,7 @@ impl Native {
         Some(Self {
             web,
             observer,
-            menus: RucaBrowserMenus::install(view, sink.clone(), local, starts, ends),
+            menus: RucaBrowserMenus::install(view, sink.clone(), host, starts, ends),
             keys: None,
             overlay: Overlay::new(view.webview().into_super()),
             sink,
@@ -349,6 +377,13 @@ impl Native {
         self.sink.input.hover_changed.take()
     }
 
+    /// Whether what is typed went to the page until something came to cover it.
+    pub fn had_keys(&self) -> bool {
+        self.sink
+            .input
+            .had_keys(has_keys(&self.web), Instant::now())
+    }
+
     pub fn interacted(&self) -> bool {
         self.sink.input.interacted.get()
     }
@@ -411,6 +446,51 @@ pub(super) fn has_keys(web: &NSView) -> bool {
         })
 }
 
+/// Whether `event` is over the page.
+fn over(web: &NSView, event: &NSEvent) -> bool {
+    let at = web.convertPoint_fromView(event.locationInWindow(), None);
+    let rect = web.bounds();
+    (rect.origin.x..rect.origin.x + rect.size.width).contains(&at.x)
+        && (rect.origin.y..rect.origin.y + rect.size.height).contains(&at.y)
+}
+
+/// Whether a key that activates what is focused went down.
+fn activates(key: &NSEvent) -> bool {
+    matches!(key.keyCode(), 36 | 49 | 76) && !key.isARepeat()
+}
+
+/// Says whether the user just clicked in the page of a window of its own, once for each click.
+/// It watches for as long as the process lives.
+pub(super) fn clicks(view: &wry::WebView) -> impl Fn() -> bool + 'static {
+    let web = view.webview();
+    let input = Rc::new(Input::default());
+    let seen = input.clone();
+    let monitor = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit invokes this block with its live input event.
+        let live = unsafe { event.as_ref() };
+        let ours = live
+            .window(web.mtm())
+            .is_some_and(|w| web.window() == Some(w));
+        let clicked = if live.r#type() == NSEventType::KeyDown {
+            activates(live) && has_keys(&web)
+        } else {
+            over(&web, live)
+        };
+        if ours && clicked {
+            seen.gesture.set(Some(Instant::now()));
+        }
+        event.as_ptr()
+    });
+    // SAFETY: An application-local monitor that returns each event as it came. AppKit keeps it.
+    let _ = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::KeyDown | NSEventMask::LeftMouseDown,
+            &monitor,
+        )
+    };
+    move || input.claim(Instant::now())
+}
+
 struct Monitor {
     handle: Retained<AnyObject>,
     find_open: Rc<Cell<bool>>,
@@ -439,12 +519,8 @@ impl Monitor {
             if web.window().as_deref() != Some(&window) {
                 return untouched;
             }
-            if event.r#type() != objc2_app_kit::NSEventType::KeyDown {
-                let at = web.convertPoint_fromView(event.locationInWindow(), None);
-                let rect = web.bounds();
-                let inside = (rect.origin.x..rect.origin.x + rect.size.width).contains(&at.x)
-                    && (rect.origin.y..rect.origin.y + rect.size.height).contains(&at.y);
-                use objc2_app_kit::NSEventType;
+            if event.r#type() != NSEventType::KeyDown {
+                let inside = over(&web, event);
                 if matches!(
                     event.r#type(),
                     NSEventType::MouseMoved
@@ -475,6 +551,7 @@ impl Monitor {
                     }
                     return if taken { null } else { untouched };
                 }
+                sink.input.pressed(inside, has_keys(&web), Instant::now());
                 let again = event.clickCount() > 1 && sink.input.taken.get();
                 let taken = inside && (sink.input.picking.get() || again);
                 sink.input.held.set(taken);
@@ -485,13 +562,14 @@ impl Monitor {
                         sink.tell(Told::Focused);
                         let add = NSEventModifierFlags::Shift | NSEventModifierFlags::Command;
                         let add = event.modifierFlags().intersects(add);
+                        let at = web.convertPoint_fromView(event.locationInWindow(), None);
                         sink.tell(Told::Pick(at.x, at.y, add));
                     }
                     return null;
                 }
                 if inside {
                     sink.input.interacted.set(true);
-                    if event.r#type() == objc2_app_kit::NSEventType::LeftMouseDown {
+                    if event.r#type() == NSEventType::LeftMouseDown {
                         sink.input.gesture.set(Some(Instant::now()));
                         sink.tell(Told::Focused);
                     }
@@ -499,10 +577,11 @@ impl Monitor {
                 return untouched;
             }
             if !has_keys(&web) {
+                sink.input.left.set(None);
                 return untouched;
             }
             sink.input.interacted.set(true);
-            if matches!(event.keyCode(), 36 | 49 | 76) && !event.isARepeat() {
+            if activates(event) {
                 sink.input.gesture.set(Some(Instant::now()));
             }
             let flags = event.modifierFlags();
@@ -596,4 +675,22 @@ fn a_page_can_create_only_one_new_tab_per_recent_user_gesture() {
     assert!(!input.claim(now + Duration::from_millis(90)));
     input.gesture.set(Some(now));
     assert!(!input.claim(now + Duration::from_secs(3)));
+}
+
+#[test]
+fn a_page_had_the_keys_when_the_press_that_covered_it_took_them() {
+    let input = Input::default();
+    let now = Instant::now();
+    assert!(input.had_keys(true, now) && !input.had_keys(false, now));
+    // A press on a menu's button while the user types in the page, then one that lands in it.
+    input.pressed(false, true, now);
+    assert!(input.had_keys(false, now + Duration::from_millis(200)));
+    assert!(!input.had_keys(false, now + Duration::from_millis(200)));
+    for (inside, had) in [(true, true), (false, false)] {
+        input.pressed(false, true, now);
+        input.pressed(inside, had, now);
+        assert!(!input.had_keys(false, now));
+    }
+    input.pressed(false, true, now);
+    assert!(!input.had_keys(false, now + Duration::from_secs(3)));
 }

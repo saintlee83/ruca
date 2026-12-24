@@ -426,3 +426,33 @@ fn narrow_find_bar_reserves_native_bounds_and_a_browser_menu_can_open_it() -> io
     assert!(browser(&h, &path, id).failure.is_none());
     Ok(())
 }
+
+#[test]
+fn the_keys_go_back_to_a_page_once_nothing_covers_it_or_has_them() {
+    let ctx = egui::Context::default();
+    let field = egui::Id::new("field");
+    let shown = Some(egui::Rect::EVERYTHING);
+    let covered = || Page {
+        keys: true,
+        ..Page::default()
+    };
+    // While it is covered, in the frame it comes back, and in the one after.
+    let mut page = covered();
+    assert!(!page.gets_keys(&ctx, true, false));
+    page.shown = shown;
+    assert!(!page.gets_keys(&ctx, true, false));
+    assert!(page.gets_keys(&ctx, true, true));
+    assert!(!page.gets_keys(&ctx, true, true));
+    // What the user chose in the menu has the keyboard.
+    let mut page = covered();
+    page.shown = shown;
+    ctx.memory_mut(|m| m.request_focus(field));
+    assert!(!page.gets_keys(&ctx, true, true));
+    ctx.memory_mut(|m| m.surrender_focus(field));
+    assert!(!page.gets_keys(&ctx, true, true));
+    // The user went to another tab and came back.
+    let mut page = covered();
+    assert!(!page.gets_keys(&ctx, false, false));
+    page.shown = shown;
+    assert!(!page.gets_keys(&ctx, true, true));
+}
