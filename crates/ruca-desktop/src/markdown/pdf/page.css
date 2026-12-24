@@ -1,18 +1,38 @@
-body { font: 14px/1.6 -apple-system, sans-serif; color: #1f2328; margin: 0; overflow-wrap: anywhere; }
-h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.5em 0 .6em; break-after: avoid; }
-h1, h2 { border-bottom: 1px solid #d1d9e0; padding-bottom: .3em; }
+body { font: 14px/1.6 -apple-system, sans-serif; color: #1f2328; margin: 0; overflow-wrap: anywhere; -webkit-print-color-adjust: exact; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.5em 0 .6em; break-inside: avoid; }
+h1::after, h2::after { content: ""; display: block; border-bottom: 1px solid #d1d9e0; padding-top: .3em; }
+/* WebKit ignores break-after, so a heading holds the room of the lines it must stay with. */
+:is(h1, h2, h3, h4, h5, h6):not(:last-child) { padding-bottom: 60px; margin-bottom: -60px; }
 body > :first-child { margin-top: 0; }
 a { color: #0969da; }
 img { max-width: 100%; }
-code, pre { font: 12px/1.5 ui-monospace, Menlo, monospace; }
-pre { border: 1px solid #d1d9e0; border-radius: 6px; padding: 12px; white-space: pre-wrap; }
+code, pre { font: 12px/1.5 ui-monospace, Menlo, monospace; background: #f6f8fa; border-radius: 6px; }
+code { padding: .2em .4em; }
+pre { border: 1px solid #d1d9e0; padding: 12px; white-space: pre-wrap; }
+pre code { padding: 0; }
 blockquote { border-left: 3px solid #d1d9e0; color: #59636e; margin: 1em 0; padding: 0 1em; }
 .markdown-alert-note::before { content: "Note"; font-weight: 600; }
 .markdown-alert-tip::before { content: "Tip"; font-weight: 600; }
 .markdown-alert-important::before { content: "Important"; font-weight: 600; }
 .markdown-alert-warning::before { content: "Warning"; font-weight: 600; }
 .markdown-alert-caution::before { content: "Caution"; font-weight: 600; }
-table { border-collapse: collapse; }
-th, td { border: 1px solid #d1d9e0; padding: 5px 12px; }
-tr, img { break-inside: avoid; }
+[class^="markdown-alert"] { color: inherit; border-color: var(--alert); }
+[class^="markdown-alert"]::before { color: var(--alert); }
+.markdown-alert-note { --alert: #0969da; }
+.markdown-alert-tip { --alert: #1a7f37; }
+.markdown-alert-important { --alert: #8250df; }
+.markdown-alert-warning { --alert: #9a6700; }
+.markdown-alert-caution { --alert: #cf222e; }
+li:has(> input, > p > input) { list-style: none; }
+li > input, li > p > input { margin: 0 .4em 0 -1.4em; }
+.footnote-definition { font-size: .9em; margin: 1em 0; }
+.footnote-definition > sup + p { display: inline; }
+.footnote-definition-label { margin-right: .4em; }
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #d1d9e0; padding: 5px 8px; }
+/* No column of single letters, unless there are too many to fit the paper: a table wider than it is cut off. */
+tr:not(:has(> :nth-child(9))) > * { min-width: 2.8em; }
+th { background: #f6f8fa; }
+pre, table, tr, img { break-inside: avoid; }
+:is(h1, h2, h3, h4, h5, h6) + :is(pre, table) { break-inside: auto; }
 hr { border: 0; border-top: 1px solid #d1d9e0; }

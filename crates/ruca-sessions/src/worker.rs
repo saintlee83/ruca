@@ -56,15 +56,21 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     }
     let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
     // Another version of Ruca can have made the record.
-    let followed = boot.interactive_workspace
+    let tracked = boot.interactive_workspace
         && !linked
         && !session
             .db
             .column_exists(None, "input", "chat_enter")
             .map_err(db_err)?;
-    if followed {
+    if tracked {
         session.follow_typed_line()?;
     }
+    let (watch, printed) = if boot.automation {
+        let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id)?;
+        (Some(watch), Some(printed))
+    } else {
+        (None, None)
+    };
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
@@ -88,6 +94,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             logged.fetch_add(bytes.len() as u64, Ordering::Release);
+            if let Some(printed) = &printed {
+                // Nobody listens any more once the run is over.
+                let _ = printed.send(bytes.to_vec());
+            }
             Ok(())
         },
         move || {
@@ -146,7 +156,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let input_sql = if linked {
         "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,NULL FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
-    } else if followed {
+    } else if tracked {
         "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,i.reader FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else if boot.interactive_workspace {
@@ -252,7 +262,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             enter_due = None;
-            let pending = if (linked || followed) && !chat_enter && !chat_body && new_size.is_none()
+            let pending = if (linked || tracked) && !chat_enter && !chat_body && new_size.is_none()
             {
                 line.feed(&bytes)
             } else {
@@ -304,6 +314,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     };
     snapshot(db, &pty, &position, false)?;
     drop(pty);
+    if let Some(watch) = watch {
+        watch.finish();
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
