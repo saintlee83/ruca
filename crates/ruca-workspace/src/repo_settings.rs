@@ -37,6 +37,8 @@ pub(super) struct StoredSettings {
     pub(super) project_group_order: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) shared_issue_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agents_ask_trust: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct PresetMetadata {
@@ -209,6 +211,26 @@ impl Store {
             .get(&p.path)
             .map(|s| s.settings.clone())
             .unwrap_or_default())
+    }
+
+    /// Orca's Let agents ask: the project's folders are not marked as trusted for agents.
+    pub fn agents_ask_trust(&self, path: &Path) -> io::Result<bool> {
+        let c = self.catalog()?;
+        let p = &c.projects[project_index(&c.projects, path)?];
+        Ok(c.repo_settings
+            .get(&p.path)
+            .is_some_and(|s| s.agents_ask_trust))
+    }
+
+    pub fn set_agents_ask_trust(&self, path: &Path, ask: bool) -> io::Result<()> {
+        self.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, path)?];
+            c.repo_settings
+                .entry(p.path.clone())
+                .or_default()
+                .agents_ask_trust = ask;
+            Ok(())
+        })
     }
 
     pub(super) fn issue_override(&self, project: &Project) -> io::Result<(Option<String>, bool)> {

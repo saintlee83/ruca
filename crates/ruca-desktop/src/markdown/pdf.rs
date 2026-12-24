@@ -1,6 +1,7 @@
 //! Orca's Export as PDF. The page is built from the document's own text and pictures, and
 //! WebKit, which Ruca already uses for its browser, prints it.
 // shortcut: macOS only; the system web views of Linux and Windows need calls of their own.
+mod code;
 mod print;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,22 @@ impl Source {
                     title,
                     id,
                 }) => (link_type, dest_url, title, id),
+                // The PDF keeps its links, and one that is not for a page or mail could be a script.
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) if url::Url::parse(&dest_url)
+                    .is_ok_and(|url| !matches!(url.scheme(), "http" | "https" | "mailto")) =>
+                {
+                    return Event::Start(Tag::Link {
+                        link_type,
+                        dest_url: "".into(),
+                        title,
+                        id,
+                    });
+                }
                 event => return event,
             };
             let held = resolve(dir, &dest_url).and_then(|path| data_url(&path, &picture(&path)?));
@@ -73,7 +90,7 @@ impl Source {
             push_html(&mut page, [Event::Text(front.trim().into())].into_iter());
             page.push_str("</pre>");
         }
-        push_html(&mut page, events);
+        push_html(&mut page, code::colored(events));
         page.push_str("</body></html>");
         // WebKit decodes pictures after the page has loaded, and one printed before that is
         // left blank. Text is escaped, so only pictures match.
