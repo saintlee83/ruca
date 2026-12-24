@@ -44,7 +44,7 @@ impl Chats {
     }
 
     pub(in crate::chat) fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
-        for row in self.store.list()? {
+        for row in self.store.placed()? {
             if row.cwd != cwd || !matches!(row.state, State::Starting | State::Running) {
                 continue;
             }

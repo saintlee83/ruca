@@ -111,7 +111,9 @@ pub(super) fn start(
     only: Option<Only>,
 ) -> Reads<Found> {
     Reads::start(ctx, move |out| {
-        let live = sessions.list().ok().map(|rows| {
+        let known = sessions.list().ok();
+        let known = known.filter(|rows| !rows.iter().any(ruca_sessions::Info::unplaced));
+        let live = known.map(|rows| {
             let rows = rows.into_iter().filter(force_delete::live);
             rows.map(|s| (s.id, ruca_workspace::simplified_path(&s.cwd).to_owned()))
                 .collect()
