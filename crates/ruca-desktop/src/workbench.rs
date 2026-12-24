@@ -1438,8 +1438,8 @@ impl Desktop {
                     .and_then(crate::chat::Chat::tab_agent),
                 Tab::Terminal(split) => split
                     .focused()
-                    .agent()
-                    .or_else(|| split.leaves().iter().find_map(|terminal| terminal.agent())),
+                    .running_agent()
+                    .or_else(|| split.leaves().iter().find_map(|leaf| leaf.running_agent())),
                 _ => None,
             };
             let chat = match tab {
@@ -1464,7 +1464,7 @@ impl Desktop {
                 }),
             };
             let rung = match tab {
-                Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.rung),
+                Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.needs_you()),
                 _ => chat.is_some_and(|(status, _)| status == "Needs attention"),
             };
             let page = match tab {

@@ -29,9 +29,12 @@ impl Level {
             Split::Leaf(pane) => {
                 // Ordinary shells, successful completions and manually
                 // marked unread items do not signal an agent request.
-                if pane.ended || (!pane.working && !pane.rung) || pane.agent().is_none() {
+                if pane.ended
+                    || !(pane.working || pane.needs_you())
+                    || pane.running_agent().is_none()
+                {
                     Self::Idle
-                } else if pane.rung {
+                } else if pane.needs_you() {
                     Self::Attention
                 } else {
                     Self::Working
