@@ -8,10 +8,14 @@ use crate::{
     job::Job,
     toast,
 };
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, OpenOptions};
 use egui::{Align, Context, Frame, Layout, RichText, Ui, vec2};
 use lines::Lines;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const UNDO: &str = "undo-editor-disk-reload";
 const KEEP_HINT: &str =
@@ -93,6 +97,16 @@ pub(super) fn banner(ui: &mut Ui) -> Option<Action> {
             });
         });
     action
+}
+
+/// An empty file where a deleted one was, for the save that follows. One that is there again
+/// by now is not touched.
+fn written_again(root: &Dir, path: &Path) -> io::Result<Document> {
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        root.create_dir_all(folder)?;
+    }
+    root.open_with(path, OpenOptions::new().write(true).create_new(true))?;
+    Document::open(root, path.to_owned())
 }
 
 impl Read {
@@ -234,6 +248,20 @@ impl Desktop {
             return;
         }
         match Document::open(&explorer.root, doc.path.clone()) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Overwrite writes a deleted file again: nothing else could keep the edits.
+                let again = if action == Action::Overwrite {
+                    written_again(&explorer.root, &doc.path)
+                } else {
+                    Err(io::Error::other(
+                        "This file was deleted on disk. Overwrite writes it again with your edits.",
+                    ))
+                };
+                match again {
+                    Ok(disk) => self.apply_disk_choice(ctx, index, action, disk),
+                    Err(err) => self.error = Some(err.to_string()),
+                }
+            }
             Ok(disk) => self.apply_disk_choice(ctx, index, action, disk),
             Err(err) => self.error = Some(err.to_string()),
         }

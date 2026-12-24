@@ -46,7 +46,7 @@ fn in_terminal(chat: &Chat, thread: &str, prompt: &str) -> io::Result<()> {
 }
 
 fn forget(chat: &Chat, turns: &[&Turn]) {
-    let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+    let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
     for turn in turns {
         let sql = "DELETE FROM chat_turn_ends WHERE session=?";
         assert_eq!(db.execute(sql, [turn.session.to_string()]).unwrap(), 1);

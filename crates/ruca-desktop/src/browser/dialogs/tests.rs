@@ -212,3 +212,17 @@ fn a_page_out_of_view_waits_and_its_tab_says_so() -> io::Result<()> {
     h.get_by_label("Words of the page");
     Ok(())
 }
+
+#[test]
+fn a_long_message_leaves_a_sheet_its_buttons() {
+    use super::native::brief;
+    assert_eq!(
+        brief("Leave this page?\r\nReally?\n"),
+        "Leave this page?\nReally?"
+    );
+    assert_eq!(brief(&"한".repeat(1000)), "한".repeat(1000));
+    assert_eq!(brief(&"한".repeat(1001)), format!("{}…", "한".repeat(1000)));
+    let tall = brief(&"line\n".repeat(5000));
+    assert_eq!(tall.lines().count(), 20);
+    assert!(tall.ends_with("line…"));
+}

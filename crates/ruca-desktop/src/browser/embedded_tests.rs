@@ -238,6 +238,7 @@ fn find_address_and_page_zoom_are_scoped_to_one_browser_and_keep_unicode_drafts(
     assert!(h.ctx.memory(|m| m.has_focus(find)));
     h.get_by_label("Previous match");
     h.get_by_label("Next match");
+    h.get_by_label("Match case");
     press(&mut h, Modifiers::COMMAND, Key::Equals);
     assert_eq!(h.ctx.zoom_factor(), scale);
     assert_eq!(browser(&h, &path, id).zoom(&h.ctx), 1.1);
@@ -355,6 +356,7 @@ fn a_failed_page_retries_the_attempted_address_and_replaces_a_dead_view() -> io:
         url: Some("https://example.org/next".into()),
         domain: "NSURLErrorDomain".into(),
         code: -1003,
+        shown: None,
     })
     .unwrap();
     h.run_steps(3);
@@ -416,6 +418,7 @@ fn narrow_find_bar_reserves_native_bounds_and_a_browser_menu_can_open_it() -> io
         domain: "NSURLErrorDomain".into(),
         code: -999,
         url: None,
+        shown: None,
     })
     .unwrap();
     h.run_steps(3);
