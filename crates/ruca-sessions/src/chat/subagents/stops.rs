@@ -1,9 +1,12 @@
-//! Single subagents of a running turn that the user asks to stop. Only Claude has a request for
-//! it, and only a turn whose input is still open takes one, as it takes steered messages. How the
-//! subagent ended is told by Claude's stream: it reports success for whatever it is asked to stop.
+//! Single subagents and background commands of a running turn that the user asks to stop. Only
+//! Claude has a request for it, the same for both, and only a turn whose input is still open takes
+//! one, as it takes steered messages. How the subagent or the command ended is told by Claude's
+//! stream: it reports success for whatever it is asked to stop.
+//!
+//! The table and the request keep the name they had when only subagents could be stopped.
 use super::{
     super::{Chats, Connection, Uuid, db_err, params},
-    State, find,
+    find,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -11,7 +14,8 @@ use std::{collections::HashMap, io};
 
 const REQUEST: &str = "stop-subagent-";
 
-/// `chat_subagent_stops`: what was asked in a running turn, by the call that started the subagent;
+/// `chat_subagent_stops`: what was asked in a running turn, by the call that started the subagent
+/// or the command;
 /// `sent` once its worker began to write it, and why Claude `refused`.
 pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
@@ -27,31 +31,46 @@ pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
     .map_err(db_err)
 }
 
-/// A running turn whose subagents can be stopped.
+/// A running turn whose subagents and background commands can be stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stops {
     pub session: Uuid,
-    /// Those asked for, by the id of the subagent's step, and why Claude did not do it.
+    /// Those asked for, by the id of the step that started it, and why Claude did not do it.
     pub asked: HashMap<String, Option<String>>,
 }
 
-/// Whether the frame answers a request to stop a subagent.
+/// Whether the frame answers a request to stop one of them.
 pub(in crate::chat) fn answers(frame: &Value) -> bool {
     let id = frame["response"]["request_id"].as_str();
     id.is_some_and(|id| id.starts_with(REQUEST))
 }
 
-/// Whether Claude lists a subagent among what runs in the background.
-pub(in crate::chat) fn behind(frame: &Value) -> bool {
-    let tasks = frame["tasks"].as_array();
-    tasks.is_some_and(|tasks| tasks.iter().any(|task| task["task_type"] == "local_agent"))
+/// The subagents and commands Claude lists among what runs in the background.
+pub(in crate::chat) fn behind(frame: &Value) -> Vec<String> {
+    let tasks = frame["tasks"].as_array().into_iter().flatten();
+    tasks
+        .filter(|task| {
+            ["local_agent", "local_bash"]
+                .iter()
+                .any(|kind| task["task_type"] == *kind)
+        })
+        .filter_map(|task| task["task_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The monitor a tool result says has started. Claude lists it like any other command.
+pub(in crate::chat) fn monitor(frame: &Value) -> Option<String> {
+    let result = &frame["tool_use_result"];
+    let task = result["taskId"].as_str();
+    task.filter(|_| result["timeoutMs"].is_u64())
+        .map(str::to_owned)
 }
 
 fn immediate(db: &Connection) -> io::Result<Transaction<'_>> {
     Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)
 }
 
-/// Claude's id for the subagent the call started, while it works in the running turn.
+/// Claude's id for what the call started, while that works in the running turn.
 fn working(db: &Connection, session: Uuid, call: &str) -> io::Result<Option<String>> {
     let steps: Option<String> = db
         .query_row(
@@ -62,14 +81,12 @@ fn working(db: &Connection, session: Uuid, call: &str) -> io::Result<Option<Stri
         .optional()
         .map_err(db_err)?;
     let mut steps = steps.map_or(Ok(vec![]), |steps| serde_json::from_str(&steps))?;
-    let agent = find(&mut steps, call, 0).and_then(|(step, _)| step.agent.take());
-    Ok(agent
-        .filter(|agent| agent.state == State::Working)
-        .and_then(|agent| agent.thread))
+    let found = find(&mut steps, call, 0);
+    Ok(found.and_then(|(step, _)| step.task().map(str::to_owned)))
 }
 
 impl Chats {
-    /// The turn whose subagents can be stopped now, and what was asked of it.
+    /// The turn in which something can be stopped now, and what was asked of it.
     pub fn subagent_stops(&self, chat: Uuid) -> io::Result<Option<Stops>> {
         let session: Option<String> = self
             .db
@@ -98,7 +115,7 @@ impl Chats {
         Ok(Some(Stops { session, asked }))
     }
 
-    /// Asks to stop the subagent that `call` started in the turn `session`. False when nothing is
+    /// Asks to stop the subagent or the command that `call` started in the turn `session`. False when nothing is
     /// asked: it or the turn has ended, the turn takes no requests, or one already waits.
     pub fn stop_subagent(&self, chat: Uuid, session: Uuid, call: &str) -> io::Result<bool> {
         let tx = immediate(&self.db)?;
@@ -119,8 +136,8 @@ impl Chats {
         Ok(asked == 1)
     }
 
-    /// The next request to write to Claude, given out once. One for a subagent that has ended by
-    /// now is dropped.
+    /// The next request to write to Claude, given out once. One for what has ended by now is
+    /// dropped.
     pub(in crate::chat) fn take_subagent_stop(&self, session: Uuid) -> io::Result<Option<Value>> {
         // The worker asks often, and an update locks the profile even when it changes nothing.
         let call: Option<String> = self
@@ -151,8 +168,8 @@ impl Chats {
         }))
     }
 
-    /// Keeps why a subagent still works after Claude's answer. It tells of the end of one before
-    /// it answers the request.
+    /// Keeps why it still works after Claude's answer. Claude tells of an end before it answers
+    /// the request.
     pub(in crate::chat) fn subagent_stop_answered(
         &self,
         session: Uuid,
@@ -166,12 +183,10 @@ impl Chats {
         }
         let said = response["error"].as_str().unwrap_or("").trim();
         let why = if said.is_empty() {
-            "Claude did not stop this subagent. Try again, or stop the turn.".to_owned()
+            "Claude did not stop it. Try again, or stop the turn.".to_owned()
         } else {
             let said: String = said.chars().take(500).collect();
-            format!(
-                "Claude did not stop this subagent. Try again, or stop the turn. Claude said: {said}"
-            )
+            format!("Claude did not stop it. Try again, or stop the turn. Claude said: {said}")
         };
         tx.execute(
             "UPDATE chat_subagent_stops SET refused=? WHERE session=? AND call=? AND sent",

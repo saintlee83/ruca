@@ -3044,7 +3044,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
         return;
     }
     let icon = match step.action.as_str() {
-        "Ran" => Icon::Terminal,
+        "Ran" | "Monitor" => Icon::Terminal,
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
         ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
@@ -3071,16 +3071,25 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
                 .color(ink),
         );
         let clock = timing::clock(step, live, timing::now_ms());
+        let background = timing::background(step);
         if !step.target.is_empty() {
             // Room for the exit code and the time after a long target.
-            let beside = [(step.failed, 60.0), (clock.is_some(), 80.0)];
+            let beside = [
+                (step.failed, 60.0),
+                (clock.is_some(), 80.0),
+                (background.is_some(), 240.0),
+            ];
             let beside: f32 = beside.iter().filter(|b| b.0).map(|b| b.1).sum();
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             let room = (ui.available_width() - beside).max(40.0);
             let target = controls::truncated(ui, &step.target, font, p.foreground, room);
             ui.add(egui::Label::new(target));
         }
-        if step.failed {
+        if let Some(state) = background {
+            ui.label(RichText::new(state).size(12.0).color(p.muted_foreground));
+        }
+        // The state says of a background command that it failed, but not its exit code.
+        if step.failed && (step.background.is_none() || step.exit.is_some()) {
             let said = step
                 .exit
                 .map_or_else(|| "Failed".to_owned(), |code| format!("exit {code}"));

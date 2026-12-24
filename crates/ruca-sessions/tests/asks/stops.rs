@@ -32,7 +32,7 @@ fn one_subagent_is_stopped_and_the_turn_goes_on() -> io::Result<()> {
         assert!(refused()?.ends_with("Claude said: busy"));
         assert!(chats.stop_subagent(f.id, session, "a")?);
         // Claude said yes and the subagent works on.
-        assert!(refused()?.starts_with("Claude did not stop this subagent."));
+        assert!(refused()?.starts_with("Claude did not stop it."));
         assert!(chats.stop_subagent(f.id, session, "a")?);
         assert!(!chats.stop_subagent(f.id, session, "a")?);
         let turn = f.until(|chats| {
@@ -80,6 +80,45 @@ fn a_claude_that_does_not_say_what_it_can_gets_no_request() -> io::Result<()> {
                 let turn = chats.history(f.id, None, 1)?.pop().unwrap();
                 Ok((turn.state == "completed").then_some(()))
             })
+        },
+    )
+}
+
+#[test]
+fn background_commands_are_stopped_like_subagents() -> io::Result<()> {
+    alone(
+        "stops::background_commands_are_stopped_like_subagents",
+        |f| {
+            f.send("steer-commands")?;
+            let running = |turn: &Turn| turn.steps.iter().filter(|s| s.task().is_some()).count();
+            let session = f.until(|chats| {
+                let turn = chats.history(f.id, None, 1)?.pop().unwrap();
+                let open = chats.subagent_stops(f.id)?.is_some();
+                // The reply has come, but the input stays open while they run.
+                let ready = open && running(&turn) == 4 && turn.answer == "started";
+                Ok(ready.then_some(turn.session))
+            })?;
+            let chats = f.chats()?;
+            for (left, call) in [(3, "a"), (2, "web")] {
+                assert!(chats.stop_subagent(f.id, session, call)?);
+                f.until(|chats| {
+                    let turn = chats.history(f.id, None, 1)?.pop().unwrap();
+                    Ok((running(&turn) == left).then_some(()))
+                })?;
+            }
+            assert!(chats.stop_subagent(f.id, session, "db")?);
+            let turn = f.settled()?;
+            assert_eq!(turn.state, "completed", "{:?}", turn.error);
+            let commands = turn.steps.iter().filter_map(|s| s.background.as_ref());
+            let states: Vec<_> = commands.map(|command| command.state).collect();
+            assert_eq!(states, [State::Stopped; 3]);
+            let written = fs::read_to_string(f.dir.join("stops.jsonl"))?;
+            let tasks: Vec<Value> = written
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap()["task_id"].clone())
+                .collect();
+            assert_eq!(tasks, ["task-a", "task-web", "task-db"]);
+            Ok(())
         },
     )
 }

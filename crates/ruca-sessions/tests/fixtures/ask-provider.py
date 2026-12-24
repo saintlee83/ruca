@@ -45,14 +45,25 @@ def steered():
 
 
 def task(name, status):
-    """An agent's end, as Claude 2.1.358 tells it: a stopped one only has what it was started for."""
+    """An end, as Claude 2.1.358 tells it: what was stopped only has what it was started for."""
     emit(type="system", subtype="task_notification", task_id=f"task-{name}", tool_use_id=name,
          status=status, summary=name if status == "stopped" else f"report {name}")
 
 
-def behind(*names):
+def behind(*names, commands=()):
     emit(type="system", subtype="background_tasks_changed", tasks=[
-        {"task_id": f"task-{name}", "task_type": "local_agent"} for name in names])
+        {"task_id": f"task-{name}", "task_type": kind}
+        for kind, names in (("local_agent", names), ("local_bash", commands)) for name in names])
+
+
+def command_behind(name, moved=False):
+    """A command in the background, from its start or moved there by Claude."""
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": name, "name": "Bash", "input": {"command": f"serve {name}"}}]})
+    emit(type="system", subtype="task_started", task_id=f"task-{name}", tool_use_id=name,
+         task_type="local_bash", is_backgrounded=not moved)
+    emit(type="user", parent_tool_use_id=None, tool_use_result={"backgroundTaskId": f"task-{name}"},
+         message={"content": [{"type": "tool_result", "tool_use_id": name, "content": "Running"}]})
 
 
 def launch(name):
@@ -236,6 +247,30 @@ elif mode in ("steer-agents", "agents-old"):
         while not Path("go").exists():
             time.sleep(0.01)
     task("b", "completed")
+    behind()
+elif mode == "steer-commands":
+    launch("a")
+    command_behind("web")
+    command_behind("db", moved=True)
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": "log", "name": "Monitor", "input": {"command": "tail log"}}]})
+    emit(type="system", subtype="task_started", task_id="task-log", tool_use_id="log",
+         task_type="local_bash", is_backgrounded=True)
+    emit(type="user", parent_tool_use_id=None,
+         tool_use_result={"taskId": "task-log", "timeoutMs": 60000, "persistent": False},
+         message={"content": [{"type": "tool_result", "tool_use_id": "log", "content": "Started"}]})
+    left = ["a", "web", "db", "log"]
+    behind("a", commands=left[1:])
+    finish("started")
+    for name in ("a", "web", "db"):
+        answer = stopping()
+        task(name, "stopped")
+        left.remove(name)
+        behind(commands=left)
+        answer()
+    # The monitor alone does not hold the input open: Claude stops it after a while.
+    assert sys.stdin.read() == ""
+    task("log", "stopped")
     behind()
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")

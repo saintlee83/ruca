@@ -32,13 +32,13 @@ pub(super) struct Folds {
     /// The row the next frame scrolls to.
     reveal: Option<Key>,
     prompts: HashSet<Key>,
-    /// The running turn, if its subagents can be stopped.
+    /// The running turn, if what it runs beside itself can be stopped.
     pub stops: Option<Stops>,
-    /// The step whose Stop was pressed.
-    pressed: Option<String>,
+    /// The steps whose Stop was pressed.
+    pressed: Vec<String>,
 }
 
-/// What the Stop of a running subagent does.
+/// What the Stop of a running subagent or background command does.
 #[derive(Clone)]
 enum Stop {
     Offered,
@@ -48,13 +48,10 @@ enum Stop {
 }
 
 impl Folds {
-    /// The step's id and its Stop, if this subagent can be stopped.
+    /// The step's id and its Stop, if what it started can be stopped.
     fn stoppable(&self, session: Uuid, step: &Step) -> Option<(String, Stop)> {
         let stops = self.stops.as_ref().filter(|s| s.session == session)?;
-        let agent = step.agent.as_ref()?;
-        if agent.state != State::Working || agent.thread.is_none() {
-            return None;
-        }
+        step.task()?;
         let id = step.id.clone()?;
         let stop = match stops.asked.get(&id) {
             None => Stop::Offered,
@@ -64,14 +61,16 @@ impl Folds {
         Some((id, stop))
     }
 
-    /// Asks Claude for the stop that was pressed.
+    /// Asks Claude for the stops that were pressed.
     pub(super) fn stop(&mut self, sessions: &Store, chat: Uuid) -> io::Result<()> {
-        if let Some(id) = self.pressed.take()
-            && let Some(stops) = &mut self.stops
-        {
-            // False when it ended meanwhile or another window asked, which the next read shows.
-            sessions.chats()?.stop_subagent(chat, stops.session, &id)?;
-            stops.asked.insert(id, None);
+        let pressed = std::mem::take(&mut self.pressed);
+        if let Some(stops) = self.stops.as_mut().filter(|_| !pressed.is_empty()) {
+            let chats = sessions.chats()?;
+            for id in pressed {
+                // False when it ended meanwhile or another window asked, which the next read shows.
+                chats.stop_subagent(chat, stops.session, &id)?;
+                stops.asked.insert(id, None);
+            }
         }
         Ok(())
     }
@@ -347,7 +346,12 @@ impl Steps<'_> {
             } else if step.action == steps::MESSAGE {
                 self.words(ui, step.detail.as_deref().unwrap_or(""), place);
             } else {
-                step_line(ui, step, live);
+                let line = ui.scope(|ui| step_line(ui, step, live)).response;
+                // The dock leads to a background command.
+                let key = (self.turn.number, place.clone());
+                if self.folds.reveal.as_ref() == Some(&key) {
+                    line.scroll_to_me(Some(egui::Align::Min));
+                }
             }
         });
         place.pop();
@@ -381,7 +385,7 @@ impl Steps<'_> {
             let (row, pressed) = stop_button(ui, &agent.name, &stop, 24.0, row);
             refused(ui, &stop);
             if pressed {
-                self.folds.pressed = Some(id);
+                self.folds.pressed.push(id);
             }
             row
         } else {

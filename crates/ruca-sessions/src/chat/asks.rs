@@ -417,8 +417,10 @@ enum Said {
     Planning(bool, bool),
     /// A message written during the turn was read, or taken back unread.
     Steered(Value, bool),
-    /// Whether subagents run in the background.
-    Behind(bool),
+    /// The subagents and commands that run in the background now, by Claude's ids for them.
+    Behind(Vec<String>),
+    /// One of them is a monitor.
+    Watches(String),
     /// What Claude answered to a request to stop a subagent.
     Stopped(Value),
     Over,
@@ -446,7 +448,8 @@ impl Asker {
                 input,
                 waiting: vec![],
                 steerable: false,
-                behind: false,
+                behind: vec![],
+                monitors: vec![],
                 unread: vec![],
             };
             let sent = desk.input.write_all(prompt.as_bytes());
@@ -475,6 +478,10 @@ impl Asker {
             Some("system") if frame["subtype"] == "background_tasks_changed" => {
                 (Said::Behind(stops::behind(frame)), false)
             }
+            Some("user") if stops::monitor(frame).is_some() => (
+                Said::Watches(stops::monitor(frame).unwrap_or_default()),
+                false,
+            ),
             Some("control_response") if stops::answers(frame) => {
                 (Said::Stopped(frame["response"].clone()), true)
             }
@@ -485,8 +492,8 @@ impl Asker {
                 }
                 (Said::Steered(frame["command_uuid"].clone(), read), false)
             }
-            // What still waits belongs to a subagent; without any, without one in the background
-            // and without a message Claude has yet to read, its input ends here.
+            // What still waits belongs to a subagent; without any, without anything in the
+            // background that holds it open and without a message Claude has yet to read, its input ends here.
             Some("result") => (Said::Over, false),
             _ => return Ok(false),
         };
@@ -515,8 +522,10 @@ struct Desk {
     waiting: Vec<Waiting>,
     /// Claude says which messages it read, so the user can send some into the turn.
     steerable: bool,
-    /// Subagents run in the background. The user can stop them only while the input is open.
-    behind: bool,
+    /// What runs in the background. The user can stop it only while the input is open.
+    behind: Vec<String>,
+    /// The monitors among them.
+    monitors: Vec<String>,
     /// Those it has yet to read, and whether each was written in Plan mode.
     unread: Vec<(Uuid, bool)>,
 }
@@ -528,7 +537,7 @@ impl Desk {
         while !(over
             && self.waiting.is_empty()
             && self.unread.is_empty()
-            && !(self.steerable && self.behind))
+            && !(self.steerable && self.held()))
         {
             let said = if self.waiting.is_empty() && !self.steerable {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -555,6 +564,7 @@ impl Desk {
                     over &= !(read && self.unread.len() < known);
                 }
                 Ok(Said::Behind(behind)) => self.behind = behind,
+                Ok(Said::Watches(monitor)) => self.monitors.push(monitor),
                 Ok(Said::Stopped(response)) => {
                     if let Some(chats) = &chats {
                         let _ = chats.subagent_stop_answered(self.turn.1, &response);
@@ -641,6 +651,13 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// Whether something runs that Claude waits for without end, its input closed or not: closed,
+    /// the user could no longer stop it. Monitors it stops by itself ten minutes after its last
+    /// reply, but only once the input is closed.
+    fn held(&self) -> bool {
+        self.behind.iter().any(|task| !self.monitors.contains(task))
     }
 
     fn at(&self, id: &Value) -> Option<usize> {
