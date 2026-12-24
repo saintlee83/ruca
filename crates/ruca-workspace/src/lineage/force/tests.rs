@@ -410,6 +410,24 @@ fn the_digest_of_a_plan_changes_with_anything_the_plan_holds() -> io::Result<()>
     Ok(())
 }
 
+#[test]
+fn a_child_that_got_another_parent_while_the_files_went_keeps_it() -> io::Result<()> {
+    let f = fixture()?;
+    let make = |name: &str| {
+        let path = f.dir.path().join(name);
+        f.store.create_worktree(&f.project, name, Some(&path))
+    };
+    let (moved, left) = (make("moved")?.path, make("left")?.path);
+    f.store.set_parent(&f.project, &moved, Some(&left))?;
+    f.store.set_parent(&f.project, &left, Some(&f.path))?;
+    f.store.record_removed(&f.project, &f.path)?;
+    let kept = f.store.project_metadata(&f.project)?;
+    assert_eq!(kept[&moved].parent, Some(left.clone()));
+    assert_eq!(f.store.lineage(&f.project)?.len(), 1);
+    assert!(kept.get(&left).is_none_or(|meta| meta.parent.is_none()));
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_worktree_that_is_gone_is_not_called_kept_when_the_catalog_cannot_be_saved() -> io::Result<()> {

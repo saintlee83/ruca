@@ -457,19 +457,24 @@ impl Store {
                 "The files are deleted, but Git kept the worktree: {e}"
             ))
         })?;
-        let recorded = self.change_catalog(|c| {
-            for child in &shown.children {
+        Ok(self.record_removed(p, path).err().map(|e| e.to_string()))
+    }
+
+    /// Its children are those of now: one may have got another parent while the files went.
+    fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
+        self.change_catalog(|c| {
+            for (child, meta) in c.metadata.get_mut(&p.path).into_iter().flatten() {
+                if meta.parent.as_deref() != Some(path) {
+                    continue;
+                }
+                meta.parent = None;
                 if let Some(tree) = c.worktree_lineage.get_mut(&p.path) {
                     tree.set(&p.path, child, None)?;
-                }
-                if let Some(meta) = c.metadata.get_mut(&p.path).and_then(|m| m.get_mut(child)) {
-                    meta.parent = None;
                 }
             }
             Self::forget_removed(c, p, path);
             Ok(())
-        });
-        Ok(recorded.err().map(|e| e.to_string()))
+        })
     }
 }
 

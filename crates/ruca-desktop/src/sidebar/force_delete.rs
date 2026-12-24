@@ -65,6 +65,20 @@ pub(super) fn check_runs(
     Ok(())
 }
 
+/// Keeps sessions out of the worktree while the result lives, if no run uses it now.
+pub(super) fn close(
+    store: &crate::Store,
+    sessions: &ruca_sessions::Store,
+    path: &Path,
+    shown: &[Uuid],
+) -> io::Result<std::fs::File> {
+    let closed = ruca_workspace::index::activity::close(store.profile_dir(), path)?;
+    // One that starts first is seen here, and a later one finds the folder closed. Starts
+    // elsewhere wait for this look only, not for the deletion.
+    sessions.with_starts_paused(|| check_runs(sessions, path, shown))?;
+    Ok(closed)
+}
+
 fn names(files: &[String]) -> String {
     let named = files[..files.len().min(NAMED)].join(", ");
     match files.len().saturating_sub(NAMED) {
@@ -247,12 +261,9 @@ impl ForceDelete {
         let (shown, approved) = (held.terminals.clone(), plan.clone());
         self.step = Step::Deleting(
             Job::start(ctx, move || {
-                // No session can start in the worktree between this look and the deletion.
-                sessions.with_starts_paused(|| {
-                    check_runs(&sessions, &path, &shown)
-                        .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
-                    store.force_remove_worktree(&project, &approved)
-                })
+                let _closed = close(&store, &sessions, &path, &shown)
+                    .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
+                store.force_remove_worktree(&project, &approved)
             }),
             plan,
         );

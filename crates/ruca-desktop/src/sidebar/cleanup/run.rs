@@ -158,9 +158,7 @@ pub(super) fn delete(
     approval: &[u8; 32],
 ) -> Outcome {
     let mut begun = false;
-    // No session can start in the worktree between this look and the deletion.
-    let result = sessions.with_starts_paused(|| {
-        force_delete::check_runs(sessions, path, terminals)?;
+    let result = force_delete::close(store, sessions, path, terminals).and_then(|_closed| {
         let now = store.preview_force_removal(project, path)?;
         if now.digest() != *approval {
             return Err(io::Error::other(

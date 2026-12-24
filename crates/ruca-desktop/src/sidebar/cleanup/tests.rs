@@ -461,9 +461,12 @@ fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> i
     let (mut h, at) = worktrees(root.path(), &["second"])?;
     let (end, ended) = std::sync::mpsc::channel();
     let (project, path) = (h.state().project.clone().unwrap(), at["topic"].clone());
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let told = over.clone();
     let job = Job::start(&h.ctx, move || {
         ended.recv().map_err(io::Error::other)?;
         std::thread::sleep(std::time::Duration::from_millis(50));
+        told.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(run::Outcome::Deleted(None))
     });
     let app = h.state_mut();
@@ -488,8 +491,6 @@ fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> i
 
     end.send(()).unwrap();
     app.cleanup.finish();
-    let items = &app.cleanup.run.as_ref().unwrap().items;
-    // Its result was there, and was taken: nothing is left to wait for.
-    assert!(matches!(&items[0].state, State::Deleting(job, _) if job.poll().is_some()));
+    assert!(over.load(std::sync::atomic::Ordering::Relaxed));
     Ok(())
 }

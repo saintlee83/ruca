@@ -55,11 +55,11 @@ fn marker(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
 }
 
 fn name(worktree: &Path) -> io::Result<String> {
-    let path = canonical_path(worktree)?;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(path.as_os_str().as_encoded_bytes())
-    ))
+    Ok(hashed(&canonical_path(worktree)?))
+}
+
+fn hashed(path: &Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
 pub(crate) fn begin(worktree: &Path) -> io::Result<File> {
@@ -111,6 +111,37 @@ pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
     let file = marker(&dir, &name, true)?;
     crate::try_lock_settled(&file)?;
     Ok(file)
+}
+
+/// Keeps sessions from starting in `folder`, which goes for good, while the returned file lives.
+pub fn close(profile: &Path, folder: &Path) -> io::Result<File> {
+    let file = marker(
+        &records(profile, true)?,
+        &format!("{}.closed", name(folder)?),
+        true,
+    )?;
+    crate::try_lock_settled(&file)?;
+    Ok(file)
+}
+
+/// Whether `folder`, or one that it is in, is closed.
+pub fn closed(profile: &Path, folder: &Path) -> io::Result<bool> {
+    let dir = match records(profile, false) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    for folder in canonical_path(folder)?.ancestors() {
+        let file = match marker(&dir, &format!("{}.closed", hashed(folder)), false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        match file.try_lock_shared() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return Ok(true),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// Probe only existing records. Concurrent mutators hold shared locks until they return or exit.

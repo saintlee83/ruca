@@ -415,6 +415,9 @@ impl Store {
         let reservation = policy
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
+            return Err(io::Error::other("This folder is being deleted"));
+        }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
             && self.root.join(id.to_string()).try_exists()?
