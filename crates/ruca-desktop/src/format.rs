@@ -1,8 +1,11 @@
 //! Runs the formatter the profile's owner chose for a project over a file's text.
 
+use crate::{Desktop, document::Document, job::Job};
+use cap_std::fs::Dir;
+use eframe::egui;
 use ruca_workspace::formatter::{Formatter, Include};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -119,6 +122,95 @@ pub fn format(
     Ok(Some(formatted))
 }
 
+/// A file that was saved as typed and whose formatter still runs.
+pub(crate) struct Formatting {
+    workspace: PathBuf,
+    path: PathBuf,
+    saved: String,
+    job: Job<Option<String>>,
+}
+
+impl Desktop {
+    /// Runs the project's formatter, when it has one, over an open file that was just saved.
+    /// Only a save by hand does this: text that changes under the cursor while typing is
+    /// worse than text that waits for its formatting.
+    pub(crate) fn format_saved(&mut self, ctx: &egui::Context, path: &Path) {
+        let (Some(project), Some(workspace), Some(explorer)) =
+            (&self.project, &self.workspace, &self.explorer)
+        else {
+            return;
+        };
+        let open = explorer.documents.iter().find(|doc| doc.path == path);
+        let Some(doc) = open.filter(|doc| self.settings.format_on_save && !doc.read_only) else {
+            return;
+        };
+        // A newer save of the file takes the place of the one still being formatted.
+        self.formatting
+            .retain(|other| other.path != path || other.workspace != *workspace);
+        let (store, project) = (self.store.clone(), project.path.clone());
+        let (folder, file, text) = (workspace.clone(), path.to_owned(), doc.text.clone());
+        self.formatting.push(Formatting {
+            workspace: workspace.clone(),
+            path: path.to_owned(),
+            saved: text.clone(),
+            job: Job::start(ctx, move || match store.formatter(&project)? {
+                Some(config) => format(&config, &folder, &file, &text),
+                None => Ok(None),
+            }),
+        });
+    }
+
+    pub(crate) fn poll_formatting(&mut self) {
+        for file in std::mem::take(&mut self.formatting) {
+            let Some(result) = file.job.poll() else {
+                self.formatting.push(file);
+                continue;
+            };
+            // A file its formatter refuses stays as typed, and the window says why.
+            if let Err(error) = result.and_then(|text| self.keep_formatted(&file, text)) {
+                let name = file.path.display();
+                self.error = Some(format!("Saved {name} without formatting: {error}."));
+            }
+        }
+    }
+
+    /// Writes the formatted text, unless the file was typed in or changed on disk since. A
+    /// file whose tab was closed meanwhile is formatted too.
+    fn keep_formatted(&mut self, file: &Formatting, text: Option<String>) -> io::Result<()> {
+        let Some(text) = text.filter(|text| *text != file.saved) else {
+            return Ok(());
+        };
+        let crlf = self.save_line_endings();
+        let here = self.workspace.as_ref() == Some(&file.workspace);
+        let open = self.explorer.as_mut().filter(|_| here).and_then(|e| {
+            let doc = e.documents.iter_mut().find(|doc| doc.path == file.path)?;
+            Some((&e.root, doc))
+        });
+        let mut closed;
+        let (root, doc) = match open {
+            Some(open) => open,
+            None => {
+                // One that was moved or deleted since has nothing to format.
+                let folder = Dir::open_ambient_dir(&file.workspace, cap_std::ambient_authority());
+                let Ok(found) = folder.and_then(|root| {
+                    let doc = Document::open(&root, file.path.clone())?;
+                    Ok((root, doc))
+                }) else {
+                    return Ok(());
+                };
+                closed = found;
+                (&closed.0, &mut closed.1)
+            }
+        };
+        if doc.dirty() || doc.text != file.saved || doc.changed_on_disk(root) {
+            return Ok(());
+        }
+        doc.save_prepared(root, self.settings.final_newline, crlf, Some(text))?;
+        self.review.invalidate();
+        Ok(())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -186,6 +278,77 @@ mod tests {
                 .contains("not the program")
         );
         assert!(!workspace.join("ran").exists());
+        Ok(())
+    }
+
+    type Window = egui_kittest::Harness<'static, Desktop>;
+
+    /// Types `text` at the end of the file "notes", saves it by hand, and gives what is on disk.
+    fn save(h: &mut Window, text: &str) -> io::Result<String> {
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let explorer = app.explorer.as_mut().unwrap();
+        explorer.preview("notes".into())?;
+        explorer.documents[explorer.active].text.push_str(text);
+        assert!(app.save_file(&ctx));
+        assert_eq!(app.formatting.len(), 1);
+        std::fs::read_to_string(app.workspace.as_ref().unwrap().join("notes"))
+    }
+
+    /// Lets the formatter go on, and keeps drawing until its result was taken.
+    fn release(h: &mut Window, gate: &Path) -> io::Result<String> {
+        std::fs::write(gate, "")?;
+        let until = Instant::now() + Duration::from_secs(90);
+        while !h.state().formatting.is_empty() {
+            assert!(Instant::now() < until, "the formatter never ended");
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        std::fs::remove_file(gate)?;
+        std::fs::read_to_string(h.state().workspace.as_ref().unwrap().join("notes"))
+    }
+
+    #[test]
+    fn a_save_never_waits_for_the_formatter_and_nothing_typed_meanwhile_is_lost() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let gate = root.path().join("go");
+        let script = "while [ ! -e \"$0\" ]; do sleep 0.02; done; tr a-z A-Z";
+        let args = vec!["-c".into(), script.into(), gate.display().to_string()];
+        let config = Formatter::selected(Path::new("/bin/sh"), args, vec!["notes".into()])?;
+        let project = h.state().project.clone().unwrap();
+        h.state().store.set_formatter(&project.path, Some(config))?;
+
+        // The save is on disk while the program still runs, and its result follows.
+        assert_eq!(save(&mut h, " one")?, "local-only one");
+        assert_eq!(release(&mut h, &gate)?, "LOCAL-ONLY ONE");
+        let text = |h: &Window| {
+            h.state().explorer.as_ref().unwrap().documents[0]
+                .text
+                .clone()
+        };
+        assert_eq!(text(&h), "LOCAL-ONLY ONE");
+
+        // Text typed meanwhile stays, as an edit that is not saved yet.
+        assert_eq!(save(&mut h, " two")?, "LOCAL-ONLY ONE two");
+        let explorer = h.state_mut().explorer.as_mut().unwrap();
+        explorer.documents[0].text.push_str(" typed");
+        assert_eq!(release(&mut h, &gate)?, "LOCAL-ONLY ONE two");
+        assert_eq!(text(&h), "LOCAL-ONLY ONE two typed");
+        assert!(h.state().has_edits());
+
+        // A file closed right after its save is on disk, and formatted all the same.
+        assert_eq!(save(&mut h, " end")?, "LOCAL-ONLY ONE two typed end");
+        h.state_mut().explorer.as_mut().unwrap().documents.clear();
+        assert_eq!(release(&mut h, &gate)?, "LOCAL-ONLY ONE TWO TYPED END");
+
+        // Another program's change meanwhile is not written over.
+        assert_eq!(save(&mut h, " x")?, "LOCAL-ONLY ONE TWO TYPED END x");
+        let notes = h.state().workspace.as_ref().unwrap().join("notes");
+        std::fs::write(&notes, "from elsewhere")?;
+        assert_eq!(release(&mut h, &gate)?, "from elsewhere");
+        assert_eq!(h.state().error, None);
         Ok(())
     }
 }

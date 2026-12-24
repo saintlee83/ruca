@@ -74,7 +74,7 @@ impl Desktop {
             .is_some_and(|e| e.documents.iter().any(|d| d.dirty()))
     }
 
-    pub fn save_file(&mut self) -> bool {
+    pub fn save_file(&mut self, ctx: &egui::Context) -> bool {
         if let Some(explorer) = &mut self.explorer
             && let Some(doc) = explorer.documents.get_mut(explorer.active)
             && let Err(error) = doc.check_save(&explorer.root)
@@ -85,30 +85,27 @@ impl Desktop {
         if self.request_markdown_name() {
             return false;
         }
-        self.save_file_now()
+        let saved = self.save_file_now();
+        if saved
+            && let Some(explorer) = &self.explorer
+            && let Some(doc) = explorer.documents.get(explorer.active)
+        {
+            self.format_saved(ctx, &doc.path.clone());
+        }
+        saved
     }
 
+    /// Writes the file in front as it was typed.
     pub(crate) fn save_file_now(&mut self) -> bool {
-        let formatted = if self.settings.format_on_save {
-            self.format_file()
-        } else {
-            Ok(None)
-        };
-        let (text, unformatted) = match formatted {
-            Ok(text) => (text, None),
-            Err(err) => (None, Some(err)),
-        };
         let crlf = self.save_line_endings();
         self.error = self
             .explorer
             .as_mut()
-            .and_then(|e| e.save(self.settings.final_newline, crlf, text).err())
+            .and_then(|e| e.save(self.settings.final_newline, crlf, None).err())
             .map(|e| e.to_string());
         let saved = self.error.is_none();
         if saved {
             self.review.invalidate();
-            // A file its formatter refuses is saved as typed, and the window says why.
-            self.error = unformatted.map(|e| format!("Saved without formatting: {e}."));
         }
         saved
     }
@@ -119,24 +116,6 @@ impl Desktop {
             "crlf" => Some(true),
             _ => None,
         }
-    }
-
-    /// Runs the project's formatter, when it has one, over the file in front. Only a save
-    /// by hand does this: text that changes under the cursor while typing is worse than
-    /// text that waits for its formatting.
-    fn format_file(&self) -> std::io::Result<Option<String>> {
-        let (Some(project), Some(workspace), Some(explorer)) =
-            (&self.project, &self.workspace, &self.explorer)
-        else {
-            return Ok(None);
-        };
-        let Some(doc) = explorer.documents.get(explorer.active) else {
-            return Ok(None);
-        };
-        let Some(config) = self.store.formatter(&project.path)? else {
-            return Ok(None);
-        };
-        crate::format::format(&config, workspace, &doc.path, &doc.text)
     }
 
     /// A menu owns the keyboard until its frame ends. Return it to the
@@ -365,7 +344,7 @@ impl Desktop {
                             if controls::primary_button(ui, true, "Save").clicked() {
                                 let active = self.explorer.as_ref().unwrap().active;
                                 self.explorer.as_mut().unwrap().active = i;
-                                self.save_file();
+                                self.save_file(ctx);
                                 self.explorer.as_mut().unwrap().active = active;
                             }
                             if ui.button("Don't Save").clicked() {
@@ -583,7 +562,7 @@ mod tests {
             explorer.documents[explorer.active].text = format!("{name}\nedited");
         }
         explorer.active = 1;
-        assert!(app.save_file());
+        assert!(app.save_file(&egui::Context::default()));
         assert_eq!(fs::read(root.join("two"))?, b"two\r\nedited\r\n");
         for (index, name) in [(0, "one"), (2, "three")] {
             let doc = &app.explorer.as_ref().unwrap().documents[index];
@@ -596,7 +575,7 @@ mod tests {
         app.settings.line_endings.clear();
         app.settings.final_newline = false;
         app.explorer.as_mut().unwrap().active = 0;
-        assert!(app.save_file());
+        assert!(app.save_file(&egui::Context::default()));
         assert_eq!(fs::read(root.join("one"))?, b"one\nedited");
         app.settings.final_newline = true;
         app.settings.autosave = true;
