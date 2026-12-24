@@ -88,6 +88,7 @@ impl Review {
         next.unfinished_pulls = std::mem::take(&mut self.unfinished_pulls);
         next.pulls_changed = self.pulls_changed.take();
         next.notes = std::mem::take(&mut self.notes);
+        next.noted = std::mem::take(&mut self.noted);
         next.comparisons = std::mem::take(&mut self.comparisons);
         next.file_generation = self.file_generation;
         next.upstream = self.upstream;

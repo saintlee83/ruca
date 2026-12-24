@@ -751,6 +751,15 @@ fn saved_capacity_serializes_concurrent_start_and_releases_after_exit() {
     assert_eq!(results.iter().filter(|r| r.is_err()).count(), 1);
     assert_eq!(store.capacity(None).unwrap().available, Some(1));
     assert_eq!(store.capacity(Some(None)).unwrap().max_terminals, None);
+    // It died before it started, and the clock moved back since.
+    let file = profile
+        .join("sessions")
+        .join(id.to_string())
+        .join("session.sqlite3");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute("UPDATE session SET state='starting',created=1<<50", [])
+        .unwrap();
+    assert_eq!(reader.info().unwrap().state, State::Lost);
 }
 
 #[test]

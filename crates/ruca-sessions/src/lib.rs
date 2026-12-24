@@ -745,7 +745,8 @@ impl Session {
         };
         let probe = state == State::Running
             || (state == State::Starting
-                && now().saturating_sub(created_ms) > START_WAIT.as_millis() as u64);
+                // Either way, as the clock can have moved back.
+                && now().abs_diff(created_ms) > START_WAIT.as_millis() as u64);
         let state = if probe {
             let lock = fs::File::options()
                 .read(true)
