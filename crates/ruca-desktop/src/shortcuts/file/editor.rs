@@ -118,12 +118,12 @@ impl Desktop {
                 }
                 if self.keybindings.bytes.is_some() {
                     if ui.button(sidebar::REVEAL).clicked() {
-                        sidebar::reveal(&path);
+                        sidebar::reveal(ui.ctx(), &path);
                         ui.close();
                     }
                     ui.menu_button("Open in", |ui| sidebar::open_in_menu(ui, &path));
                 } else if ui.button("Reveal profile folder").clicked() {
-                    sidebar::reveal(&self.keybindings.profile);
+                    sidebar::reveal(ui.ctx(), &self.keybindings.profile);
                     ui.close();
                 }
             });

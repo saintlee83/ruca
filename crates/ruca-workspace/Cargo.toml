@@ -19,6 +19,7 @@ git2 = { version = "0.21", optional = true, default-features = false, features =
 which = "8"
 base64 = "0.22"
 sha2 = "0.10"
+ring = "0.17"
 ryu-js = "1"
 ignore = "0.4"
 globset = "0.4"
@@ -45,7 +46,7 @@ sysinfo = { version = "0.40.4", optional = true, default-features = false, featu
 dunce = "1"
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_IO","Wdk_Storage_FileSystem","Win32_System_Pipes"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 xattr = "1"
 
 [target.'cfg(unix)'.dependencies]

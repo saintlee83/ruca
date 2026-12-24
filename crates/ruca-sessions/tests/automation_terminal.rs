@@ -468,7 +468,7 @@ fn a_terminal_is_refused_where_nobody_would_hear_that_the_agent_is_done() -> io:
     let f = fixture()?;
     let refused = |provider, options| f.save(provider, options).unwrap_err().to_string();
     for provider in [Provider::Gemini, Provider::Copilot] {
-        assert!(refused(provider, terminal()).contains("cannot tell"));
+        assert!(refused(provider, terminal()).contains("only with"));
     }
     let role = Role {
         name: "Inspector".into(),

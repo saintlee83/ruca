@@ -300,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn a_look_for_finished_turns_reads_no_other_turn() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = Store::at(&temp.path().join("profile"))?.chats()?;
+        let plan: String = chats
+            .db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT session FROM turns WHERE finished>1 ORDER BY finished,number",
+                [],
+                |r| r.get(3),
+            )
+            .map_err(crate::db_err)?;
+        assert!(plan.contains("turns_finished"), "{plan}");
+        Ok(())
+    }
+
+    #[test]
     fn a_request_to_the_user_is_told_once_and_not_at_the_first_look() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = Store::at(&temp.path().join("profile"))?;
