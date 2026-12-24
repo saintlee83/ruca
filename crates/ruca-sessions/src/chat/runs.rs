@@ -33,6 +33,13 @@ impl Chats {
         if !cwd.is_dir() {
             return Err(invalid("Select a local workspace directory"));
         }
+        self.runs_at(cwd)
+    }
+    /// As `runs`, also for a folder that is gone while workers may still run. Only for stopping them.
+    pub fn runs_to_stop(&self, cwd: &Path) -> io::Result<Runs<'_>> {
+        self.runs_at(resolve_gone(&std::path::absolute(cwd)?)?)
+    }
+    fn runs_at(&self, cwd: PathBuf) -> io::Result<Runs<'_>> {
         let workspace = serde_json::to_vec(cwd.as_os_str())?;
         ensure_schema(&self.db)?;
         Ok(Runs {
@@ -40,6 +47,16 @@ impl Chats {
             cwd,
             workspace,
         })
+    }
+}
+
+/// The canonical path a folder had, also when it or some of its parents no longer exist.
+fn resolve_gone(path: &Path) -> io::Result<PathBuf> {
+    match (path.canonicalize(), path.parent(), path.file_name()) {
+        (Err(e), Some(parent), Some(name)) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(resolve_gone(parent)?.join(name))
+        }
+        (found, ..) => found,
     }
 }
 

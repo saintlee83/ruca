@@ -1,3 +1,7 @@
+macro_rules! println {
+    ($($line:tt)*) => { ruca_sessions::print_line(format_args!($($line)*)) };
+}
+
 mod account_cli;
 mod attachment_cli;
 mod bot_cli;
@@ -864,11 +868,11 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::Read { id, raw } => {
             let data = store.open(id)?.transcript()?;
             let mut out = io::stdout().lock();
-            if raw {
-                out.write_all(&data)?
+            ruca_sessions::written(if raw {
+                out.write_all(&data)
             } else {
-                out.write_all(ruca_sessions::plain_transcript(&data).as_bytes())?
-            }
+                out.write_all(ruca_sessions::plain_transcript(&data).as_bytes())
+            });
         }
         Action::Send { id, text, enter } => {
             let mut data = match text {

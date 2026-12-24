@@ -251,7 +251,7 @@ mod tests {
         resize(&mut p, 4);
         assert_eq!(
             transcript(p.screen()).unwrap(),
-            "abcdghij\none\ntwo\nthre\nfour"
+            "abcdefghij\none\ntwo\nthree\nfour"
         );
         resize(&mut p, 16);
         assert!(transcript(p.screen()).unwrap().starts_with("abcdefghij\n"));
