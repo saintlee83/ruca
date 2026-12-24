@@ -382,3 +382,103 @@ fn log_lines_carry_the_local_time_and_only_plain_text() {
         ["Jan 1 09:00:00 info  a[31m b"]
     );
 }
+
+#[test]
+fn switching_plugins_off_waits_for_a_run_without_holding_up_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    let store = h.state().store.clone();
+    let (started, running) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let held = store.clone();
+    let run = std::thread::spawn(move || {
+        held.with_plugins_enabled(|| {
+            started.send(()).unwrap();
+            let _ = ended.recv_timeout(Duration::from_secs(20));
+            Ok(())
+        })
+    });
+    running.recv().unwrap();
+    h.get_by_role_and_label(Role::CheckBox, "Plugins").click();
+    h.run_steps(3);
+    // The run goes on, and the page already shows what was asked for.
+    assert!(store.plugin_system_enabled()?);
+    h.get_by_label("Plugins are off");
+    end.send(()).unwrap();
+    run.join().unwrap()?;
+    until(&mut h, |h| h.state().plugins.acting.is_none());
+    assert!(!store.plugin_system_enabled()?);
+    h.get_by_label("Plugins are off");
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn a_list_that_cannot_be_read_says_so_on_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let file = h.state().store.profile_dir().join("plugin-workers.sqlite3");
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(
+        &file,
+        "not a database, but long enough to be looked at as one".repeat(20),
+    )?;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_settings(&ctx, Some(Pane::Plugins));
+    until(&mut h, |h| {
+        h.query_by_label_contains("Could not load plugins.")
+            .is_some()
+    });
+    assert!(h.query_by_label("Loading plugins…").is_none());
+    assert_eq!(h.state().error, None);
+    std::fs::remove_file(&file)?;
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| h.query_by_label("GitHub Themes").is_some());
+    assert!(h.query_by_label_contains("Could not load").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_changed_after_it_was_shown_is_not_added() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    let store = h.state().store.clone();
+    let folder = root.path().join("plugin");
+    let found = inspect(&store, &folder)?;
+    h.state_mut().plugins.asking = Some(Asking::Add(folder.clone(), found));
+    h.run_steps(3);
+    write(&folder, &format!("{CODE}\n// swapped"))?;
+    let at = h.get_by_label("Add plugin").rect().center();
+    press(&mut h, at);
+    until(&mut h, |h| h.state().error.is_some());
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("changed since you chose it"), "{error}");
+    // The version that is installed stays on.
+    let worker = ruca_plugins::overview(&store)?.remove(0);
+    assert!(worker.enabled && worker.review.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_confirmations_say_what_is_added_and_keep_their_buttons_in_reach() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), false)?;
+    h.set_size(egui::vec2(1000.0, 700.0));
+    let theme = json!({"name":"Dawn","execution":"data"});
+    h.state_mut().plugins.asking = Some(Asking::Add("/pack".into(), theme));
+    h.run_steps(3);
+    h.get_by_label_contains("This theme is from pack, not Ruca.");
+    assert!(h.query_by_label_contains("runs the publisher").is_none());
+    let access: Vec<_> = (0..128).map(|n| format!("capability:{n}")).collect();
+    let consent = Asking::Enable(
+        "acme.counter".into(),
+        "Counter".into(),
+        access,
+        String::new(),
+    );
+    h.state_mut().plugins.asking = Some(consent);
+    h.run_steps(5);
+    let button = h.get_by_label("Enable plugin").rect();
+    assert!(button.bottom() < 700.0, "{button:?}");
+    Ok(())
+}
