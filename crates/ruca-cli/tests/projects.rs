@@ -1913,3 +1913,49 @@ fn a_worktree_order_with_a_duplicate_is_refused_and_names_it() {
     let updated: Value = serde_json::from_str(&updated).unwrap();
     assert_eq!(updated["result"]["updated"], 2, "the refusal saved nothing");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_clone_removes_only_its_own_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    fs::create_dir_all(root.join(".ruca-project-other/.git")).unwrap();
+    let staged = || -> Vec<_> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".ruca-project-") && name != ".ruca-project-other")
+            .collect()
+    };
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let child = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(root)
+            .env("RUCA_HOME", root.join("profile"))
+            // A server that never answers.
+            .env("GIT_SSH_COMMAND", "sleep 60 #")
+            .env("GIT_SSH_VARIANT", "simple")
+            .args(["repo", "clone", "--path", "copy"])
+            .args(["--url", "ssh://example.invalid/demo.git"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !staged()
+            .iter()
+            .any(|name| root.join(name).join(".git/config").exists())
+        {
+            assert!(std::time::Instant::now() < until, "the clone never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Only to Ruca, unlike Ctrl+C in a terminal: it has to stop Git itself.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let out = child.wait_with_output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains("Interrupted"), "{error}");
+        assert_eq!(staged(), Vec::<String>::new());
+        assert!(!root.join("copy").exists());
+        assert!(root.join(".ruca-project-other/.git").exists());
+    }
+}

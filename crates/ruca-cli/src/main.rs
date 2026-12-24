@@ -10,6 +10,7 @@ mod git;
 mod gitlab;
 mod google;
 mod groups;
+mod interrupt;
 mod issue;
 mod jira;
 mod linear;
@@ -1484,6 +1485,9 @@ fn run(cli: Cli) -> io::Result<i32> {
             print(cli.json, "available", &path, [path.display()])?;
         }
         Command::Repo(action) => {
+            if matches!(action, Repo::Create { .. } | Repo::Clone { .. }) {
+                interrupt::watch();
+            }
             let project = match action {
                 Repo::Add { path, kind } => store.add_as(&path, kind.into())?,
                 Repo::Create { path, name, kind } => match (path, name) {

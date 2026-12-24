@@ -6,9 +6,88 @@ use crate::{Project, ProjectKind, Store, canonical_path, directory, git, invalid
 pub use clone_target::{CloneTargetCheck, CloneTargetNames};
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
+    fs,
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
+    process::{Child, Command, Output},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
+
+/// Set when the process is asked to end: a project under preparation then stops its Git, removes
+/// its private folder and fails. A signal handler can set it.
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+const POLL: Duration = Duration::from_millis(20);
+
+/// Runs Git to its end, or until [`INTERRUPTED`].
+fn run(git: &mut Command) -> io::Result<Vec<u8>> {
+    // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
+    let (mut stdout, mut stderr) = (tempfile::tempfile()?, tempfile::tempfile()?);
+    let mut child = git
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .spawn()?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            break stop(&mut child)?;
+        }
+        std::thread::sleep(POLL);
+    };
+    // Ctrl+C reaches Git as well, which can end first.
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err(io::Error::other("Interrupted. No project was created."));
+    }
+    let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.rewind()?;
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    git::checked(Output {
+        status,
+        stdout: read(&mut stdout)?,
+        stderr: read(&mut stderr)?,
+    })
+}
+
+fn stop(child: &mut Child) -> io::Result<std::process::ExitStatus> {
+    // On this signal Git stops its helpers too.
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        for _ in 0..250 {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+    child.kill()?;
+    child.wait()
+}
+
+/// Removes the private folder of a project that failed with `error`.
+fn discard(temp: tempfile::TempDir, error: io::Error) -> io::Error {
+    // A helper of a stopped Git can write for a moment longer.
+    for _ in 0..100 {
+        match fs::remove_dir_all(temp.path()) {
+            Ok(()) => return error,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return error,
+            Err(_) => std::thread::sleep(POLL),
+        }
+    }
+    io::Error::new(
+        error.kind(),
+        format!(
+            "{error}\nCould not remove {}. Delete this folder yourself.",
+            temp.path().display()
+        ),
+    )
+}
 
 impl Store {
     /// The host's suggested directory for new projects. Reading it never creates a folder.
@@ -104,18 +183,21 @@ impl Store {
         let temp = tempfile::Builder::new()
             .prefix(".ruca-project-")
             .tempdir_in(parent)?;
-        if let Some(source) = &source {
-            git::checked(
-                git::git(parent)
-                    .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
-                    .env("GIT_TERMINAL_PROMPT", "0")
-                    .args(["clone", "--no-local", "--"])
-                    .arg(source)
-                    .arg(temp.path())
-                    .output()?,
-            )?;
+        let prepared = if let Some(source) = &source {
+            run(git::git(parent)
+                .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["clone", "--no-local", "--"])
+                .arg(source)
+                .arg(temp.path()))
+            .map(drop)
         } else if kind == ProjectKind::Git {
-            initialize_git(temp.path(), false)?;
+            initialize_git(temp.path(), false)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = prepared {
+            return Err(discard(temp, e));
         }
         // Publish a complete checkout without replacing a destination created by a racing process.
         let mut published = false;
@@ -177,13 +259,8 @@ fn initialize_git(path: &Path, paired: bool) -> io::Result<()> {
     if paired {
         init.arg("--template=");
     }
-    init.output()
-        .and_then(git::checked)
-        .map_err(|e| prepared::failure(e, paired, false))?;
-    command()
-        .args(["commit", "--allow-empty", "-m", "Initial commit"])
-        .output()
-        .and_then(git::checked)
+    run(&mut init).map_err(|e| prepared::failure(e, paired, false))?;
+    run(command().args(["commit", "--allow-empty", "-m", "Initial commit"]))
         .map_err(|e| prepared::failure(e, paired, true))?;
     Ok(())
 }
