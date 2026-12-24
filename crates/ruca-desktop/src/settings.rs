@@ -19,7 +19,9 @@ use crate::shortcuts::{self, Command};
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
-pub(crate) use layout::{card, end_row_before_combo, group, group_with, quiet, row, section};
+pub(crate) use layout::{
+    card, end_row_before_combo, group, group_with, named, quiet, row, section,
+};
 use std::path::Path;
 pub(crate) use visit::Visit;
 
@@ -277,6 +279,7 @@ impl Pane {
                 "Linked issues",
                 "Pull requests and checks",
                 "Left sidebar appearance",
+                "Status bar",
                 "Show Git-ignored files",
                 "Follow symlinked directories",
                 "Theme",
@@ -737,10 +740,7 @@ impl Desktop {
                 ui.colored_label(p.status_warning, changed);
             }
         });
-        if git
-            && let Ok(hooks) = self.store.repo_hooks(&page.project, None)
-            && let Some(script) = &hooks.archive
-        {
+        if let Some(script) = &page.setup.archive {
             let title = "Archive script";
             group(ui, title, |ui| {
                 quiet(ui, script.source);
@@ -784,10 +784,13 @@ impl Desktop {
                 }
                 controls::rule(ui);
                 ui.horizontal_wrapped(|ui| {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut page.adding)
-                            .hint_text("Type a path (e.g. .env or node_modules)…")
-                            .desired_width(320.0),
+                    let field = named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut page.adding)
+                                .hint_text("Type a path (e.g. .env or node_modules)…")
+                                .desired_width(320.0),
+                        ),
+                        "Shared path",
                     );
                     let typed = page.adding.trim();
                     let entered =
@@ -815,20 +818,26 @@ impl Desktop {
                 for (index, (preset, dirs)) in page.presets.iter_mut().enumerate() {
                     controls::rule(ui);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(preset)
-                                .hint_text("Preset name")
-                                .desired_width(200.0),
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(preset)
+                                    .hint_text("Preset name")
+                                    .desired_width(200.0),
+                            ),
+                            "Preset name",
                         );
                         if controls::ghost_button(ui, true, "Delete").clicked() {
                             gone = Some(index);
                         }
                     });
-                    ui.add(
-                        egui::TextEdit::multiline(dirs)
-                            .hint_text("src/app\ndocs")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(dirs)
+                                .hint_text("src/app\ndocs")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Preset directories",
                     );
                 }
                 if let Some(index) = gone {
@@ -1559,11 +1568,14 @@ impl Desktop {
                     let path = settings.agent_paths.entry(id.to_owned()).or_default();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Binary path").size(13.5));
-                        ui.add(
-                            egui::TextEdit::singleline(path)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(agent.executable.display().to_string())
-                                .desired_width(320.0),
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(path)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text(agent.executable.display().to_string())
+                                    .desired_width(320.0),
+                            ),
+                            "Binary path",
                         );
                     });
                     quiet(
@@ -1582,11 +1594,14 @@ impl Desktop {
                     let changed = ui
                         .horizontal(|ui| {
                             ui.label(RichText::new("Arguments").size(13.5));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut extra)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("arguments")
-                                    .desired_width(320.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut extra)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("arguments")
+                                        .desired_width(320.0),
+                                ),
+                                "Arguments",
                             )
                             .on_hover_text(format!(
                                 "Arguments {id} is started with, separated by spaces"
@@ -1604,17 +1619,23 @@ impl Desktop {
                     let mut gone = None;
                     for (index, (name, value)) in env.iter_mut().enumerate() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("Environment variable name")
-                                    .desired_width(160.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(name)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("Environment variable name")
+                                        .desired_width(160.0),
+                                ),
+                                "Environment variable name",
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("Value")
-                                    .desired_width(200.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(value)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("Value")
+                                        .desired_width(200.0),
+                                ),
+                                "Environment variable value",
                             );
                             if ui.button("Remove").clicked() {
                                 gone = Some(index);
@@ -1889,10 +1910,13 @@ impl Desktop {
                 };
                 ui.heading(title);
                 ui.label("Label");
-                ui.add(
-                    egui::TextEdit::singleline(&mut command.label)
-                        .hint_text("Start dev server")
-                        .desired_width(f32::INFINITY),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut command.label)
+                            .hint_text("Start dev server")
+                            .desired_width(f32::INFINITY),
+                    ),
+                    "Label",
                 );
                 ui.label("Action");
                 ui.horizontal(|ui| {
@@ -1901,11 +1925,14 @@ impl Desktop {
                 });
                 if command.agent {
                     ui.label("Prompt");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut command.text)
-                            .hint_text("Ask the agent to investigate this workspace")
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(&mut command.text)
+                                .hint_text("Ask the agent to investigate this workspace")
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Prompt",
                     );
                     ui.label(
                         RichText::new("Multi-line prompts are fine — keep them focused.")
@@ -1914,11 +1941,14 @@ impl Desktop {
                     );
                 } else {
                     ui.label("Command");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut command.text)
-                            .font(egui::TextStyle::Monospace)
-                            .hint_text("npm run dev")
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut command.text)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("npm run dev")
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Command",
                     );
                 }
                 ui.label("Scope");
@@ -2132,9 +2162,15 @@ impl Desktop {
                     "Tint strength",
                     "Adjust the sidebar tint intensity.",
                     |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.sidebar_tint_strength, 0.0..=0.5)
+                        named(
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.settings.sidebar_tint_strength,
+                                    0.0..=0.5,
+                                )
                                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                            ),
+                            "Tint strength",
                         )
                     },
                 );

@@ -239,7 +239,10 @@ impl Desktop {
             ui.close();
         }
         if let Some(at) = remove {
-            self.settings.quick_commands.remove(at);
+            let command = self.settings.quick_commands[at].clone();
+            self.error = None;
+            self.prompt = Some(crate::sidebar::Prompt::DeleteQuickCommand(command));
+            ui.close();
         }
     }
 
