@@ -1,11 +1,20 @@
-//! Notices when something under the open workspace changes on disk.
+//! Notices when something under the open workspace changes on disk. The system tells of it,
+//! but a busy macOS does so many seconds late, and any system may drop a notice. So the window
+//! in front also looks for itself now and then, off the UI thread.
 
+use crate::{explorer::sparse, job::Job};
 use eframe::egui;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
+
+const LOOK_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// The pause after a look is at least this many times as long as the look took, so that a
+/// large repository costs little.
+const LOOK_REST: u32 = if cfg!(test) { 1 } else { 50 };
 
 /// Where Git keeps what belongs to a linked worktree outside of it: the directory with its
 /// index and HEAD, and the branches of the repository it is linked to. A stage or a commit
@@ -29,19 +38,115 @@ fn git_metadata(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What one look found, to tell from the next whether something changed.
+struct Seen {
+    at: SystemTime,
+    took: Duration,
+    /// Git's own list, with the commit, the branch and what the index holds.
+    git: Vec<u8>,
+    /// The time and size of the changed files and of what is on screen.
+    files: BTreeMap<PathBuf, Option<(SystemTime, u64)>>,
+}
+
+impl Seen {
+    fn look(root: &Path, shown: Vec<PathBuf>) -> Self {
+        let (at, started) = (SystemTime::now(), Instant::now());
+        // shortcut: a list over 1 MiB counts as empty, read it as a stream if that ever matters.
+        let git = sparse::git(
+            root,
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--no-renames",
+                "--untracked-files=normal",
+                "-z",
+            ],
+        )
+        .map_or_else(|_| vec![], |(ok, list)| if ok { list } else { vec![] });
+        // A file that Git lists as changed can change again without a change in the list.
+        let changed = git.split(|b| *b == 0).filter_map(|row| {
+            let fields = match *row.first()? {
+                b'1' => 8,
+                b'u' => 10,
+                b'?' => 1,
+                _ => return None,
+            };
+            let path = row.splitn(fields + 1, |b| *b == b' ').nth(fields)?;
+            Some(root.join(std::str::from_utf8(path).ok()?))
+        });
+        let files = changed
+            .chain(shown)
+            .map(|path| {
+                let meta = std::fs::symlink_metadata(&path).ok();
+                let stamp = meta.and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+                (path, stamp)
+            })
+            .collect();
+        Self {
+            at,
+            took: started.elapsed(),
+            git,
+            files,
+        }
+    }
+
+    fn newest(&self) -> Option<SystemTime> {
+        self.files.values().flatten().map(|(at, _)| *at).max()
+    }
+
+    fn differs(&self, before: &Self) -> bool {
+        self.git != before.git
+            || self.files.iter().any(|(path, now)| {
+                match before.files.get(path) {
+                    Some(then) => then != now,
+                    // Only just opened, or a new row of a list that differs anyway.
+                    None => now.is_some_and(|(changed, _)| changed > before.at),
+                }
+            })
+    }
+}
+
 pub struct Watch {
+    root: PathBuf,
     changed: Arc<AtomicBool>,
-    // Watching stops when this is dropped.
-    _watcher: RecommendedWatcher,
+    /// None when the system refused, for example at its inotify limit. Watching stops when
+    /// this is dropped.
+    _watcher: Option<RecommendedWatcher>,
+    front: bool,
+    looking: Option<Job<Seen>>,
+    seen: Option<Seen>,
+    next_look: Instant,
+    /// What changes after this may have been read too early and told too late.
+    since: SystemTime,
 }
 
 impl Watch {
     /// Watches `root`, everything under it and what Git keeps for it elsewhere. The window
     /// is woken shortly after a change, not at once: a build writes thousands of files in a
     /// row.
-    pub fn start(ctx: &egui::Context, root: &Path) -> notify::Result<Self> {
+    pub fn start(ctx: &egui::Context, root: &Path) -> Self {
+        // The tree was read shortly before.
+        let since = SystemTime::now() - Duration::from_secs(1);
         let changed = Arc::new(AtomicBool::new(false));
-        let (flag, ctx) = (changed.clone(), ctx.clone());
+        Self {
+            root: root.to_owned(),
+            _watcher: Self::listen(ctx, root, changed.clone()).ok(),
+            changed,
+            front: false,
+            looking: None,
+            seen: None,
+            next_look: Instant::now(),
+            since,
+        }
+    }
+
+    fn listen(
+        ctx: &egui::Context,
+        root: &Path,
+        flag: Arc<AtomicBool>,
+    ) -> notify::Result<RecommendedWatcher> {
+        let ctx = ctx.clone();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if event.is_ok_and(|event| !event.kind.is_access()) {
@@ -51,13 +156,48 @@ impl Watch {
             })?;
         watcher.watch(root, RecursiveMode::Recursive)?;
         for directory in git_metadata(root) {
-            // Without it the panel is refreshed by hand, as before.
+            // Without it only a look finds these changes.
             let _ = watcher.watch(&directory, RecursiveMode::Recursive);
         }
-        Ok(Self {
-            changed,
-            _watcher: watcher,
-        })
+        Ok(watcher)
+    }
+
+    /// Has a window in front look for changes nobody told it of: when it comes to the front
+    /// and now and then while it stays there. `shown` are the paths on screen, which Git may
+    /// not know.
+    pub fn look(&mut self, ctx: &egui::Context, shown: impl FnOnce() -> Vec<PathBuf>) {
+        let front = ctx.input(|i| i.focused);
+        if front && !self.front {
+            self.next_look = Instant::now();
+        }
+        self.front = front;
+        if let Some(job) = &self.looking {
+            let Some(seen) = job.poll() else { return };
+            self.looking = None;
+            let took = seen.as_ref().map_or(Duration::ZERO, |seen| seen.took);
+            self.next_look = Instant::now() + LOOK_EVERY.max(took * LOOK_REST);
+            if let Ok(seen) = seen {
+                let changed = match &self.seen {
+                    Some(before) => seen.differs(before),
+                    None => seen.newest().is_some_and(|at| at > self.since),
+                };
+                if changed {
+                    self.changed.store(true, Ordering::Relaxed);
+                }
+                self.seen = Some(seen);
+            }
+        }
+        // The first look is what the later ones are compared with.
+        if !front && self.seen.is_some() {
+            return;
+        }
+        let wait = self.next_look.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        let (root, shown) = (self.root.clone(), shown());
+        self.looking = Some(Job::start(ctx, move || Ok(Seen::look(&root, shown))));
     }
 
     /// Whether a change is waiting to be taken.
@@ -75,22 +215,100 @@ impl Watch {
 mod tests {
     use super::*;
 
+    /// Whether the system tells of what `change` does. A busy macOS can leave a watch without
+    /// any notice for minutes, so a new one gets another chance.
+    fn told(root: &Path, mut change: impl FnMut(usize)) -> bool {
+        (0..15).any(|attempt| {
+            let watch = Watch::start(&egui::Context::default(), root);
+            // Events from before the watch started may still arrive; let them pass.
+            std::thread::sleep(Duration::from_millis(500));
+            watch.take();
+            change(attempt);
+            (0..400).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                watch.take()
+            })
+        })
+    }
+
+    fn frame(ctx: &egui::Context, watch: &mut Watch, front: bool, shown: &[PathBuf]) {
+        ctx.begin_pass(egui::RawInput {
+            focused: front,
+            ..Default::default()
+        });
+        watch.look(ctx, || shown.to_vec());
+        let _ = ctx.end_pass();
+    }
+
+    /// Runs frames until one more look has ended. Returns whether it found a change.
+    fn looked(ctx: &egui::Context, watch: &mut Watch, shown: &[PathBuf]) -> bool {
+        let before = watch.seen.as_ref().map(|seen| seen.at);
+        let until = Instant::now() + Duration::from_secs(120);
+        while watch.seen.as_ref().map(|seen| seen.at) == before {
+            assert!(Instant::now() < until, "the window never looked");
+            frame(ctx, watch, true, shown);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        watch.take()
+    }
+
     #[test]
-    fn a_write_under_the_root_is_noticed() -> notify::Result<()> {
+    fn a_window_in_front_finds_changes_the_system_never_told_of() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output();
+            assert!(done.is_ok_and(|out| out.status.success()), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(path.join(".gitignore"), "ignored\n")?;
+        std::fs::write(path.join("a file"), "1")?;
+        std::fs::write(path.join("ignored"), "1")?;
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        let ctx = egui::Context::default();
+        std::fs::write(path.join("ignored"), "0")?;
+        let mut watch = Watch::start(&ctx, &path);
+        watch._watcher = None;
+        watch.take();
+        let shown = [path.join("ignored")];
+        assert!(looked(&ctx, &mut watch, &shown), "a write just before");
+        assert!(!looked(&ctx, &mut watch, &shown), "nothing changed");
+        std::fs::write(path.join("a file"), "22")?;
+        assert!(looked(&ctx, &mut watch, &shown), "a write");
+        std::fs::write(path.join("a file"), "333")?;
+        assert!(looked(&ctx, &mut watch, &shown), "the same file again");
+        git(&["add", "a file"]);
+        assert!(looked(&ctx, &mut watch, &shown), "a stage");
+        git(&["commit", "-q", "-m", "more"]);
+        assert!(looked(&ctx, &mut watch, &shown), "a commit");
+        std::fs::write(path.join("ignored"), "22")?;
+        assert!(looked(&ctx, &mut watch, &shown), "an open file Git ignores");
+        assert!(!looked(&ctx, &mut watch, &shown), "nothing changed");
+        // Behind other windows it rests, and it looks at once when it comes back.
+        std::fs::write(path.join("new"), "")?;
+        frame(&ctx, &mut watch, false, &shown);
+        watch.next_look = Instant::now();
+        frame(&ctx, &mut watch, false, &shown);
+        assert!(watch.looking.is_none());
+        watch.next_look = Instant::now() + Duration::from_secs(3600);
+        assert!(looked(&ctx, &mut watch, &shown), "a new file");
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_under_the_root_is_noticed() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         // The watcher reports the path the system knows the folder by.
         let path = root.path().canonicalize()?;
         std::fs::create_dir(path.join("deep"))?;
-        let watch = Watch::start(&egui::Context::default(), &path)?;
-        // Events from before the watch started may still arrive; let them pass.
-        std::thread::sleep(Duration::from_millis(500));
-        watch.take();
-        std::fs::write(path.join("deep/file"), "changed")?;
-        let noticed = (0..1200).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            watch.take()
-        });
-        assert!(noticed);
+        assert!(told(&path, |attempt| {
+            std::fs::write(path.join("deep/file"), format!("changed {attempt}")).unwrap();
+        }));
         Ok(())
     }
 
@@ -110,23 +328,12 @@ mod tests {
         git("main", &["commit", "-q", "--allow-empty", "-m", "init"]);
         git("main", &["worktree", "add", "-q", "../linked"]);
         std::fs::write(path.join("linked/file"), "new")?;
-        let watch = Watch::start(&egui::Context::default(), &path.join("linked"))
-            .map_err(std::io::Error::other)?;
-        let noticed = || {
-            (0..100).any(|_| {
-                std::thread::sleep(Duration::from_millis(50));
-                watch.take()
-            })
-        };
-        std::thread::sleep(Duration::from_millis(500));
-        watch.take();
         // Neither changes a file under the worktree itself.
-        git("linked", &["add", "file"]);
-        assert!(noticed(), "a stage");
-        std::thread::sleep(Duration::from_millis(500));
-        watch.take();
-        git("main", &["branch", "other"]);
-        assert!(noticed(), "a branch");
+        let linked = path.join("linked");
+        let stage = |attempt| git("linked", &[["add", "reset"][attempt % 2], "file"]);
+        assert!(told(&linked, stage), "a stage");
+        let branch = |attempt| git("main", &["branch", &format!("other{attempt}")]);
+        assert!(told(&linked, branch), "a branch");
         Ok(())
     }
 }

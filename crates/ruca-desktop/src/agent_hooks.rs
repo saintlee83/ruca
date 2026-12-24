@@ -4,6 +4,8 @@
 // Another agent needs its events here, its config's place, and its name in `AGENTS` there.
 
 mod config;
+mod copilot;
+mod gemini;
 pub(crate) mod trust;
 
 use crate::{Desktop, egui, job::Job, settings};
@@ -18,6 +20,10 @@ use std::{
 
 pub(crate) const LABEL: &str = "Agent status hooks";
 const CLAUDE: &str = "claude";
+const COPILOT: &str = "copilot";
+const GEMINI: &str = "gemini";
+/// Those whose config Ruca adds hooks to, in the order of the arrays below.
+const HOOKED: [&str; 3] = [CLAUDE, COPILOT, GEMINI];
 const OPENCODE: &str = "opencode";
 
 type Version = (u32, u32, u32);
@@ -84,19 +90,23 @@ const UNKNOWN: Version = (1, 0, 64);
 /// Puts the hooks for this release into `root`'s config, or takes them all out.
 fn apply(root: &Path, on: bool, version: Option<Version>) -> io::Result<()> {
     let path = root.join("settings.json");
-    config::update(&path, |text| {
+    let edited = config::update(&path, |text| {
         config::edit(text, CLAUDE_EVENTS, |event| {
             let known = event.since <= version.unwrap_or(UNKNOWN);
             // What a release that did say got stays when it cannot be asked.
             (!on || known || version.is_some()).then_some(on && known)
         })
-    })
-    .map_err(|e| {
+    });
+    explain(edited, &path, on)
+}
+
+fn explain(edited: io::Result<()>, path: &Path, on: bool) -> io::Result<()> {
+    edited.map_err(|e| {
         let path = path.display();
         let kind = if on { "added to" } else { "taken out of" };
         io::Error::other(format!(
-            "The hooks were not {kind} {path}, which was left as it is: {e}. Repair the file, \
-             then turn this off and on again."
+            "The hooks were not {kind} {path}, which was left as it is: {e}. Repair the file \
+             or take its comments out, then turn this off and on again."
         ))
     })
 }
@@ -141,12 +151,17 @@ fn parse(said: &str) -> Option<Version> {
 /// Tests must never reach the config of the machine they run on.
 #[cfg(test)]
 fn refuse_real(path: &Path) -> io::Result<()> {
-    let real = [".claude", ".claude.json", ".codex"]
+    let real = [".claude", ".claude.json", ".codex", ".copilot", ".gemini"]
         .iter()
         .filter_map(|name| Some(std::env::home_dir()?.join(name)));
-    let moved = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
-        .iter()
-        .filter_map(|name| std::env::var_os(name).map(PathBuf::from));
+    let moved = [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "GEMINI_CLI_HOME",
+    ]
+    .iter()
+    .filter_map(|name| std::env::var_os(name).map(PathBuf::from));
     if real.chain(moved).any(|root| path.starts_with(root)) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -155,10 +170,10 @@ fn refuse_real(path: &Path) -> io::Result<()> {
 
 #[derive(Default)]
 pub(crate) struct Hooks {
-    /// Claude's config folder. Nothing is written before the window opened, nor in a test
-    /// that names none.
-    root: Option<PathBuf>,
-    applied: Option<bool>,
+    /// The config folders of the [`HOOKED`] agents. Nothing is written before the window
+    /// opened, nor in a test that names none.
+    roots: [Option<PathBuf>; 3],
+    applied: [Option<bool>; 3],
     /// Whether the plugin of OpenCode was last put into the profile or taken out.
     plugin: Option<bool>,
     job: Option<Job<()>>,
@@ -168,9 +183,16 @@ pub(crate) struct Hooks {
 impl Hooks {
     /// Off at the start leaves the config alone, as another profile may use the hooks, unless
     /// this one was closed before it had taken them out.
-    pub(crate) fn start(&mut self, on: bool, profile: &Path) {
-        self.root = crate::terminal::home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude");
-        self.applied = (!on && !agent_report::has_script(profile)).then_some(false);
+    pub(crate) fn start(&mut self, on: [bool; 3], profile: &Path) {
+        use crate::terminal::home_folder;
+        self.roots = [
+            home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude"),
+            home_folder(Some("COPILOT_HOME"), ".copilot"),
+            // Gemini takes this one for the home folder.
+            home_folder(Some("GEMINI_CLI_HOME"), "").map(|home| home.join(".gemini")),
+        ];
+        let left = !on.contains(&true) && agent_report::has_script(profile);
+        self.applied = on.map(|on| (!on && !left).then_some(false));
     }
 
     /// Lets a change that was just asked for end before the app does.
@@ -182,18 +204,18 @@ impl Hooks {
 }
 
 impl Desktop {
-    pub(crate) fn wants_agent_hooks(&self) -> bool {
-        self.settings.agent_status_hooks
-            && !self.agent_preferences.disabled_tui_agents.contains(CLAUDE)
+    pub(crate) fn wants_agent_hooks(&self) -> [bool; 3] {
+        let hidden = &self.agent_preferences.disabled_tui_agents;
+        HOOKED.map(|agent| self.settings.agent_status_hooks && !hidden.contains(agent))
     }
 
-    /// Brings Claude's config in line with the setting, off the UI thread.
+    /// Brings the agents' config in line with the setting, off the UI thread.
     pub(crate) fn sync_agent_hooks(&mut self, ctx: &egui::Context) {
         let on = self.wants_agent_hooks();
         let hooks = &mut self.agent_hooks;
-        let Some(root) = hooks.root.clone() else {
+        if hooks.roots.iter().all(Option::is_none) {
             return;
-        };
+        }
         if let Some(job) = &hooks.job {
             let Some(done) = job.poll() else { return };
             hooks.job = None;
@@ -212,50 +234,77 @@ impl Desktop {
             }));
             return;
         }
-        if hooks.applied == Some(on) {
-            return;
-        }
-        let claude = self
-            .settings
-            .agent_paths
-            .get(CLAUDE)
-            .map(|path| path.trim())
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                let found = self.installed_agents.iter().find(|a| a.id == CLAUDE)?;
+        let mut due = Vec::new();
+        for (at, agent) in HOOKED.into_iter().enumerate() {
+            if hooks.applied[at] == Some(on[at]) {
+                continue;
+            }
+            let named = self.settings.agent_paths.get(agent).map(|path| path.trim());
+            let named = named.filter(|path| !path.is_empty()).map(PathBuf::from);
+            let program = named.or_else(|| {
+                let found = self.installed_agents.iter().find(|a| a.id == agent)?;
                 Some(found.executable.clone())
             });
-        // Orca adds no hooks for an agent that is not there. It can turn up later.
-        if on && claude.is_none() {
+            // Orca adds no hooks for an agent that is not there. It can turn up later.
+            if on[at] && program.is_none() {
+                continue;
+            }
+            if let Some(root) = hooks.roots[at].clone() {
+                hooks.applied[at] = Some(on[at]);
+                due.push((agent, root, on[at], program));
+            }
+        }
+        if due.is_empty() {
             return;
         }
-        hooks.applied = Some(on);
+        let script = hooks.applied.contains(&Some(true));
         let profile = self.store.profile_dir().to_owned();
         hooks.job = Some(Job::start(ctx, move || {
             // First: without it the hooks do nothing, whatever becomes of the config.
-            agent_report::set_script(&profile, on)?;
-            match claude {
-                Some(claude) if on => apply(&root, true, version(&claude)),
-                _ if fs::exists(&root)? => apply(&root, false, None),
-                _ => Ok(()),
+            agent_report::set_script(&profile, script)?;
+            // One agent's broken config is no reason to leave out the next.
+            let problems: Vec<String> = due
+                .into_iter()
+                .filter_map(|(agent, root, on, program)| {
+                    let done = match (agent, program) {
+                        _ if !on && matches!(fs::exists(&root), Ok(false)) => Ok(()),
+                        (COPILOT, _) => copilot::apply(&root, on),
+                        (GEMINI, _) => gemini::apply(&root, on),
+                        (_, Some(claude)) if on => apply(&root, true, version(&claude)),
+                        _ => apply(&root, false, None),
+                    };
+                    done.err().map(|e| e.to_string())
+                })
+                .collect();
+            if problems.is_empty() {
+                Ok(())
+            } else {
+                Err(io::Error::other(problems.join("\n")))
             }
         }));
     }
 
     pub(crate) fn agent_hook_settings(&mut self, ui: &mut egui::Ui) {
         crate::controls::switch_row(ui, &mut self.settings.agent_status_hooks, LABEL);
-        let folder = self.agent_hooks.root.as_ref();
-        let folder = folder.map_or("~/.claude".into(), |root| root.display().to_string());
+        let [claude, copilot, gemini] = &self.agent_hooks.roots;
+        let folder = |root: &Option<PathBuf>, usual: &str| {
+            root.as_ref()
+                .map_or(usual.to_owned(), |root| root.display().to_string())
+        };
+        let claude = folder(claude, "~/.claude");
+        let copilot = folder(copilot, "~/.copilot");
+        let gemini = folder(gemini, "~/.gemini");
         settings::quiet(
             ui,
             &format!(
-                "Show when agents are working, waiting or done. Ruca adds its own entries to the \
-                 hooks in {folder}/settings.json. In Ruca’s terminals they tell Ruca what Claude \
-                 Code is doing and in which conversation, never what you or it wrote. Elsewhere \
-                 they do nothing. Turning this off removes them for every Ruca profile. OpenCode \
-                 started in a new terminal gets a plugin of Ruca’s that does the same, without \
-                 a config change. Codex says it by itself, also with this off."
+                "Show when agents are working, waiting or done. For this Ruca adds its own \
+                 entries to the hooks in {claude}/settings.json and {gemini}/settings.json, and \
+                 a file of its own, {copilot}/hooks/ruca.json. In Ruca’s terminals they tell \
+                 Ruca what Claude Code, Gemini and Copilot are doing and in which conversation, \
+                 never what you or they wrote. Elsewhere they do nothing. Turning this off \
+                 removes them for every Ruca profile. OpenCode started in a new terminal gets a \
+                 plugin of Ruca’s that does the same, without a config change. Codex says it by \
+                 itself, also with this off."
             ),
         );
         if let Some(problem) = &self.agent_hooks.problem {
