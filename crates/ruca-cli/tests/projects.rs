@@ -1958,6 +1958,29 @@ fn an_interrupted_clone_removes_only_its_own_folder() {
         assert!(!root.join("copy").exists());
         assert!(root.join(".ruca-project-other/.git").exists());
     }
+
+    // Asked while it waits for the catalog, with the folder ready.
+    let catalog = fs::File::create(root.join("profile/projects.lock")).unwrap();
+    catalog.lock().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .args(["repo", "create", "--path", "copy", "--kind", "folder"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while staged().is_empty() {
+        assert!(std::time::Instant::now() < until, "nothing was prepared");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    catalog.unlock().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("Interrupted"), "{error}");
+    assert_eq!(staged(), Vec::<String>::new());
+    assert!(!root.join("copy").exists());
 }
 
 /// Linux lets a folder have such a name. macOS does not, but Git can still have it on record,

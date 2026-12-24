@@ -20,6 +20,13 @@ pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 const POLL: Duration = Duration::from_millis(20);
 
+fn uninterrupted() -> io::Result<()> {
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err(io::Error::other("Interrupted. No project was created."));
+    }
+    Ok(())
+}
+
 /// Runs Git to its end, or until [`INTERRUPTED`].
 fn run(git: &mut Command) -> io::Result<Vec<u8>> {
     // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
@@ -38,9 +45,7 @@ fn run(git: &mut Command) -> io::Result<Vec<u8>> {
         std::thread::sleep(POLL);
     };
     // Ctrl+C reaches Git as well, which can end first.
-    if INTERRUPTED.load(Ordering::Relaxed) {
-        return Err(io::Error::other("Interrupted. No project was created."));
-    }
+    uninterrupted()?;
     let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         file.rewind()?;
@@ -206,6 +211,8 @@ impl Store {
                 return Ok((saved_clone::verify(saved, source.as_deref())?,false));
             }
             let project = Project::local(target.clone(), kind)?;
+            // It can have waited for the catalog.
+            uninterrupted()?;
             rename_new(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
