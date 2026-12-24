@@ -133,8 +133,10 @@ pub(super) fn validate(text: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn prune(tx: &Transaction<'_>, bot: &str) -> io::Result<()> {
-    tx.execute("DELETE FROM bot_memory_history WHERE bot=?1 AND (at<?2 OR seq<(SELECT seq FROM bot_memory_history WHERE bot=?1 ORDER BY seq DESC LIMIT 1 OFFSET 999))",
+/// What the last nightly tidy-up changed stays as long as its undo is offered.
+pub(super) fn prune(tx: &Transaction<'_>, bot: &str) -> io::Result<()> {
+    tx.execute("DELETE FROM bot_memory_history WHERE bot=?1 AND NOT EXISTS(SELECT 1 FROM bot_tidy_ups t
+            WHERE t.bot=?1 AND NOT t.undone AND seq BETWEEN t.first AND t.last) AND (at<?2 OR seq<(SELECT seq FROM bot_memory_history WHERE bot=?1 ORDER BY seq DESC LIMIT 1 OFFSET 999))",
         params![bot,now().saturating_sub(DAYS_90_MS)]).map_err(db_err)?;
     tx.execute("DELETE FROM bot_memory_facts WHERE bot=? AND text IS NULL AND NOT EXISTS(SELECT 1 FROM bot_memory_history WHERE fact=bot_memory_facts.id)",[bot]).map_err(db_err)?;
     Ok(())
@@ -157,6 +159,17 @@ pub(super) fn record(
     let seq = tx.last_insert_rowid() as u64;
     tx.execute("INSERT INTO bot_memory_facts(id,bot,text,version,origin) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text,version=excluded.version,origin=excluded.origin",params![id,bot,new,seq]).map_err(db_err)?;
     Ok(seq)
+}
+
+fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        seq: r.get(0)?,
+        fact: r.get(1)?,
+        at_ms: r.get(2)?,
+        old: r.get(3)?,
+        new: r.get(4)?,
+        undo_of: r.get(5)?,
+    })
 }
 
 fn list_limit(limit: u16) -> io::Result<()> {
@@ -219,22 +232,32 @@ impl Chats {
         prune(&tx, &bot)?;
         let mut q=tx.prepare("SELECT seq,fact,at,old,new,undo_of FROM bot_memory_history WHERE bot=?1 AND (?2 IS NULL OR seq<?2) ORDER BY seq DESC LIMIT ?3").map_err(db_err)?;
         let rows = q
-            .query_map(params![bot, before, limit], |r| {
-                Ok(Entry {
-                    seq: r.get(0)?,
-                    fact: r.get(1)?,
-                    at_ms: r.get(2)?,
-                    old: r.get(3)?,
-                    new: r.get(4)?,
-                    undo_of: r.get(5)?,
-                })
-            })
+            .query_map(params![bot, before, limit], entry)
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
         drop(q);
         tx.commit().map_err(db_err)?;
         Ok(rows)
+    }
+
+    /// The changes from `first` to `last`, newest first.
+    pub(super) fn memory_history_between(
+        &self,
+        bot: Uuid,
+        first: u64,
+        last: u64,
+    ) -> io::Result<Vec<Entry>> {
+        self.db
+            .prepare(
+                "SELECT seq,fact,at,old,new,undo_of FROM bot_memory_history
+                 WHERE bot=? AND seq BETWEEN ? AND ? ORDER BY seq DESC",
+            )
+            .map_err(db_err)?
+            .query_map(params![bot.to_string(), first, last], entry)
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)
     }
 
     pub fn edit_memory(
@@ -313,8 +336,21 @@ impl Chats {
         self.bot(bot)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let receipt = self.undo_memory_with(&tx, chat, bot, seq)?;
+        tx.commit().map_err(db_err)?;
+        Ok(receipt)
+    }
+
+    /// The same, inside the caller's transaction.
+    pub(super) fn undo_memory_with(
+        &self,
+        tx: &Transaction<'_>,
+        chat: Option<Uuid>,
+        bot: Uuid,
+        seq: u64,
+    ) -> io::Result<Receipt> {
         let bot = bot.to_string();
-        prune(&tx, &bot)?;
+        prune(tx, &bot)?;
         let row:Option<(String,Option<String>,Option<String>,u64)>=tx.query_row(
             "SELECT fact,old,new,previous FROM bot_memory_history WHERE bot=? AND seq=? AND undo_of IS NULL",
             params![bot,seq],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?;
@@ -347,8 +383,7 @@ impl Chats {
         if applied != 1 {
             return Err(invalid("A later change to this fact must be undone first"));
         }
-        prune(&tx, &bot)?;
-        tx.commit().map_err(db_err)?;
+        prune(tx, &bot)?;
         Ok(Receipt {
             fact,
             sequence,
