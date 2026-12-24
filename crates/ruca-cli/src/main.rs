@@ -725,8 +725,9 @@ fn catalog(
         if !project.path.try_exists()? {
             continue;
         }
-        for workspace in store.workspaces(&project, archived)? {
-            entries.push((project.clone(), workspace));
+        match store.workspaces(&project, archived) {
+            Ok(rows) => entries.extend(rows.into_iter().map(|w| (project.clone(), w))),
+            Err(e) => eprintln!("ruca: left out {}: {e}", project.path.display()),
         }
     }
     Ok(entries)

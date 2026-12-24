@@ -1772,3 +1772,24 @@ fn an_import_that_leaves_a_file_out_fails_but_still_reports_every_source() {
     );
     assert_eq!(import(&[&present]).0, Some(0));
 }
+
+#[test]
+fn a_broken_project_does_not_hide_the_worktrees_of_the_others() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "broken"]);
+    ok(root, &["repo", "create", "--path", "good"]);
+    fs::rename(root.join("broken/.git"), root.join("moved")).unwrap();
+    let out = run(root, &["worktree", "list"]);
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{warning}");
+    assert!(warning.contains("broken"), "{warning}");
+    let rows = serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["worktrees"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(rows[0]["path"].as_str().unwrap().ends_with("good"));
+    assert!(
+        !run(root, &["worktree", "list", "--repo", "broken"])
+            .status
+            .success()
+    );
+}
