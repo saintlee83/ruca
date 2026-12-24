@@ -59,6 +59,8 @@ note("opened", opening)
 if Path("silent").exists():
     sys.exit(1)
 emit({"method": "thread/started", "params": {"thread": {"id": THREAD}}})
+emit({"method": "mcpServer/startupStatus/updated", "params": {
+    "threadId": THREAD, "name": "early", "status": "ready", "error": None, "failureReason": None}})
 emit({"id": opening["id"], "result": {
     "thread": {"id": THREAD}, "approvalPolicy": "on-request",
     "approvalsReviewer": setting("reviewer", "user"),

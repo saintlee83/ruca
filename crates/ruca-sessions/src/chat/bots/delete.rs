@@ -21,7 +21,7 @@ pub struct Contents {
     pub groups: u64,
 }
 
-const CHATS: &str =
+pub(super) const CHATS: &str =
     "(SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1
     UNION SELECT chat FROM bot_group_chats WHERE bot=?1)";
 const SCHEDULES: &str = "(SELECT id FROM bot_schedules WHERE bot=?1)";
@@ -78,7 +78,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_work", "bot", "(?1)"),
 ];
 
-fn count(db: &Connection, sql: &str, key: &str) -> io::Result<u64> {
+pub(super) fn count(db: &Connection, sql: &str, key: &str) -> io::Result<u64> {
     db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
 }
 
@@ -113,30 +113,38 @@ pub(in crate::chat) fn edited(db: &Connection, chats: &str, key: &str) -> io::Re
             .map_err(db_err)?)
 }
 
-/// Why the bot has to stay for now.
-fn refuse(db: &Connection, key: &str) -> io::Result<()> {
+/// Refuses while a turn of the bot runs or waits. `then` is what the owner wants to do.
+pub(super) fn working(db: &Connection, key: &str, then: &str) -> io::Result<()> {
     let active = |sql: String| count(db, &sql, key).map(|n| n > 0);
     if active(format!(
         "SELECT count(*) FROM turns WHERE state IN ('queued','running') AND chat IN {CHATS}"
     ))? {
-        return Err(invalid(
-            "This bot is working. Stop it or wait until it is done, then delete it.",
-        ));
+        return Err(invalid(&format!(
+            "This bot is working. Stop it or wait until it is done, then {then}."
+        )));
     }
     if inbox::has(db, "schedule_run_options")?
         && active(format!(
             "SELECT count(*) FROM schedule_run_options WHERE state IN ('waiting','running') AND chat IN {CHATS}"
         ))?
     {
-        return Err(invalid(
-            "An automation of this bot is being checked before it runs. Wait until that is done, then delete the bot.",
-        ));
+        return Err(invalid(&format!(
+            "An automation of this bot is being checked before it runs. Wait until that is done, then {then}."
+        )));
     }
-    if active(
+    Ok(())
+}
+
+/// Why the bot has to stay for now.
+fn refuse(db: &Connection, key: &str) -> io::Result<()> {
+    working(db, key, "delete the bot")?;
+    if count(
+        db,
         "SELECT count(*) FROM bot_handoffs h JOIN turns t ON t.number=h.turn
-         WHERE h.sender=?1 AND t.state IN ('queued','running')"
-            .into(),
-    )? {
+         WHERE h.sender=?1 AND t.state IN ('queued','running')",
+        key,
+    )? > 0
+    {
         return Err(invalid(
             "Another bot is working on a task from this bot. Stop it or wait until it is done, then delete this bot.",
         ));

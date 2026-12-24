@@ -1279,7 +1279,10 @@ impl Chats {
             None
         };
         let (mut child, pipes, served) = match served {
-            Some(opened) => (opened.child, Some(opened.pipes), Some(opened.thread)),
+            Some(opened) => {
+                let served = (opened.thread, opened.early);
+                (opened.child, Some(opened.pipes), Some(served))
+            }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
                 (child, None, None)
@@ -1358,8 +1361,8 @@ impl Chats {
             }
         };
         let mut server = None;
-        let (asker, writing) = if let Some(thread) = served {
-            let (started, writing) = codex_server::Server::start(
+        let (asker, writing) = if let Some((thread, early)) = served {
+            let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
                 (info.id, sid),
                 thread,
@@ -1368,6 +1371,11 @@ impl Chats {
                 files.as_ref().map_or(&[], |files| files.paths()),
                 options.reasoning_effort.as_deref(),
             );
+            for frame in early {
+                if let Ok(Some(e)) = started.event(&frame) {
+                    mcp.observe(provider, &e);
+                }
+            }
             server = Some(started);
             (None, writing)
         } else if asks && provider == Provider::Claude {

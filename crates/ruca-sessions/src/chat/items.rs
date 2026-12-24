@@ -197,7 +197,7 @@ const COLUMNS: &str = "number,bot,chat,title,description,done_means,status,revis
 
 impl Chats {
     /// Caller holds the write transaction so concurrent opens resolve to the same conversation.
-    fn find_or_open_thread(&self, bot: Uuid, name: &str) -> io::Result<Uuid> {
+    pub(super) fn find_or_open_thread(&self, bot: Uuid, name: &str) -> io::Result<Uuid> {
         field(name, 200, true, true)?;
         if name != name.trim() {
             return Err(invalid(
