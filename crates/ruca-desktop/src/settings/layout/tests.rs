@@ -108,8 +108,10 @@ fn the_search_lists_every_row_that_is_drawn() -> io::Result<()> {
     let rows = drawn.len();
     let mut missing = vec![];
     for (pane, _, name) in drawn {
-        // Not settings: the version, the apps and the quick commands themselves.
+        // Not settings: the version, a value, the tools and apps, the quick commands themselves.
         let other = name.starts_with("Ruca ")
+            || name.ends_with('%')
+            || name.contains(" CLI · ")
             || crate::sidebar::editors()
                 .iter()
                 .any(|(app, _)| *app == name)

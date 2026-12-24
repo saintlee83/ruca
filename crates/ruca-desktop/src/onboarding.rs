@@ -347,7 +347,7 @@ mod tests {
         h.get_by_label("Two Tone").click();
         h.run_steps(4);
         assert_eq!(h.state().settings.notify_sound, "two-tone");
-        h.get_by_label("Notification sound volume");
+        h.get_by_role_and_label(egui::accesskit::Role::Slider, "Notification sound volume");
         h.get_by_label("Preview sound").click();
         h.run_steps(3);
         h.state_mut().settings.notify_volume = 37;
