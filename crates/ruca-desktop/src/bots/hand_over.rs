@@ -234,7 +234,7 @@ impl HandOver {
                     ui.collapsing("What the bot is told", |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("hand-to-bot-message")
-                            .max_height(130.)
+                            .max_height((ctx.screen_rect().height() - 410.).clamp(60., 130.))
                             .show(ui, |ui| ui.weak(message));
                     });
                 }
