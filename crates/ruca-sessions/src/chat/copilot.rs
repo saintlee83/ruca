@@ -418,7 +418,7 @@ impl Chats {
         chat: &Conversation,
         sid: Uuid,
         previous: Option<&str>,
-        (full_access, version): (bool, Version),
+        (full_access, version, tools): (bool, Version, Vec<Value>),
         message: Message,
         (input, output): (impl Write + Send + 'static, impl BufRead),
     ) -> io::Result<()> {
@@ -458,7 +458,7 @@ impl Chats {
             .cwd
             .to_str()
             .ok_or_else(|| invalid("Copilot needs a UTF-8 workspace path"))?;
-        let mut open = json!({"cwd":cwd,"mcpServers":[]});
+        let mut open = json!({"cwd":cwd,"mcpServers":tools});
         let method = match previous {
             None => "session/new",
             Some(id) => {

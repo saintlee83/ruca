@@ -232,8 +232,17 @@ impl Chats {
             return Err(invalid("The selected provider home has moved"));
         }
         selection::check_home(&tx, chat, &home)?;
+        // What the owner gives a bot's own tools goes with the turn, unlike the rest.
+        let tools: Vec<_> = cmd
+            .get_envs()
+            .filter(|(name, _)| {
+                name.to_string_lossy()
+                    .starts_with(bots::own_tools::launch::PREFIX)
+            })
+            .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+            .collect();
         delegation::provider_environment(cmd);
-        cmd.env(variable(provider)?, home);
+        cmd.envs(tools).env(variable(provider)?, home);
         cmd.spawn()
     }
 }

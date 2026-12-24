@@ -68,7 +68,7 @@ ruca terminal set-pane-title --title "Tests"
 ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
 ```
 
-`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned.
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first.
 
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
@@ -354,6 +354,10 @@ Terminals run as background PTYs for each workspace. Reopen the desktop app or a
 Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 
 **Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot's editor also sets which of its news raises a notification, and can give the bot another agent: the Home Chat then starts fresh, and existing chats keep the agent they have. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
+
+**Tools** under a bot in **Settings → Bots** lists the MCP servers that only this bot's chats start with, in addition to the ones its agent has already. A tool is a server name with either a URL and its headers, or a command with its arguments and variables. For the value of a header or variable, enter the name of an environment variable. Ruca saves only that name, reads the value from your login shell or its own environment when a turn starts, and hands it to the agent. The agent and the programs it starts can read the value. The rest is saved as typed, so keep keys out of URLs and arguments. A bare token for an `Authorization` header is sent as `Bearer <token>`. A change applies from the next turn, and Ruca never writes a tool into the agent's or the project's own settings.
+
+Groups and automations use the bot's tools too. Tasks handed over by another bot, **Look around** and the memory tidy-up do not. If a variable is not set, the turn runs without that tool, and in Claude and Codex chats the list of MCP servers shows why. If the agent has a server of the same name, Claude uses the bot's. Codex combines the two, or keeps its own when one is a URL and the other a command. Bot chats cannot stop to ask for permission, so without **Full access** the agent may refuse a tool that its own settings do not allow. Gemini cannot take servers for one run, so a Gemini bot starts without them.
 
 ### Artifacts
 

@@ -74,7 +74,8 @@ enum Command {
     /// Open files and diffs as tabs in the running desktop app.
     #[command(subcommand)]
     File(desktop::FileAction),
-    /// Act on the terminal panes of the running desktop app.
+    /// Act on the terminal panes of the running desktop app, also in workspaces it has not
+    /// opened since it started.
     #[command(subcommand)]
     Terminal(desktop::TerminalAction),
     /// Import local files and directories into a registered checkout.
