@@ -453,18 +453,16 @@ impl Documents {
         true
     }
 
-    pub fn rows(&mut self, ui: &mut Ui, to: Option<Destination<'_>>, editable: bool) {
-        if let Some(notice) = &self.notice {
-            let dismissed = ui
-                .horizontal_wrapped(|ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, notice);
-                    ui.small_button("Dismiss file notice").clicked()
-                })
-                .inner;
-            if dismissed {
-                self.notice = None;
-            }
+    /// Why a file could not be attached, until dismissed or files are picked again.
+    pub fn notice(&mut self, ui: &mut Ui) {
+        let icon = Icon::named("Paperclip");
+        let shown = self.notice.as_ref();
+        if shown.is_some_and(|text| super::notices::show(ui, icon, false, text, |_| {})) {
+            self.notice = None;
         }
+    }
+
+    pub fn rows(&mut self, ui: &mut Ui, to: Option<Destination<'_>>, editable: bool) {
         let Some(to) = to.filter(|_| !self.is_empty()) else {
             return;
         };

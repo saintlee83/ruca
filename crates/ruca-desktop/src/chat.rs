@@ -46,6 +46,7 @@ pub(crate) use message::{FileAction, links::external as web_link, links::resolve
 pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
+mod notices;
 mod pictures;
 mod plan;
 mod queue;
@@ -1316,32 +1317,32 @@ impl Chat {
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
-                        ui.horizontal(|ui| {
-                            let first = e.lines().next().unwrap_or_default();
-                            ui.add(
-                                egui::Label::new(RichText::new(first).color(p.destructive))
-                                    .truncate(),
-                            );
-                            if e.lines().count() > 1 && ui.small_button("Details").clicked() {
-                                self.error_details = !self.error_details;
-                            }
-                            if ui.small_button("Copy error").clicked() {
-                                crate::toast::copy(ui.ctx(), e.clone(), "error");
-                            }
-                            if self.stalled && ui.small_button("Retry").clicked() {
-                                retry = true;
-                            }
-                            if ui.small_button("Dismiss").clicked() {
-                                self.error = None;
+                        let first: String = e.lines().next().unwrap_or("").chars().take(300).collect();
+                        let icon = Icon::named("AlertCircle");
+                        let dismissed = notices::show(ui, icon, true, &first, |ui| {
+                            ui.horizontal(|ui| {
+                                if first != e.trim_end() && ui.small_button("Details").clicked() {
+                                    self.error_details = !self.error_details;
+                                }
+                                if ui.small_button("Copy error").clicked() {
+                                    crate::toast::copy(ui.ctx(), e.clone(), "error");
+                                }
+                                if self.stalled && ui.small_button("Retry").clicked() {
+                                    retry = true;
+                                }
+                            });
+                            if self.error_details {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("composer-error")
+                                    .max_height(112.0)
+                                    .show(ui, |ui| {
+                                        let said = RichText::new(&e).monospace().size(12.0);
+                                        ui.label(said.color(p.muted_foreground));
+                                    });
                             }
                         });
-                        if self.error_details {
-                            ui.label(
-                                RichText::new(&e)
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(p.muted_foreground),
-                            );
+                        if dismissed {
+                            self.error = None;
                         }
                     }
                     if (self.stalled || self.held)
@@ -1363,32 +1364,12 @@ impl Chat {
                     } else if let Some((_, held)) = &mut self.hidden {
                         *held |= !self.prompt.is_empty();
                     }
-                    if let Some((removal, _)) = &self.hidden {
-                        let mut dismissed = false;
-                        Frame::new()
-                            .fill(p.card)
-                            .stroke((1.0, p.border))
-                            .corner_radius(6)
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    ui.add(icons::widget(Icon::EyeOff, 14.0, p.muted_foreground));
-                                    let room = (ui.available_width() - 28.0).max(40.0);
-                                    ui.allocate_ui(egui::vec2(room, 0.0), |ui| {
-                                        let said = RichText::new(removal.notice())
-                                            .size(12.0)
-                                            .color(p.muted_foreground);
-                                        ui.add(egui::Label::new(said).wrap());
-                                    });
-                                    dismissed =
-                                        controls::small_icon_button(ui, Icon::Close, "Dismiss")
-                                            .clicked();
-                                });
-                            });
-                        if dismissed {
-                            self.hidden = None;
-                        }
+                    if self.hidden.as_ref().is_some_and(|(removal, _)| {
+                        notices::show(ui, Icon::EyeOff, false, &removal.notice(), |_| {})
+                    }) {
+                        self.hidden = None;
                     }
+                    self.documents.notice(ui);
                     if let Some(edit) = &mut self.editing {
                         edit.markdown = self.behavior.markdown;
                     }
