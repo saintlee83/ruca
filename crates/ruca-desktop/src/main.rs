@@ -3343,6 +3343,17 @@ impl Desktop {
         }
     }
 
+    /// What the window shows of the open workspace, which Git may not know.
+    fn files_on_screen(&self) -> Vec<PathBuf> {
+        let explorer = self.explorer.iter().flat_map(|e| e.shown());
+        let previewed = self.workspace.iter().flat_map(|root| {
+            let images = self.md_images.values();
+            images.map(move |image| root.join(&image.path))
+        });
+        let pictures = self.pictures.keys().cloned();
+        explorer.chain(pictures).chain(previewed).collect()
+    }
+
     /// Follows what other programs, an agent in a terminal first of all, change in the open
     /// workspace: the tree, the documents without edits and the source control panel.
     fn follow_disk(&mut self, ctx: &egui::Context) {
@@ -3357,11 +3368,9 @@ impl Desktop {
                 .map(|root| watch::Watch::start(ctx, root));
         }
         let root = self.workspace.as_deref();
-        if let Some(watch) = &mut self.watch {
-            watch.look(ctx, || {
-                let explorer = self.explorer.iter().flat_map(|e| e.shown());
-                explorer.chain(self.pictures.keys().cloned()).collect()
-            });
+        if let Some(mut watch) = self.watch.take() {
+            watch.look(ctx, || self.files_on_screen());
+            self.watch = Some(watch);
         }
         for (_, watch) in self.folder_tools.watches(root) {
             watch.look(ctx, Vec::new);
