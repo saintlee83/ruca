@@ -15,7 +15,7 @@ enum Step {
     Ready(Arc<ForcePlan>),
     /// Not offered, and why.
     Refused(String),
-    Deleting(Job<()>, Arc<ForcePlan>),
+    Deleting(Job<Option<String>>, Arc<ForcePlan>),
 }
 
 pub(crate) struct ForceDelete {
@@ -37,10 +37,22 @@ pub(super) struct Held {
     pub terminals: Vec<Uuid>,
 }
 
+/// Whether a session runs, or may.
+pub(super) fn live(session: &ruca_sessions::Info) -> bool {
+    matches!(
+        session.state,
+        State::Starting | State::Running | State::Lost
+    )
+}
+
 /// Refuses while a run the worktree's own terminal tabs do not show, as a chat's, uses it.
-fn check_runs(sessions: &ruca_sessions::Store, path: &Path, shown: &[Uuid]) -> io::Result<()> {
+pub(super) fn check_runs(
+    sessions: &ruca_sessions::Store,
+    path: &Path,
+    shown: &[Uuid],
+) -> io::Result<()> {
     let busy = sessions.list()?.iter().any(|s| {
-        matches!(s.state, State::Starting | State::Running | State::Lost)
+        live(s)
             // Windows spells a session's folder in its long form.
             && ruca_workspace::simplified_path(&s.cwd).starts_with(path)
             && !shown.contains(&s.id)
@@ -53,6 +65,20 @@ fn check_runs(sessions: &ruca_sessions::Store, path: &Path, shown: &[Uuid]) -> i
     Ok(())
 }
 
+/// Keeps sessions out of the worktree while the result lives, if no run uses it now.
+pub(super) fn close(
+    store: &crate::Store,
+    sessions: &ruca_sessions::Store,
+    path: &Path,
+    shown: &[Uuid],
+) -> io::Result<ruca_workspace::index::activity::Closed> {
+    let closed = ruca_workspace::index::activity::close(store.profile_dir(), path)?;
+    // One that starts first is seen here, and a later one finds the folder closed. Starts
+    // elsewhere wait for this look only, not for the deletion.
+    sessions.with_starts_paused(|| check_runs(sessions, path, shown))?;
+    Ok(closed)
+}
+
 fn names(files: &[String]) -> String {
     let named = files[..files.len().min(NAMED)].join(", ");
     match files.len().saturating_sub(NAMED) {
@@ -62,7 +88,7 @@ fn names(files: &[String]) -> String {
 }
 
 /// The lines that say what goes and what stays.
-fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
+pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     let mut lines = vec![];
     for lost in &plan.lost {
         let n = lost.files.len();
@@ -94,9 +120,49 @@ fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     lines
 }
 
-fn rescue(plan: &ForcePlan) -> Option<String> {
+pub(super) fn rescue(plan: &ForcePlan) -> Option<String> {
     (plan.branch.is_none() && plan.only_here > 0)
         .then(|| format!("git branch rescued {}", plan.head))
+}
+
+pub(super) fn unrecorded(path: &Path, why: &str) -> String {
+    format!(
+        "{} is deleted, but Ruca could not record it: {why}",
+        path.display()
+    )
+}
+
+/// Commits that no branch keeps.
+pub(super) fn loose(plan: &ForcePlan) -> String {
+    format!(
+        "{} on no branch, and Git removes such commits after a while.",
+        plural(plan.only_here as usize, "commit is", "commits are")
+    )
+}
+
+/// The lines that say what stays.
+pub(super) fn stays(plan: &ForcePlan) -> Vec<String> {
+    let mut lines = vec![];
+    match (&plan.branch, plan.only_here) {
+        (Some(branch), 0) => lines.push(format!("The branch {branch} stays in the repository.")),
+        (Some(branch), n) => lines.push(format!(
+            "The branch {branch} stays in the repository, with {} found nowhere else.",
+            plural(n as usize, "commit", "commits")
+        )),
+        (None, 0) => lines.push("Its commits stay: other branches or tags hold them.".into()),
+        (None, _) => (),
+    }
+    if !plan.children.is_empty() {
+        lines.push(format!(
+            "{} no longer nested under it.",
+            plural(
+                plan.children.len(),
+                "child workspace stays,",
+                "child workspaces stay,"
+            )
+        ));
+    }
+    lines
 }
 
 impl ForceDelete {
@@ -144,8 +210,8 @@ impl ForceDelete {
         matches!(self.step, Step::Ready(_))
     }
 
-    /// Takes in what a job reported. True once the worktree is gone.
-    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> bool {
+    /// Takes in what a job reported. Once the worktree is gone, what went wrong after it.
+    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> Option<Option<String>> {
         match &self.step {
             Step::Reading(job) => match job.poll() {
                 Some(Ok(plan)) => self.step = Step::Ready(Arc::new(plan)),
@@ -153,7 +219,7 @@ impl ForceDelete {
                 None => (),
             },
             Step::Deleting(job, plan) => match job.poll() {
-                Some(Ok(())) => {
+                Some(Ok(why)) => {
                     if let Some(command) = rescue(plan) {
                         crate::toast::card(
                             ctx,
@@ -168,7 +234,7 @@ impl ForceDelete {
                             f64::INFINITY,
                         );
                     }
-                    return true;
+                    return Some(why.map(|why| unrecorded(&plan.path, &why)));
                 }
                 Some(Err(e)) => {
                     // What is there now is read again, for a new confirmation.
@@ -179,7 +245,7 @@ impl ForceDelete {
             },
             _ => (),
         }
-        false
+        None
     }
 
     /// Deletes what was shown, and nothing else.
@@ -195,12 +261,9 @@ impl ForceDelete {
         let (shown, approved) = (held.terminals.clone(), plan.clone());
         self.step = Step::Deleting(
             Job::start(ctx, move || {
-                // No session can start in the worktree between this look and the deletion.
-                sessions.with_starts_paused(|| {
-                    check_runs(&sessions, &path, &shown)
-                        .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
-                    store.force_remove_worktree(&project, &approved)
-                })
+                let _closed = close(&store, &sessions, &path, &shown)
+                    .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
+                store.force_remove_worktree(&project, &approved)
             }),
             plan,
         );
@@ -239,45 +302,18 @@ impl ForceDelete {
                 );
             }
         }
-        match (&plan.branch, plan.only_here) {
-            (Some(branch), 0) => {
-                quiet(ui, &format!("The branch {branch} stays in the repository."))
-            }
-            (Some(branch), n) => quiet(
-                ui,
-                &format!(
-                    "The branch {branch} stays in the repository, with {} found nowhere else.",
-                    plural(n as usize, "commit", "commits")
-                ),
-            ),
-            (None, 0) => quiet(ui, "Its commits stay: other branches or tags hold them."),
-            (None, n) => {
-                ui.colored_label(
-                    p.destructive,
-                    format!(
-                        "{} on no branch, and Git removes such commits after a while. To keep them, run this in the repository:",
-                        plural(n as usize, "commit is", "commits are")
-                    ),
-                );
-                let command = rescue(plan).unwrap_or_default();
-                ui.add(Label::new(RichText::new(&command).monospace().size(12.0)).wrap());
-                if ui.button("Copy command").clicked() {
-                    crate::toast::copy(ui.ctx(), command, "command");
-                }
+        if let Some(command) = rescue(plan) {
+            ui.colored_label(
+                p.destructive,
+                format!("{} To keep them, run this in the repository:", loose(plan)),
+            );
+            ui.add(Label::new(RichText::new(&command).monospace().size(12.0)).wrap());
+            if ui.button("Copy command").clicked() {
+                crate::toast::copy(ui.ctx(), command, "command");
             }
         }
-        if !plan.children.is_empty() {
-            quiet(
-                ui,
-                &format!(
-                    "{} no longer nested under it.",
-                    plural(
-                        plan.children.len(),
-                        "child workspace stays,",
-                        "child workspaces stay,"
-                    )
-                ),
-            );
+        for line in stays(plan) {
+            quiet(ui, &line);
         }
     }
 }
@@ -321,4 +357,4 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

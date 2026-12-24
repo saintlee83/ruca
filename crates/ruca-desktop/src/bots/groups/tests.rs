@@ -2,9 +2,9 @@ use super::*;
 use crate::bots::tests::{Window, pressed, setup, wait};
 use egui_kittest::kittest::Queryable;
 
-fn secondary(h: &mut Window, label: &str) {
+pub(in crate::bots) fn secondary(h: &mut Window, label: &str) {
     h.run_steps(2);
-    let pos = h.get_by_label(label).rect().center();
+    let pos = h.get_all_by_label(label).next().unwrap().rect().center();
     h.input_mut().events.push(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
         h.input_mut().events.push(egui::Event::PointerButton {
@@ -180,12 +180,11 @@ fn threads_open_in_their_own_tabs_keep_their_drafts_and_an_empty_group_is_delete
         crate::state::SavedTab::Room(group, room, _) if (group, room) == (used, thread)
     ));
 
-    wait(&mut h, |h| {
-        let rows = &h.state().bot_list.groups;
-        rows.row(empty).is_some_and(|row| row.empty) && rows.row(used).is_some_and(|row| !row.empty)
-    });
     h.state_mut().group_action(&ctx, Ask::Delete(empty));
-    h.run_steps(3);
+    wait(&mut h, |h| {
+        h.query_by_label("This deletes 1 thread with 0 messages.")
+            .is_some()
+    });
     pressed(&mut h, "Delete group");
     wait(&mut h, |h| h.state().bot_list.groups.rows.len() == 1);
     assert!(chats.group(empty).is_err());

@@ -261,6 +261,7 @@ pub(crate) struct Catalog {
     pub(super) hand_over: Option<super::hand_over::HandOver>,
     pub(super) needs: Option<super::needs::Needs>,
     pub(super) import: Option<super::editor::Find>,
+    pub(super) deleting: Option<super::delete::Deleting>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
     /// The group rooms opened in this window, with their unsent text.
@@ -345,6 +346,7 @@ impl Catalog {
             .filter(|(_, row)| {
                 !hidden.contains(&row.bot.id.to_string())
                     && row.matches(prefs.show)
+                    && !(prefs.hide_paused && row.bot.paused)
                     && (!prefs.workspace_only
                         || workspace.is_some_and(|p| {
                             ruca_workspace::simplified_path(p)

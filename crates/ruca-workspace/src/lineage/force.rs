@@ -5,10 +5,16 @@ use crate::index::{activity, scoped};
 use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
-use std::{ffi::OsString, fs, io::Write, time::SystemTime};
+use std::{
+    ffi::OsString,
+    fs,
+    hash::{Hash, Hasher},
+    io::Write,
+    time::SystemTime,
+};
 
 /// Git's files for an operation that was started and not finished, per worktree.
-const UNFINISHED: [(&str, &str); 6] = [
+pub(super) const UNFINISHED: [(&str, &str); 6] = [
     ("rebase-merge", "rebase"),
     ("rebase-apply", "rebase or patch series"),
     ("MERGE_HEAD", "merge"),
@@ -18,14 +24,14 @@ const UNFINISHED: [(&str, &str); 6] = [
 ];
 
 /// Files that go for one reason, by their path in the worktree.
-#[derive(PartialEq, Eq)]
+#[derive(Hash, PartialEq, Eq)]
 pub struct Lost {
     pub kind: &'static str,
     pub files: Vec<String>,
 }
 
 /// Everything a forced deletion of one worktree takes with it, and what stays.
-#[derive(PartialEq, Eq)]
+#[derive(Hash, PartialEq, Eq)]
 pub struct ForcePlan {
     pub path: PathBuf,
     /// None when HEAD is detached.
@@ -42,7 +48,28 @@ pub struct ForcePlan {
     entries: BTreeMap<PathBuf, Stamp>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// Feeds what is hashed to SHA-256.
+struct Sha(Sha256);
+
+impl Hasher for Sha {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+    fn finish(&self) -> u64 {
+        unreachable!("the digest is read instead")
+    }
+}
+
+impl ForcePlan {
+    /// Stands for all of the plan, which names every file, where many are kept for a review.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut sha = Sha(Sha256::new());
+        self.hash(&mut sha);
+        sha.0.finalize().into()
+    }
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Stamp {
     directory: bool,
     len: u64,
@@ -202,7 +229,7 @@ fn take(path: &Path, root: Dir) -> io::Result<()> {
 }
 
 /// Git's own files for the worktree at `path`, which are gone once it is removed.
-fn admin(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn admin(path: &Path) -> io::Result<PathBuf> {
     let dir = PathBuf::from(git::git_line(&read(
         path,
         &["rev-parse", "--absolute-git-dir"],
@@ -276,7 +303,13 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             }
         }
     }
-    // Git reports no change in a file marked assume-unchanged or skip-worktree.
+    kinds[4].files = hidden(path, index);
+    Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+}
+
+/// Files marked assume-unchanged or skip-worktree, in which Git reports no change.
+pub(super) fn hidden(path: &Path, index: &[u8]) -> Vec<String> {
+    let mut files = vec![];
     for row in index.split(|b| *b == 0) {
         if row
             .first()
@@ -287,15 +320,15 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
             if name.contains(char::REPLACEMENT_CHARACTER)
                 || fs::symlink_metadata(path.join(&name)).is_ok()
             {
-                kinds[4].files.push(name);
+                files.push(name);
             }
         }
     }
-    Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+    files
 }
 
 /// Commits no other branch, tag, remote branch or stash holds.
-fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
+pub(super) fn only_here(project: &Path, head: &str, branch: Option<&str>) -> io::Result<u64> {
     let mut args = vec![
         "rev-list".to_owned(),
         "--count".into(),
@@ -378,45 +411,65 @@ impl Store {
     }
 
     /// Deletes the worktree and the work in it if all of it is still as `shown`. Its branch
-    /// stays, and its children stay on their own.
-    pub fn force_remove_worktree(&self, p: &Project, shown: &ForcePlan) -> io::Result<()> {
+    /// stays, and its children stay on their own. Returns why Ruca could not record it, for a
+    /// worktree that is gone all the same.
+    pub fn force_remove_worktree(
+        &self,
+        p: &Project,
+        shown: &ForcePlan,
+    ) -> io::Result<Option<String>> {
         let path = &shown.path;
         let untouched =
             |e: io::Error| io::Error::new(e.kind(), format!("Nothing was deleted: {e}"));
         let _git_mutation = activity::try_exclusive(self.profile_dir(), path).map_err(untouched)?;
+        // The catalog is free again while the files go, which can take a while: windows write to
+        // it from their frames.
+        let mut left = self
+            .change_catalog_if(|c| {
+                let now = self.force_plan(c, p, path)?;
+                if now != *shown {
+                    return Err(invalid(
+                        "something in this worktree was added or changed since. Review it again.",
+                    ));
+                }
+                Ok((now.entries, false))
+            })
+            .map_err(untouched)?;
+        let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
+        let root = scoped::root(path).map_err(untouched)?;
+        let files =
+            |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
+        let all = files(&left);
+        // Git's own file goes last, so a deletion that stops leaves the worktree listed.
+        let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
+        if let Err(e) = cleared {
+            let left = match files(&left) {
+                0 => String::new(),
+                n => format!(" {n} of {all} files are left in {}.", path.display()),
+            };
+            return Err(io::Error::other(format!(
+                "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
+            )));
+        }
+        // What `git worktree remove` does last.
+        admin.remove_open_dir_all().map_err(|e| {
+            io::Error::other(format!(
+                "The files are deleted, but Git kept the worktree: {e}"
+            ))
+        })?;
+        Ok(self.record_removed(p, path).err().map(|e| e.to_string()))
+    }
+
+    /// Its children are those of now: one may have got another parent while the files went.
+    fn record_removed(&self, p: &Project, path: &Path) -> io::Result<()> {
         self.change_catalog(|c| {
-            let now = self.force_plan(c, p, path).map_err(untouched)?;
-            if now != *shown {
-                return Err(invalid(
-                    "Nothing was deleted: something in this worktree was added or changed since. Review it again.",
-                ));
-            }
-            let admin = own_admin(path, &shown.checkout).map_err(untouched)?;
-            let root = scoped::root(path)?;
-            let mut left = now.entries;
-            let files = |left: &BTreeMap<PathBuf, Stamp>| left.values().filter(|s| !s.directory).count();
-            let all = files(&left);
-            // Git's own file goes last, so a deletion that stops leaves the worktree listed.
-            let cleared = clear(&root, Path::new(""), &mut left).and_then(|()| take(path, root));
-            if let Err(e) = cleared {
-                let left = match files(&left) {
-                    0 => String::new(),
-                    n => format!(" {n} of {all} files are left in {}.", path.display()),
-                };
-                return Err(io::Error::other(format!(
-                    "Deleting stopped partway: {e}.{left} The worktree stays listed, and its commits are untouched."
-                )));
-            }
-            // What `git worktree remove` does last.
-            admin.remove_open_dir_all().map_err(|e| {
-                io::Error::other(format!("The files are deleted, but Git kept the worktree: {e}"))
-            })?;
-            for child in &shown.children {
+            for (child, meta) in c.metadata.get_mut(&p.path).into_iter().flatten() {
+                if meta.parent.as_deref() != Some(path) {
+                    continue;
+                }
+                meta.parent = None;
                 if let Some(tree) = c.worktree_lineage.get_mut(&p.path) {
                     tree.set(&p.path, child, None)?;
-                }
-                if let Some(meta) = c.metadata.get_mut(&p.path).and_then(|m| m.get_mut(child)) {
-                    meta.parent = None;
                 }
             }
             Self::forget_removed(c, p, path);

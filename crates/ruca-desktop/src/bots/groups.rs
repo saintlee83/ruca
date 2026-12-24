@@ -5,7 +5,9 @@ pub(super) mod panel;
 use super::{
     Catalog, Desktop, Icon, Preferences,
     catalog::{Listed, Show},
-    controls, theme,
+    controls,
+    delete::Deleting,
+    theme,
     visit::Visit,
 };
 use crate::{
@@ -39,8 +41,6 @@ pub(super) struct Row {
     unseen: Vec<Unseen>,
     /// The members' chats behind its rooms, which tell its items from their others.
     chats: BTreeSet<String>,
-    /// Nothing was posted yet, so that deleting the group loses nothing.
-    empty: bool,
 }
 
 /// What a room's dot says, as on a bot's row.
@@ -114,7 +114,6 @@ pub(super) fn read(store: &Store) -> io::Result<Vec<Row>> {
                 // After the look for ended work, which is what can end an answer.
                 unseen: chats.unseen_group_answers(group_id)?,
                 chats: chats.group_chats(group_id)?,
-                empty: chats.check_empty_group(group_id, group.revision).is_ok(),
                 threads: chats
                     .group_threads(group_id)?
                     .into_iter()
@@ -161,7 +160,6 @@ enum Changed {
         first: Option<Uuid>,
     },
     Saved(Uuid),
-    Deleted(Uuid),
 }
 
 struct Editor {
@@ -178,7 +176,6 @@ pub(super) struct Groups {
     error: Option<String>,
     expanded: HashSet<Uuid>,
     editor: Option<Editor>,
-    deleting: Option<Uuid>,
     renaming: Option<(Target, String)>,
     change: Option<Job<Changed>>,
 }
@@ -382,16 +379,7 @@ impl Desktop {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui
-                                .add_enabled(
-                                    row.empty,
-                                    controls::menu_row(ui, Icon::Trash2, "Delete group…"),
-                                )
-                                .on_disabled_hover_text(
-                                    "Only a group without threads and messages can be deleted.",
-                                )
-                                .clicked()
-                            {
+                            if controls::menu_item(ui, Icon::Trash2, "Delete group…").clicked() {
                                 *asked = Some(super::Ask::Group(Ask::Delete(row.id)));
                                 ui.close();
                             }
@@ -512,7 +500,12 @@ impl Desktop {
                     });
                 }
             }
-            Ask::Delete(id) => groups.deleting = Some(id),
+            Ask::Delete(id) => {
+                if let Some(row) = groups.row(id) {
+                    self.bot_list.deleting =
+                        Some(Deleting::group(ctx, &self.sessions, id, &row.group.name));
+                }
+            }
             Ask::Open { group, room, title } => self.open_room(group, room, title),
             Ask::NewThread(group) => self.change_group(ctx, move |store| {
                 Ok(Changed::Made {
@@ -607,13 +600,6 @@ impl Desktop {
                     }
                 }
             }
-            Changed::Deleted(id) => {
-                for tabs in self.benches.values_mut() {
-                    tabs.retain(|tab| !matches!(tab, Tab::Room(group, ..) if *group == id));
-                }
-                self.bot_list.rooms.retain(|_, room| room.group() != id);
-                self.settings.bots.group_replies.remove(&id);
-            }
         }
         self.bot_list.invalidate();
     }
@@ -624,39 +610,6 @@ impl Desktop {
             self.group_changed(result);
         }
         let Catalog { rows, groups, .. } = &mut self.bot_list;
-        if let Some(id) = groups.deleting {
-            let Some(row) = groups.row(id) else {
-                groups.deleting = None;
-                return;
-            };
-            let revision = row.group.revision;
-            let title = format!("Delete {}?", row.group.name);
-            let mut delete = false;
-            let modal = egui::Modal::new(egui::Id::new("delete-bot-group"))
-                .frame(controls::dialog_frame(ctx))
-                .show(ctx, |ui| {
-                    ui.set_width(360.);
-                    ui.label(RichText::new(title).size(16.).strong());
-                    ui.weak("Its bots are not deleted.");
-                    ui.add_space(8.);
-                    ui.horizontal(|ui| {
-                        delete = controls::destructive_button(ui, true, "Delete group").clicked();
-                        if controls::ghost_button(ui, true, "Cancel").clicked() {
-                            ui.close();
-                        }
-                    });
-                });
-            if delete || modal.should_close() {
-                groups.deleting = None;
-            }
-            if delete {
-                self.change_group(ctx, move |store| {
-                    store.chats()?.delete_empty_group(id, revision)?;
-                    Ok(Changed::Deleted(id))
-                });
-            }
-            return;
-        }
         let Some(editor) = &mut groups.editor else {
             return;
         };
@@ -840,4 +793,4 @@ impl Editor {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

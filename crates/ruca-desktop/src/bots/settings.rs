@@ -157,6 +157,9 @@ impl Desktop {
                                 Ask::Hide(bot.id)
                             });
                         }
+                        if controls::ghost_button(ui, true, "Delete bot…").clicked() {
+                            action = Some(Ask::Delete(bot.id));
+                        }
                         if controls::small_icon_button(ui, Icon::FolderOpen, "Show bot folder")
                             .clicked()
                         {

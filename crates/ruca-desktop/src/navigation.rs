@@ -275,7 +275,8 @@ impl Desktop {
         let requested = ctx.input(|i| i.viewport().close_requested());
         // Let the transfer finish or roll back before closing this process or
         // starting its replacement. The queued close re-enters the normal path.
-        if self.file_copy.pasting() {
+        // One worktree of a cleanup is deleted to its end too.
+        if self.file_copy.pasting() || self.cleanup.deleting() {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !matches!(
