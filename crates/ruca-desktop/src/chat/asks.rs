@@ -141,6 +141,12 @@ impl Asks {
                 })
             });
         }
+        // Its server can say that the page is done while the card waits.
+        if let Some(card) = &mut self.card
+            && let Some(Wants::Page(page)) = first.and_then(|ask| ask.waiting.as_ref())
+        {
+            card.shown = Shown::Page(form::clean(page));
+        }
         self.all = all;
         true
     }
@@ -225,7 +231,9 @@ impl Asks {
             let (sessions, item) = (sessions.clone(), card.item);
             self.error = None;
             self.page = match &card.shown {
-                Shown::Page(page) if answer == Answer::Once => Some(page.url.clone()),
+                Shown::Page(page) if answer == Answer::Once && !page.completed => {
+                    Some(page.url.clone())
+                }
                 _ => None,
             };
             let job = Job::start(ui.ctx(), move || {
