@@ -7,7 +7,7 @@ use ring::{
     digest,
     signature::{self, Ed25519KeyPair},
 };
-use semver::Version;
+pub use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
