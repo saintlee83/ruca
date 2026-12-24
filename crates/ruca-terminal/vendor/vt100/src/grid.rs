@@ -598,6 +598,15 @@ impl Grid {
         }
     }
 
+    /// Saves the cursor where the program did, on a screen without a region.
+    pub fn write_saved_cursor_formatted(&self, contents: &mut String) {
+        if self.saved_origin_mode {
+            contents.push_str("\x1b[?6h");
+        }
+        crate::term::MoveTo::new(self.saved_pos).write_buf(contents);
+        crate::term::SaveCursor.write_buf(contents);
+    }
+
     /// The scroll region and origin mode, with the cursor put back after them.
     pub fn write_region_formatted(
         &self,

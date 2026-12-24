@@ -84,6 +84,15 @@ struct Charsets {
     shifted: bool,
 }
 
+impl Charsets {
+    fn write_formatted(self, contents: &mut String) {
+        let [g0, g1] = self.line_drawing;
+        contents.push_str(if g0 { "\x1b(0" } else { "\x1b(B" });
+        contents.push_str(if g1 { "\x1b)0" } else { "\x1b)B" });
+        contents.push(if self.shifted { '\x0e' } else { '\x0f' });
+    }
+}
+
 /// DEC Special Graphics from the backtick to the tilde.
 const LINE_DRAWING: [char; 31] = [
     '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└',
@@ -367,7 +376,8 @@ impl Screen {
     /// current terminal state. This is a convenience wrapper around
     /// [`contents_formatted`](Self::contents_formatted) and
     /// [`input_mode_formatted`](Self::input_mode_formatted), and names the
-    /// active grid, its scroll region and the character sets.
+    /// active grid, its scroll region, the character sets and what the
+    /// program saved with the cursor.
     #[must_use]
     pub fn state_formatted(&self) -> String {
         let mut contents = String::new();
@@ -377,15 +387,22 @@ impl Screen {
             "\x1b[?47l"
         });
         // The reader may still have a region or line drawing of its own.
-        contents.push_str("\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f");
+        contents.push_str("\x1b[?6l\x1b[r\x1b[m");
+        // This comes first, since it moves the cursor. A blank last column
+        // before a wrap is drawn with a save of its own, which replaces it.
+        self.saved_attrs.write_escape_code_diff(
+            &mut contents,
+            &crate::attrs::Attrs::default(),
+        );
+        self.saved_charsets.write_formatted(&mut contents);
+        self.grid().write_saved_cursor_formatted(&mut contents);
+        contents.push_str("\x1b[?6l");
+        Charsets::default().write_formatted(&mut contents);
         self.write_contents_formatted(&mut contents);
         self.grid()
             .write_region_formatted(&mut contents, self.attrs);
         self.write_input_mode_formatted(&mut contents);
-        let [g0, g1] = self.charsets.line_drawing;
-        contents.push_str(if g0 { "\x1b(0" } else { "" });
-        contents.push_str(if g1 { "\x1b)0" } else { "" });
-        contents.push_str(if self.charsets.shifted { "\x0e" } else { "" });
+        self.charsets.write_formatted(&mut contents);
         contents
     }
 
