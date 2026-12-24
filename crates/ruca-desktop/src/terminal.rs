@@ -1420,6 +1420,7 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
             return vec![name[0].to_ascii_uppercase() - b'@'];
         }
         match key {
+            Key::Backspace => return if m.alt { vec![0x1b, 0x17] } else { vec![0x17] },
             Key::Space => return vec![0],
             Key::OpenBracket => return vec![27],
             Key::Backslash => return vec![28],
@@ -1428,6 +1429,13 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
         }
     }
     let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
+    // As in Orca: shells bind these to word movement, but not the arrows' own sequences.
+    let word = modifier == 3 || (modifier == 5 && !cfg!(target_os = "macos"));
+    match key {
+        Key::ArrowLeft if word && !cfg!(windows) => return b"\x1bb".to_vec(),
+        Key::ArrowRight if word && !cfg!(windows) => return b"\x1bf".to_vec(),
+        _ => {}
+    }
     let final_byte = match key {
         Key::ArrowUp => 'A',
         Key::ArrowDown => 'B',
@@ -1460,7 +1468,30 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
                 Key::F12 => b"\x1b[24~",
                 _ => b"",
             };
-            return bytes.to_vec();
+            let keeps = match key {
+                Key::Escape | Key::Enter | Key::Backspace if m.alt => {
+                    return [b"\x1b".as_slice(), bytes].concat();
+                }
+                Key::PageUp | Key::PageDown => !m.ctrl,
+                Key::Delete => false,
+                _ => !key.name().starts_with('F'),
+            };
+            return match bytes {
+                // xterm's form of a modified key: CSI number ; modifier ~, or CSI 1 ; modifier P.
+                [0x1b, _, number @ .., last] if modifier != 1 && !keeps => {
+                    let number = if *last == b'~' { number } else { b"1" };
+                    let modifier = modifier.to_string();
+                    [
+                        b"\x1b[".as_slice(),
+                        number,
+                        b";",
+                        modifier.as_bytes(),
+                        &[*last],
+                    ]
+                    .concat()
+                }
+                _ => bytes.to_vec(),
+            };
         }
     };
     if modifier != 1 {
