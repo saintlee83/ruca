@@ -296,8 +296,10 @@ impl Tasks {
         let pulls = self.pulls.take().and_then(Pulls::park).map(Box::new);
         let linear = std::mem::take(&mut self.linear).park().map(Box::new);
         let jira = std::mem::take(&mut self.jira).park().map(Box::new);
+        let projects = std::mem::take(&mut self.projects).park().map(Box::new);
         let issues = active.is_some() || other.is_some();
-        if issues || pulls.is_some() || linear.is_some() || jira.is_some() {
+        let service = linear.is_some() || jira.is_some() || projects.is_some();
+        if issues || pulls.is_some() || service {
             self.drafts.insert(
                 std::mem::take(&mut self.path),
                 WorkspaceDrafts {
@@ -307,16 +309,17 @@ impl Tasks {
                     pulls,
                     linear,
                     jira,
+                    projects,
                 },
             );
         }
         self.path = path.to_owned();
         self.gitlab = Default::default();
-        self.projects = Default::default();
         if let Some(workspace) = self.drafts.remove(path) {
             self.pulls = workspace.pulls.map(|pulls| *pulls);
             self.linear = workspace.linear.map(|tasks| *tasks).unwrap_or_default();
             self.jira = workspace.jira.map(|tasks| *tasks).unwrap_or_default();
+            self.projects = workspace.projects.map(|it| *it).unwrap_or_default();
             if workspace.active.is_none() && workspace.other.is_none() {
                 return;
             }
@@ -467,6 +470,7 @@ struct WorkspaceDrafts {
     pulls: Option<Box<Pulls>>,
     linear: Option<Box<linear::Tasks>>,
     jira: Option<Box<jira::Tasks>>,
+    projects: Option<Box<projects::Projects>>,
 }
 
 struct IssueDraft {
