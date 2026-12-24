@@ -2336,7 +2336,10 @@ impl Desktop {
                         "asking" => self.settings.notify_needs_input,
                         _ => self.settings.notify_complete,
                     };
-                    if muted || !wanted {
+                    if muted
+                        || !wanted
+                        || !self.settings.bots.notifies(&self.sessions, info.id, state)
+                    {
                         return;
                     }
                     let title = info.title.as_deref().map_or_else(

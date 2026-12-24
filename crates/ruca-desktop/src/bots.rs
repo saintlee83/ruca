@@ -11,6 +11,7 @@ mod look_around;
 mod manage;
 mod memory;
 mod needs;
+mod notifications;
 mod order;
 mod panel;
 mod picture;
@@ -178,7 +179,10 @@ impl Desktop {
                     self.renaming_bot = None;
                 }
                 Ask::Edit(id) => {
-                    self.new_bot = Some(NewBot::for_bot(self.sessions.chats()?.bot(id)?)?)
+                    self.new_bot = Some(NewBot::for_bot(
+                        self.sessions.chats()?.bot(id)?,
+                        self.settings.bots.notifications(id),
+                    )?)
                 }
                 Ask::Picture(id) => self.bot_list.pictures.get_mut().edit(
                     ctx,

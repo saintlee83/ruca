@@ -4,7 +4,9 @@ mod defaults;
 mod import;
 pub(super) use import::Find;
 
-use super::{AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, theme};
+use super::{
+    AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, notifications::Notifications, theme,
+};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
     Uuid,
@@ -25,6 +27,7 @@ pub(crate) struct NewBot {
     provider: Provider,
     folder: PathBuf,
     settings: Settings,
+    notifications: Notifications,
     import: Option<import::Taken>,
     error: Option<String>,
 }
@@ -56,7 +59,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, limit: usize) 
 }
 
 impl NewBot {
-    pub(super) fn for_bot(bot: Bot) -> io::Result<Self> {
+    pub(super) fn for_bot(bot: Bot, notifications: Notifications) -> io::Result<Self> {
         Ok(Self {
             edit: Some((bot.id, bot.role.revision()?)),
             name: bot.role.name,
@@ -67,6 +70,7 @@ impl NewBot {
             provider: bot.provider,
             folder: bot.cwd,
             settings: bot.settings,
+            notifications,
             import: None,
             error: None,
         })
@@ -246,6 +250,10 @@ impl NewBot {
                                 defaults::rows(ui, self.provider, &mut self.settings);
                             });
                         defaults::notes(ui, self.provider, &self.settings);
+                        if editing {
+                            egui::CollapsingHeader::new("Notifications")
+                                .show(ui, |ui| self.notifications.rows(ui));
+                        }
                         if let Some(import) = &mut self.import {
                             import.review(ui, &self.name, &mut self.purpose);
                         }
@@ -355,6 +363,7 @@ impl Desktop {
             provider,
             folder,
             settings: Settings::default(),
+            notifications: Notifications::default(),
             import: None,
             error: None,
         });
@@ -418,6 +427,9 @@ impl Desktop {
                 let previous = chats.bot(*id)?;
                 let updated = chats.update_bot_role(*id, revision, role)?;
                 chats.set_bot_settings(*id, &draft.settings)?;
+                self.settings
+                    .bots
+                    .set_notifications(*id, draft.notifications);
                 self.rename_home(&previous, &updated.role.name);
                 return Ok(None);
             }
