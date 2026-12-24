@@ -3,6 +3,8 @@ pub(crate) mod children;
 mod native;
 #[cfg(all(test, unix))]
 mod sampling_tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod turn_tree;
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -10,6 +12,8 @@ const MAX_PIDS: usize = 8192;
 #[derive(Clone, Copy)]
 struct Raw {
     parent: Option<u32>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    group: u32,
     born: u64,
     cpu_ns: u64,
     memory: u64,

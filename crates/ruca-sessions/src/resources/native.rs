@@ -25,6 +25,7 @@ pub(super) fn read(pid: u32) -> io::Result<Raw> {
     Ok(Raw {
         at: Instant::now(),
         parent: Some(val(1)?.try_into().map_err(|_| invalid_sample())?),
+        group: val(2)?.try_into().map_err(|_| invalid_sample())?,
         born: val(19)?,
         cpu_ns: ((u128::from(val(11)?) + u128::from(val(12)?)) * 1_000_000_000 / hz as u128)
             .try_into()
@@ -72,6 +73,7 @@ pub(super) fn read(pid: u32) -> io::Result<Raw> {
     Ok(Raw {
         at: Instant::now(),
         parent: Some(info.pbsd.pbi_ppid),
+        group: info.pbsd.pbi_pgid,
         born: info
             .pbsd
             .pbi_start_tvsec
