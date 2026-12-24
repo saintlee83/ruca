@@ -283,6 +283,11 @@ impl AppMenu {
             ..Default::default()
         }
     }
+
+    /// Whether the menu has the keyboard. It can be drawn after the commands look at the keys.
+    pub(crate) fn is_open(&self, ctx: &Context) -> bool {
+        self.open && Popup::is_any_open(ctx)
+    }
 }
 
 struct Rows<'a> {
@@ -999,6 +1004,31 @@ mod tests {
         );
         assert_ne!(h.state().settings.status_bar, bar);
         assert_eq!(count(&h, "View"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_on_an_arrow_key_waits_until_the_menu_is_closed() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let app = h.state_mut();
+        app.app_menu.shown = true;
+        // The button is in the row of tabs, which is drawn after the commands had their keys.
+        app.settings.app_rail = false;
+        app.sidebar_open = false;
+        app.settings.shortcuts.insert(
+            shortcuts::name(Command::ToggleSidebar),
+            shortcuts::Chord::of_binding(Modifiers::NONE, Some(Key::ArrowDown)).into(),
+        );
+        h.run_steps(2);
+        point(&mut h, "Application menu");
+        press(&mut h, &[Key::ArrowUp]);
+        assert!(h.get_by_label("File").accesskit_node().is_focused());
+        press(&mut h, &[Key::ArrowDown]);
+        assert!(!h.state().sidebar_open);
+        assert!(h.get_by_label("Edit").accesskit_node().is_focused());
+        press(&mut h, &[Key::Escape, Key::ArrowDown]);
+        assert!(h.state().sidebar_open);
         Ok(())
     }
 

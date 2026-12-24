@@ -3667,6 +3667,7 @@ impl Desktop {
             || self.plus_target.is_some()
             || matches!(self.next, Some(Navigation::CloseFile { .. }))
             || ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.app_menu.is_open(ctx)
             // The keys pressed next are a command's new ones, not a command.
             || self.rebinding.is_some()
         {
