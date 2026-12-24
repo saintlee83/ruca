@@ -345,3 +345,26 @@ fn only_a_quiet_command_asks_before_its_pane_closes() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_pane_that_runs_again_keeps_the_name_it_was_given() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let mut old = terminal(&app, &path)?;
+    old.name = Some("Dev server".into());
+    let pane = old.id();
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(old))], 0),
+    );
+    let fresh = terminal(&app, &path)?;
+    let id = fresh.id();
+    let job = Job::start(&egui::Context::default(), move || Ok(fresh));
+    app.queue_terminal(path.clone(), Some((pane, false)), false, None, job);
+    app.session_starts[0].replaces = true;
+    finish(&mut app, 0);
+    let tabs = &app.benches[&path];
+    assert!(tabs.list[0].has_session(id) && !tabs.list[0].has_session(pane));
+    assert_eq!(tabs.title(0), "Dev server");
+    Ok(())
+}
