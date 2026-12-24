@@ -74,7 +74,7 @@ fn told_of_files(files: &Files) -> (bool, String) {
         "The files are as they were before this message.".to_owned()
     } else {
         format!(
-            "This {}. It undoes the edits of the agent, your own and those of others. Files that Git ignores, submodules and files over 10 MB stay as they are, as do commits, staged changes and unsaved text in open tabs.",
+            "This {}. It undoes the edits of the agent, your own and those of others. Copies of those files as they are now stay for 30 days. Files that Git ignores, submodules and files over 10 MB stay as they are, as do commits, staged changes and unsaved text in open tabs.",
             does.join(" and ")
         )
     };

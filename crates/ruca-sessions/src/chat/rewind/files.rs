@@ -21,6 +21,14 @@ const ASKED_FOR: Duration = Duration::from_secs(60);
 /// The turns of a chat that keep their snapshot, as in Orca.
 const TURNS_KEPT: u32 = 30;
 
+/// After two in a row that took too long, messages go without one for a while, as in Orca. Each
+/// would be held up for nothing in a folder that is too large.
+const PAUSE: Duration = Duration::from_secs(5 * 60);
+const LATE: &str =
+    "The file snapshot for this message took too long, so the message went without one.";
+const PAUSED: &str =
+    "File snapshots took too long here a moment ago, so this message went without one.";
+
 /// `why`: there is no snapshot, for this reason.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_file_snapshots(
     session TEXT PRIMARY KEY,why TEXT);";
@@ -44,6 +52,9 @@ impl Chats {
         let Some(cwd) = self.has_snapshots(turn)? else {
             return Ok(());
         };
+        if self.snapshots_pause(turn)? {
+            return self.keep_snapshot(turn, Some(PAUSED));
+        }
         let until = Instant::now() + BEFORE_TURN;
         let snapshots = Snapshots::open(self.profile(), &cwd, until);
         let taken = snapshots.as_ref().map_or_else(
@@ -51,14 +62,35 @@ impl Chats {
             |snapshots| snapshots.take(turn),
         );
         let why = taken.err().map(|e| match e.kind() {
-            io::ErrorKind::TimedOut => {
-                "The file snapshot for this message took too long, so the message went without one."
-                    .to_owned()
-            }
+            io::ErrorKind::TimedOut => LATE.to_owned(),
             io::ErrorKind::InvalidInput => e.to_string(),
             _ => format!("The file snapshot for this message could not be saved: {e}"),
         });
         // Still locked, so that no tidying takes it for one without a turn.
+        self.keep_snapshot(turn, why.as_deref())
+    }
+
+    /// Whether the last two tries in this chat took too long, the later one not long ago.
+    fn snapshots_pause(&self, turn: Uuid) -> io::Result<bool> {
+        self.db
+            .query_row(
+                "SELECT count(*)=2 AND max(created)>?2 FROM
+                    (SELECT t.created,s.why FROM chat_file_snapshots s
+                     JOIN turns t ON t.session=s.session
+                     WHERE t.chat=(SELECT chat FROM turns WHERE session=?1) AND s.why IS NOT ?3
+                     ORDER BY t.number DESC LIMIT 2) WHERE why=?4",
+                params![
+                    turn.to_string(),
+                    crate::now().saturating_sub(PAUSE.as_millis() as u64),
+                    PAUSED,
+                    LATE
+                ],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    fn keep_snapshot(&self, turn: Uuid, why: Option<&str>) -> io::Result<()> {
         self.db
             .execute(
                 "INSERT OR REPLACE INTO chat_file_snapshots(session,why) VALUES(?,?)",

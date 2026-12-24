@@ -177,3 +177,28 @@ fn without_a_snapshot_or_alone_in_the_workspace_only_the_chat_goes_back() -> io:
         },
     )
 }
+
+#[test]
+fn after_two_late_snapshots_messages_go_without_one_for_a_while() -> io::Result<()> {
+    alone(
+        "files::after_two_late_snapshots_messages_go_without_one_for_a_while",
+        |chat| {
+            repository(chat)?;
+            let turns = ["one", "two", "three"].map(|prompt| chat.send(prompt).unwrap());
+            files(chat, &turns[2])?;
+            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let run = |sql: &str| db.execute(sql, []).unwrap();
+            run("UPDATE chat_file_snapshots SET why='The file snapshot for this message took too long, so the message went without one.'
+                 WHERE session IN (SELECT session FROM turns WHERE prompt IN ('one','two'))");
+            // One that worked came after them.
+            files(chat, &chat.send("four")?)?;
+
+            run("DELETE FROM turns WHERE prompt IN ('three','four')");
+            refused(chat, &chat.send("five")?, "took too long here a moment ago")?;
+            // Messages without one do not make the wait longer.
+            run("UPDATE turns SET created=created-300000 WHERE prompt IN ('one','two')");
+            files(chat, &chat.send("six")?)?;
+            Ok(())
+        },
+    )
+}
