@@ -995,6 +995,7 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = 0.0;
         controls::strip(ui, 48.0, 12.0, |ui| {
+            self.app_menu_in_row(ui);
             let back = controls::row(
                 ui,
                 30.0,

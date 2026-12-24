@@ -1837,6 +1837,7 @@ impl Desktop {
         controls::window_drag(ui);
         ui.horizontal_centered(|ui| {
             ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 14.0);
+            self.app_menu_in_row(ui);
             // Orca's app name, which its menu can hide.
             if self.settings.show_app_name {
                 let name = ui.add(
@@ -4768,6 +4769,7 @@ impl Desktop {
 
     fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
+        self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

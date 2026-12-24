@@ -425,7 +425,9 @@ fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
         std::thread::sleep(Duration::from_millis(5));
         panel.update(&ctx, Some(branch()), false);
     }
-    assert!(matches!(panel.observed, Some((_, View::Failed(_)))));
+    // The new read failed, which leaves the checks on show.
+    assert!(panel.unread.is_some());
+    assert_eq!(current(&panel).name, "Build");
 }
 
 #[test]
@@ -741,4 +743,88 @@ fn the_pane_never_shows_another_repository_than_the_checks_above_it() {
     h.state_mut().checks.accept(next);
     h.run_steps(1);
     assert_eq!(shown(&h.state().checks), ("third/demo".to_owned(), 23));
+}
+
+#[test]
+fn a_merge_under_way_still_shows_its_failure_after_a_commit_and_a_visit_elsewhere() {
+    let mut h = fixture();
+    let ctx = h.ctx.clone();
+    let (reply, replies) = std::sync::mpsc::channel();
+    let pane = Pulls::merging(Path::new("demo"), &ctx, replies);
+    let checks = &mut h.state_mut().checks;
+    checks.pane = Some((("example/demo".into(), 23), Box::new(pane)));
+    let mut next = branch();
+    next.head = Some("f".repeat(40));
+    checks.update(&ctx, Some(next.clone()), false);
+    checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    let merging = |h: &Harness<'static, Fixture>| {
+        let pane = h.state().checks.pane.as_ref();
+        pane.is_some_and(|(_, pane)| pane.holds_work())
+    };
+    assert!(merging(&h) && h.state().checks.parked.is_empty());
+    // The same number in another checkout is another page.
+    let mut other = next.clone();
+    other.root = "elsewhere".into();
+    let checks = &mut h.state_mut().checks;
+    checks.update(&ctx, Some(other), false);
+    assert_eq!(checks.parked.len(), 1);
+    checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    assert_eq!(h.state().checks.parked.len(), 1);
+    // Nor does it get lost while the panel has no checkout to show.
+    let checks = &mut h.state_mut().checks;
+    checks.update(&ctx, None, false);
+    reply.send(Err(io::Error::other("It conflicts."))).unwrap();
+    checks.update(&ctx, Some(next), false);
+    checks.accept(failed_view(failure()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.query_by_label("It conflicts.").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    assert!(h.state().checks.parked.is_empty());
+}
+
+#[test]
+fn checks_that_could_not_be_refreshed_stay_and_say_when_they_were_read() {
+    let mut h = fixture();
+    let checks = &mut h.state_mut().checks;
+    checks.accept(failed_view(failure()));
+    let Some((at, _)) = &mut checks.observed else {
+        panic!("missing report")
+    };
+    *at -= Duration::from_secs(300);
+    for view in [
+        View::Failed(io::Error::other("offline")),
+        View::Pull(pull(), Err(io::Error::other("offline"))),
+    ] {
+        h.state_mut().checks.accept(view);
+        h.run_steps(2);
+        h.get_by_label("Build, failure");
+        h.get_by_label("1 check failing");
+        // A second failure does not make the checks any newer.
+        h.get_by_label("Could not refresh the checks. They were read 5 minutes ago.");
+        h.get_by_label("offline");
+    }
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    let note = |h: &Harness<'_, Fixture>| {
+        h.query_by_label_contains("Could not refresh the checks.")
+            .is_some()
+    };
+    assert!(!note(&h));
+    // The checks of an older commit, or of a fork, say nothing about another pull request.
+    let (mut newer, mut fork) = (pull(), pull());
+    newer.sha = "f".repeat(40);
+    fork.repo = "other/demo".into();
+    for next in [newer, fork] {
+        h.state_mut().checks.accept(failed_view(failure()));
+        let gone = View::Pull(next, Err(io::Error::other("offline")));
+        h.state_mut().checks.accept(gone);
+        h.run_steps(2);
+        assert!(!note(&h) && h.query_by_label("Build, failure").is_none());
+        h.get_by_label("Could not load checks");
+    }
 }

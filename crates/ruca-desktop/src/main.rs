@@ -5,6 +5,7 @@ mod activity;
 mod agent_hooks;
 mod agent_list;
 mod agent_marks;
+mod app_menu;
 mod artifacts;
 mod automations;
 mod blame;
@@ -873,6 +874,7 @@ struct Desktop {
     window_close: lifecycle::WindowClose,
     #[cfg(target_os = "macos")]
     mac_menu: Option<mac_menu::Bar>,
+    app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -1206,6 +1208,7 @@ impl Desktop {
             window_close: lifecycle::WindowClose::default(),
             #[cfg(target_os = "macos")]
             mac_menu: None,
+            app_menu: app_menu::AppMenu::new(!cfg!(target_os = "macos")),
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -2161,6 +2164,7 @@ impl Desktop {
                 .filter(|(_, notes)| !notes.is_empty())
                 .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
                 .collect(),
+            newer: self.saved.newer.clone(),
         }
     }
 
@@ -3513,6 +3517,7 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         focus::begin(ctx);
+        self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
@@ -4742,7 +4747,9 @@ mod tests {
         assert!(rail(&harness).left() > 0.0);
         // The list's header still leaves the window buttons their room.
         let freed = (rail::WIDTH - theme::TRAFFIC_LIGHTS).max(0.0);
-        assert_eq!(toggle(&harness), toggled - freed);
+        // Off macOS the Application menu moves there from the rail's top.
+        let menu = if cfg!(target_os = "macos") { 0.0 } else { 32.0 };
+        assert_eq!(toggle(&harness), toggled - freed + menu);
         point(&mut harness, 640.0);
         assert!(rail(&harness).right() <= 0.0);
         assert_eq!(options(&harness), beside - rail::WIDTH);

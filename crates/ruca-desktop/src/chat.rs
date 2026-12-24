@@ -662,6 +662,7 @@ impl Chat {
             }
             self.owner = chats.bot_of_chat(id)?;
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
+            self.queue_state.upcoming = chats.queue_upcoming(id, self.behavior.since)?;
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
             let stops = chats.subagent_stops(id)?;
@@ -1331,7 +1332,9 @@ impl Chat {
                             );
                         }
                     }
+                    // The queue itself says when its messages wait for another reason.
                     if (self.stalled || self.held)
+                        && self.queue_state.upcoming.held.is_none()
                         && self.error.is_none()
                         && self.queued.first().is_some_and(|next| self.queue_state.can_dispatch(next))
                     {
@@ -1859,27 +1862,37 @@ impl Chat {
                                             context_usage::ring(ui, usage);
                                         }
                                         let codex = agent == Provider::Codex && self.bot.is_none();
-                                        let compact = codex && ui.available_width() < 250.0;
+                                        let levels = codex
+                                            || agent == Provider::Copilot && self.bot.is_none() && self.model.is_some();
+                                        let compact = levels && ui.available_width() < 250.0;
                                         if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
                                         // The menus a command opens. A narrow composer holds the effort
                                         // in the model's.
-                                        let salt = if codex && !compact { model_choice::EFFORT } else { "chat-model" };
+                                        let salt = if levels && !compact { model_choice::EFFORT } else { "chat-model" };
                                         let effort = ui.make_persistent_id(egui::Id::new(salt)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Effort, effort);
                                         let model = ui.make_persistent_id(egui::Id::new("chat-model")).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Model, model);
-                                        if codex && !compact {
-                                            chosen_effort = model_choice::effort_picker(
-                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(), false,
+                                        let effort_picker = |ui: &mut egui::Ui, model: Option<&str>, effort: Option<&str>| {
+                                            if codex {
+                                                model_choice::effort_picker(ui, model, effort, compact)
+                                            } else {
+                                                model_choice::copilot_effort(ui, sessions, model, effort, compact)
+                                            }
+                                        };
+                                        if levels && !compact {
+                                            chosen_effort = effort_picker(
+                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
                                             );
                                         }
                                         let source = model_lists::Source {
                                             provider: agent,
                                             program: None,
                                             bound,
+                                            effort_of: None,
                                         };
                                         let offer = source.offer(ui.ctx());
                                         let models = &offer.models;
@@ -1906,8 +1919,8 @@ impl Chat {
                                                     ui.set_min_height(if offer.asking { 200.0 } else { 120.0 });
                                                     if compact {
                                                         ui.set_min_width(220.0);
-                                                        chosen_effort = model_choice::effort_picker(
-                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(), true,
+                                                        chosen_effort = effort_picker(
+                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
                                                         );
                                                     }
                                                     // Orca's Search models….
@@ -2618,6 +2631,9 @@ impl Chat {
                 && self.queued.is_empty()
                 && !self.prompt.trim().is_empty()
                 && !submitting;
+            if replyable && !submitting && self.resume_queue(ui.ctx(), sessions) {
+                return;
+            }
         }
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
@@ -2697,26 +2713,9 @@ impl Chat {
             // load. Wait for the live turn and queue before sending.
             && self.updated.is_some()
             && replyable
-            && let (Some(chat), Some(next)) = (self.current, self.queued.first())
-            && self.queue_state.can_dispatch(next)
+            && let Some(next) = self.queue_state.next(&self.queued)
         {
-            let (id, revision) = (next.id, next.revision);
-            let sessions = sessions.clone();
-            self.pending = Some(Pending {
-                conversation: Some(chat),
-                typed: false,
-                reply: None,
-                request: Job::start(ui.ctx(), move || {
-                    let worker = std::env::current_exe()?;
-                    let chats = sessions.chats()?.attended();
-                    match chats.queue_send(chat, id, revision, &worker) {
-                        // Another sender was first, or somebody pauses or edits it: look again.
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                        sent => _ = sent?,
-                    }
-                    Ok(chat)
-                }),
-            });
+            self.send_queued(ui.ctx(), sessions, next, false);
         } else if send {
             let (prompt, reply) = self.outgoing();
             if !self.documents.is_empty() && self.current.is_none() && self.provider != agent {
@@ -2732,7 +2731,7 @@ impl Chat {
             };
             let provider = self.provider;
             let model = self.model.clone();
-            let codex = self.reasoning.pick(&model);
+            let reasoning = self.reasoning.pick(&model);
             let permission = self.permission.clone();
             let plan = self.plan_mode(agent);
             let draft = self.recovery.scope().filter(|_| self.current.is_none());
@@ -2781,13 +2780,16 @@ impl Chat {
                         Some(id) => id,
                         None if provider == Provider::Codex => chats.create_interactive_codex(
                             &cwd,
-                            codex.as_ref(),
+                            reasoning.as_ref(),
                             permission.as_deref(),
                         )?,
                         None => {
                             let id = chats.create(&cwd, provider)?;
                             if model.is_some() {
                                 chats.options(id, Some(model), None)?;
+                            }
+                            if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
+                                chats.pick_effort(id, &pick)?;
                             }
                             if permission.is_some() {
                                 chats.set_permission(id, permission.as_deref())?;
