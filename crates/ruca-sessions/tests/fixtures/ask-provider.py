@@ -86,6 +86,16 @@ def stopping():
         "subtype": "success", "request_id": said["request_id"], "response": {}, **more})
 
 
+def began():
+    """The start of a reply. Claude 2.1.358 says it for each."""
+    emit(type="system", subtype="init", permissionMode=option("--permission-mode") or "default",
+         capabilities=["msg_lifecycle_v1"] if mode.startswith("steer") and mode != "steer-old" else [])
+
+
+def idle():
+    emit(type="system", subtype="session_state_changed", state="idle")
+
+
 def reply():
     line = sys.stdin.readline()
     if not line:
@@ -115,8 +125,7 @@ assert option("--input-format") == option("--output-format") == "stream-json"
 start = json.loads(sys.stdin.readline())
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][-1]["text"]
-emit(type="system", subtype="init", permissionMode=option("--permission-mode") or "default",
-     capabilities=["msg_lifecycle_v1"] if mode.startswith("steer") and mode != "steer-old" else [])
+began()
 with open("modes", "a", encoding="utf-8") as f:
     f.write(f"{option('--permission-mode')}\n")
 emit(type="assistant", parent_tool_use_id=None, message={"role": "assistant", "content": []})
@@ -268,13 +277,48 @@ elif mode == "steer-commands":
         left.remove(name)
         behind(commands=left)
         answer()
-    # The monitor alone does not hold the input open: Claude stops it after a while.
+    # The monitor alone does not hold the input open: Claude stops it after a while. It does not
+    # say again that it is idle then, so the input ends after a wait.
     assert sys.stdin.read() == ""
     task("log", "stopped")
     behind()
+elif mode in ("steer-agent-round", "steer-command-round", "steer-rounds", "steer-midway"):
+    # What ran in the background ends, and Claude goes on with a reply that asks.
+    assert os.environ["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] == "1"
+    kinds = {"steer-command-round": [command_behind], "steer-rounds": [launch, command_behind]}
+    for number, start_one in enumerate(kinds.get(mode, [launch]), 1):
+        name = f"bg{number}"
+        start_one(name)
+        behind(name)
+        if mode != "steer-midway":
+            finish(f"round {number}")
+            idle()
+        task(name, "completed")
+        behind()
+        if mode == "steer-midway":
+            finish(f"round {number}")
+        time.sleep(0.5)
+        began()
+        ask(number, "Bash", command)
+        assert reply()["response"]["behavior"] == "allow"
+elif mode == "steer-idle":
+    command_behind("web")
+    behind(commands=["web"])
+    finish("started")
+    idle()
+    answer = stopping()
+    task("web", "stopped")
+    behind()
+    answer()
+    idle()
+    # No reply follows, so the input ends at once and not only after a wait.
+    assert select.select([sys.stdin], [], [], 3)[0]
+    assert sys.stdin.read() == ""
+    sys.exit(0)
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
 finish("done")
+idle()
 if mode == "background":
     # The input stays open for what a subagent still waits for.
     reply()

@@ -122,3 +122,47 @@ fn background_commands_are_stopped_like_subagents() -> io::Result<()> {
         },
     )
 }
+
+#[test]
+fn a_reply_after_the_end_of_background_work_can_ask() -> io::Result<()> {
+    alone(
+        "stops::a_reply_after_the_end_of_background_work_can_ask",
+        |f| {
+            for (mode, answer) in [
+                ("steer-agent-round", "round 1\n\ndone"),
+                ("steer-command-round", "round 1\n\ndone"),
+                ("steer-midway", "round 1\n\ndone"),
+                ("steer-rounds", "round 1\n\nround 2\n\ndone"),
+            ] {
+                f.send(mode)?;
+                for _ in 0..answer.matches("round").count() {
+                    let ask = f.waiting()?;
+                    let chats = f.chats()?;
+                    // It takes messages too.
+                    assert!(chats.steerable(f.id)?.is_some());
+                    assert!(chats.answer_ask(f.id, ask.item, &Answer::Once)?);
+                }
+                let turn = f.settled()?;
+                assert_eq!(turn.state, "completed", "{mode}: {:?}", turn.error);
+                assert_eq!(turn.answer, answer);
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_turn_ends_when_no_reply_follows() -> io::Result<()> {
+    alone("stops::a_turn_ends_when_no_reply_follows", |f| {
+        f.send("steer-idle")?;
+        let session = f.until(|chats| {
+            let turn = chats.history(f.id, None, 1)?.pop().unwrap();
+            let open = chats.subagent_stops(f.id)?.is_some();
+            Ok((open && turn.answer == "started").then_some(turn.session))
+        })?;
+        assert!(f.chats()?.stop_subagent(f.id, session, "web")?);
+        let turn = f.settled()?;
+        assert_eq!(turn.state, "completed", "{:?}", turn.error);
+        Ok(())
+    })
+}
