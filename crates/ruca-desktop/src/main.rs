@@ -1124,6 +1124,7 @@ struct Desktop {
     chat_watch: (Option<std::time::Instant>, u64),
     chat_completions: ruca_sessions::chat::CompletionReader,
     stopped: chat::stopped::Stopped,
+    queues: chat::Queues,
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
@@ -1362,6 +1363,7 @@ impl Desktop {
             activity_view: false,
             chat_watch: (None, opened_ms),
             chat_completions: Default::default(),
+            queues: chat::Queues::new(opened_ms),
             stopped: Default::default(),
             bot_list: Default::default(),
             composer_row: Default::default(),
@@ -1576,7 +1578,6 @@ impl Desktop {
     /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
-        use state::SavedTab;
         if let Some(tabs) = self.benches.get_mut(workspace) {
             // The explorer and its watcher are new on every visit. A working
             // file may have changed while this workspace was not observed.
@@ -1595,6 +1596,21 @@ impl Desktop {
         }
         let owners = self.terminal_owners();
         let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
+        let strip = self.saved_strip(workspace, known, true)?;
+        self.benches.insert(workspace.to_owned(), strip);
+        Ok(())
+    }
+
+    /// The strip a workspace was left with, around its `known` sessions. Without a `visit`,
+    /// nothing may get lost for a reason the user does not see: files are left unread, and a
+    /// pane whose state is not certain is an error.
+    fn saved_strip(
+        &mut self,
+        workspace: &Path,
+        known: Vec<ruca_sessions::Info>,
+        visit: bool,
+    ) -> io::Result<tabs::Tabs> {
+        use state::SavedTab;
         let here = workspace.canonicalize()?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
@@ -1606,6 +1622,7 @@ impl Desktop {
         let first_visit = saved.is_none();
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
+        let mut unread = None;
         let mut front = 0;
         let mut front_restored = false;
         let mut side = None;
@@ -1638,11 +1655,17 @@ impl Desktop {
                             None if ended.remove(&id) => false,
                             None => return None,
                         };
-                        let mut terminal = Terminal::attach_with_scrollback(
-                            self.sessions.open(id).ok()?,
-                            self.settings.scrollback_rows,
-                        )
-                        .ok()?;
+                        let rows = self.settings.scrollback_rows;
+                        let attached = self.sessions.open(id);
+                        let attached =
+                            attached.and_then(|s| Terminal::attach_with_scrollback(s, rows));
+                        let mut terminal = match attached {
+                            Ok(terminal) => terminal,
+                            Err(e) => {
+                                unread = Some(e);
+                                return None;
+                            }
+                        };
                         if restored {
                             let now = std::time::Instant::now();
                             terminal.note = Some(("--- session restored ---", now));
@@ -1665,6 +1688,7 @@ impl Desktop {
                 SavedTab::File(path) if workbench::is_picture(Path::new(&path)) => {
                     list.push(Tab::Image(path.into()));
                 }
+                SavedTab::File(path) if !visit => list.push(Tab::File(path.into())),
                 SavedTab::File(path) => {
                     // A file that is gone or no longer opens simply has no tab.
                     if let Some(explorer) = &mut self.explorer
@@ -1724,12 +1748,17 @@ impl Desktop {
                 pinned = list.len();
             }
         }
+        if let Some(e) = unread.filter(|_| !visit) {
+            return Err(e);
+        }
         for id in running {
+            let session = self.sessions.open(id)?;
+            // A pane that was just closed does not come back while its program ends.
+            if session.stop_requested()? {
+                continue;
+            }
             list.push(Tab::Terminal(split::Split::Leaf(
-                Terminal::attach_with_scrollback(
-                    self.sessions.open(id)?,
-                    self.settings.scrollback_rows,
-                )?,
+                Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)?,
             )));
         }
         // A pane comes back under the name it was given.
@@ -1738,6 +1767,10 @@ impl Desktop {
                 let multiple = matches!(split, split::Split::Branch { .. });
                 for terminal in split.leaves_mut() {
                     terminal.name = self.saved.pane_names.get(&terminal.id()).cloned();
+                    if !visit {
+                        terminal.follow_agent(self.settings.agent_status_hooks);
+                        terminal.examine()?;
+                    }
                     // Attachment requests focus by default. Only the active pane
                     // of the front tab should request it after all groups settle.
                     terminal.defer_focus();
@@ -1752,7 +1785,9 @@ impl Desktop {
         let mut strip = tabs::Tabs::new(list, front);
         // A saved empty strip records a deliberate close. A launch already requested
         // while creating a worktree also owns its first tab.
-        strip.initial_shell = first_visit
+        strip.last_activity_at = saved.last_activity_at;
+        strip.initial_shell = visit
+            && first_visit
             && !self.save_locked
             && strip.list.is_empty()
             && !self.opening_terminal(workspace);
@@ -1799,8 +1834,7 @@ impl Desktop {
         strip.browser_pages = browser_pages;
         strip.settle_groups();
         strip.focus_terminal();
-        self.benches.insert(workspace.to_owned(), strip);
-        Ok(())
+        Ok(strip)
     }
 
     /// The prefix new branches start with, by Orca's choice: the Git username in a branch's
@@ -3498,6 +3532,7 @@ impl Desktop {
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
         self.stopped_chats(ctx);
+        self.continue_queues(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(
             ctx,

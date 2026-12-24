@@ -404,6 +404,10 @@ impl Snapshots {
         let (mut left, mut folders) = (BTreeSet::new(), BTreeMap::new());
         let (mut again, mut new) = (vec![], vec![]);
         for path in listed {
+            // No Git runs here that would notice the time.
+            if Instant::now() >= self.until {
+                return Err(ErrorKind::TimedOut.into());
+            }
             match self.look(path, &mut folders)? {
                 Found::Take(_) if had.remove(path) => again.push(path),
                 Found::Take(size) => new.push((path, size)),
