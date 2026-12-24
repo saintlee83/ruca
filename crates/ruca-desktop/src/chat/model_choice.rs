@@ -1,6 +1,6 @@
 //! A preview may follow a newer profile seed until the user makes a
 //! choice in this draft, including an explicit reset to the CLI default.
-use super::{Chat, Provider, Store, egui, io, models};
+use super::{Chat, Provider, Store, egui, io, model_lists::Source, models};
 use ruca_sessions::chat::{
     codex::{Selection, efforts},
     model_list::Listed,
@@ -41,15 +41,59 @@ pub(crate) fn effort_picker(
     if choices.is_empty() {
         return None;
     }
-    let label = choices
+    effort_menu(ui, choices, effort, inline, |_| {})
+}
+
+/// The effort picker of a Copilot chat. Only a session that runs the model tells its levels, so
+/// Copilot is asked when the menu opens.
+pub(super) fn copilot_effort(
+    ui: &mut egui::Ui,
+    sessions: &Store,
+    model: Option<&str>,
+    effort: Option<&str>,
+    inline: bool,
+) -> Option<Option<String>> {
+    let source = Source {
+        provider: Provider::Copilot,
+        program: None,
+        bound: None,
+        effort_of: Some(model?.to_owned()),
+    };
+    let listed = source.offer(ui.ctx()).models;
+    let choices: Vec<_> = listed
         .iter()
-        .find(|(id, _)| Some(*id) == effort)
-        .map_or_else(
-            || "Reasoning effort".to_owned(),
-            |(_, label)| format!("Effort · {label}"),
-        );
+        .map(|(id, label)| (id.as_str(), label.as_str()))
+        .collect();
+    effort_menu(ui, &choices, effort, inline, |ui| {
+        source.ask(ui.ctx(), sessions);
+        if choices.is_empty() {
+            let asking = source.offer(ui.ctx()).asking;
+            ui.weak(if asking {
+                "Asking Copilot for this model’s levels…"
+            } else {
+                "Copilot named no levels for this model."
+            });
+        }
+    })
+}
+
+fn effort_menu(
+    ui: &mut egui::Ui,
+    choices: &[(&str, &str)],
+    effort: Option<&str>,
+    inline: bool,
+    opened: impl FnOnce(&mut egui::Ui),
+) -> Option<Option<String>> {
+    let label = effort.map_or_else(
+        || "Reasoning effort".to_owned(),
+        |effort| {
+            let known = choices.iter().find(|(id, _)| *id == effort);
+            format!("Effort · {}", known.map_or(effort, |&(_, label)| label))
+        },
+    );
     let mut chosen = None;
     let rows = |ui: &mut egui::Ui| {
+        opened(ui);
         if ui
             .selectable_label(effort.is_none(), "Default effort")
             .clicked()
@@ -144,7 +188,7 @@ impl Chat {
                 },
             };
             if effort_only && let Some(id) = self.current {
-                chats.pick_codex_effort(id, &pick)?;
+                chats.pick_effort(id, &pick)?;
             } else {
                 chats.pick_codex(self.current, &pick)?;
             }
@@ -153,8 +197,19 @@ impl Chat {
             if let Some(id) = self.current {
                 sessions.chats()?.options(id, Some(model.clone()), None)?;
             }
+            if self.model != model {
+                self.reasoning = Reasoning::default();
+            }
             self.model = model;
-            self.reasoning = Reasoning::default();
+        } else if let Some(effort) = effort {
+            let pick = Selection {
+                model: self.model.clone(),
+                effort,
+            };
+            if let Some(id) = self.current {
+                sessions.chats()?.pick_effort(id, &pick)?;
+            }
+            self.apply_codex_choice(pick);
         }
         self.restarts = self.current.is_some();
         Ok(())

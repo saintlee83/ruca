@@ -193,6 +193,14 @@ impl Annotate {
         self.turn += 1;
     }
 
+    /// Takes back what `into_notes` gave.
+    pub fn bring_back(&mut self, notes: Vec<Note>) {
+        // The next pick must not get the number of a note that is here already.
+        let ids = notes.iter().flat_map(Note::parts).map(|note| note.id);
+        self.request = self.request.max(ids.max().unwrap_or_default());
+        self.notes = notes;
+    }
+
     /// All that a closed page leaves, with a comment that was still being written.
     pub fn into_notes(mut self) -> Vec<Note> {
         self.notes.extend(self.card.take());
