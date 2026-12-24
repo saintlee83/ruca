@@ -17,6 +17,9 @@ Ruca carries these local changes to the parser.
 - Preserve the distinction between the [kitty keyboard query](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement) and a zero-flags reply. A child can echo the reply back to the terminal.
 - Draw the DEC line-drawing set (`ESC ( 0`, `ESC ) 0`, SO and SI), which ncurses programs use for boxes with this terminal type. Save and restore the cursor with CSI s and CSI u.
 - Name the active grid, its scroll region and the character sets in the formatted state, so a reader that missed the bytes that set them continues on the same screen.
-- Count the rows that left the normal screen, so a reader can tell how far its content moved.
+- Count the rows that left the active screen, so a reader can tell how far its content moved. Rows counted this way can be read and copied without moving the viewport.
+- Lay wrapped lines of the normal screen and its scrollback out again when the width changes, as xterm.js does. The line of the cursor and the alternate screen are left to their program. The scrollback offset stays on its text. A row that is cleared from its start, inserted or deleted is no longer joined to the row above.
+- Take clipboard writes (OSC 52) of up to 1 MiB, base64 included, and report a longer one instead of passing on a part. This needs the std feature of vte. Other OSC strings stay at 1024 bytes, and the rest of a string that never ends is dropped.
+- Process a snapshot in the middle of a sequence of the program without ending it, and forget a sequence whose rest was missed.
 
 When updating, compare src/grid.rs, src/row.rs, src/cell.rs, src/screen.rs, src/parser.rs, src/osc.rs, src/perform.rs, src/lib.rs and src/callbacks.rs against upstream. Return to the registry when these features are available. The desktop and terminal tests cover both grids.

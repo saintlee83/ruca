@@ -78,7 +78,8 @@ impl Grid {
         self.size
     }
 
-    pub fn set_size<F>(&mut self, size: Size, on_row: F)
+    /// The offset into the scrollback stays on the text it shows.
+    pub fn set_size<F>(&mut self, size: Size, mut on_row: F)
     where
         F: FnMut(&crate::row::Row),
     {
@@ -86,12 +87,11 @@ impl Grid {
             return;
         }
 
-        // xterm always resets the scroll region and scrollback offset when the
-        // screen is resized.
+        // xterm always resets the scroll region when the screen is resized.
         self.scroll_top = 0;
         self.scroll_bottom = self.size.rows() - 1;
-        if let Some(scrollback) = &mut self.scrollback {
-            scrollback.offset = 0;
+        if size.cols != self.size.cols {
+            self.reflow(size.cols, &mut on_row);
         }
 
         let new_row = || crate::row::Row::new(size.cols());
@@ -128,6 +128,8 @@ impl Grid {
             self.rows.splice(0..0, pulled);
             self.rows.resize_with(size.rows().into(), new_row);
             scrollback.unbounded_len -= usize::from(num_pulled);
+            scrollback.offset =
+                scrollback.offset.saturating_sub(num_pulled_scrollback);
             num_pulled
         } else {
             self.rows.resize_with(size.rows().into(), new_row);
@@ -160,6 +162,9 @@ impl Grid {
         self.saved_pos.col = self.saved_pos.col.min(size.cols() - 1);
         self.scroll_bottom = size.rows() - 1;
         self.size = size;
+        if let Some(scrollback) = &mut self.scrollback {
+            Self::grow_visible_scrollback(scrollback, size);
+        }
 
         if !is_empty {
             debug_assert_eq!(self.rows.len(), usize::from(self.size.rows()));
@@ -168,6 +173,152 @@ impl Grid {
         debug_assert!(self.pos.col < self.size.cols());
         debug_assert!(self.saved_pos.row < self.size.rows());
         debug_assert!(self.saved_pos.col < self.size.cols());
+    }
+
+    /// Lays wrapped lines out again at another width, as xterm.js does. The
+    /// line of the cursor keeps its rows: a shell draws it again, and counts
+    /// on finding it where it was. The alternate screen, which has no
+    /// scrollback, belongs to its program and stays as it is.
+    fn reflow<F>(&mut self, cols: core::num::NonZeroU16, mut on_row: F)
+    where
+        F: FnMut(&crate::row::Row),
+    {
+        let Some(scrollback) = &mut self.scrollback else {
+            return;
+        };
+        let width = usize::from(cols.get());
+        let height = self.rows.len();
+        let top = scrollback.rows.len();
+        let mut old: Vec<crate::row::Row> =
+            core::mem::take(&mut scrollback.rows)
+                .into_iter()
+                .chain(self.rows.drain(..))
+                .collect();
+        let cursor = top + usize::from(self.pos.row);
+        let blank = old[cursor + 1..]
+            .iter()
+            .rev()
+            .take_while(|row| row.is_blank())
+            .count();
+        old.truncate(old.len() - blank);
+        let saved = top + usize::from(self.saved_pos.row);
+        let below = saved.saturating_sub(old.len() - 1);
+
+        // What stays on its text: the top of the screen, the saved cursor and
+        // the top of the view.
+        let marks = [
+            (top, 0),
+            (saved - below, self.saved_pos.col),
+            (top - scrollback.offset, 0),
+        ];
+        let mut moved = [None; 3];
+        let mut new_cursor = 0;
+        let mut new = Vec::with_capacity(old.len());
+        let mut line = Vec::new();
+        let mut rows = old.into_iter().enumerate().peekable();
+        while let Some((at, row)) = rows.next() {
+            let edge = row.joins(rows.peek().map(|(_, next)| next));
+            line.push((row, edge));
+            if edge.is_some() && rows.peek().is_some() {
+                continue;
+            }
+            let first = at + 1 - line.len();
+            let holds_cursor = (first..=at).contains(&cursor);
+            if holds_cursor
+                || (line.len() == 1
+                    && usize::from(line[0].0.text_width()) <= width)
+            {
+                for (mark, moved) in marks.iter().zip(&mut moved) {
+                    if (first..=at).contains(&mark.0) {
+                        *moved = Some((new.len() + mark.0 - first, mark.1));
+                    }
+                }
+                if holds_cursor {
+                    new_cursor = new.len() + cursor - first;
+                }
+                new.extend(line.drain(..).map(|(row, _)| row));
+                continue;
+            }
+            let mut cells = Vec::with_capacity(width);
+            for (row_at, (row, edge)) in (first..).zip(line.drain(..)) {
+                let end = edge.unwrap_or_else(|| row.text_width());
+                for (col, mut cell) in (0..).zip(row.into_cells(end)) {
+                    if cell.is_wide_continuation() {
+                        continue;
+                    }
+                    if self.size.cols() == 1 {
+                        // One column has no room to keep a character wide.
+                        let text = String::from(cell.contents());
+                        let attrs = *cell.attrs();
+                        cell.set_contents(&text, attrs);
+                    }
+                    let wide = cell.is_wide();
+                    cell.set_wide(wide && width > 1);
+                    if cells.len() + usize::from(cell.is_wide()) >= width {
+                        let full = core::mem::replace(
+                            &mut cells,
+                            Vec::with_capacity(width),
+                        );
+                        new.push(crate::row::Row::piece(full, width, true));
+                    }
+                    for (mark, moved) in marks.iter().zip(&mut moved) {
+                        if mark.0 == row_at
+                            && (mark.1 == col || wide && mark.1 == col + 1)
+                        {
+                            let col = u16::try_from(cells.len());
+                            *moved = Some((new.len(), col.unwrap_or(0)));
+                        }
+                    }
+                    let wide = cell.is_wide();
+                    cells.push(cell);
+                    if wide {
+                        let mut rest = crate::Cell::new();
+                        rest.set_wide_continuation(true);
+                        cells.push(rest);
+                    }
+                }
+            }
+            for (mark, moved) in marks.iter().zip(&mut moved) {
+                // Past the end of the text.
+                if moved.is_none() && (first..=at).contains(&mark.0) {
+                    let col = u16::try_from(cells.len());
+                    *moved = Some((new.len(), col.unwrap_or(0)));
+                }
+            }
+            new.push(crate::row::Row::piece(cells, width, false));
+        }
+
+        let [new_top, saved, view] = moved.map(Option::unwrap_or_default);
+        let text = new.len() - new_top.0;
+        // The blank rows at the end take up what the text above them gains.
+        // What it loses comes back from the scrollback.
+        let tail = blank.min(height.saturating_sub(text));
+        let new_top =
+            (new.len() + tail).saturating_sub(height).min(new_cursor);
+        new.resize_with((new_top + height).max(new.len()), || {
+            crate::row::Row::new(cols.get())
+        });
+        self.rows = new.split_off(new_top);
+        self.rows.truncate(height);
+
+        let row = |at: usize| {
+            let row = at.saturating_sub(new_top).min(height - 1);
+            u16::try_from(row).unwrap_or(0)
+        };
+        self.pos.row = row(new_cursor);
+        self.saved_pos = Pos {
+            row: row(saved.0 + below),
+            col: saved.1,
+        };
+        self.size.cols = cols;
+        scrollback.unbounded_len = scrollback.unbounded_len - top + new_top;
+        if scrollback.offset > 0 {
+            scrollback.offset = new_top.saturating_sub(view.0);
+        }
+        let overflow = new.len().saturating_sub(scrollback.capacity);
+        new.drain(..overflow).for_each(|row| on_row(&row));
+        scrollback.rows = new.into();
+        scrollback.offset = scrollback.offset.min(scrollback.rows.len());
     }
 
     pub fn pos(&self) -> Pos {
@@ -355,7 +506,8 @@ impl Grid {
         let mut prev_pos = Pos::default();
         let mut wrapping = false;
 
-        for (i, row) in self.visible_rows().enumerate() {
+        let mut rows = self.visible_rows().enumerate().peekable();
+        while let Some((i, row)) = rows.next() {
             // we limit the number of cols to a u16 (see Size), so
             // visible_rows() can never return more rows than will fit
             let i = i.try_into().unwrap();
@@ -370,7 +522,12 @@ impl Grid {
             );
             prev_pos = new_pos;
             prev_attrs = new_attrs;
-            wrapping = row.wrapped();
+            // A wide character that did not fit wraps again by itself.
+            wrapping = row.wrapped()
+                || (row.capture_wrap.is_some_and(|(_, padded)| padded)
+                    && row
+                        .joins(rows.peek().map(|(_, next)| *next))
+                        .is_some());
         }
 
         self.write_cursor_position_formatted(
@@ -702,13 +859,25 @@ impl Grid {
         }
     }
 
+    /// The line above `row` no longer goes on in it. The line that ends the
+    /// scrollback is left alone: a snapshot erases the screen to draw it again.
+    fn end_line_above(&mut self, row: u16) {
+        if let Some(above) = row.checked_sub(1) {
+            self.rows[usize::from(above)].wrap(false);
+        }
+    }
+
     pub fn erase_row(&mut self, attrs: crate::attrs::Attrs) {
+        self.end_line_above(self.pos.row);
         self.current_row_mut().clear(attrs);
     }
 
     pub fn erase_row_forward(&mut self, attrs: crate::attrs::Attrs) {
         let size = self.size;
         let pos = self.pos;
+        if pos.col == 0 {
+            self.end_line_above(pos.row);
+        }
         let row = self.current_row_mut();
         for col in pos.col..size.cols() {
             row.erase(col, attrs);
@@ -754,6 +923,7 @@ impl Grid {
         if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
             return;
         }
+        self.end_line_above(self.pos.row);
         let between = &mut self.rows
             [usize::from(self.pos.row)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
@@ -770,6 +940,7 @@ impl Grid {
         if !(self.scroll_top..=self.scroll_bottom).contains(&self.pos.row) {
             return;
         }
+        self.end_line_above(self.pos.row);
         let between = &mut self.rows
             [usize::from(self.pos.row)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
@@ -787,6 +958,9 @@ impl Grid {
         // This can be true even when `self.scrollback` is `None`; it controls
         // whether we call the `on_row` callback.
         let scrollback_enabled = self.scroll_top == 0;
+        if count > 0 {
+            self.end_line_above(self.scroll_top);
+        }
         let between = &mut self.rows
             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();
@@ -854,6 +1028,7 @@ impl Grid {
         if count == 0 {
             return;
         }
+        self.end_line_above(self.scroll_top);
         let between = &mut self.rows
             [usize::from(self.scroll_top)..=usize::from(self.scroll_bottom)];
         let num_between = between.len();

@@ -257,9 +257,7 @@ impl Attachment {
         );
         let changed = self.parser.screen().size() != size;
         if changed {
-            let scroll = self.parser.screen().scrollback();
             self.parser.set_size(size.0, size.1);
-            self.parser.screen_mut().set_scrollback(scroll);
         }
         if first != self.position {
             // Output is missing, and with it perhaps the answer and the rest of a copy.
