@@ -18,7 +18,7 @@ use ruca_plugins::{Kind, Overview, Review};
 use ruca_workspace::Store;
 use serde_json::Value;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How old what the page shows may get before it is read again.
@@ -69,6 +69,10 @@ pub(crate) struct Plugins {
     /// When `read` came in; None when it is out of date.
     read_at: Option<Instant>,
     reading: Option<Job<Read>>,
+    /// Why the last reading failed.
+    failed: Option<String>,
+    /// What the plugin system is being switched to.
+    switching: Option<bool>,
     asking: Option<Asking>,
     /// A change under way, and what it asks next.
     acting: Option<Job<Option<Asking>>>,
@@ -229,6 +233,11 @@ fn ability(capability: &str) -> String {
     }
 }
 
+/// What the plugin in `folder` is, without installing it.
+fn inspect(store: &Store, folder: &Path) -> io::Result<Value> {
+    ruca_plugins::manage(store, &folder.display().to_string(), None, None, None)
+}
+
 /// The installed plugins, those that need the user first, and the log of `open`.
 fn read(store: &Store, open: Option<String>) -> io::Result<Read> {
     let packs = store.installed_theme_packs()?.into_iter();
@@ -379,6 +388,7 @@ impl Desktop {
         let page = &mut self.plugins;
         if let Some(done) = page.acting.as_ref().and_then(Job::poll) {
             page.acting = None;
+            page.switching = None;
             page.outdated();
             // The themes chosen from read the plugins again.
             self.appearance = None;
@@ -401,6 +411,7 @@ impl Desktop {
             page.read_at = Some(Instant::now());
             match done {
                 Ok(read) => {
+                    page.failed = None;
                     let there = |(kind, key): &(Kind, String)| {
                         read.listed
                             .iter()
@@ -411,7 +422,7 @@ impl Desktop {
                     page.edits.read_again();
                     page.read = Some(read);
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => page.failed = Some(e.to_string()),
             }
         }
         let on_page = page
@@ -437,16 +448,24 @@ impl Desktop {
         }
         let store = self.store.clone();
         // Orca's switch for the whole plugin system.
-        let mut on = store.plugin_system_enabled().unwrap_or(false);
+        let switching = self.plugins.switching;
+        let mut on = switching.unwrap_or_else(|| store.plugin_system_enabled().unwrap_or(false));
         if self.plugins.page_key().is_none() {
             ui.add_space(10.0);
             crate::settings::card(ui, "plugin-system", |ui| {
-                if controls::switch_row(ui, &mut on, "Plugins").changed() {
-                    match store.set_plugin_system_enabled(on) {
-                        // The themes plugins give come and go with them.
-                        Ok(()) => self.appearance = None,
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
+                let page = &mut self.plugins;
+                let switch = ui
+                    .add_enabled_ui(page.acting.is_none(), |ui| {
+                        controls::switch_row(ui, &mut on, "Plugins")
+                    })
+                    .inner;
+                if switch.changed() {
+                    page.switching = Some(on);
+                    let store = store.clone();
+                    // It waits for a plugin that runs to end.
+                    page.act(ui.ctx(), move || {
+                        store.set_plugin_system_enabled(on).map(|()| None)
+                    });
                 }
                 if !on {
                     quiet(ui, "Plugins are off");
@@ -463,6 +482,10 @@ impl Desktop {
                 .iter()
                 .find(|l| l.kind == *kind && l.plugin.key == *key)
         });
+        if let Some(why) = &page.failed {
+            let ink = theme::palette(ui.ctx()).destructive;
+            ui.colored_label(ink, format!("Could not load plugins. {why}"));
+        }
         let mut chosen = Chosen::default();
         if let Some(open) = open {
             let log = page.read.as_ref().and_then(|read| read.log.as_ref());
@@ -489,13 +512,12 @@ impl Desktop {
             if let Some(folder) = crate::picker::folder(&add, "add-plugin", None) {
                 let store = store.clone();
                 page.acting = Some(Job::start(ui.ctx(), move || {
-                    let target = folder.display().to_string();
-                    let found = ruca_plugins::manage(&store, &target, None, None, None)?;
+                    let found = inspect(&store, &folder)?;
                     Ok(Some(Asking::Add(folder, found)))
                 }));
             }
             crate::settings::section(ui, "Installed");
-            if page.read.is_none() {
+            if page.read.is_none() && page.failed.is_none() {
                 quiet(ui, "Loading plugins…");
             }
             for plugin in listed {
@@ -547,9 +569,15 @@ impl Desktop {
                     .map_or_else(String::new, |n| plain(&n.to_string_lossy()));
                 (
                     format!("Add {name}?"),
-                    format!(
-                        "This plugin is from {source}, not Ruca. It runs the publisher’s code inside Ruca, so only install it if you trust {source}."
-                    ),
+                    if found["execution"] == "data" {
+                        format!(
+                            "This theme is from {source}, not Ruca. Only install plugins from authors you trust."
+                        )
+                    } else {
+                        format!(
+                            "This plugin is from {source}, not Ruca. It runs the publisher’s code inside Ruca, so only install it if you trust {source}."
+                        )
+                    },
                     "Add plugin",
                 )
             }
@@ -581,7 +609,11 @@ impl Desktop {
             if local_only {
                 ui.weak("This action applies only to the current local profile.");
             }
-            ui.label(&body);
+            // A plugin may ask for more than fits, and the buttons stay in reach.
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .min_scrolled_height(320.0)
+                .show(ui, |ui| ui.label(&body));
             ui.horizontal(|ui| {
                 if controls::primary_button(ui, true, action).clicked() {
                     return Some(true);
@@ -599,6 +631,11 @@ impl Desktop {
         }
         let Some(asking) = asking else { return };
         self.plugins.act(ui.ctx(), move || match asking {
+            Asking::Add(folder, found) if inspect(&store, &folder)? != found => {
+                Err(io::Error::other(
+                    "This plugin changed since you chose it. Add it from its folder again.",
+                ))
+            }
             // A worker added comes in turned off: Enable plugin then asks about what it can do.
             Asking::Add(folder, found) if found["execution"] == "trusted-worker" => {
                 let added = ruca_plugins::install_folder(&store, &folder)?;

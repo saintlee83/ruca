@@ -522,7 +522,7 @@ impl Desktop {
         }
         if let Some(at) = edit_project {
             self.open_settings(ui.ctx(), None);
-            self.settings_project = Some(self.project_page(items[at].project.clone()));
+            self.open_project_page(items[at].project.clone());
             self.board_open = false;
         } else if let Some(at) = opened {
             let item = &items[at];

@@ -236,3 +236,80 @@ fn a_quick_command_is_deleted_only_after_it_is_confirmed() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn the_default_shell_keeps_the_typed_one_for_a_change_back() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    h.state_mut().settings.terminal_shell = "/opt/fish".into();
+    open(&mut h, Pane::Terminal);
+    h.get_by_label("Default shell").click();
+    h.run_steps(3);
+    assert!(h.state().settings.terminal_shell.is_empty());
+    assert!(h.query_by_label("Custom shell program").is_none());
+    h.get_by_label("Custom shell").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.terminal_shell, "/opt/fish");
+    // Emptied to type another one, the field stays.
+    h.get_by_label("Custom shell program").click();
+    h.run_steps(2);
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::A);
+    h.key_press(eframe::egui::Key::Backspace);
+    h.run_steps(3);
+    assert!(h.state().settings.terminal_shell.is_empty());
+    h.input_mut().events.push(Event::Text("/bin/sh".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().settings.terminal_shell, "/bin/sh");
+    Ok(())
+}
+
+#[test]
+fn the_git_name_the_totals_and_imported_themes_are_read_off_the_ui_thread() -> io::Result<()> {
+    use crate::{job::Job, terminal_themes::CustomTheme};
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    assert!(h.state().reading_username.is_some());
+    h.state_mut().settings_pane = Pane::Stats;
+    h.step();
+    assert!(h.state().reading_stats.is_some() && h.state().stats.is_none());
+    let theme = CustomTheme {
+        name: "Mine".into(),
+        palette: crate::terminal_themes::BUILT_IN[0].palette(),
+    };
+    let job = Job::start(&h.ctx, move || Ok(vec![theme]));
+    h.state_mut().importing_themes = Some(job);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    // The themes are taken although their page is not opened again.
+    for pane in [Pane::Stats, Pane::Git, Pane::Appearance] {
+        h.state_mut().settings_pane = pane;
+        while match pane {
+            Pane::Stats => h.query_by_label("Agents spawned").is_none(),
+            Pane::Git => h.state().git_username.is_none(),
+            _ => false,
+        } {
+            assert!(std::time::Instant::now() < deadline, "{}", pane.title());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.step();
+        }
+        h.run_steps(3);
+    }
+    assert!(h.state().importing_themes.is_none());
+    assert_eq!(h.state().settings.custom_terminal_themes[0].name, "Mine");
+
+    // And quitting waits for them.
+    let late = CustomTheme {
+        name: "Late".into(),
+        palette: crate::terminal_themes::BUILT_IN[0].palette(),
+    };
+    let job = Job::start(&h.ctx, move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Ok(vec![late])
+    });
+    h.state_mut().importing_themes = Some(job);
+    let ctx = h.ctx.clone();
+    h.state_mut().window_writes.remember_context(&ctx);
+    h.state_mut().finish_window_writes();
+    let (saved, _) = crate::state::Saved::load(h.state().store.profile_dir());
+    assert_eq!(saved.settings.custom_terminal_themes[1].name, "Late");
+    Ok(())
+}

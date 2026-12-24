@@ -55,7 +55,10 @@ impl Desktop {
         else {
             return Level::Idle;
         };
-        if row.working() {
+        // A turn that waits for an answer still counts as running.
+        if row.snapshot.asking {
+            Level::Attention
+        } else if row.working() {
             Level::Working
         } else if row.unseen && row.snapshot.state != "completed" {
             Level::Attention
@@ -174,6 +177,14 @@ mod tests {
         app.inbox.native.read(error);
         assert_eq!(published(app, &ctx), ["◌ Ruca"]);
         update(app, "failed", 2);
+        assert_eq!(published(app, &ctx), ["● Ruca"]);
+        update(app, "running", 3);
+        assert_eq!(published(app, &ctx), ["◌ Ruca"]);
+        let mut asking = row(error, &b, "running", 3);
+        asking.2.asking = true;
+        app.inbox
+            .native
+            .accept(vec![row(work, &a, "running", 1), asking], None);
         assert_eq!(published(app, &ctx), ["● Ruca"]);
         // A closed or moved tab cannot retain the old owner's warning.
         app.benches.remove(&b);

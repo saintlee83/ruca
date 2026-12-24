@@ -51,7 +51,15 @@ pub(super) fn check_runs(
     path: &Path,
     shown: &[Uuid],
 ) -> io::Result<()> {
-    let busy = sessions.list()?.iter().any(|s| {
+    let rows = sessions.list()?;
+    if let Some(s) = (rows.iter()).find(|s| s.unplaced() && !shown.contains(&s.id)) {
+        return Err(io::Error::other(format!(
+            "session {} may still run, and it cannot be told where. {}",
+            s.id,
+            s.error.as_deref().unwrap_or_default()
+        )));
+    }
+    let busy = rows.iter().any(|s| {
         live(s)
             // Windows spells a session's folder in its long form.
             && ruca_workspace::simplified_path(&s.cwd).starts_with(path)
@@ -200,11 +208,11 @@ impl ForceDelete {
         matches!(self.step, Step::Deleting(..))
     }
 
-    /// Lets a deletion that has begun end, when no frame will come any more.
-    pub(super) fn finish(&self) {
-        if let Step::Deleting(job, _) = &self.step {
-            job.settle(std::time::Duration::MAX);
-        }
+    /// Lets a deletion that has begun end, when no frame will come any more. Whether the
+    /// worktree is gone.
+    pub(super) fn finish(&self) -> bool {
+        matches!(&self.step, Step::Deleting(job, _)
+            if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
     }
 
     /// Whether the button has its place. It has from the start, or it would appear under a
