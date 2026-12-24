@@ -279,9 +279,12 @@ impl Form {
                 "A tool named {} already exists. Choose another name.",
                 tool.name
             ));
-            let free = free_name(&tool.name, taken);
-            if tool.name.is_ascii() && ui.button(format!("Use {free}")).clicked() {
-                self.name = free;
+            // Another name cannot be saved, and has no safe place to cut it.
+            if tool.name.is_ascii() {
+                let free = free_name(&tool.name, taken);
+                if ui.button(format!("Use {free}")).clicked() {
+                    self.name = free;
+                }
             }
         }
         let problem = tool.problem();
