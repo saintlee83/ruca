@@ -97,7 +97,10 @@ pub(crate) fn claim(
                 #[cfg(windows)]
                 ruca_sessions::desktop::restore_minimized(&requests, true);
             }
-            Some(request) if !request.try_exists()? => return Ok(Claim::HandedOver),
+            // Windows refuses to look at one that is just being removed.
+            Some(request) if request.try_exists().is_ok_and(|waits| !waits) => {
+                return Ok(Claim::HandedOver);
+            }
             Some(request) if Instant::now() >= until => {
                 return match fs::remove_file(request) {
                     Ok(()) => Err(io::Error::new(

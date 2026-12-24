@@ -40,6 +40,26 @@ impl Session {
         }
         Ok(())
     }
+    /// How long ago the program last printed something, echoes included. `None` when it never
+    /// did or its worker does not record that.
+    pub fn quiet_for(&self) -> io::Result<Option<Duration>> {
+        if !self
+            .db
+            .table_exists(None, "workspace_activity")
+            .map_err(db_err)?
+        {
+            return Ok(None);
+        }
+        let last: Option<u64> = self
+            .db
+            .query_row(
+                "SELECT max(last_output_at) FROM workspace_activity",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(last.map(|at| Duration::from_millis(now().saturating_sub(at))))
+    }
     pub(super) fn activity_binding(&self, dir: &File) -> io::Result<Option<(bool, Option<u64>)>> {
         let present: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_activity')", [], |r|r.get(0)).map_err(db_err)?;
         if !present {
