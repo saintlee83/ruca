@@ -516,7 +516,7 @@ impl Page {
             if turns(&url, root) {
                 self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
-                self.dark = None;
+                (self.dark, self.zoom) = (None, None);
                 self.uploads = Default::default();
                 self.dialogs = Default::default();
             }
