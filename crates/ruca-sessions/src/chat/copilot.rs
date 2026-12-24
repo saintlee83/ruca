@@ -7,7 +7,7 @@ use super::{
     db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
-    invalid, params, steps, subagents,
+    invalid, params, steps, subagents, wire,
 };
 use serde_json::{Value, json};
 use std::{
@@ -101,7 +101,7 @@ impl<W: Write, R: BufRead> Peer<W, R> {
         if line.len() > FRAME_LIMIT {
             return Err(invalid("A Copilot message exceeds 12 MiB"));
         }
-        let frame: Value = serde_json::from_slice(&line)?;
+        let frame = wire::parse(&line)?;
         if frame["jsonrpc"] != "2.0" {
             return Err(invalid("Copilot sent an invalid message"));
         }

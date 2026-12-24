@@ -18,3 +18,17 @@ fn what_claude_says_between_its_steps_is_kept() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn a_line_that_is_not_quite_json_does_not_end_the_turn() -> io::Result<()> {
+    alone(
+        "words::a_line_that_is_not_quite_json_does_not_end_the_turn",
+        |f| {
+            f.send("odd-lines")?;
+            let turn = f.settled()?;
+            assert_eq!(turn.state, "completed", "{:?}", turn.error);
+            assert_eq!(turn.answer, "half \u{fffd}\n\nbyte \u{fffd}\n\ndone");
+            Ok(())
+        },
+    )
+}

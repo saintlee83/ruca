@@ -2,7 +2,7 @@
 //! it reports is put in the words of `opencode run --format json`, so that all that reads a turn
 //! stays the same, and both go on with the same sessions.
 use super::{
-    Command, Provider, RESULT_LIMIT, Store, Uuid, asks::opencode::Asker, invalid, subagents,
+    Command, Provider, RESULT_LIMIT, Store, Uuid, asks::opencode::Asker, invalid, subagents, wire,
 };
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
@@ -332,7 +332,7 @@ impl Events {
                 return Err(invalid("OpenCode event exceeds 32 MiB"));
             }
             if let Some(event) = line.strip_prefix(b"data:") {
-                return Ok(serde_json::from_slice(event)?);
+                return Ok(wire::parse(event)?);
             }
         }
     }

@@ -60,6 +60,7 @@ pub mod titles;
 pub mod usage;
 pub mod vault;
 pub mod vault_titles;
+mod wire;
 use super::*;
 use ruca_terminal::agents::installed;
 use std::io::{BufRead, BufReader, Seek, Write};
@@ -1506,15 +1507,11 @@ impl Chats {
                     let most = most / (1024 * 1024);
                     return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
-                if line.iter().all(|b| b.is_ascii_whitespace()) {
+                // What the agent loads or starts can print to its output too, as OpenCode's plugins.
+                if !line.trim_ascii_start().starts_with(b"{") {
                     continue;
                 }
-                let e: serde_json::Value = match serde_json::from_slice(&line) {
-                    Ok(e) => e,
-                    // Something the app-server started can print to its output too.
-                    Err(_) if server.is_some() && !line.starts_with(b"{") => continue,
-                    Err(e) => return Err(e.into()),
-                };
+                let e = wire::parse(&line)?;
                 let e = match &mut server {
                     Some(server) => match server.event(&e)? {
                         Some(e) => e,

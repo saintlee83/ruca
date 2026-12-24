@@ -1,7 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
 use super::{
     Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker, context_usage,
-    db_err, invalid,
+    db_err, invalid, wire,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
     if line.len() > FRAME_LIMIT {
         return Err(invalid("Gemini ACP frame exceeds 12 MiB"));
     }
-    let frame: Value = serde_json::from_slice(&line)?;
+    let frame = wire::parse(&line)?;
     if frame["jsonrpc"] != "2.0" {
         return Err(invalid("Invalid Gemini ACP frame"));
     }

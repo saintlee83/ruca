@@ -6,7 +6,7 @@ use super::{
 };
 use crate::chat::{
     Conversation, RESULT_LIMIT, codex_server::FRAME_LIMIT, context_usage, limits, mcp_servers,
-    rewind, steps, stopped, usage,
+    rewind, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
             return Err(invalid("Claude frame exceeds 32 MiB"));
         }
         if !line.iter().all(u8::is_ascii_whitespace) {
-            return Ok(serde_json::from_slice(&line)?);
+            return Ok(wire::parse(&line)?);
         }
     }
 }
