@@ -89,6 +89,8 @@ pub struct Terminal {
     pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
+    /// The last pass it was drawn in.
+    drawn: Option<u64>,
     /// As of the last frame it was shown.
     pub ended: bool,
     /// Its agent says it works, or else the session is printing: a program is at work in it.
@@ -312,6 +314,7 @@ impl Terminal {
             focus: true,
             flash: false,
             selection: None,
+            drawn: None,
             dragged: None,
             preedit: String::new(),
             keyboard: keyboard::Keyboard::default(),
@@ -613,9 +616,14 @@ impl Terminal {
         status
     }
 
-    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it.
-    pub(crate) fn copy_for_program(&mut self, ctx: &egui::Context) {
+    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it. What it
+    /// copied out of sight does not: the user may have copied something else since.
+    fn copy_for_program(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        let seen = self.drawn.is_some_and(|last| last + 1 >= pass);
+        self.drawn = Some(pass);
         if let Some(text) = self.session.take_clipboard()
+            && seen
             && theme::terminal_prefs(ctx).osc52
         {
             ctx.copy_text(text);

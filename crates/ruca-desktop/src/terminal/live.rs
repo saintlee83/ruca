@@ -111,3 +111,41 @@ fn output_does_not_move_a_pane_that_is_scrolled_back() -> io::Result<()> {
     assert_eq!(pane.selected_text().as_deref(), Some("line 20"));
     Ok(())
 }
+
+#[test]
+fn a_program_copies_only_while_its_pane_is_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let script =
+        r"printf '\033]52;c;c2Vlbg==\007second'; read -r _; printf '\033]52;c;aGlkZGVu\007third'";
+    let (mut session, mut pane) = pane(root.path(), script)?;
+    let ctx = egui::Context::default();
+    let prefs = theme::TerminalPrefs {
+        osc52: true,
+        ..Default::default()
+    };
+    theme::set_terminal_prefs(&ctx, prefs);
+    let mut frame = |pane: Option<&mut Terminal>| {
+        let output = ctx.run(Default::default(), |ctx| {
+            if let Some(pane) = pane {
+                pane.copy_for_program(ctx);
+            }
+        });
+        let commands = output.platform_output.commands.into_iter();
+        let copied = commands.filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        });
+        copied.collect::<Vec<_>>()
+    };
+    assert!(frame(Some(&mut pane)).is_empty());
+    session.0.send(b"\r")?;
+    until(&mut pane, "second");
+    assert_eq!(frame(Some(&mut pane)), ["seen"]);
+    // Another tab is in front for a while.
+    session.0.send(b"\r")?;
+    until(&mut pane, "third");
+    assert!(frame(None).is_empty());
+    assert!(frame(Some(&mut pane)).is_empty());
+    assert!(frame(Some(&mut pane)).is_empty());
+    Ok(())
+}
