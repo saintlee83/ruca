@@ -46,10 +46,16 @@ pub(super) fn git(path: &Path) -> Command {
 
 pub(super) fn checked(output: Output) -> io::Result<Vec<u8>> {
     if !output.status.success() {
+        // A merge names its conflicts on standard output only.
+        let reason = if output.stderr.trim_ascii().is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
         return Err(io::Error::other(format!(
             "Git {}: {}",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
+            String::from_utf8_lossy(reason).trim_end()
         )));
     }
     Ok(output.stdout)
