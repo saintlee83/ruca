@@ -1,8 +1,8 @@
 //! The turns of an agent that was started by hand, read from the history it keeps itself. They
 //! are only shown: nothing of them is kept in the profile.
-use super::{Instant, PAGE, Provider, Turn, Uuid, egui, io};
+use super::{Instant, PAGE, Provider, Turn, egui, io};
 use crate::{
-    agent_list::transcripts::exchanges,
+    agent_list::transcripts::{exchanges, opencode},
     job::Job,
     terminal::{open_regular, session_title},
 };
@@ -37,7 +37,7 @@ impl History {
         &mut self,
         ctx: &egui::Context,
         provider: Provider,
-        id: Uuid,
+        id: &str,
         turns: &mut Vec<Turn>,
     ) {
         if let Some(job) = &self.job {
@@ -62,7 +62,7 @@ impl History {
             return;
         }
         self.looked = Some(Instant::now());
-        let root = root(provider);
+        let (id, root) = (id.to_owned(), root(provider));
         let seen = self.seen;
         self.job = Some(Job::start(ctx, move || read(provider, id, root, seen)));
     }
@@ -70,6 +70,8 @@ impl History {
 
 fn root(provider: Provider) -> Option<PathBuf> {
     match provider {
+        // Not a folder but the one file with all its sessions.
+        Provider::OpenCode => opencode::database(),
         Provider::Copilot => session_title::home_folder(Some("COPILOT_HOME"), ".copilot"),
         _ => session_title::home_folder(Some("CLAUDE_CONFIG_DIR"), ".claude"),
     }
@@ -77,24 +79,30 @@ fn root(provider: Provider) -> Option<PathBuf> {
 
 fn read(
     provider: Provider,
-    id: Uuid,
+    id: String,
     root: Option<PathBuf>,
     seen: Option<Stamp>,
 ) -> io::Result<Read> {
     let root = root.ok_or(io::ErrorKind::NotFound)?;
-    let path = match provider {
-        Provider::Copilot => root
-            .join("session-state")
-            .join(id.to_string())
-            .join("events.jsonl"),
-        _ => session_title::claude_file(id, root)?,
+    let count = usize::from(PAGE);
+    let (now, turns) = if provider == Provider::OpenCode {
+        let now = opencode::written(&root)?;
+        if seen == Some(now) {
+            return Ok(None);
+        }
+        (now, opencode::exchanges(&root, id, count)?)
+    } else {
+        let path = match provider {
+            Provider::Copilot => root.join("session-state").join(id).join("events.jsonl"),
+            _ => session_title::claude_file(id.parse().map_err(io::Error::other)?, root)?,
+        };
+        let (file, meta) = open_regular(&path)?;
+        let now = (meta.len(), meta.modified().ok());
+        if seen == Some(now) {
+            return Ok(None);
+        }
+        (now, exchanges(provider, file, count)?)
     };
-    let (file, meta) = open_regular(&path)?;
-    let now = (meta.len(), meta.modified().ok());
-    if seen == Some(now) {
-        return Ok(None);
-    }
-    let turns = exchanges(provider, file, usize::from(PAGE))?;
     let turns = turns.into_iter().map(|(prompt, answer)| Turn {
         prompt,
         answer,

@@ -241,7 +241,7 @@ done"#
     shell.send(b"claude\r")?;
     sees(shell, "agent ready")?;
     let agent = says(shell, Agent::Idle);
-    assert_eq!(agent.conversation, Some(id));
+    assert_eq!(agent.conversation, Some(id.to_string()));
     line_is(shell, TypedLine::Empty)?;
 
     tell(shell, &agent, b"first")?;

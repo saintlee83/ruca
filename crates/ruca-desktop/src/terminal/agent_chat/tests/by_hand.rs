@@ -62,7 +62,7 @@ impl ByHand {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn says(&self, h: &mut Window, agent: &str, state: &str, conversation: Uuid) {
+    fn says(&self, h: &mut Window, agent: &str, state: &str, conversation: impl std::fmt::Display) {
         let pid = std::process::id();
         // Two reports within the clock's step would look like one.
         std::thread::sleep(Duration::from_millis(20));
@@ -268,6 +268,80 @@ fn copilot_started_by_hand_is_shown_from_its_own_history() -> io::Result<()> {
     text(&mut h, "Thanks");
     click(&mut h, "Send");
     assert_eq!(shell.input()[0].0, b"Thanks");
+    TEST_HOME.set(None);
+    Ok(())
+}
+
+#[test]
+fn opencode_started_by_hand_is_shown_until_it_leaves_the_conversation() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (shell, mut h) = ByHand::window(&root)?;
+    TEST_HOME.set(Some(root.join("home")));
+    // Its first page has a prompt too, but no conversation yet.
+    shell.says(&mut h, "opencode", "idle", "");
+    assert!(!offered(&h));
+
+    let folder = root.join("home/.local/share/opencode");
+    fs::create_dir_all(&folder)?;
+    let store = Connection::open(folder.join("opencode.db")).unwrap();
+    store.pragma_update(None, "journal_mode", "WAL").unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY);
+             CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE part (id TEXT, message_id TEXT, data TEXT);
+             INSERT INTO session VALUES ('ses_1'), ('ses_2');",
+        )
+        .unwrap();
+    let say = |session: &str, at: i64, role: &str, text: &str| {
+        store
+            .execute(
+                "INSERT INTO message VALUES (?2, ?1, ?2, json_object('role', ?3))",
+                params![session, at, role],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO part VALUES (?1, ?1, json_object('type', 'text', 'text', ?2))",
+                params![at, text],
+            )
+            .unwrap();
+    };
+    say("ses_1", 1, "user", "Ship it");
+    say("ses_1", 2, "assistant", "I look.");
+    say("ses_1", 3, "assistant", "Shipped.");
+    say("ses_2", 4, "user", "Something else");
+    shell.says(&mut h, "opencode", "done", "ses_1");
+    click(&mut h, "Continue in chat");
+    shell.reads(&mut h, "I look.\n\nShipped.");
+    assert_eq!(shell.view(&mut h).turns.len(), 1);
+    assert_eq!(shell.view(&mut h).turns[0].prompt, "Ship it");
+
+    // A menu, or another conversation, of which the plugin tells without a new state.
+    let pid = std::process::id();
+    let goes = |h: &mut Window, id: &str| {
+        shell.write("agent-conversation", &format!("{pid} {id}\n"));
+        h.run_steps(3);
+    };
+    text(&mut h, "!ls");
+    for id in ["", "ses_2"] {
+        goes(&mut h, id);
+        assert!(!can_send(&h), "{id}");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(shell.input().is_empty(), "{id}");
+    }
+    goes(&mut h, "ses_1");
+    assert!(can_send(&h));
+    let pane = shell.pane(&mut h);
+    pane.session.feed_find_fixture("\x1b[?2004h");
+    click(&mut h, "Send");
+    // Typed key by key, this would be a command for a shell.
+    assert_eq!(shell.input()[0].0, b"\x1b[200~!ls\x1b[201~");
+    say("ses_1", 5, "user", "!ls");
+    say("ses_1", 6, "assistant", "Not a command.");
+    shell.reads(&mut h, "Not a command.");
     TEST_HOME.set(None);
     Ok(())
 }

@@ -269,7 +269,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             if let Some(reader) = reader
-                && (refused || !pty.reads(reader) || agent_report::asks(&session.directory))
+                && (refused
+                    || !pty.reads(reader)
+                    || agent_report::takes_no_message(&session.directory))
             {
                 enter_due = None;
                 // Without its Enter, a message that is typed already still stands there.
