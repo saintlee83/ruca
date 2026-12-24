@@ -80,7 +80,7 @@ fn told_of_files(files: &Files) -> (bool, String) {
     };
     if plan.left > 0 {
         text += &format!(
-            " {} can't be put back: too large by now, or behind a link or in a repository of its own.",
+            " {} can't be put back: too large by now, behind a link, in a repository of its own, or with access rules for other accounts.",
             count(plan.left as u64, "more file")
         );
     }

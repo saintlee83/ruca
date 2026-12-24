@@ -18,6 +18,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod access;
 mod restore;
 pub use restore::Restored;
 
@@ -64,8 +65,8 @@ pub struct Plan {
     /// All files as they are now.
     now: String,
     changes: Vec<Change>,
-    /// Files of the snapshot that can't be put back: too large by now, or behind a link or in a
-    /// repository of their own.
+    /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
+    /// repository of their own, or with access rules.
     pub left: usize,
     /// The files from before a rewind that Ruca was ended in.
     pub unfinished: Option<PathBuf>,
@@ -182,6 +183,17 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
     let mut bytes = vec![];
     out.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+#[cfg(unix)]
+fn mode(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o777
+}
+
+#[cfg(not(unix))]
+fn mode(meta: &fs::Metadata) -> u32 {
+    if meta.is_dir() { 0o755 } else { 0o644 }
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -336,8 +348,8 @@ impl Snapshots {
                 let at = self.folder.join(local(parent)?);
                 let found = match at.symlink_metadata() {
                     Ok(meta) if meta.is_dir() => match at.join(".git").symlink_metadata() {
-                        Ok(_) => Found::Leave,
-                        Err(_) => Found::Take(0, 0),
+                        Err(_) if !access::ruled(&at) => Found::Take(0, mode(&meta)),
+                        _ => Found::Leave,
                     },
                     Ok(_) => Found::Gone,
                     Err(e) if e.kind() == ErrorKind::NotFound => Found::Gone,
@@ -363,15 +375,9 @@ impl Snapshots {
             }
             Err(e) => return Err(e),
         };
-        #[cfg(unix)]
-        let mode = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o777
-        };
-        #[cfg(not(unix))]
-        let mode = 0o644;
+        let mode = mode(&meta);
         let take = if meta.is_file() {
-            mode & 0o444 != 0 && meta.len() <= FILE_LIMIT
+            mode & 0o444 != 0 && meta.len() <= FILE_LIMIT && !access::ruled(&at)
         } else {
             // Windows lets only some users make links.
             cfg!(unix) && meta.is_symlink()
@@ -385,7 +391,7 @@ impl Snapshots {
 
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
-    /// say: three octal digits and the path for each such file.
+    /// say: three octal digits and the path for each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let list = |args: &[&str]| {
             run(
@@ -407,6 +413,11 @@ impl Snapshots {
         let mut had: BTreeSet<&[u8]> = paths(&had).collect();
         let (mut left, mut folders) = (BTreeSet::new(), BTreeMap::new());
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
+        let mut note = |path: &[u8], mode: u32| {
+            modes.extend(format!("{mode:03o}").bytes());
+            modes.extend(path);
+            modes.push(0);
+        };
         for path in listed {
             // No Git runs here that would notice the time.
             if Instant::now() >= self.until {
@@ -415,9 +426,7 @@ impl Snapshots {
             match self.look(path, &mut folders)? {
                 Found::Take(size, mode) => {
                     if mode != if mode & 0o100 == 0 { 0o644 } else { 0o755 } {
-                        modes.extend(format!("{mode:03o}").bytes());
-                        modes.extend(path);
-                        modes.push(0);
+                        note(path, mode);
                     }
                     if had.remove(path) {
                         again.push(path);
@@ -429,6 +438,13 @@ impl Snapshots {
                     left.insert(path.to_vec());
                 }
                 Found::Gone => (),
+            }
+        }
+        for (path, found) in &folders {
+            if let Found::Take(_, mode) = found
+                && *mode != 0o755
+            {
+                note(path, *mode);
             }
         }
         if !had.is_empty() {

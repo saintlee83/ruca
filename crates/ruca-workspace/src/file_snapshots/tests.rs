@@ -477,3 +477,112 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
     restore::create(&snapshots.dir().unwrap(), Path::new("fresh")).unwrap();
     assert_eq!(mode(&f.at("fresh")), 0o600);
 }
+
+#[test]
+fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &str| fs::metadata(f.at(path)).unwrap().permissions().mode() & 0o7777;
+    let folders = [
+        ("private", 0o700),
+        ("private/open", 0o755),
+        ("group", 0o750),
+        ("shared", 0o775),
+        ("plain", 0o755),
+        ("swapped", 0o700),
+        ("half", 0o750),
+        ("fixed", 0o555),
+    ];
+    for (path, _) in folders {
+        f.write(&format!("{path}/file"), "one");
+        set(&format!("{path}/file"), 0o644);
+    }
+    for (path, mode) in folders {
+        set(path, mode);
+    }
+    let name = f.take();
+
+    set("fixed", 0o755);
+    for path in [
+        "private", "group", "shared", "plain", "swapped", "half", "fixed",
+    ] {
+        fs::remove_dir_all(f.at(path)).unwrap();
+    }
+    // Someone else made these again, open to all.
+    for path in ["swapped", "half"] {
+        fs::create_dir(f.at(path)).unwrap();
+        set(path, 0o755);
+    }
+    f.write("new/file", "two");
+    set("new", 0o710);
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    let restored = snapshots.restore(name, &plan).unwrap();
+    for (path, folder, file) in [
+        ("private", 0o700, 0o644),
+        ("private/open", 0o755, 0o644),
+        ("group", 0o750, 0o644),
+        ("shared", 0o775, 0o644),
+        ("plain", 0o755, 0o644),
+        ("swapped", 0o755, 0o600),
+        ("half", 0o755, 0o640),
+        ("fixed", 0o755, 0o644),
+    ] {
+        assert_eq!(mode(path), folder, "{path}");
+        assert_eq!(mode(&format!("{path}/file")), file, "{path}");
+    }
+    assert!(!f.at("new").exists());
+    restored.undo().unwrap();
+    assert_eq!(mode("new"), 0o710);
+    assert!(!f.at("private").exists());
+
+    // An older snapshot doesn't say how it was.
+    let reference = format!("{REFS}{name}");
+    let old = snapshots.ask(&["ls-tree", &reference], &[]).unwrap();
+    let old = String::from_utf8(old).unwrap();
+    let old = old.split_inclusive('\n');
+    let old: String = old.filter(|line| !line.ends_with("\tmodes\n")).collect();
+    let old = snapshots.line(&["mktree"], old.as_bytes()).unwrap();
+    snapshots
+        .ask(&["update-ref", &reference, &old], &[])
+        .unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!((mode("plain"), mode("plain/file")), (0o700, 0o600));
+}
+
+#[test]
+fn what_has_access_rules_is_left_alone() {
+    use super::access::tests::admit;
+    let f = Fixture::new();
+    for path in ["file", "ruled", "later", "folder/file", "gone"] {
+        f.write(path, "one");
+    }
+    admit(&f.at("ruled"));
+    admit(&f.at("folder"));
+    let name = f.take();
+    for path in ["file", "ruled", "later", "folder/file"] {
+        f.write(path, "two");
+    }
+    fs::remove_file(f.at("gone")).unwrap();
+    admit(&f.at("later"));
+    assert_eq!((f.plan(name).put_back(), f.plan(name).left), (2, 1));
+    f.restore(name);
+    let read = |path: &str| fs::read_to_string(f.at(path)).unwrap();
+    let now = ["file", "gone", "ruled", "later", "folder/file"].map(read);
+    assert_eq!(now, ["one", "one", "two", "two", "two"]);
+
+    // Every new file here would get such rules, so nothing is touched.
+    f.write("file", "three");
+    fs::remove_file(f.at("gone")).unwrap();
+    f.write("new", "three");
+    admit(&f.at(""));
+    let before = f.files();
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    let error = snapshots.restore(name, &plan).err().unwrap();
+    assert!(error.to_string().contains("access rules"), "{error}");
+    assert_eq!(f.files(), before);
+}
