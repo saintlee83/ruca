@@ -635,7 +635,9 @@ pub struct SavedTabs {
     /// Unix milliseconds, preserving the order of unopened workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<u64>,
+    #[serde(default)]
     pub tabs: Vec<SavedTab>,
+    #[serde(default)]
     pub front: usize,
     /// One session per split terminal tab, mapped to whether its pane was expanded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
