@@ -2056,3 +2056,100 @@ fn a_project_out_of_reach_does_not_hide_the_worktrees_of_the_others() {
     assert!(warning.contains("hidden"), "{warning}");
     assert!(listed.contains("good"), "{listed}");
 }
+
+#[cfg(unix)]
+#[test]
+fn unstaging_an_undecodable_name_succeeds_in_json_too() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let work = root.join("main");
+    fs::write(work.join("value"), "x").unwrap();
+    let blob = git(&work, &["hash-object", "-w", "value"]);
+    let raw = std::ffi::OsStr::from_bytes(b"odd-\xff");
+    let mut entry = format!("100644,{blob},").into_bytes();
+    entry.extend(raw.as_bytes());
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&work)
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsStr::from_bytes(&entry))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+        .current_dir(root)
+        .env("RUCA_HOME", root.join("profile"))
+        .args(["--json", "git", "--worktree", "main", "unstage"])
+        .arg(raw)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["result"]["unstaged"][0], "odd-\u{fffd}");
+    assert_eq!(git(&work, &["ls-files"]), "");
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for args in [
+        &["repo", "import", "--file", "absent.json"][..],
+        &["profile", "import", "--file", "absent.json"],
+        &["cleanup", "rules", "--file", "absent.json"],
+        &["project", "group", "update-many", "absent.json"],
+        &["worktree", "show", "--worktree", "absent.json"],
+    ] {
+        let (success, _, error) = text(root, args);
+        assert!(!success && error.contains("absent.json"), "{error}");
+    }
+}
+
+#[test]
+fn one_session_that_cannot_be_stopped_does_not_keep_the_others_running() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let made = ok(
+        root,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "fix", "--path", "fix",
+        ],
+    );
+    let head = made["worktree"]["head"].as_str().unwrap();
+    let ids = [1, 2, 3].map(|n| format!("00000000-0000-4000-8000-00000000000{n}"));
+    let sessions = ids
+        .each_ref()
+        .map(|id| running_session(root, id, &root.join("fix")));
+    // The second in every order of the list.
+    sessions[1]
+        .1
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON session BEGIN SELECT RAISE(ABORT,'no'); END",
+        )
+        .unwrap();
+    let (success, _, error) = text(
+        root,
+        &[
+            "worktree",
+            "remove",
+            "--worktree",
+            "fix",
+            "--expect-head",
+            head,
+        ],
+    );
+    assert!(!success && error.contains("may still run"), "{error}");
+    let stopped = sessions.each_ref().map(|(_, db)| {
+        db.query_row("SELECT stop FROM session", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    });
+    assert_eq!(stopped, [true, false, true]);
+}

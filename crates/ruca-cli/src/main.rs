@@ -795,12 +795,14 @@ fn stop_sessions(store: &Store, checkout: &Path) -> io::Result<()> {
         return Ok(());
     }
     let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+    let mut result = Ok(());
     for info in sessions.list()? {
         if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
-            sessions.open(info.id)?.stop()?;
+            // One that cannot be stopped does not keep the others running.
+            result = result.and(sessions.open(info.id).and_then(|s| s.stop()));
         }
     }
-    Ok(())
+    result
 }
 
 fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Workspace)> {
@@ -817,7 +819,8 @@ fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Wor
             .and_then(|s| s.strip_prefix("path:"))
             .map(Path::new)
             .unwrap_or(selector);
-        canonical_path(path)?
+        canonical_path(path)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
     };
     let mut matches = Vec::new();
     let mut failed_owner = None;
@@ -977,7 +980,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             )?;
         }
         Command::Profile(ProfileAction::Import { file }) => {
-            let data = store.import_profile(io::BufReader::new(std::fs::File::open(file)?))?;
+            let data = store.import_profile(io::BufReader::new(open(&file)?))?;
             let summary = format!(
                 "{} added, {} already present, {} remote, {} missing, {} worktrees archived, {} archived folders skipped",
                 data.projects.added,
@@ -1459,7 +1462,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             )?;
         }
         Command::Repo(Repo::Import { file }) => {
-            let input = std::fs::File::open(file)?;
+            let input = open(&file)?;
             let report = store.import_repos(io::BufReader::new(input))?;
             let summary = format!(
                 "Added {}, already registered {}, remote entries skipped {}",
