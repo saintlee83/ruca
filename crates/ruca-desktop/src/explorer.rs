@@ -2,6 +2,7 @@ pub(crate) mod copy;
 mod sparse;
 
 use crate::document::{Document, FileIdentity};
+use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,6 +69,9 @@ pub struct Explorer {
     /// Git's mark of each changed, untracked or ignored path, read with the tree: `M`, `A`,
     /// `D`, `U` for untracked, `C` for a conflict, `I` for ignored.
     marks: BTreeMap<PathBuf, char>,
+    /// The tree was read since the marks were asked for, and the marks being read.
+    marks_due: bool,
+    marking: Option<Job<BTreeMap<PathBuf, char>>>,
     /// How many entries a folder lists, past the first page of a large one.
     limits: BTreeMap<PathBuf, usize>,
     /// The folders that could not be read, with why.
@@ -236,7 +240,9 @@ impl Explorer {
             hide_ignored: false,
             follow_symlinks: false,
             hide_dotfiles: false,
-            marks: git_marks(path),
+            marks: BTreeMap::new(),
+            marks_due: true,
+            marking: None,
             limits: BTreeMap::new(),
             failed: BTreeMap::new(),
             folders: BTreeMap::new(),
@@ -294,6 +300,21 @@ impl Explorer {
         }
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
         Ok(Folder { entries, truncated })
+    }
+
+    /// Reads Git's marks again after the tree was read, on a worker: in a large repository Git
+    /// takes a second, and the tree is read after every change on disk. The last marks stay
+    /// until the new ones come.
+    pub fn read_marks(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
+            self.marking = None;
+            self.marks = result.unwrap_or_default();
+        }
+        if self.marks_due && self.marking.is_none() {
+            self.marks_due = false;
+            let path = self.path.clone();
+            self.marking = Some(Job::start(ctx, move || Ok(git_marks(&path))));
+        }
     }
 
     /// Closes every folder but the workspace's own, as Orca's Collapse All does.
@@ -386,7 +407,7 @@ impl Explorer {
     /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {
         self.scope.invalidate();
-        self.marks = git_marks(&self.path);
+        self.marks_due = true;
         for doc in &mut self.documents {
             if !doc.dirty() {
                 // A watcher echo must not invalidate a pending Undo on a
@@ -800,6 +821,32 @@ mod tests {
             assert!(e.rename(Path::new("README.md"), "NOTES.md").is_err());
         }
         assert_eq!(fs::read_to_string(root.join("Notes.md"))?, "two");
+        Ok(())
+    }
+
+    #[test]
+    fn git_s_marks_are_read_off_the_ui_thread() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        fs::write(tmp.path().join("new"), "")?;
+        let mut e = Explorer::open(tmp.path())?;
+        assert_eq!(e.mark(Path::new("new"), false), None);
+        let ctx = eframe::egui::Context::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while e.mark(Path::new("new"), false) != Some('U') {
+            assert!(std::time::Instant::now() < until, "no marks came");
+            e.read_marks(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // They stay while the next ones are read.
+        e.refresh()?;
+        e.read_marks(&ctx);
+        assert_eq!(e.mark(Path::new("new"), false), Some('U'));
         Ok(())
     }
 

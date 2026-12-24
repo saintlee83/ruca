@@ -838,6 +838,9 @@ impl Desktop {
                 self.error = Some(e.to_string());
             }
         }
+        if let Some(explorer) = &mut self.explorer {
+            explorer.read_marks(ui.ctx());
+        }
         self.sparse_explorer_toolbar(ui);
         // Orca's one search field: while it holds a query, file names and text cover the tree.
         if self.explorer_search(ui, &workspace, &toggle) {
