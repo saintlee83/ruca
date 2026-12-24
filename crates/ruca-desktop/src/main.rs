@@ -9883,6 +9883,7 @@ mod tests {
             matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
         );
         harness.state_mut().prompt = None;
+        harness.run_steps(1);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());
