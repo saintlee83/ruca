@@ -214,7 +214,14 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                             }
                         }
                     };
-                    if notice.stays.is_infinite() || more.dismissible {
+                    // With nothing under the title, the action sits beside it, outlined.
+                    let beside = notice
+                        .action
+                        .as_ref()
+                        .filter(|_| notice.detail.is_none() && more.quiet.is_none())
+                        .filter(|_| !more.running && more.tip.is_empty());
+                    let close = notice.stays.is_infinite() || more.dismissible;
+                    if close || beside.is_some() {
                         egui::Sides::new()
                             .shrink_left()
                             .truncate()
@@ -224,12 +231,26 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                                 } else {
                                     "Close"
                                 };
-                                if crate::controls::small_icon_button(ui, Icon::Close, label)
-                                    .clicked()
+                                if close
+                                    && crate::controls::small_icon_button(ui, Icon::Close, label)
+                                        .clicked()
                                 {
                                     if let Some(key) = more.closed {
                                         clicked(key);
                                     }
+                                    done = Some(at);
+                                }
+                                if let Some((label, key)) = beside
+                                    && ui
+                                        .add(
+                                            egui::Button::new(label)
+                                                .small()
+                                                .fill(egui::Color32::TRANSPARENT)
+                                                .stroke((1.0, p.border)),
+                                        )
+                                        .clicked()
+                                {
+                                    clicked(key);
                                     done = Some(at);
                                 }
                             });
@@ -258,7 +279,8 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                             }
                         }
                     }
-                    if let Some((label, key)) = &notice.action {
+                    if let Some((label, key)) = notice.action.as_ref().filter(|_| beside.is_none())
+                    {
                         let mut button = match &more.quiet {
                             Some((quiet, quiet_key)) => {
                                 let row = egui::Layout::right_to_left(egui::Align::Center);

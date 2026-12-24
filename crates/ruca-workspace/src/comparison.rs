@@ -41,7 +41,7 @@ fn root(worktree: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn command(path: &Path) -> Command {
+pub(crate) fn command(path: &Path) -> Command {
     let mut cmd = git::git(path);
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -193,7 +193,7 @@ fn tip(path: &Path, reference: &str) -> io::Result<String> {
     })
 }
 
-fn resolve(path: &Path, base: &Base) -> io::Result<(String, String)> {
+pub(crate) fn resolve(path: &Path, base: &Base) -> io::Result<(String, String)> {
     if let Base::Branch(reference) = base {
         return Ok((reference.clone(), tip(path, reference)?));
     }

@@ -2,6 +2,7 @@
 
 mod agents;
 mod card_drop;
+pub(crate) mod cleanup;
 pub(crate) mod display;
 mod options;
 mod sections;
@@ -4044,11 +4045,11 @@ impl Desktop {
                 }
             }
             if let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt
-                && force.poll(ctx, &held)
+                && let Some(error) = force.poll(ctx, &held)
             {
                 self.prompt = None;
-                self.error = None;
                 self.force_deleted(&path);
+                self.error = error;
                 return;
             }
         }
@@ -4641,8 +4642,13 @@ impl Desktop {
         Ok(())
     }
 
-    /// Lets go of a worktree whose checkout is gone.
+    /// Lets go of a worktree whose checkout is gone, and reads the workspaces again.
     fn forget_worktree(&mut self, path: &Path) {
+        self.let_go(path);
+        self.next = Some(Navigation::Refresh);
+    }
+
+    fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
@@ -4652,7 +4658,6 @@ impl Desktop {
                 }
             }
         }
-        self.next = Some(Navigation::Refresh);
     }
 }
 

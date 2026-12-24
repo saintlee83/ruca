@@ -649,7 +649,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 #### Other UI changes
 
-- [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
+- ✓ [S] Workspaces removed toast in one row with an outlined Review action — `sidebar/cleanup.rs, toast.rs` — It appears when a run of Review workspaces ends while its dialog is closed, and Review opens the result.
 - ✓ [S] Local main behind toast redesign (no icons) — `local_base.rs` — The 'Keep main up to date?' suggestion is offered for a checked-out base too.
 - ✓ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline and the collapsing sections of settings, the create dialog and Hidden projects use Orca's 200/180 ms. Sections elsewhere keep egui's timing. The files of a diff fold at once: a diff is laid out as one text, so a file has no height of its own to animate.
 - ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
@@ -826,7 +826,7 @@ The [usage guide](usage.md#workspaces) covers these controls. The table describe
 
 ## Open decisions
 
-- **Bulk workspace cleanup** (21 features with the force delete of one worktree, which is built). Decided on 2026-11-30 in a practical form: a cleanup list to review, and no deletion without a confirmation. Still open are multi-select batch delete, the Review workspaces cleanup dialog, size scan and automatic cleanup rules (all of which can remove uncommitted work).
+- **Bulk workspace cleanup** (21 features with the force delete of one worktree and the Review workspaces dialog, which are built). Decided on 2026-11-30 in a practical form: a cleanup list to review, and no deletion without a confirmation. The dialog lists every linked worktree with what holds it back, names what is lost before one confirmation, and deletes one after another. Still open are multi-select batch delete in the sidebar, the size scan and automatic cleanup rules.
 - **Ending sessions in bulk** (4 features). Add Kill all sessions, the PTY list with End selected, and terminal-service restart banners? Ruca has one worker per session and no daemon, so this is new destructive behavior.
 - **Deleting data outside the workspace** (3 features). Should Ruca delete agent history (~/.claude, ~/.codex) with a workspace, delete skill folders from agent directories, and offer an Uninstall that removes app data and hooks?
 - **Interactive chat provider protocol and MCP** (8 features, of which approval and question cards are built for Claude and Codex, and Plan mode for Claude). Decided on 2026-11-30: the chat runner becomes interactive. Claude turns from the desktop keep their input open now. Codex turns from the desktop in Ask for approval or Accept edits run over `codex app-server`; all others stay on `codex exec`. Plan mode has a switch and `/plan` in the composer: Claude changes no file while planning, shows its plan on a card, and goes on with the chat's own permission once the user approves it. Steer, the worker dock, MCP tray, repo MCP configs, fork/rewind and the other agents' approvals are still to come.

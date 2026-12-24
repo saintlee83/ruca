@@ -752,3 +752,26 @@ fn saved_capacity_serializes_concurrent_start_and_releases_after_exit() {
     assert_eq!(store.capacity(None).unwrap().available, Some(1));
     assert_eq!(store.capacity(Some(None)).unwrap().max_terminals, None);
 }
+
+#[test]
+fn nothing_starts_in_a_folder_that_is_being_deleted() {
+    use ruca_sessions::Store;
+    use ruca_workspace::index::activity;
+    use std::path::Path;
+    let temp = tempfile::tempdir().unwrap();
+    let (profile, gone) = (temp.path().join("profile"), temp.path().join("gone"));
+    let (inside, beside) = (gone.join("inside"), temp.path().join("gone-too"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir(&beside).unwrap();
+    let store = Store::at(&profile).unwrap();
+    let closed = activity::close(&profile, &gone).unwrap();
+    for folder in [&gone, &inside] {
+        let binary = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let started = store.start(folder, &["program".into()], binary);
+        let refused = started.err().unwrap().to_string();
+        assert!(refused.contains("being deleted"), "{refused}");
+    }
+    assert!(!activity::closed(&profile, &beside).unwrap());
+    drop(closed);
+    assert!(!activity::closed(&profile, &inside).unwrap());
+}

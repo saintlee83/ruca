@@ -9,6 +9,7 @@ use crate::updates::Updates;
 #[cfg(test)]
 mod tests;
 
+const REVIEW: &str = "Review workspaces";
 const CHECK: &str = "Check for updates…";
 pub(super) const ENTRIES: &[&str] = &[
     CHECK,
@@ -16,6 +17,7 @@ pub(super) const ENTRIES: &[&str] = &[
     WORKSPACE_FOLDER,
     "Workspace directory",
     "Folder per project",
+    REVIEW,
     "Default search engine",
     #[cfg(target_os = "macos")]
     crate::browser::idle::LABEL,
@@ -35,6 +37,7 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         "Getting started" => "checklist onboarding setup guide",
         "Workspace directory" => "workspace path worktree location worktree directory",
         "Folder per project" => "per project folders project subfolder",
+        REVIEW => "cleanup clean up delete worktrees manual",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
         #[cfg(target_os = "macos")]
         crate::browser::idle::LABEL => "browser memory saver sleep release idle inactive tabs",
@@ -93,6 +96,10 @@ impl Desktop {
             };
             if nav_row(ui, WORKSPACE_FOLDER, &place).clicked() {
                 self.settings_sub = Some(WORKSPACE_FOLDER);
+            }
+            let about = "See every worktree and choose which to delete";
+            if nav_row(ui, REVIEW, about).clicked() {
+                self.open_cleanup(ui.ctx());
             }
         });
         group(ui, "Browser", |ui| {
