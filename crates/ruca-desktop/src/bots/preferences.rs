@@ -44,6 +44,7 @@ pub(crate) struct Preferences {
     pub(super) order: Vec<Uuid>,
     pub(super) show: Show,
     pub(super) workspace_only: bool,
+    pub(super) hide_paused: bool,
     #[serde(deserialize_with = "known_provider")]
     pub(super) provider: Option<Provider>,
     pub(super) permission: Permission,
@@ -67,6 +68,7 @@ impl Default for Preferences {
             order: vec![],
             show: Show::default(),
             workspace_only: false,
+            hide_paused: false,
             provider: None,
             permission: Permission::Inherit,
             group_replies: BTreeMap::new(),

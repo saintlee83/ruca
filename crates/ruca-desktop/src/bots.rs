@@ -1,6 +1,7 @@
 //! Local bot navigation, chat history and owner settings.
 mod cards;
 mod catalog;
+mod delete;
 mod editor;
 mod groups;
 mod hand_over;
@@ -98,6 +99,7 @@ enum Ask {
     Link(Uuid, String),
     Hide(Uuid),
     Show(Uuid),
+    Delete(Uuid),
     Settings,
 }
 
@@ -216,6 +218,10 @@ impl Desktop {
                     if !self.settings.hidden_bots.contains(&id) {
                         self.settings.hidden_bots.push(id);
                     }
+                }
+                Ask::Delete(id) => {
+                    let bot = self.sessions.chats()?.bot(id)?;
+                    self.bot_list.deleting = Some(delete::Deleting::bot(ctx, &self.sessions, &bot));
                 }
                 Ask::Show(id) => self
                     .settings
