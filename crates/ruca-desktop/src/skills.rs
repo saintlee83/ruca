@@ -1,5 +1,6 @@
 //! Orca's Skills page: the agent skills found on this computer and in the open workspace,
 //! each a folder with a SKILL.md.
+mod codex_plugins;
 mod installs;
 mod plugin_sources;
 
@@ -28,7 +29,7 @@ pub(crate) struct Skill {
     pub agent: &'static str,
     pub global: bool,
     pub file: PathBuf,
-    /// The Claude plugin that brings it, when it is not in a skills folder.
+    /// The Claude or Codex plugin that brings it, when it is not in a skills folder.
     plugin: Option<String>,
     /// When its SKILL.md last changed, in milliseconds since the epoch.
     updated: Option<u64>,
@@ -107,15 +108,23 @@ fn collect(
 /// What the page lists: the skills of the folders, and those of the enabled plugins.
 fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
     let mut found = discover(home, workspace);
-    for (plugin, folder) in home
-        .into_iter()
-        .flat_map(|home| plugin_sources::folders(home, workspace))
-    {
+    let claude = home.map_or_else(Vec::new, |home| plugin_sources::folders(home, workspace));
+    let codex = home.map_or_else(Vec::new, |home| {
+        let codex = crate::terminal::home_folder(Some("CODEX_HOME"), ".codex");
+        codex_plugins::folders(&codex.unwrap_or_else(|| home.join(".codex")), workspace)
+    });
+    let claude = claude.into_iter().map(|found| ("claude", found));
+    let codex = codex.into_iter().map(|found| ("codex", found));
+    for (agent, (plugin, folder)) in claude.chain(codex) {
         let mut brought = vec![];
-        // A plugin can name the folder of a single skill too.
-        match read(&folder, "claude", true, Some(&plugin)) {
+        // A Claude plugin can name a folder of skills or that of a single one. For Codex each
+        // folder is a skill already.
+        match read(&folder, agent, true, Some(&plugin)) {
             Some(skill) => brought.push(skill),
-            None => collect(&folder, "claude", true, Some(&plugin), &mut brought),
+            None if agent == "claude" => {
+                collect(&folder, agent, true, Some(&plugin), &mut brought);
+            }
+            None => {}
         }
         brought.retain(|skill| !found.iter().any(|known| known.file == skill.file));
         found.append(&mut brought);

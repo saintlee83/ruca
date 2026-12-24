@@ -2,9 +2,9 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const MAX_METADATA: u64 = 4 << 20;
+pub(super) const MAX_METADATA: u64 = 4 << 20;
 
-fn json(path: &Path) -> Value {
+pub(super) fn json(path: &Path) -> Value {
     let small = path
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= MAX_METADATA);
@@ -13,6 +13,14 @@ fn json(path: &Path) -> Value {
         .flatten()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default()
+}
+
+/// Whether `path`, with every link in it followed, is inside `root`.
+pub(super) fn within(root: &Path, path: &Path) -> bool {
+    let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize()) else {
+        return false;
+    };
+    path.starts_with(root)
 }
 
 /// Where the plugin at `root` keeps skills: its `skills` folder and the ones its manifest adds,
@@ -32,10 +40,7 @@ fn skill_folders(root: &Path) -> Vec<PathBuf> {
             "." | "./" => root.to_owned(),
             path => root.join(path.strip_prefix("./")?),
         };
-        let inside = folder.canonicalize().ok()?;
-        inside
-            .starts_with(root.canonicalize().ok()?)
-            .then_some(folder)
+        within(root, &folder).then_some(folder)
     });
     std::iter::once(usual).chain(added).collect()
 }

@@ -181,3 +181,25 @@ fn a_plugin_s_skills_are_listed_apart() -> io::Result<()> {
     h.get_by_label("Claude plugin · viz");
     Ok(())
 }
+
+#[test]
+fn a_codex_plugin_s_skills_are_listed_and_open() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = fixture(root.path())?;
+    let codex = root.path().join("home/.codex");
+    let plugin = codex.join("plugins/cache/market/viz/1.0.0");
+    std::fs::create_dir_all(plugin.join("skills/chart"))?;
+    std::fs::create_dir(plugin.join(".codex-plugin"))?;
+    std::fs::write(plugin.join("skills/chart/SKILL.md"), "# Chart\n")?;
+    std::fs::write(plugin.join(".codex-plugin/plugin.json"), "{}")?;
+    std::fs::write(codex.join("config.toml"), "[plugins.\"viz@market\"]\n")?;
+    press(&mut h, "Refresh");
+    until(&mut h, |h| h.query_by_label("3 skills").is_some());
+    h.get_by_label("Plugin skills");
+    h.get_by_label("Codex plugin · viz");
+    press(&mut h, "Actions for chart");
+    press(&mut h, "View details");
+    h.get_by_label("About this skill");
+    h.get_by_label_contains("Plugin skill · Codex plugin · viz");
+    Ok(())
+}
