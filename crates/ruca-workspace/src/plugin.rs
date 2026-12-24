@@ -93,17 +93,16 @@ impl PluginFolder {
         opts.read(true);
         #[cfg(unix)]
         cap_std::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NONBLOCK);
-        read_artifact(self.0.open_with(path, &opts)?)
+        let file = self.0.open_with(path, &opts);
+        read_artifact(file.map_err(|e| missing(path, e))?)
     }
     pub fn json(&self, path: &str) -> io::Result<Value> {
-        Ok(serde_json::from_slice(&self.read(path)?)?)
+        parsed(path, &self.read(path)?)
     }
 
     pub fn worker_manifest(&self) -> io::Result<Value> {
-        Ok(serde_json::from_slice(&read_worker_file(
-            &self.0,
-            "orca-plugin.json",
-        )?)?)
+        let bytes = read_worker_file(&self.0, MANIFEST).map_err(|e| missing(MANIFEST, e))?;
+        parsed(MANIFEST, &bytes)
     }
 
     /// Snapshot candidate ES modules, including modules first imported dynamically at runtime.
@@ -112,6 +111,25 @@ impl PluginFolder {
         snapshot.collect(&self.0, "", 0)?;
         Ok(snapshot.sources)
     }
+}
+
+const MANIFEST: &str = "orca-plugin.json";
+
+/// Names the file that is not there: the user chose only its folder.
+fn missing(path: &str, e: io::Error) -> io::Error {
+    if e.kind() != io::ErrorKind::NotFound {
+        return e;
+    }
+    let message = if path == MANIFEST {
+        "No readable orca-plugin.json was found. Choose the plugin's root folder.".to_owned()
+    } else {
+        format!("{path} is missing from the plugin's folder.")
+    };
+    io::Error::new(e.kind(), message)
+}
+
+fn parsed(path: &str, bytes: &[u8]) -> io::Result<Value> {
+    serde_json::from_slice(bytes).map_err(|e| invalid(format!("{path} is not valid JSON: {e}")))
 }
 
 #[derive(Default)]
@@ -287,6 +305,28 @@ mod tests {
             panic!("worker admitted while disabled")
         });
         assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_is_no_plugin_is_refused_by_the_file_at_fault() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let (_, plugin) = PluginFolder::open_worker(folder.path())?;
+        for error in [plugin.worker_manifest(), plugin.json(MANIFEST)] {
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("Choose the plugin's root folder"), "{error}");
+        }
+        let error = plugin.json("themes/dawn.json").unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "themes/dawn.json is missing from the plugin's folder."
+        );
+        std::fs::write(folder.path().join(MANIFEST), "{")?;
+        let error = plugin.worker_manifest().unwrap_err().to_string();
+        assert!(
+            error.starts_with("orca-plugin.json is not valid JSON"),
+            "{error}"
+        );
         Ok(())
     }
 

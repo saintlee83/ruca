@@ -51,7 +51,15 @@ pub(super) fn check_runs(
     path: &Path,
     shown: &[Uuid],
 ) -> io::Result<()> {
-    let busy = sessions.list()?.iter().any(|s| {
+    let rows = sessions.list()?;
+    if let Some(s) = (rows.iter()).find(|s| s.unplaced() && !shown.contains(&s.id)) {
+        return Err(io::Error::other(format!(
+            "session {} may still run, and it cannot be told where. {}",
+            s.id,
+            s.error.as_deref().unwrap_or_default()
+        )));
+    }
+    let busy = rows.iter().any(|s| {
         live(s)
             // Windows spells a session's folder in its long form.
             && ruca_workspace::simplified_path(&s.cwd).starts_with(path)

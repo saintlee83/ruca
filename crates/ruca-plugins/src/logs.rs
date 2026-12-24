@@ -11,10 +11,25 @@ use std::{
 
 pub(super) fn initialize(db: &Connection) -> io::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS worker_log_identity (slot INTEGER PRIMARY KEY CHECK(slot=1), nonce TEXT NOT NULL);
-        INSERT OR IGNORE INTO worker_log_identity VALUES(1,lower(hex(randomblob(12))));
         CREATE TABLE IF NOT EXISTS worker_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT, worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
             ts INTEGER NOT NULL, level TEXT NOT NULL, line TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS worker_logs_by_id ON worker_logs(worker_id,seq);").map_err(io::Error::other)
+        CREATE INDEX IF NOT EXISTS worker_logs_by_id ON worker_logs(worker_id,seq);").map_err(io::Error::other)?;
+    // Only when it is missing: even an ignored insert waits for a plugin that runs.
+    let known: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_log_identity)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if !known {
+        db.execute(
+            "INSERT OR IGNORE INTO worker_log_identity VALUES(1,lower(hex(randomblob(12))))",
+            [],
+        )
+        .map_err(io::Error::other)?;
+    }
+    Ok(())
 }
 pub(super) fn record(
     db: &Connection,
