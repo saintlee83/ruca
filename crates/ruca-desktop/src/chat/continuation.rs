@@ -99,21 +99,18 @@ impl Continuation {
             return false;
         }
         ui.push_id(("continue-error", cut.number()), |ui| {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                "Couldn't continue this chat. Try again, or send a message.",
-            );
-            ui.horizontal(|ui| {
-                let retry = ui
+            let mut retry = false;
+            let said = "Couldn't continue this chat. Try again, or send a message.";
+            let icon = crate::icons::Icon::named("AlertCircle");
+            if super::notices::show(ui, icon, true, said, |ui| {
+                retry = ui
                     .small_button("Retry")
                     .on_hover_text("Retry Continue and keep this draft.")
                     .clicked();
-                if ui.small_button("Dismiss").clicked() {
-                    self.dismiss();
-                }
-                retry
-            })
-            .inner
+            }) {
+                self.dismiss();
+            }
+            retry
         })
         .inner
     }
