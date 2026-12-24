@@ -314,9 +314,11 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut h = crate::tests::window(root.path())?;
         let gate = root.path().join("go");
-        let script = "while [ ! -e \"$0\" ]; do sleep 0.02; done; tr a-z A-Z";
-        let args = vec!["-c".into(), script.into(), gate.display().to_string()];
-        let config = Formatter::selected(Path::new("/bin/sh"), args, vec!["notes".into()])?;
+        // Waits for the gate, then prints its input in capitals.
+        let script = r#"BEGIN { while ((getline l < ARGV[1]) < 0) system("sleep 0.02"); ARGV[1] = "" }
+            { printf "%s", toupper($0) }"#;
+        let args = vec![script.replace('\n', " "), gate.display().to_string()];
+        let config = Formatter::selected(Path::new("/usr/bin/awk"), args, vec!["notes".into()])?;
         let project = h.state().project.clone().unwrap();
         h.state().store.set_formatter(&project.path, Some(config))?;
 

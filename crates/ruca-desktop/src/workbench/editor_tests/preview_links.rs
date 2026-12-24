@@ -62,13 +62,15 @@ fn a_link_to_a_section_scrolls_to_its_heading_here_and_in_another_document() -> 
     assert_eq!(caret, notes.find("# Second").unwrap());
 
     // Opened rendered, the heading is what the view starts with.
+    // A click on the other tab takes the keyboard from the source first.
+    h.ctx.memory_mut(|m| m.surrender_focus(id));
     let tabs = h.state_mut().benches.get_mut(&folder).unwrap();
     let guide = tabs.index_of(&Tab::File("guide.md".into()).key()).unwrap();
     tabs.focus(guide);
     h.state_mut().previews.insert("notes.md".into());
     h.run_steps(4);
     follow(&mut h);
-    h.get_by_label("Second");
-    at_the_top(&h, "Second");
+    h.get_by_label("Second ");
+    at_the_top(&h, "Second ");
     Ok(())
 }
