@@ -297,6 +297,8 @@ pub(crate) struct Draft {
     id: egui::Id,
     at: Pos2,
     note: Note,
+    /// The lines it is about, which find their place again in another patch.
+    quoted: Vec<String>,
     editor: Editor,
 }
 
@@ -306,6 +308,7 @@ impl Draft {
             id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
             at,
             note,
+            quoted: vec![],
             editor: Editor::new(String::new()),
         }
     }
@@ -394,24 +397,24 @@ impl State {
 
     /// Takes over a note with text from another patch. It moves with its lines while they
     /// are in the same file exactly once, and otherwise keeps the place it was written for.
-    pub fn carry(&mut self, old: &Self, before: &str, text: &str, kinds: &[Line], files: &[File]) {
+    pub fn carry(&mut self, old: &Self, text: &str, kinds: &[Line], files: &[File]) {
         if !old.noting() {
             return;
         }
         self.draft.clone_from(&old.draft);
         self.frame = old.frame;
-        let (Some(draft), Some(span)) = (&old.draft, old.selected) else {
+        let Some(draft) = old.draft.as_ref().filter(|d| !d.quoted.is_empty()) else {
             return;
         };
-        let count = span.last - span.first + 1;
-        let quoted: Vec<_> = before.lines().skip(span.first).take(count).collect();
+        let count = draft.quoted.len();
         let lines: Vec<_> = text.lines().collect();
         let Some(file) = files.iter().position(|file| file.1 == draft.note.path) else {
             return;
         };
         let end = files.get(file + 1).map_or(lines.len(), |next| next.0);
         let section = &lines[files[file].0..end];
-        let mut found = (section.windows(count).enumerate()).filter(|(_, lines)| *lines == quoted);
+        let mut found =
+            (section.windows(count).enumerate()).filter(|(_, lines)| *lines == draft.quoted);
         let (Some((at, _)), None) = (found.next(), found.next()) else {
             return;
         };
@@ -647,7 +650,12 @@ impl State {
                 && let Some(note) = self.target(span, text, kinds, files)
             {
                 self.selected = Some(span);
-                self.draft = Some(Draft::new(pos, note));
+                let quoted = text.lines().skip(span.first);
+                let quoted = quoted.take(span.last - span.first + 1).map(str::to_owned);
+                self.draft = Some(Draft {
+                    quoted: quoted.collect(),
+                    ..Draft::new(pos, note)
+                });
             }
         }
         self.highlight(ui, &surface);

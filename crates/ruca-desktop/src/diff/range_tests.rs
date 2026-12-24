@@ -438,16 +438,24 @@ fn a_note_with_text_follows_its_lines_when_the_file_changes() {
         .replace("+20,5", "+20,6")
         .replace("+new first", "+inserted\n+new first");
     let gone = PATCH.replace("new second", "newer");
-    for (patch, lines) in [(moved, (Some(22), 24)), (gone, (Some(21), 23))] {
+    let none = String::new();
+    for (patches, lines) in [
+        (vec![&moved], (Some(22), 24)),
+        (vec![&gone], (Some(21), 23)),
+        // Another view without the file in between.
+        (vec![&none, &moved], (Some(22), 24)),
+    ] {
         let mut h = window(PATCH, false);
         let (from, to) = (line(&h, 21), line(&h, 23));
         drag(&mut h, from, to);
         text(&mut h, "mind this");
-        let mut next = DiffView::new(patch);
-        next.notes = true;
-        next.restore_sections(&h.state().view, false, false);
-        h.state_mut().view = next;
-        h.run_steps(3);
+        for patch in patches {
+            let mut next = DiffView::new(patch.clone());
+            next.notes = true;
+            next.restore_sections(&h.state().view, false, false);
+            h.state_mut().view = next;
+            h.run_steps(3);
+        }
         h.key_press(Key::Enter);
         h.run_steps(3);
         let note = &h.state().saved[0];

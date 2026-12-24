@@ -149,13 +149,7 @@ impl DiffView {
 
     /// Goes on with a note that has text, begun on another patch.
     pub(crate) fn carry_note(&mut self, old: &Self) {
-        (self.comments).carry(
-            &old.comments,
-            &old.text,
-            &self.text,
-            &self.lines,
-            &self.files,
-        );
+        (self.comments).carry(&old.comments, &self.text, &self.lines, &self.files);
     }
 
     /// A note being written stays while its own file's section is the same: its line numbers
