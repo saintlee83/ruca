@@ -156,3 +156,83 @@ fn every_agent_page_is_of_an_agent_ruca_can_start() {
         );
     }
 }
+
+/// A hint disappears with the first letter and a label beside a field is not tied to it.
+#[test]
+fn every_field_and_slider_has_a_name() -> io::Result<()> {
+    use eframe::egui::accesskit::Role;
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    let mut nameless = vec![];
+    // Every section, then the project's page.
+    for pane in Pane::all().map(Some).chain([None]) {
+        if let Some(pane) = pane {
+            open(&mut h, pane);
+        } else {
+            let project = h.state().projects[0].clone();
+            let mut page = h.state().project_page(project);
+            page.presets.push(Default::default());
+            h.state_mut().settings_project = Some(page);
+            h.run_steps(6);
+        }
+        if let Some(folded) = match pane {
+            Some(Pane::Agents) => Some("Details"),
+            Some(Pane::Git) => Some("Action recipes"),
+            _ => None,
+        } {
+            h.get_all_by_label(folded).next().unwrap().click();
+            h.run_steps(12);
+        }
+        for role in [Role::TextInput, Role::MultilineTextInput, Role::Slider] {
+            for node in h.query_all(By::new().role(role)) {
+                let node = node.accesskit_node();
+                let named = node.label().is_some_and(|name| !name.trim().is_empty());
+                if !named {
+                    nameless.push(format!(
+                        "{:?}: {role:?} {:?}",
+                        pane.map(Pane::title),
+                        node.placeholder()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(nameless.is_empty(), "{nameless:#?}");
+    Ok(())
+}
+
+#[test]
+fn diagnostics_are_read_off_the_ui_thread() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    h.state_mut().settings_pane = Pane::Advanced;
+    h.step();
+    assert!(h.state().diagnosing.is_some() && h.state().diagnostics.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while h.state().diagnostics.is_none() {
+        assert!(std::time::Instant::now() < deadline, "no diagnostics");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    h.step();
+    assert!(h.query_by_label("Checking…").is_none());
+    assert!(!h.state().diagnostics.as_ref().unwrap().2.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_quick_command_is_deleted_only_after_it_is_confirmed() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    open(&mut h, Pane::QuickCommands);
+    for (answer, left) in [("Cancel", 1), ("Delete", 0)] {
+        h.get_by_label("Delete").click();
+        h.run_steps(4);
+        h.get_by_label_contains("This quick command will be removed");
+        let button = h.get_all_by_label(answer).last().unwrap();
+        button.click();
+        h.run_steps(4);
+        assert_eq!(h.state().settings.quick_commands.len(), left, "{answer}");
+    }
+    Ok(())
+}

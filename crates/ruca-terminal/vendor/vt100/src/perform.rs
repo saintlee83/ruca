@@ -169,6 +169,7 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                         // Parser::process can see whether zero was explicit.
                         self.keyboard_query_or_reply = true;
                     }
+                    'C' if is_bare(params) => self.past_end(),
                     'J' => self
                         .decsed(canonicalize_params_1(params, 0), unhandled),
                     'K' => self

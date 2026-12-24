@@ -557,6 +557,8 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
         std::thread::sleep(Duration::from_millis(10));
     }
     let terminal = Terminal::attach(session)?;
+    let size = |terminal: &Terminal| terminal.session.with_screen(|s| s.size());
+    let attached = size(&terminal);
     let id = terminal.input_id();
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(820., 420.))
@@ -574,6 +576,12 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
     assert!(!h.state().focused);
     h.state_mut().grab_focus();
     h.step();
+    // The pane's own size comes with a later read, and ends a selection made before.
+    while size(h.state()) == attached {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
     // Copy with a selection produces a single clipboard command. Neither its
     // press nor its matching key release should reach the waiting PTY.
     h.state_mut().select_all();

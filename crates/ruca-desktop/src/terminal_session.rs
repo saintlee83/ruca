@@ -995,16 +995,44 @@ mod tests {
         .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
         {
             let (mut worker, mut attached) = (make(), make());
-            worker.process(format!("{region}{line}").as_bytes());
+            // The program's own saved cursor stays what it was.
+            worker.process(format!("\x1b[1;2H\x1b7{region}{line}").as_bytes());
             attached.process(worker.screen().state_formatted().as_bytes());
-            for _ in 0..2 {
+            for after in ["", "X", "X", "\x1b8Y"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
                 assert_eq!(
                     attached.screen().contents_formatted(),
                     worker.screen().contents_formatted(),
-                    "{region:?} {line:?}"
+                    "{region:?} {line:?} {after:?}"
                 );
-                worker.process(b"X");
-                attached.process(b"X");
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_what_a_program_saved_with_the_cursor() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(4), n(12), 24, Titles::default());
+        let start = "\x1b(0q\x1b(Bq\x1b[2;3r";
+        for saved in [
+            "",
+            "\x1b[2;4H\x1b[31m\x1b(0\x1b7",
+            "\x1b)0\x0e\x1b[?6h\x1b[2;2H\x1b7",
+            "\x1b[2;1Habcdefghijkl\x1b7",
+        ] {
+            let (mut worker, mut attached) = (make(), make());
+            worker.process(format!("{start}{saved}\x1b[m\x1b(B\x0f\x1b[?6l\x1b[4;5Hq").as_bytes());
+            attached.process(b"\x1b[3;3H\x1b)0\x0e\x1b[32m\x1b7");
+            attached.process(worker.screen().state_formatted().as_bytes());
+            for after in ["q", "\x1b8q", "\x1b[2;1Hx"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
+                assert_eq!(
+                    attached.screen().contents_formatted(),
+                    worker.screen().contents_formatted(),
+                    "{saved:?} {after:?}"
+                );
             }
         }
     }
