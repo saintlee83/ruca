@@ -607,7 +607,7 @@ fn project_name_problem(name: &str, parent: &str) -> Option<String> {
         return Some("Use a folder name, not a path.".to_owned());
     }
     let parent = parent.trim();
-    (!parent.is_empty() && Path::new(parent).join(name).exists())
+    (!parent.is_empty() && provision::expand_home(parent).join(name).exists())
         .then(|| format!("A folder named {name} is already there."))
 }
 
@@ -3194,15 +3194,19 @@ impl Desktop {
                                     url,
                                     name,
                                 } => match step {
-                                    // A folder without Git is asked about first.
-                                    AddStep::Start
-                                        if !Path::new(path.trim()).join(".git").exists()
-                                            && Path::new(path.trim()).is_dir() =>
-                                    {
-                                        *step = AddStep::Folder;
-                                    }
                                     AddStep::Start | AddStep::Folder => {
-                                        add = Some(PathBuf::from(path.trim()));
+                                        match provision::typed_folder(path) {
+                                            // A folder without Git is asked about first.
+                                            Ok(folder)
+                                                if *step == AddStep::Start
+                                                    && !folder.join(".git").exists()
+                                                    && folder.is_dir() =>
+                                            {
+                                                *step = AddStep::Folder;
+                                            }
+                                            Ok(folder) => add = Some(folder),
+                                            Err(e) => self.error = Some(e.to_string()),
+                                        }
                                     }
                                     AddStep::Clone => {
                                         provision =
@@ -3277,8 +3281,7 @@ impl Desktop {
                                                 source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
-                                                path: (!path.is_empty())
-                                                    .then(|| PathBuf::from(path.as_str()))
+                                                path: provision::typed_destination(project, path)
                                                     .or_else(|| {
                                                         workspace_destination(
                                                             &self.settings,

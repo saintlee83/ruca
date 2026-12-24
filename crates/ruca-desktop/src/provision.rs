@@ -17,6 +17,39 @@ pub(crate) struct Provision {
     cancel: Arc<AtomicBool>,
 }
 
+/// A typed path, with `~` as the home folder.
+pub(crate) fn expand_home(typed: &str) -> PathBuf {
+    let typed = typed.trim();
+    match (typed.strip_prefix('~'), std::env::home_dir()) {
+        (Some(""), Some(home)) => home,
+        (Some(rest), Some(home)) if rest.starts_with(std::path::is_separator) => {
+            home.join(rest.trim_start_matches(std::path::is_separator))
+        }
+        _ => typed.into(),
+    }
+}
+
+/// A typed folder. Orca refuses a relative one too: the app is in no folder the user knows of.
+pub(crate) fn typed_folder(typed: &str) -> io::Result<PathBuf> {
+    let folder = expand_home(typed);
+    if folder.is_absolute() {
+        return Ok(folder);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "{} is not a whole path. Start it at the top folder or with ~/.",
+            typed.trim()
+        ),
+    ))
+}
+
+/// Where a new worktree's typed destination is, none without one. A relative one is inside the
+/// project, as a relative workspace directory is.
+pub(crate) fn typed_destination(project: &Project, typed: &str) -> Option<PathBuf> {
+    (!typed.trim().is_empty()).then(|| project.path.join(expand_home(typed)))
+}
+
 impl Provision {
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -59,7 +92,7 @@ impl Desktop {
                     std::fs::create_dir_all(&parent)?;
                     parent
                 }
-                parent => PathBuf::from(parent),
+                parent => typed_folder(parent)?,
             };
             store.provision_until(&parent.join(name), ProjectKind::Git, source, &stop)
         });

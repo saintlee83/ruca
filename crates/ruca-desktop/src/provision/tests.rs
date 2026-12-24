@@ -1,21 +1,7 @@
 use super::*;
 use crate::{AddStep, Form, tests::window};
 use egui_kittest::{Harness, kittest::Queryable};
-use std::{fs, net::TcpListener, path::Path, time::Instant};
-
-/// A server that takes a connection and never answers, and a repository's URL on it.
-fn silent() -> io::Result<(TcpListener, String)> {
-    let server = TcpListener::bind("127.0.0.1:0")?;
-    let url = format!("https://{}/demo.git", server.local_addr()?);
-    Ok((server, url))
-}
-
-fn entries(folder: &Path) -> Vec<String> {
-    fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect()
-}
+use std::time::Instant;
 
 /// Draws until `done`.
 fn until(h: &mut Harness<'_, Desktop>, done: impl Fn(&Desktop) -> bool) {
@@ -26,22 +12,6 @@ fn until(h: &mut Harness<'_, Desktop>, done: impl Fn(&Desktop) -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
     h.run_steps(2);
-}
-
-#[test]
-fn quitting_during_a_clone_leaves_no_hidden_folder() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let mut h = window(root.path())?;
-    let parent = root.path().join("clones");
-    fs::create_dir(&parent)?;
-    let (_server, url) = silent()?;
-    let ctx = h.ctx.clone();
-    h.state_mut()
-        .start_provision(&ctx, parent.display().to_string(), String::new(), url);
-    until(&mut h, |_| !entries(&parent).is_empty());
-    h.state().end_provision();
-    assert_eq!(entries(&parent), Vec::<String>::new());
-    Ok(())
 }
 
 fn clone_form(h: &mut Harness<'_, Desktop>, parent: &str, url: &str) {
@@ -76,30 +46,6 @@ fn press_at(h: &mut Harness<'_, Desktop>, pos: egui::Pos2) {
 }
 
 #[test]
-fn a_clone_is_cancelled_from_its_dialog() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let mut h = window(root.path())?;
-    let parent = root.path().join("clones");
-    fs::create_dir(&parent)?;
-    let (_server, url) = silent()?;
-    for button in ["Cancel", "Back"] {
-        clone_form(&mut h, &parent.display().to_string(), &url);
-        until(&mut h, |_| !entries(&parent).is_empty());
-        h.get_by_label("Cloning…");
-        // A click beside the dialog keeps the clone.
-        press_at(&mut h, egui::pos2(5.0, 795.0));
-        assert!(h.state().form.is_some());
-        press(&mut h, button);
-        until(&mut h, |app| app.provision.is_none());
-        assert_eq!(entries(&parent), Vec::<String>::new());
-        assert_eq!(h.state().error, None);
-        assert_eq!(h.state().form.is_some(), button == "Back");
-    }
-    assert_eq!(h.state().projects.len(), 1);
-    Ok(())
-}
-
-#[test]
 fn a_failed_clone_keeps_what_was_typed_and_says_why() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -116,4 +62,90 @@ fn a_failed_clone_keeps_what_was_typed_and_says_why() -> io::Result<()> {
     assert!(why.contains("Expected an existing local path"), "{why}");
     h.get_by_label("Clone");
     Ok(())
+}
+
+#[test]
+fn a_typed_folder_starts_at_the_home_folder_or_the_top() -> io::Result<()> {
+    let home = std::env::home_dir().unwrap();
+    assert_eq!(expand_home(" ~/code/app "), home.join("code/app"));
+    assert_eq!(expand_home("~"), home);
+    assert_eq!(expand_home("~other/app"), PathBuf::from("~other/app"));
+    assert!(typed_folder("~other/app").is_err());
+
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = &h.state().projects[0];
+    assert_eq!(typed_destination(project, " "), None);
+    assert_eq!(typed_destination(project, "~/w"), Some(home.join("w")));
+    assert_eq!(
+        typed_destination(project, "trees/topic"),
+        Some(project.path.join("trees/topic"))
+    );
+    let source = root.path().join("project").display().to_string();
+    clone_form(&mut h, "no/such/parent", &source);
+    until(&mut h, |app| app.provision.is_none());
+    let why = h.state().error.clone().unwrap();
+    assert!(why.contains("no/such/parent is not a whole path"), "{why}");
+    Ok(())
+}
+
+/// On Windows the Git that is stopped can leave a helper behind, which holds the folder.
+#[cfg(unix)]
+mod cancelled {
+    use super::*;
+    use std::{fs, net::TcpListener, path::Path};
+
+    /// A server that takes a connection and never answers, and a repository's URL on it.
+    fn silent() -> io::Result<(TcpListener, String)> {
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("https://{}/demo.git", server.local_addr()?);
+        Ok((server, url))
+    }
+
+    fn entries(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn quitting_during_a_clone_leaves_no_hidden_folder() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let parent = root.path().join("clones");
+        fs::create_dir(&parent)?;
+        let (_server, url) = silent()?;
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .start_provision(&ctx, parent.display().to_string(), String::new(), url);
+        until(&mut h, |_| !entries(&parent).is_empty());
+        h.state().end_provision();
+        assert_eq!(entries(&parent), Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_clone_is_cancelled_from_its_dialog() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let parent = root.path().join("clones");
+        fs::create_dir(&parent)?;
+        let (_server, url) = silent()?;
+        for button in ["Cancel", "Back"] {
+            clone_form(&mut h, &parent.display().to_string(), &url);
+            until(&mut h, |_| !entries(&parent).is_empty());
+            h.get_by_label("Cloning…");
+            // A click beside the dialog keeps the clone.
+            press_at(&mut h, egui::pos2(5.0, 795.0));
+            assert!(h.state().form.is_some());
+            press(&mut h, button);
+            until(&mut h, |app| app.provision.is_none());
+            assert_eq!(entries(&parent), Vec::<String>::new());
+            assert_eq!(h.state().error, None);
+            assert_eq!(h.state().form.is_some(), button == "Back");
+        }
+        assert_eq!(h.state().projects.len(), 1);
+        Ok(())
+    }
 }
