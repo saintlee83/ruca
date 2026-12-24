@@ -219,6 +219,8 @@ The list also shows the commands, monitors and workflows that Claude runs in the
 
 A subagent, command, monitor or workflow that failed stays in the list with its reason, also after its turn, until you choose **Clear**. **Clear failed** clears several. The list shows the four newest failures of the last four hours. A cleared one does not come back when you reopen the chat, and the transcript keeps it. What you stopped is not a failure.
 
+The workers of an agent run stand first in the list of the chat whose agent created the run. Choose one to open its chat. **Stop** in its row ends that worker only: the other workers and the agent that coordinates them go on, and that agent reads that the owner stopped it when it next looks at the worker. Tasks that need the stopped one do not start. If the worker had already ended, Ruca says so and leaves its result as it is. **Copy error** in the row of a failed worker copies all it reported.
+
 In a bot's chat, **Other chats** at the end of the list shows the tasks this chat handed to other bots, while they run. Choose one to open its chat; it is stopped there.
 
 Stopping a turn, of any agent, also ends the commands and servers the agent started for it, even those it put in the background. The same happens when the turn fails or its agent crashes. On macOS and Linux, a command that an agent left running in the background when its turn completed goes on; stop it where you would stop any other program. Other chats and terminals that the agent opened through Ruca go on too.

@@ -1,7 +1,8 @@
 //! Orca's chip over the transcript's end while workers of the chat's runs, subagents or background
 //! commands run or have failed, opened to one row for each: the workers first, the commands under a
 //! heading of their own, then the tasks that run in other chats. A row leads to where it stands
-//! among the steps, or to its chat. A failed one stays until it is cleared.
+//! among the steps, or to its chat. A failed one stays until it is cleared. A worker is
+//! stopped from its row alone, never with the rest.
 use super::{
     super::{
         Turn, Uuid,
@@ -12,20 +13,26 @@ use super::{
     },
     Folds, Key, Place, State, Stop, ending, note, refused, stop_button,
 };
-use crate::{icons::Icon, job::Job};
-use egui::{Align2, FontId, Rect, RectAlign, RichText, Ui, vec2};
+use crate::{icons::Icon, job::Job, toast};
+use egui::{Align2, FontId, Rect, RectAlign, RichText, Ui, UiBuilder, vec2};
 use ruca_sessions::{
     Store,
     chat::subagents::dock::{Call, Dock, Handed},
 };
-use std::{collections::HashSet, io};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    io,
+};
 
 /// The chip's height and its gap to the transcript's end.
 const HEIGHT: f32 = 24.0;
 const GAP: f32 = 8.0;
+/// The notice that a worker was over before its Stop.
+pub(super) const OVER: &str = "worker-over";
 
 /// In the order they are listed.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Kind {
     Worker,
     Subagent,
@@ -33,9 +40,16 @@ enum Kind {
     Elsewhere,
 }
 
+#[derive(Hash)]
 enum Lead {
     Step(Key),
     Chat(Target),
+}
+
+/// What a Stop ends: what a step of the running turn started, or a run's worker.
+enum Ends {
+    Step(String),
+    Worker(Call),
 }
 
 pub(in crate::chat) struct Row {
@@ -44,8 +58,10 @@ pub(in crate::chat) struct Row {
     name: String,
     /// How long it has run, or why it failed.
     beside: Option<String>,
-    stop: Option<(String, Stop)>,
+    stop: Option<(Ends, Stop)>,
     failed: Option<Call>,
+    /// All that a failed worker said, to copy.
+    error: Option<String>,
 }
 
 /// What is read beside the turns, off the UI thread, and what was cleared.
@@ -56,6 +72,10 @@ pub(super) struct Beside {
     /// Hidden from the press on, whatever a read that began before it says.
     cleared: HashSet<Call>,
     clearing: Vec<(Vec<Call>, Job<()>)>,
+    stopping: Vec<(Call, String, Job<bool>)>,
+    /// Workers whose Stop has ended. A read that began before it still lists them.
+    over: HashSet<Call>,
+    refused: HashMap<Call, String>,
 }
 
 impl Folds {
@@ -112,6 +132,54 @@ impl Folds {
         });
         outcome
     }
+
+    /// Stops the workers that were pressed, and takes in how that went.
+    pub(in crate::chat) fn stop_workers(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        chat: Uuid,
+    ) {
+        let beside = &mut self.beside;
+        for (call, name) in self.halted.drain(..) {
+            beside.refused.remove(&call);
+            let (sessions, asked) = (sessions.clone(), call.clone());
+            let job = Job::start(ctx, move || sessions.chats()?.stop_run_worker(chat, &asked));
+            beside.stopping.push((call, name, job));
+        }
+        beside.stopping.retain(|(call, name, job)| {
+            let Some(done) = job.poll() else {
+                return true;
+            };
+            match done {
+                Ok(stopped) => {
+                    beside.over.insert(call.clone());
+                    if !stopped {
+                        let text = format!("{name} had already ended");
+                        let card = toast::Card::default();
+                        toast::card(ctx, OVER, text, "", None, card, toast::STAYS);
+                    }
+                }
+                Err(error) => {
+                    let why = format!("It could not be stopped. Try again. {error}");
+                    beside.refused.insert(call.clone(), why);
+                }
+            }
+            false
+        });
+    }
+}
+
+impl Beside {
+    fn stop(&self, call: &Call) -> Stop {
+        if self.stopping.iter().any(|(asked, ..)| asked == call) {
+            Stop::Asked
+        } else if let Some(why) = self.refused.get(call) {
+            Stop::Refused(why.clone())
+        } else {
+            Stop::Offered
+        }
+    }
 }
 
 /// Its bot and what it works on, and the way to its chat.
@@ -152,8 +220,10 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
                     },
                     name: name.clone(),
                     beside: timing::clock(step, true, now),
-                    stop: folds.stoppable(turn.session, step),
+                    stop: (folds.stoppable(turn.session, step))
+                        .map(|(call, stop)| (Ends::Step(call), stop)),
                     failed: None,
+                    error: None,
                 });
             }
             if let Some(agent) = &step.agent {
@@ -178,11 +248,15 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
             beside: Some(failure.reason.clone()),
             stop: None,
             failed: Some(failure.call.clone()),
+            error: None,
         }));
         let took = |task: &Handed| timing::took(now.saturating_sub(task.since_ms), false);
         let workers = dock.workers.iter().filter(|worker| {
-            let failed = worker.failed.as_ref();
-            failed.is_none_or(|(call, _)| !folds.beside.cleared.contains(call))
+            let gone = match worker.failed {
+                Some(_) => &folds.beside.cleared,
+                None => &folds.beside.over,
+            };
+            !gone.contains(&worker.call)
         });
         found.extend(workers.map(|worker| {
             let (name, lead) = task(&worker.task);
@@ -191,12 +265,16 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
                 kind: Kind::Worker,
                 name,
                 beside: match &worker.failed {
-                    Some((_, why)) => Some(bot_cards::line(why)),
+                    Some(why) => Some(bot_cards::line(why.lines().next().unwrap_or(""))),
                     None if worker.queued => Some("Starting…".to_owned()),
                     None => took(&worker.task),
                 },
-                stop: None,
-                failed: worker.failed.as_ref().map(|(call, _)| call.clone()),
+                stop: (worker.failed.is_none()).then(|| {
+                    let call = worker.call.clone();
+                    (Ends::Worker(call), folds.beside.stop(&worker.call))
+                }),
+                failed: worker.failed.as_ref().map(|_| worker.call.clone()),
+                error: worker.failed.clone(),
             }
         }));
         found.extend(dock.handed.iter().map(|handed| {
@@ -208,6 +286,7 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
                 beside: took(handed),
                 stop: None,
                 failed: None,
+                error: None,
             }
         }));
     }
@@ -300,6 +379,24 @@ impl Folds {
     }
 }
 
+/// Draws a row whose buttons are named by `key` rather than by their place, as a child's are: when
+/// the list changes, a held press or the focus would pass to the row that takes its place.
+fn keyed<R>(ui: &mut Ui, key: impl Hash, row: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut builder = UiBuilder::new()
+        .layer_id(ui.layer_id())
+        .max_rect(ui.available_rect_before_wrap())
+        .style(ui.style().clone());
+    if ui.is_sizing_pass() {
+        builder = builder.sizing_pass().invisible();
+    }
+    let mut child = Ui::new(ui.ctx().clone(), ui.id().with(key), builder);
+    child.set_clip_rect(ui.clip_rect());
+    child.set_opacity(ui.opacity());
+    let drawn = row(&mut child);
+    ui.advance_cursor_after_rect(child.min_rect());
+    drawn
+}
+
 fn line(ui: &mut Ui, run: &Row) -> bool {
     let p = theme::palette(ui.ctx());
     let fill = controls::RowFill {
@@ -311,6 +408,7 @@ fn line(ui: &mut Ui, run: &Row) -> bool {
     let beside = beside.unwrap_or(if stopping { "Stopping…" } else { "" });
     let label = match (&run.lead, &run.failed) {
         (Lead::Chat(_), Some(_)) => format!("Open the chat of {}, failed: {beside}", run.name),
+        (Lead::Chat(_), _) if stopping => format!("Open the chat of {}, stopping", run.name),
         (Lead::Chat(_), _) => format!("Open the chat of {}, running", run.name),
         (_, Some(_)) => format!("Go to {}, failed: {beside}", run.name),
         _ => format!("Go to {}", run.name),
@@ -352,9 +450,30 @@ fn line(ui: &mut Ui, run: &Row) -> bool {
     response.on_hover_text(hover).clicked()
 }
 
+/// The row of a failure, with a button for all that a worker said.
+fn copyable(ui: &mut Ui, run: &Row) -> bool {
+    let Some(error) = &run.error else {
+        return line(ui, run);
+    };
+    let row = |ui: &mut Ui| line(ui, run);
+    let (led, copied) = ending(ui, 26.0, row, |ui| {
+        let label = format!("Copy the error of {}", run.name);
+        controls::small_icon_button_tip(ui, Icon::Copy, &label, "Copy error")
+    });
+    if copied {
+        toast::copy(ui.ctx(), error, "error");
+    }
+    led
+}
+
 /// Orca's Stop all atop the list, which asks for no confirmation, and Clear failed for several.
 fn head(ui: &mut Ui, rows: &[Row], pressed: &mut Vec<String>, clear: &mut Vec<Call>) {
-    let stops = || rows.iter().filter_map(|run| run.stop.as_ref());
+    let stops = || {
+        rows.iter().filter_map(|run| match &run.stop {
+            Some((Ends::Step(call), stop)) => Some((call, stop)),
+            _ => None,
+        })
+    };
     let failed = || rows.iter().filter_map(|run| run.failed.as_ref());
     let (stoppable, several) = (stops().next().is_some(), failed().count() > 1);
     if !stoppable && !several {
@@ -390,7 +509,7 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
         return;
     }
     let p = theme::palette(ui.ctx());
-    let (mut asked, mut pressed, mut clear) = (None, vec![], vec![]);
+    let (mut asked, mut pressed, mut halted, mut clear) = (None, vec![], vec![], vec![]);
     egui::Area::new(ui.id().with("subagent-dock"))
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(viewport.center_bottom() - vec2(0.0, GAP))
@@ -443,30 +562,33 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
                             }
                             note(ui, heading);
                         }
-                        let (led, stopped) = match (&run.stop, &run.failed) {
-                            (Some((_, stop)), _) => {
-                                stop_button(ui, &run.name, stop, 26.0, |ui| line(ui, &run))
+                        let key = (&run.lead, run.kind, run.failed.is_some());
+                        let led = keyed(ui, key, |ui| match (&run.stop, &run.failed) {
+                            (Some((ends, stop)), _) => {
+                                let row = |ui: &mut Ui| line(ui, &run);
+                                let (led, stopped) = stop_button(ui, &run.name, stop, 26.0, row);
+                                refused(ui, stop);
+                                match ends {
+                                    _ if !stopped => {}
+                                    Ends::Step(call) => pressed.push(call.clone()),
+                                    Ends::Worker(call) => {
+                                        halted.push((call.clone(), run.name.clone()));
+                                    }
+                                }
+                                led
                             }
                             (_, Some(call)) => {
-                                let label = format!("Clear {}", run.name);
-                                let button = |ui: &mut Ui| {
-                                    controls::small_icon_button_tip(
-                                        ui,
-                                        Icon::Close,
-                                        &label,
-                                        "Clear",
-                                    )
-                                };
-                                let (led, cleared) = ending(ui, 26.0, |ui| line(ui, &run), button);
+                                let row = |ui: &mut Ui| copyable(ui, &run);
+                                let (led, cleared) = ending(ui, 26.0, row, |ui| {
+                                    let label = format!("Clear {}", run.name);
+                                    let icon = Icon::Close;
+                                    controls::small_icon_button_tip(ui, icon, &label, "Clear")
+                                });
                                 clear.extend(cleared.then(|| call.clone()));
-                                (led, false)
+                                led
                             }
-                            _ => (line(ui, &run), false),
-                        };
-                        if let Some((call, stop)) = &run.stop {
-                            refused(ui, stop);
-                            pressed.extend(stopped.then(|| call.clone()));
-                        }
+                            _ => line(ui, &run),
+                        });
                         if led {
                             asked = Some(run.lead);
                             ui.close();
@@ -476,6 +598,7 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
             });
         });
     folds.pressed.extend(pressed);
+    folds.halted.extend(halted);
     folds.clear.extend(clear);
     match asked {
         Some(Lead::Step(key)) => {

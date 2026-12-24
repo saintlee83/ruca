@@ -34,6 +34,47 @@ impl Fixture {
         (self.chats.db.last_insert_rowid() as u64, session)
     }
 
+    /// A bot with the saved task Build.
+    fn builder(&self) -> io::Result<Uuid> {
+        let role = Role {
+            name: "Builder".into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let bot = self
+            .chats
+            .register_bot(self.root.path(), Provider::Claude, role)?;
+        self.chats.save_prompt(bot, "Build", "Build it")?;
+        Ok(bot)
+    }
+
+    /// A worker's task, chat and session, reserved as a run does it, without an agent.
+    fn worker(&self, bot: Uuid, run: Uuid) -> io::Result<(Uuid, Uuid, Uuid)> {
+        let id = Uuid::new_v4();
+        self.chats.runs(self.root.path())?.add_task(
+            run,
+            Plan {
+                id,
+                bot,
+                saved: "Build".into(),
+                parent: None,
+                requires: vec![],
+            },
+        )?;
+        let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
+        let named = self.chats.bot(bot)?;
+        let (chat, session, turn) = self.chats.reserve_task(&tx, &named, "Build", "Build it")?;
+        tx.execute(
+            "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,?)",
+            params![id.to_string(), chat.to_string(), turn, now()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok((id, chat, session))
+    }
+
     fn failed(&self) -> Vec<(String, String)> {
         let dock = self.chats.dock(self.chat).unwrap();
         let failed = dock.failed.into_iter();
@@ -212,17 +253,7 @@ fn a_task_handed_to_another_bot_is_listed_while_its_worker_lives() -> io::Result
 fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else() -> io::Result<()>
 {
     let f = Fixture::new()?;
-    let role = Role {
-        name: "Builder".into(),
-        purpose: "Test".into(),
-        watches: None,
-        does: None,
-        reports: None,
-    };
-    let bot = f
-        .chats
-        .register_bot(f.root.path(), Provider::Claude, role)?;
-    f.chats.save_prompt(bot, "Build", "Build it")?;
+    let bot = f.builder()?;
     let runs = f.chats.runs(f.root.path())?;
     let (run, old) = (Uuid::new_v4(), Uuid::new_v4());
     runs.create_in(Some(f.chat), run, "Ship")?;
@@ -231,30 +262,7 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
     // Repeated from another chat, a run keeps the chat it has.
     runs.create_in(Some(other), run, "Ship")?;
     runs.create_in(Some(other), old, "Before this was kept")?;
-    // Reserved as a run does it, without an agent.
-    let start = |run: Uuid| -> io::Result<(Uuid, Uuid, Uuid)> {
-        let id = Uuid::new_v4();
-        runs.add_task(
-            run,
-            Plan {
-                id,
-                bot,
-                saved: "Build".into(),
-                parent: None,
-                requires: vec![],
-            },
-        )?;
-        let tx = f.chats.db.unchecked_transaction().map_err(db_err)?;
-        let named = f.chats.bot(bot)?;
-        let (chat, session, turn) = f.chats.reserve_task(&tx, &named, "Build", "Build it")?;
-        tx.execute(
-            "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,?)",
-            params![id.to_string(), chat.to_string(), turn, now()],
-        )
-        .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
-        Ok((id, chat, session))
-    };
+    let start = |run: Uuid| f.worker(bot, run);
     let set = |session: Uuid, state: &str, error: Option<&str>, finished: Option<u64>| {
         let values = params![state, error, finished, session.to_string()];
         let sql = "UPDATE turns SET state=?,error=?,finished=? WHERE session=?";
@@ -285,7 +293,8 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
     runs.worker_release(run, task)?;
     let rows = listed();
     let call = (session, task.to_string());
-    assert_eq!(rows[0].failed, Some((call.clone(), "Out of room".into())));
+    assert_eq!(rows[0].call, call);
+    assert_eq!(rows[0].failed.as_deref(), Some("Out of room\nmore"));
     assert_eq!((rows.len(), rows[1].task.chat), (2, second));
     f.chats.clear_failures(other, std::slice::from_ref(&call))?;
     assert_eq!(listed().len(), 2, "another chat cannot clear it");
@@ -301,7 +310,7 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
         )
         .unwrap();
     let rows = listed();
-    assert_eq!(rows[0].failed.as_ref().unwrap().1, WORKER_DIED);
+    assert_eq!(rows[0].failed.as_deref(), Some(WORKER_DIED));
     let (_, _, third) = start(run)?;
     set(
         third,
@@ -322,6 +331,58 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
     }
     let rows = listed();
     assert!(rows.len() == MOST && rows.iter().all(|row| row.failed.is_some()));
+    Ok(())
+}
+
+#[test]
+fn only_the_named_worker_is_stopped_and_one_that_ended_keeps_its_result() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let bot = f.builder()?;
+    let runs = f.chats.runs(f.root.path())?;
+    let run = Uuid::new_v4();
+    runs.create_in(Some(f.chat), run, "Ship")?;
+    let mut calls = vec![];
+    for _ in 0..3 {
+        let (task, _, session) = f.worker(bot, run)?;
+        calls.push((session, task.to_string()));
+    }
+    let state = |call: &Call| {
+        let worker = runs.worker(run, call.1.parse().unwrap()).unwrap();
+        (worker.task.worker_state.unwrap(), worker.error)
+    };
+    let queued = ("queued".to_owned(), None);
+
+    // Neither another chat nor another worker's session names it.
+    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    let mixed = (calls[1].0, calls[0].1.clone());
+    assert!(!f.chats.stop_run_worker(other, &calls[0])?);
+    assert!(!f.chats.stop_run_worker(f.chat, &mixed)?);
+    assert_eq!(
+        (state(&calls[0]), state(&calls[1])),
+        (queued.clone(), queued.clone())
+    );
+
+    assert!(f.chats.stop_run_worker(f.chat, &calls[0])?);
+    let said = "Worker stopped by owner before launch".to_owned();
+    assert_eq!(state(&calls[0]), ("stopped".into(), Some(said)));
+    assert!(!f.chats.stop_run_worker(f.chat, &calls[0])?);
+
+    // It ended after the dock was read. The user had it kept open, which guards it from a stop.
+    runs.worker_keep_open(calls[1].0, true)?;
+    let sql = "UPDATE turns SET state='completed',answer='Built',finished=? WHERE session=?";
+    let values = params![now(), calls[1].0.to_string()];
+    f.chats.db.execute(sql, values).unwrap();
+    assert!(!f.chats.stop_run_worker(f.chat, &calls[1])?);
+    assert_eq!(state(&calls[1]), ("completed".into(), None));
+    assert_eq!(
+        runs.worker(run, calls[1].1.parse().unwrap())?.answer,
+        "Built"
+    );
+
+    assert_eq!(state(&calls[2]), queued);
+    assert_eq!(runs.show(run)?.state, "active");
+    let left = f.chats.dock(f.chat)?.workers;
+    assert!(left.len() == 1 && left[0].call == calls[2]);
     Ok(())
 }
 

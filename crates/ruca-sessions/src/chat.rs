@@ -105,6 +105,7 @@ fn runs_command(provider: Provider, prompt: &str) -> bool {
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 const WORKER_DIED: &str = "Session ended before the provider completed";
+const OWNER_STOPPED: &str = "Session stopped by owner";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -1065,7 +1066,7 @@ pub(super) fn run_turn_if_requested() -> bool {
                     .and_then(|session| session.stop_requested())
                     .unwrap_or(false);
                 let (state, error) = if stopping {
-                    ("interrupted", "Session stopped by owner".to_owned())
+                    ("interrupted", OWNER_STOPPED.to_owned())
                 } else if e.kind() == io::ErrorKind::Interrupted {
                     // The turn has to end even if its offer cannot be kept.
                     let _ = stopped::record(&chats.db, &sid.to_string());

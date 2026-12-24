@@ -792,6 +792,63 @@ fn workspace_runs_isolate_current_workers_predecessors_and_stop() {
 }
 
 #[test]
+fn one_worker_is_stopped_from_the_dock_and_the_others_go_on() {
+    let f = Fixture::new();
+    // Workers of one bot would write to the same files.
+    let bots = [f.bot("a"), f.bot("b")];
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let chats = store.chats().unwrap();
+    let provider = ruca_sessions::chat::Provider::Claude;
+    let chat = chats.create(&f.path("a"), provider).unwrap();
+    let mut started = vec![];
+    for (cwd, bot) in ["a", "b"].iter().zip(&bots) {
+        let prompt = "WAIT_FIXTURE";
+        f.ok(&[
+            "bot",
+            "save-prompt",
+            bot,
+            "--name",
+            "wait",
+            "--prompt",
+            prompt,
+        ]);
+        let runs = chats.runs(&f.path(cwd)).unwrap();
+        let run = Uuid::new_v4();
+        runs.create_in(Some(chat), run, "Ship").unwrap();
+        let (run, task) = (run.to_string(), key());
+        let cli = |args: &[&str]| f.json(&[&["run", "--cwd", cwd], args].concat());
+        cli(&[
+            "task-add", &run, "--id", &task, "--bot", bot, "--saved", "wait",
+        ]);
+        cli(&["start", &run, &task]);
+        started.push((*cwd, run, task));
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !(f.path("a/waiting").exists() && f.path("b/waiting").exists()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    let (cwd, run, task) = &started[0];
+    let listed = chats.dock(chat).unwrap().workers;
+    let worker = listed.iter().find(|worker| worker.call.1 == *task).unwrap();
+    assert!(chats.stop_run_worker(chat, &worker.call).unwrap());
+
+    // What the agent that coordinates the run reads, as of any other end.
+    let told = f.json(&["run", "--cwd", cwd, "worker", run, task]);
+    assert_eq!(told["task"]["state"], "failed");
+    assert_eq!(told["task"]["worker_state"], "stopped");
+    assert_eq!(told["error"], "Session stopped by owner");
+    f.fail(&["run", "--cwd", cwd, "start", run, task, "--wait"]);
+
+    let left = chats.dock(chat).unwrap().workers;
+    let (cwd, run, task) = &started[1];
+    assert!(left.len() == 1 && left[0].call.1 == *task && left[0].failed.is_none());
+    let other = f.json(&["run", "--cwd", cwd, "worker", run, task]);
+    assert_eq!(other["task"]["worker_state"], "running");
+    f.json(&["run", "--cwd", cwd, "stop", run]);
+}
+
+#[test]
 fn owner_group_positions_are_stable_and_deleting_an_empty_group_never_removes_its_bot() {
     let f = Fixture::new();
     let bot = f.bot("a");

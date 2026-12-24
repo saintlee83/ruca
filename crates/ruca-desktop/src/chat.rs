@@ -2646,6 +2646,9 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
+        if let Some(id) = self.current {
+            self.subagents.stop_workers(ui.ctx(), sessions, id);
+        }
         if let Some(id) = self.current
             && let Err(error) =
                 self.subagents

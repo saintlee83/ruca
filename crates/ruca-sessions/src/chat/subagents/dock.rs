@@ -5,7 +5,7 @@ use super::{
     super::{Chats, Connection, Provider, Uuid, WORKER_DIED, db_err, now, params, steps::Step},
     State,
 };
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use std::{collections::HashSet, io, time::Duration};
 
 /// Orca's limits: a failure is news for four hours, and only the newest few are.
@@ -51,11 +51,13 @@ pub struct Handed {
 /// A worker of a run this chat created, while it works or has failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
+    /// What stops or clears it.
+    pub call: Call,
     pub task: Handed,
     /// Its turn has not begun.
     pub queued: bool,
-    /// What clears it, and why it failed.
-    pub failed: Option<(Call, String)>,
+    /// Why it failed, in full.
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -227,12 +229,11 @@ impl Chats {
                 }
                 failures += 1;
                 let error: Option<String> = row.get(8).map_err(db_err)?;
-                let why = error
-                    .as_deref()
-                    .and_then(|e| e.lines().find(|l| !l.trim().is_empty()));
-                Some(((session, text(7)?), why.unwrap_or("Failed").to_owned()))
+                let why = error.as_deref().map(str::trim).filter(|e| !e.is_empty());
+                Some(why.unwrap_or("Failed").to_owned())
             };
             found.push(Worker {
+                call: (session, text(7)?),
                 task: Handed {
                     bot: id(0)?,
                     name: text(1)?,
@@ -245,6 +246,33 @@ impl Chats {
             });
         }
         Ok(found)
+    }
+
+    /// Stops this one worker of the chat's runs, not the others. It waits for the end, so call it
+    /// off the UI thread. False when the worker was over already.
+    pub fn stop_run_worker(&self, chat: Uuid, (session, task): &Call) -> io::Result<bool> {
+        let found: Option<(String, String, String)> = self
+            .db
+            .query_row(
+                "SELECT k.run,k.id,w.chat FROM run_chats c JOIN run_tasks k ON k.run=c.run
+                 JOIN run_workers w ON w.task=k.id JOIN turns t ON t.number=w.turn AND t.chat=w.chat
+                 WHERE c.chat=? AND k.id=? AND t.session=?",
+                params![chat.to_string(), task, session.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((run, task, worker)) = found else {
+            return Ok(false);
+        };
+        let id = |id: String| id.parse::<Uuid>().map_err(io::Error::other);
+        let (run, task) = (id(run)?, id(task)?);
+        let runs = self.runs(&self.info(id(worker)?)?.cwd)?;
+        if runs.worker(run, task)?.task.state != "dispatched" {
+            return Ok(false);
+        }
+        let worker = runs.stop_worker(run, task)?.task;
+        Ok(worker.worker_state.as_deref() == Some("stopped"))
     }
 
     fn was_stopped(&self, session: Uuid) -> io::Result<bool> {
