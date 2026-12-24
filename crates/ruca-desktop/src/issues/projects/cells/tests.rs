@@ -411,12 +411,13 @@ fn a_cell_being_edited_and_a_change_under_way_wait_in_their_own_workspace() {
     visit(&mut ui);
     assert!(sent.lock().unwrap().is_empty());
     key(&mut ui, Key::Enter);
-    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert!(!ui.state().cells.writes.is_empty());
     reply
         .send(Err(io::Error::other("Someone changed it.")))
         .unwrap();
     visit(&mut ui);
     settled(&mut ui);
+    assert_eq!(sent.lock().unwrap().len(), 1);
     ui.get_by_label("Changing Note of #1  Alpha to “a long remark”: Someone changed it.");
     // The table is read again, for what changed in the meantime.
     assert!(!matches!(selection(&mut ui).table, Read::Ready(_)));
