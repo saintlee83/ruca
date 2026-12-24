@@ -53,15 +53,20 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
     let id = chats.create(root.path(), Provider::Codex)?;
     let thread = Uuid::new_v4().to_string();
     db.execute("UPDATE chats SET thread=?", [&thread]).unwrap();
-    // The terminal here never starts, which its record is then made to hide.
+    // The terminal here never starts, which its record and its lock then hide.
     let source = TerminalChat::new(id, Provider::Codex, &thread).unwrap();
     let start = sessions.start_chat_terminal(root.path(), source, root.path());
     assert!(start.is_err());
-    let terminal = sessions.list()?[0].id;
-    let path = format!("profile/sessions/{terminal}/session.sqlite3");
-    rusqlite::Connection::open(root.path().join(path))
+    let terminal = root
+        .path()
+        .join(format!("profile/sessions/{}", sessions.list()?[0].id));
+    let worker = std::fs::File::options()
+        .write(true)
+        .open(terminal.join("owner.lock"))?;
+    worker.lock()?;
+    rusqlite::Connection::open(terminal.join("session.sqlite3"))
         .unwrap()
-        .execute("UPDATE session SET state='starting',created=?", [FAR])
+        .execute("UPDATE session SET state='running'", [])
         .unwrap();
     chats.queue_add(id, "next".into())?;
 
