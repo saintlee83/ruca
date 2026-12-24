@@ -30,6 +30,11 @@ impl State {
     pub fn waiting(&self) -> bool {
         self.going.is_some()
     }
+
+    /// The composer of this chat is about to get the message, and keeps the room its pictures need.
+    pub fn returns_to(&self, chat: Option<Uuid>) -> bool {
+        self.going.as_ref().is_some_and(|(to, _)| Some(*to) == chat)
+    }
 }
 
 fn count(n: u64, one: &str) -> String {
@@ -89,7 +94,7 @@ impl Chat {
 
     pub(super) fn show_rewind(&mut self, ctx: &egui::Context, sessions: &Store) {
         self.poll_rewind(ctx);
-        let room = pictures::MAX - self.pictures.count();
+        let room = pictures::MAX.saturating_sub(self.pictures.count());
         let id = self.composer_scope.with("rewind");
         let Some(question) = &mut self.rewind.question else {
             return;
