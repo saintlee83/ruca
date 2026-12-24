@@ -128,6 +128,32 @@ fn simultaneous_starts_end_with_one_owner() -> io::Result<()> {
     Ok(())
 }
 
+/// Windows refuses to look at a file that is just being removed, here a folder without access does.
+#[cfg(unix)]
+#[test]
+fn a_launch_that_cannot_look_at_its_request_for_a_moment_waits() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let profile = root.path().join("profile");
+    let mut first = owner(&profile)?;
+    let next = {
+        let profile = profile.clone();
+        thread::spawn(move || claim(&profile, None, ANSWER_LIMIT, false))
+    };
+    while waiting(&profile) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let requests = profile.join(REQUESTS);
+    fs::set_permissions(&requests, fs::Permissions::from_mode(0o000))?;
+    thread::sleep(Duration::from_millis(200));
+    let waits = !next.is_finished();
+    fs::set_permissions(&requests, fs::Permissions::from_mode(0o700))?;
+    assert!(waits, "the launch gave up");
+    let (_, claim) = answer(&mut first, next);
+    assert!(owned(claim?).is_none());
+    Ok(())
+}
+
 #[test]
 fn only_a_small_well_formed_and_recent_request_is_accepted() -> io::Result<()> {
     let root = tempfile::tempdir()?;
