@@ -104,6 +104,22 @@ fn admit(folder: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(folder, fs::Permissions::from_mode(mode & 0o777 | 0o700))
 }
 
+#[cfg(unix)]
+fn folder_mode(dir: &Dir, folder: &Path) -> io::Result<u32> {
+    use cap_std::fs::PermissionsExt;
+    let meta = if folder == Path::new(".") {
+        dir.dir_metadata()?
+    } else {
+        dir.symlink_metadata(folder)?
+    };
+    Ok(meta.permissions().mode())
+}
+
+/// The workspace and the folders in it that a path is in, the outermost first.
+fn all(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::once(ROOT).chain(parents(path))
+}
+
 /// Makes the folders on the way to a file with the permissions they have below `from`. Gives the
 /// permission bits that the file may have: where a folder keeps out fewer than that one did, the
 /// file has to keep them out itself.
@@ -113,17 +129,19 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<u32> {
     let mut private = cap_std::fs::DirBuilder::new();
     #[cfg(unix)]
     cap_std::fs::DirBuilderExt::mode(&mut private, 0o700);
-    for folder in parents(path) {
+    for folder in all(path) {
+        let root = folder == ROOT;
         let folder = local(folder)?;
-        let made = match dir.create_dir_with(folder, &private) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-            done => done.map(|()| true)?,
-        };
+        let made = !root
+            && match dir.create_dir_with(folder, &private) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+                done => done.map(|()| true)?,
+            };
         #[cfg(unix)]
         {
             use cap_std::fs::PermissionsExt;
             let then = mode(&fs::metadata(from.join(folder))?);
-            let now = dir.symlink_metadata(folder)?.permissions().mode();
+            let now = folder_mode(dir, folder)?;
             if made {
                 // A folder can have got its group's bit from the one it is in.
                 let mode = now & 0o7000 | then;
@@ -330,7 +348,7 @@ impl Snapshots {
             contents.read_exact(&mut [0])?;
         }
         #[cfg(unix)]
-        for folder in puts.iter().flat_map(|(path, _)| parents(path)) {
+        for folder in puts.iter().flat_map(|(path, _)| all(path)) {
             let then = match &modes {
                 Some(modes) => modes.get(folder).copied().unwrap_or(0o755),
                 None => 0o700,
@@ -362,11 +380,9 @@ impl Snapshots {
                 to.set_permissions(only(0o777, from.metadata()?.permissions()))?;
             }
             #[cfg(unix)]
-            for folder in parents(&change.path) {
-                use cap_std::fs::PermissionsExt;
+            for folder in all(&change.path) {
                 let folder = local(folder)?;
-                let now = dir.symlink_metadata(folder)?.permissions().mode();
-                admit(&to.join(folder), now)?;
+                admit(&to.join(folder), folder_mode(dir, folder)?)?;
             }
         }
         Ok(())

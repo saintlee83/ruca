@@ -121,6 +121,9 @@ fn local(path: &[u8]) -> io::Result<&Path> {
         .map_err(|_| invalid("A file name can't be read"))
 }
 
+/// The workspace itself, where the others are named from it.
+const ROOT: &[u8] = b".";
+
 /// The folders a path is in, the outermost first.
 fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
@@ -440,6 +443,7 @@ impl Snapshots {
                 Found::Gone => (),
             }
         }
+        folders.insert(ROOT.into(), Found::Take(0, mode(&self.folder.metadata()?)));
         for (path, found) in &folders {
             if let Found::Take(_, mode) = found
                 && *mode != 0o755

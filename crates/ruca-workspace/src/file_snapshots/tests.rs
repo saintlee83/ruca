@@ -554,6 +554,24 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
 }
 
 #[test]
+fn a_workspace_that_was_private_keeps_what_was_in_it_private() {
+    let f = Fixture::new();
+    let set = |mode| fs::set_permissions(f.at(""), fs::Permissions::from_mode(mode)).unwrap();
+    for path in ["gone", "folder/gone"] {
+        f.write(path, "one");
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    set(0o700);
+    let name = f.take();
+    fs::remove_file(f.at("gone")).unwrap();
+    fs::remove_file(f.at("folder/gone")).unwrap();
+    set(0o755);
+    f.restore(name);
+    let mode = |path: &str| fs::metadata(f.at(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(["gone", "folder/gone", ""].map(mode), [0o600, 0o600, 0o755]);
+}
+
+#[test]
 fn what_has_access_rules_is_left_alone() {
     use super::access::tests::admit;
     let f = Fixture::new();
