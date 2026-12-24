@@ -47,7 +47,7 @@ use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ impl FormatterFields {
 
     /// The formatter the fields ask for, with the program as it is on disk now.
     // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
-    fn chosen(&self) -> io::Result<Option<Formatter>> {
+    pub(crate) fn chosen(&self) -> io::Result<Option<Formatter>> {
         let words = |text: &str| {
             text.split_whitespace()
                 .map(str::to_owned)
@@ -4613,11 +4613,9 @@ impl Desktop {
         project: &Project,
         name: &str,
         base: &str,
-        formatter: Option<&FormatterFields>,
+        formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
     ) -> io::Result<()> {
-        // Checked before anything is written: a refused program changes nothing.
-        let formatter = formatter.map(FormatterFields::chosen).transpose()?;
         if project.kind == ProjectKind::Git {
             let settings = store.repo_settings(&project.path)?;
             let stored = settings.sparse_presets;
@@ -4783,6 +4781,7 @@ impl Desktop {
 
     fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
+        self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

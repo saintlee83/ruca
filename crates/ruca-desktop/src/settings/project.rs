@@ -1,8 +1,15 @@
 //! Saves a project's settings page. The other pages save each change at once; this one waits
 //! for Save, or for being left, as its fields are checked together.
-use crate::{Desktop, Page, Project, egui, job::Job, sidebar::ProjectPage, state::Settings};
+use crate::{
+    Desktop, Page, Project, Store, egui,
+    job::Job,
+    sidebar::{FormatterFields, ProjectPage},
+    state::Settings,
+};
+use ruca_workspace::formatter::Formatter;
 use std::{
     io,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -45,6 +52,34 @@ impl Saving {
     pub(super) fn of(&self, project: &Project) -> bool {
         self.project.path == project.path
     }
+}
+
+/// The formatter to store, its program read once: what is compared here is what is stored.
+/// Unless `asked`, a program chosen `before` must still be the one that was chosen.
+fn chosen_formatter(
+    store: &Store,
+    project: &Project,
+    fields: &FormatterFields,
+    asked: bool,
+    before: Option<&str>,
+) -> io::Result<Option<Formatter>> {
+    let chosen = fields.chosen()?;
+    if !asked && let Some(now) = &chosen {
+        // The same words can mean another program by now.
+        let stored = store.formatter(&project.path)?;
+        let same = |f: &Formatter| (&f.program, &f.sha256) == (&now.program, &now.sha256);
+        let typed = fields.program.trim();
+        let kept = before.is_some_and(|before| before.trim() == typed)
+            || stored
+                .as_ref()
+                .is_some_and(|f| f.program == Path::new(typed));
+        if kept && !stored.as_ref().is_some_and(same) {
+            return Err(io::Error::other(
+                "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.",
+            ));
+        }
+    }
+    Ok(chosen)
 }
 
 impl Desktop {
@@ -123,6 +158,7 @@ impl Desktop {
         page.setup.apply(&mut self.settings, &page.project);
         page.icon.apply(&mut self.settings, &page.project);
         let formatter = chosen.then(|| page.formatter.clone());
+        let before = page.saved.as_ref().map(|saved| saved.2[0].clone());
         let (store, project) = (self.store.clone(), page.project.clone());
         let (of, (name, base, _, presets)) = (project.clone(), fields.clone());
         self.saving_projects.push(Saving {
@@ -131,14 +167,10 @@ impl Desktop {
             chosen,
             page: None,
             job: Job::start(ctx, move || {
-                Self::save_project(
-                    &store,
-                    &of,
-                    &name,
-                    base.trim(),
-                    formatter.as_ref(),
-                    &presets,
-                )
+                let formatter = formatter
+                    .map(|fields| chosen_formatter(&store, &of, &fields, asked, before.as_deref()))
+                    .transpose()?;
+                Self::save_project(&store, &of, &name, base.trim(), formatter, &presets)
             }),
         });
         Ok(())

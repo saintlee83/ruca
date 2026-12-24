@@ -96,7 +96,17 @@ fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
     assert_eq!(store.get(&project.path)?.name, "Renamed");
     assert!(store.formatter(&project.path)? == Some(chosen.clone()));
 
+    // Nor does another word beside it.
     open(&mut h, &project);
+    page(&mut h).formatter.arguments = "--check".into();
+    h.get_by_label("Close settings").click();
+    project_saved(&mut h);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("not the one that was chosen"), "{said}");
+    assert!(store.formatter(&project.path)? == Some(chosen.clone()));
+
+    open(&mut h, &project);
+    assert_eq!(page(&mut h).formatter.arguments, "--check");
     h.get_by_label("Save").click();
     project_saved(&mut h);
     assert_eq!(h.state().error, None);
@@ -167,6 +177,14 @@ fn a_page_left_while_it_is_saved_keeps_what_was_typed_last() -> io::Result<()> {
     assert_eq!(h.state().projects[0].name, "Second");
     assert_eq!(h.state().error, None);
     assert!(h.state().unsaved_projects.is_empty());
+
+    // An icon typed with a space around it is saved once, not again and again.
+    let key = project.path.to_string_lossy().into_owned();
+    let mark = serde_json::from_value(serde_json::json!({"glyph": " A"}))?;
+    h.state_mut().settings.project_marks.insert(key, mark);
+    open(&mut h, &project);
+    h.state_mut().leave_project_page(&ctx);
+    project_saved(&mut h);
 
     // Quitting waits for it.
     open(&mut h, &project);

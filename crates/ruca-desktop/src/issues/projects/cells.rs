@@ -122,6 +122,11 @@ impl Cells {
         self.editor.is_some()
     }
 
+    /// Something the user typed, or an answer they have not seen.
+    pub(super) fn unfinished(&self) -> bool {
+        self.editing() || !self.writes.is_empty() || !self.notices.is_empty()
+    }
+
     pub(super) fn saving(&self, item: &str) -> Option<&Write> {
         self.writes.iter().find(|write| write.edit.item == item)
     }

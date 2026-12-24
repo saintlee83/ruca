@@ -391,3 +391,34 @@ fn a_filtered_view_is_read_again_once_nothing_is_open_in_it() {
     ui.run_steps(2);
     assert!(!matches!(selection(&mut ui).table, Read::Ready(_)));
 }
+
+#[test]
+fn a_cell_being_edited_and_a_change_under_way_wait_in_their_own_workspace() {
+    let (mut ui, sent, reply) = window();
+    let visit = |ui: &mut Window| {
+        let mut tasks =
+            crate::issues::Tasks::new(crate::issues::View::Projects, crate::issues::Source::GitHub);
+        tasks.select_workspace(Path::new("first"));
+        tasks.projects = std::mem::take(ui.state_mut());
+        tasks.select_workspace(Path::new("second"));
+        assert!(tasks.projects.selection.is_none());
+        tasks.select_workspace(Path::new("first"));
+        *ui.state_mut() = std::mem::take(&mut tasks.projects);
+        ui.run_steps(2);
+    };
+    click(&mut ui, "Note: first");
+    enter(&mut ui, "a long remark");
+    visit(&mut ui);
+    assert!(sent.lock().unwrap().is_empty());
+    key(&mut ui, Key::Enter);
+    assert!(!ui.state().cells.writes.is_empty());
+    reply
+        .send(Err(io::Error::other("Someone changed it.")))
+        .unwrap();
+    visit(&mut ui);
+    settled(&mut ui);
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    ui.get_by_label("Changing Note of #1  Alpha to “a long remark”: Someone changed it.");
+    // The table is read again, for what changed in the meantime.
+    assert!(!matches!(selection(&mut ui).table, Read::Ready(_)));
+}

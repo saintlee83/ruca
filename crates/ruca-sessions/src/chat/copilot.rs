@@ -7,7 +7,10 @@ use super::{
     db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
-    invalid, params, steps, subagents,
+    invalid,
+    model_list::Listed,
+    options::Options,
+    params, steps, subagents,
 };
 use serde_json::{Value, json};
 use std::{
@@ -27,7 +30,7 @@ const OLDEST: Version = (1, 0, 88);
 const ENFORCES: Version = (1, 0, 119);
 
 /// The first would widen Ask, the second ends `copilot --acp` at its start.
-const PERMISSION_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+pub(super) const PERMISSION_ENV: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
 /// These make Copilot approve everything by itself, behind the conversation's permission mode.
 const WITHHELD: [&str; 3] = ["allow-all", "permissions", "autopilot"];
 const AGENT_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
@@ -61,12 +64,33 @@ pub(super) fn command(agent: &super::delegation::Agent, cmd: &mut Command) -> io
     cmd.arg("--acp");
     let version = ask_version(&mut probe)?
         .ok_or_else(|| invalid("Could not read the version of the installed Copilot CLI"))?;
+    old_enough(version)?;
+    Ok(version)
+}
+
+pub(super) fn old_enough(version: Version) -> io::Result<()> {
     if version < OLDEST {
         return Err(invalid(
             "Chat needs Copilot CLI 1.0.88 or later. Update Copilot, then send the message again",
         ));
     }
-    Ok(version)
+    Ok(())
+}
+
+/// What `initialize` says of Ruca.
+pub(super) fn hello() -> Value {
+    json!({"protocolVersion":1,
+        "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+        "clientInfo":{"name":"ruca","version":env!("CARGO_PKG_VERSION")}})
+}
+
+pub(super) fn check_protocol(init: &Value) -> io::Result<()> {
+    if init["protocolVersion"] != 1 {
+        return Err(invalid(
+            "The installed Copilot CLI speaks another protocol version",
+        ));
+    }
+    Ok(())
 }
 
 struct Peer<W, R> {
@@ -167,7 +191,7 @@ impl<W: Write, R: BufRead> Peer<W, R> {
     }
 }
 
-fn failure(error: &Value) -> io::Error {
+pub(super) fn failure(error: &Value) -> io::Error {
     let said = error["message"].as_str().unwrap_or("The request failed");
     // The protocol's code for a missing sign-in.
     if error["code"] == -32000 {
@@ -210,6 +234,59 @@ fn offers(option: &Value, value: &str) -> bool {
         .any(|choice| choice["value"] == value || offers(choice, value))
 }
 
+/// The setting of the session that chooses its model.
+pub(super) fn model_option(options: &Value) -> Option<&Value> {
+    select(options, "model").or_else(|| {
+        let all = options.as_array()?;
+        all.iter()
+            .find(|o| o["type"] == "select" && o["id"] == "model")
+    })
+}
+
+/// The one for its reasoning effort, which Copilot reports for the model the session runs.
+fn effort_option(options: &Value) -> Option<&Value> {
+    select(options, "thought_level")
+}
+
+/// The values `option` takes with their names, out of the groups they may be in.
+fn choices(option: &Value, kept: &mut Vec<Listed>) {
+    for choice in option["options"].as_array().into_iter().flatten() {
+        match choice["value"].as_str() {
+            Some(value) => {
+                let name = choice["name"].as_str().unwrap_or_default();
+                kept.push((value.to_owned(), name.to_owned()));
+            }
+            None => choices(choice, kept),
+        }
+    }
+}
+
+/// The models an opened session says the account has.
+pub(super) fn models(opened: &Value) -> Vec<Listed> {
+    let mut kept = Vec::new();
+    if let Some(option) = model_option(&opened["configOptions"]) {
+        choices(option, &mut kept);
+        return kept;
+    }
+    let older = opened["models"]["availableModels"].as_array();
+    for model in older.into_iter().flatten() {
+        if let Some(id) = model["modelId"].as_str() {
+            let name = model["name"].as_str().unwrap_or_default();
+            kept.push((id.to_owned(), name.to_owned()));
+        }
+    }
+    kept
+}
+
+/// The reasoning efforts of the model the session runs.
+pub(super) fn efforts(options: &Value) -> Vec<Listed> {
+    let mut kept = Vec::new();
+    if let Some(option) = effort_option(options) {
+        choices(option, &mut kept);
+    }
+    kept
+}
+
 fn withheld(prompt: &str) -> Option<&str> {
     let name = prompt
         .trim_start()
@@ -228,9 +305,24 @@ fn prepare<W: Write, R: BufRead>(
     peer: &mut Peer<W, R>,
     session: &str,
     opened: &Value,
-    full_access: bool,
+    chosen: &Options,
     version: Version,
 ) -> io::Result<Option<&'static str>> {
+    let full_access = chosen.permission.as_deref() == Some("full-access");
+    let wanted = chosen.model.as_deref();
+    if let Some(model) = wanted
+        && !models(opened).iter().any(|(id, _)| id == model)
+    {
+        return Err(invalid(&format!(
+            "Copilot does not offer the model {model} here, so the message was not sent. Choose another model, then send it again"
+        )));
+    }
+    let refused = |error: io::Error| match wanted {
+        Some(model) => io::Error::other(format!(
+            "The model {model} could not be used, so the message was not sent. Choose another model, then send it again. {error}"
+        )),
+        None => error,
+    };
     let mut options = opened["configOptions"].clone();
     // A terminal may have left the session in Autopilot, which goes on without the user.
     if let Some(mode) = select(&options, "mode")
@@ -250,21 +342,38 @@ fn prepare<W: Write, R: BufRead>(
         ));
     }
     // Copilot can report one model and run another until the reported one is written.
-    if let Some(option) = select(&options, "model")
-        && let (Some(id), Some(model)) = (option["id"].as_str(), option["currentValue"].as_str())
+    if let Some(option) = model_option(&options)
+        && let (Some(id), Some(model)) = (
+            option["id"].as_str(),
+            wanted.or(option["currentValue"].as_str()),
+        )
     {
-        options = peer.set(session, id, model)?;
-    } else if let Some(model) = opened["models"]["currentModelId"].as_str() {
+        options = peer.set(session, id, model).map_err(refused)?;
+    } else if let Some(model) = wanted.or(opened["models"]["currentModelId"].as_str()) {
         let model = json!({"sessionId":session,"modelId":model});
-        peer.request("session/set_model", model, |_| Ok(()))?;
+        peer.request("session/set_model", model, |_| Ok(()))
+            .map_err(refused)?;
+    }
+    if let Some(effort) = &chosen.reasoning_effort {
+        let id = effort_option(&options)
+            .filter(|option| offers(option, effort))
+            .and_then(|option| option["id"].as_str())
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "Copilot does not offer the reasoning effort {effort} for this model, so the message was not sent. Choose another, then send it again"
+                ))
+            })?;
+        options = peer.set(session, id, effort)?;
     }
     let permissions = select(&options, "permissions");
     if version >= ENFORCES || permissions.is_some() {
-        let wanted = if full_access { "on" } else { "off" };
+        let allowed = if full_access { "on" } else { "off" };
         let id = permissions.and_then(|option| option["id"].as_str());
-        peer.set(session, id.unwrap_or("allow_all"), wanted)?;
-        return Ok(Some(wanted));
+        options = peer.set(session, id.unwrap_or("allow_all"), allowed)?;
+        still_runs(&options, wanted)?;
+        return Ok(Some(allowed));
     }
+    still_runs(&options, wanted)?;
     if full_access {
         return Err(invalid(
             "Full access needs Copilot CLI 1.0.119 or later. Update Copilot, or choose Ask for approval",
@@ -272,6 +381,18 @@ fn prepare<W: Write, R: BufRead>(
     }
     // Older versions ask for each permission.
     Ok(None)
+}
+
+/// Another setting can move the session to another model.
+fn still_runs(options: &Value, wanted: Option<&str>) -> io::Result<()> {
+    if let (Some(model), Some(option)) = (wanted, model_option(options))
+        && option["currentValue"] != model
+    {
+        return Err(invalid(&format!(
+            "Copilot left the model {model} for another one, so the message was not sent. Choose another model or reasoning effort, then send it again"
+        )));
+    }
+    Ok(())
 }
 
 /// Keeps what a tool call's start or update says in the turn's steps.
@@ -418,7 +539,7 @@ impl Chats {
         chat: &Conversation,
         sid: Uuid,
         previous: Option<&str>,
-        (full_access, version, tools): (bool, Version, Vec<Value>),
+        (chosen, version, tools): (&Options, Version, Vec<Value>),
         message: Message,
         (input, output): (impl Write + Send + 'static, impl BufRead),
     ) -> io::Result<()> {
@@ -438,19 +559,9 @@ impl Chats {
             last: 0,
             asker: None,
         };
-        let init = peer.request(
-            "initialize",
-            json!({"protocolVersion":1,
-                "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
-                "clientInfo":{"name":"ruca","version":env!("CARGO_PKG_VERSION")}}),
-            |_| Ok(()),
-        )?;
+        let init = peer.request("initialize", hello(), |_| Ok(()))?;
         let can = &init["agentCapabilities"];
-        if init["protocolVersion"] != 1 {
-            return Err(invalid(
-                "The installed Copilot CLI speaks another protocol version",
-            ));
-        }
+        check_protocol(&init)?;
         if blocks.len() > 1 && can["promptCapabilities"]["image"] != true {
             return Err(invalid("The installed Copilot CLI does not take images"));
         }
@@ -480,7 +591,8 @@ impl Chats {
             .or(opened["sessionId"].as_str())
             .filter(|id| Provider::Copilot.valid_session(id))
             .ok_or_else(|| invalid("Copilot gave an invalid session ID"))?;
-        let enforced = prepare(&mut peer, session, &opened, full_access, version)?;
+        let enforced = prepare(&mut peer, session, &opened, chosen, version)?;
+        let full_access = enforced == Some("on");
 
         // Copilot may not keep a session nothing was said in, so its ID waits for the first words.
         let mut saved = previous.is_some();

@@ -2189,6 +2189,7 @@ impl Desktop {
                 .filter(|(_, notes)| !notes.is_empty())
                 .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
                 .collect(),
+            newer: self.saved.newer.clone(),
         }
     }
 
@@ -2482,6 +2483,7 @@ impl Desktop {
 
     fn dialog(&mut self, ctx: &egui::Context) {
         self.poll_username(ctx);
+        self.take_imported_themes(ctx, std::time::Duration::ZERO);
         // Worked out before the form is borrowed.
         let prefix = match self.form {
             Some(Form::Worktree { .. }) => self.branch_prefix(),

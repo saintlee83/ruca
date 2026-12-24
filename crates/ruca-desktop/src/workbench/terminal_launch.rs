@@ -384,6 +384,12 @@ impl Desktop {
             terminal.defer_focus();
         }
         if launch.replaces {
+            if let (LaunchTarget::Split { pane, .. }, Tab::Terminal(split)) =
+                (&launch.target, &tabs.list[index])
+                && let Some(old) = split.leaves().iter().find(|t| t.id() == *pane)
+            {
+                terminal.name = old.name.clone();
+            }
             terminal.note = Some((
                 "--- previous session unavailable, started fresh ---",
                 std::time::Instant::now(),

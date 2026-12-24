@@ -42,16 +42,31 @@ pub fn run(store: &Store, action: Action, json: bool) -> io::Result<()> {
             include_archived,
             limit,
         } => {
-            let repo = repo.map(|p| store.get(&p).map(|r| r.path)).transpose()?;
-            let ws = worktree
-                .map(|p| resolve_workspace(store, &p).map(|(_, w)| w.path))
-                .transpose()?;
+            let mut repo = repo.map(|p| store.get(&p).map(|r| r.path)).transpose()?;
+            let ws = if let Some(path) = worktree {
+                let (project, workspace) = resolve_workspace(store, &path)?;
+                repo = Some(project.path);
+                Some(workspace.path)
+            } else {
+                None
+            };
             let (rows, truncated) = store.find_references(
                 &query,
                 repo.as_deref(),
                 ws.as_deref(),
                 include_archived,
                 limit,
+                |project, error| {
+                    let error = error.unwrap_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "Its folder is missing")
+                    });
+                    let message = format!("{}: {error}", project.path.display());
+                    if repo.is_some() {
+                        return Err(io::Error::new(error.kind(), message));
+                    }
+                    eprintln!("ruca: left out {message}");
+                    Ok(())
+                },
             )?;
             return print(
                 json,

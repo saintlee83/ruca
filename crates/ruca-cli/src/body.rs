@@ -1,6 +1,5 @@
 use clap::Args;
 use std::{
-    fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -34,7 +33,7 @@ pub fn read_text(body: Option<String>, file: Option<PathBuf>) -> io::Result<Stri
     let reader: Box<dyn Read> = if path == Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
-        Box::new(File::open(path)?)
+        Box::new(super::open(&path)?)
     };
     let mut bytes = Vec::new();
     reader
