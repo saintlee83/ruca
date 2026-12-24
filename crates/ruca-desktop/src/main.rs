@@ -1032,6 +1032,7 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
+    saving_projects: Vec<settings::project::Saving>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1330,6 +1331,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             unsaved_projects: vec![],
+            saving_projects: vec![],
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -3803,7 +3805,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.leave_project_page();
+        self.finish_project_saves();
         self.finish_look_focus();
         self.finish_tidy_ups();
         self.chat_text.finish();
@@ -3892,6 +3894,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the window never showed {label:?}");
+    }
+
+    /// A project's settings are saved off the UI thread.
+    pub(super) fn project_saved(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        harness.run_steps(3);
+        while !harness.state().saving_projects.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(3);
+        }
     }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.
@@ -6128,7 +6141,7 @@ mod tests {
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{include:?}");
             let chosen = harness.state().store.formatter(&project.path)?;
             assert_eq!(chosen.is_some(), accepted);
@@ -8439,7 +8452,7 @@ mod tests {
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
         // Orca's shared paths are kept as each is added, and a path out of the checkout refused.

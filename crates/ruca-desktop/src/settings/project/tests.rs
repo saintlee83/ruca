@@ -1,11 +1,14 @@
 use super::*;
-use crate::{settings::Pane, tests::window};
+use crate::{
+    settings::Pane,
+    tests::{project_saved, window},
+};
 use egui_kittest::{Harness, kittest::Queryable};
 
 fn open(h: &mut Harness<'_, Desktop>, project: &Project) {
     let ctx = h.ctx.clone();
     h.state_mut().open_settings(&ctx, None);
-    h.state_mut().open_project_page(project.clone());
+    h.state_mut().open_project_page(&ctx, project.clone());
     h.run_steps(3);
 }
 
@@ -24,13 +27,14 @@ fn leaving_a_project_page_by_any_way_saves_it() -> io::Result<()> {
     h.get_by_label(Pane::Appearance.title()).click();
     h.run_steps(3);
     assert!(h.state().settings_project.is_none());
+    project_saved(&mut h);
     assert_eq!(name(&h), "First");
     assert_eq!(h.state().projects[0].name, "First");
 
     open(&mut h, &project);
     page(&mut h).name = "Second".into();
     h.state_mut().page = Page::Tasks;
-    h.run_steps(3);
+    project_saved(&mut h);
     assert_eq!(name(&h), "Second");
 
     // A page left as it was writes nothing, whatever changed since.
@@ -38,7 +42,7 @@ fn leaving_a_project_page_by_any_way_saves_it() -> io::Result<()> {
     open(&mut h, &now);
     h.state().store.rename_project(&project.path, "Elsewhere")?;
     h.get_by_label("Close settings").click();
-    h.run_steps(3);
+    project_saved(&mut h);
     assert_eq!(name(&h), "Elsewhere");
     assert_eq!(h.state().error, None);
     Ok(())
@@ -53,7 +57,7 @@ fn what_is_refused_on_leaving_comes_back_with_the_page() -> io::Result<()> {
     let missing = root.path().join("no-such-program").display().to_string();
     page(&mut h).formatter.program.clone_from(&missing);
     h.get_by_label("Close settings").click();
-    h.run_steps(3);
+    project_saved(&mut h);
     assert!(h.state().page != Page::Settings);
     let said = h.state_mut().error.take().unwrap_or_default();
     assert!(said.contains("correct this: Name the files"), "{said}");
@@ -62,7 +66,7 @@ fn what_is_refused_on_leaving_comes_back_with_the_page() -> io::Result<()> {
     // Put right, it goes without a word.
     page(&mut h).formatter.program.clear();
     h.get_by_label("Close settings").click();
-    h.run_steps(3);
+    project_saved(&mut h);
     assert_eq!(h.state().error, None);
     assert!(h.state().unsaved_projects.is_empty());
     Ok(())
@@ -88,13 +92,13 @@ fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
     assert!(page(&mut h).formatter.changed);
     page(&mut h).name = "Renamed".into();
     h.get_by_label("Close settings").click();
-    h.run_steps(3);
+    project_saved(&mut h);
     assert_eq!(store.get(&project.path)?.name, "Renamed");
     assert!(store.formatter(&project.path)? == Some(chosen.clone()));
 
     open(&mut h, &project);
     h.get_by_label("Save").click();
-    h.run_steps(3);
+    project_saved(&mut h);
     assert_eq!(h.state().error, None);
     assert!(store.formatter(&project.path)? != Some(chosen));
     assert!(!page(&mut h).formatter.changed);
@@ -117,7 +121,9 @@ fn a_preset_without_a_name_is_not_dropped() -> io::Result<()> {
     open(&mut h, &project);
     let typed = [("app", "src"), ("", "docs")];
     page(&mut h).presets = typed.map(|(n, d)| (n.to_owned(), d.to_owned())).into();
-    h.state_mut().leave_project_page();
+    let ctx = h.ctx.clone();
+    h.state_mut().leave_project_page(&ctx);
+    project_saved(&mut h);
     let said = h.state().error.clone().unwrap_or_default();
     assert!(said.contains("a name of its own"), "{said}");
     let store = h.state().store.clone();
@@ -128,5 +134,44 @@ fn a_preset_without_a_name_is_not_dropped() -> io::Result<()> {
             .is_empty()
     );
     assert_eq!(h.state().unsaved_projects[0].presets.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_page_left_while_it_is_saved_keeps_what_was_typed_last() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let store = h.state().store.clone();
+    let ctx = h.ctx.clone();
+    // The save waits for this lock, as it would for a slow Git.
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.profile_dir().join("projects.lock"))?;
+    lock.lock()?;
+    open(&mut h, &project);
+    page(&mut h).name = "First".into();
+    h.state_mut().leave_project_page(&ctx);
+    assert_eq!(h.state().saving_projects.len(), 1);
+    assert_eq!(store.get(&project.path)?.name, project.name);
+    // Opened again before it is saved, the page shows what was typed.
+    h.state_mut().open_project_page(&ctx, project.clone());
+    assert_eq!(page(&mut h).name, "First");
+    page(&mut h).name = "Second".into();
+    h.state_mut().leave_project_page(&ctx);
+    lock.unlock()?;
+    project_saved(&mut h);
+    assert_eq!(store.get(&project.path)?.name, "Second");
+    assert_eq!(h.state().projects[0].name, "Second");
+    assert_eq!(h.state().error, None);
+    assert!(h.state().unsaved_projects.is_empty());
+
+    // Quitting waits for it.
+    open(&mut h, &project);
+    page(&mut h).name = "Third".into();
+    h.state_mut().finish_project_saves();
+    assert_eq!(store.get(&project.path)?.name, "Third");
     Ok(())
 }
