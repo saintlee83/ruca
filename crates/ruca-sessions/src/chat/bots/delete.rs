@@ -1,0 +1,346 @@
+//! Deleting a bot with everything it holds, as its owner on this computer.
+//! No agent is started or stopped, and no folder, file or agent session is touched.
+use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
+use crate::chat::{groups, idle_compaction, titles, vault_titles};
+use rusqlite::{Connection, OptionalExtension, Transaction};
+
+#[cfg(test)]
+mod tests;
+
+/// What the owner was shown. A bot that holds something else by then is not deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    role: String,
+    /// Conversations with messages. They stay as ordinary chats.
+    pub chats: u64,
+    /// Messages still waiting to be sent in those.
+    pub queued: u64,
+    pub items: u64,
+    pub memories: u64,
+    pub automations: u64,
+    pub groups: u64,
+}
+
+const CHATS: &str =
+    "(SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1
+    UNION SELECT chat FROM bot_group_chats WHERE bot=?1)";
+const SCHEDULES: &str = "(SELECT id FROM bot_schedules WHERE bot=?1)";
+const TRIGGERS: &str = "(SELECT id FROM bot_event_triggers WHERE bot=?1)";
+/// Items no other bot ever held. Another bot's board counts its own events of an item that moved.
+const ITEMS: &str = "(SELECT number FROM bot_items i WHERE bot=?1
+    AND NOT EXISTS(SELECT 1 FROM bot_item_events e WHERE e.item=i.number AND e.bot!=i.bot))";
+
+/// Each table and the column that names what goes, in an order that keeps what a later one asks.
+const GOES: &[(&str, &str, &str)] = &[
+    ("bot_schedule_chats", "chat", CHATS),
+    ("bot_schedule_chats", "schedule", SCHEDULES),
+    ("bot_look_reads", "run", CHATS),
+    ("scheduled_work", "chat", CHATS),
+    ("schedule_run_options", "chat", CHATS),
+    ("schedule_run_turns", "run", CHATS),
+    ("manual_schedule_runs", "chat", CHATS),
+    ("schedule_plans", "schedule", SCHEDULES),
+    ("schedule_run_cancellations", "bot", "(?1)"),
+    ("bot_schedules", "bot", "(?1)"),
+    ("bot_event_queue", "chat", CHATS),
+    ("bot_external_work", "chat", CHATS),
+    ("bot_events", "trigger_id", TRIGGERS),
+    ("bot_event_triggers", "bot", "(?1)"),
+    ("bot_item_snoozes", "item", ITEMS),
+    ("bot_item_links", "item", ITEMS),
+    ("bot_item_owner_assignments", "bot", "(?1)"),
+    ("bot_item_activity_marks", "bot", "(?1)"),
+    ("bot_item_activity_events", "bot", "(?1)"),
+    ("bot_item_activity_state", "bot", "(?1)"),
+    ("bot_group_members", "bot", "(?1)"),
+    ("bot_handoffs", "sender", "(?1)"),
+    ("bot_handoffs", "target", "(?1)"),
+    ("bot_handoff_grants", "sender", "(?1)"),
+    ("bot_handoff_grants", "target", "(?1)"),
+    ("bot_gates", "bot", "(?1)"),
+    ("bot_prompts", "bot", "(?1)"),
+    ("bot_composio_tools", "bot", "(?1)"),
+    ("bot_memory_facts", "bot", "(?1)"),
+    ("bot_memory_history", "bot", "(?1)"),
+    ("bot_avatars", "bot", "(?1)"),
+    ("bot_next", "bot", "(?1)"),
+    ("bot_look_arounds", "bot", "(?1)"),
+    ("bot_look_suggestions", "bot", "(?1)"),
+    ("bot_look_focus", "bot", "(?1)"),
+    ("bot_settings", "bot", "(?1)"),
+    ("bot_chat_seen", "bot", "(?1)"),
+    ("bot_board_seen", "bot", "(?1)"),
+    ("bot_session_starts", "bot", "(?1)"),
+    ("bot_unstarted_runs", "bot", "(?1)"),
+    // The same file can be imported again.
+    ("bot_profile_imports", "bot", "(?1)"),
+    ("bot_threads", "bot", "(?1)"),
+    ("bot_work", "bot", "(?1)"),
+];
+
+fn count(db: &Connection, sql: &str, key: &str) -> io::Result<u64> {
+    db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
+}
+
+fn contents(db: &Connection, bot: &Bot) -> io::Result<Contents> {
+    let key = bot.id.to_string();
+    let count = |sql: &str| count(db, sql, &key);
+    Ok(Contents {
+        role: bot.role.revision()?,
+        chats: count(
+            "SELECT count(*) FROM (SELECT chat FROM bot_threads WHERE bot=?1 UNION SELECT chat FROM bot_work WHERE bot=?1) c
+             WHERE EXISTS(SELECT 1 FROM turns WHERE chat=c.chat)",
+        )?,
+        queued: count(&format!("SELECT count(*) FROM chat_prompts WHERE chat IN {CHATS}"))?,
+        items: count("SELECT count(*) FROM bot_items WHERE bot=?1")?,
+        memories: count("SELECT count(*) FROM bot_memory_facts WHERE bot=?1 AND text IS NOT NULL")?,
+        automations: count(
+            "SELECT (SELECT count(*) FROM bot_schedules WHERE bot=?1)+(SELECT count(*) FROM bot_event_triggers WHERE bot=?1)",
+        )?,
+        groups: count("SELECT count(*) FROM bot_group_members WHERE bot=?1")?,
+    })
+}
+
+/// Whether a queued message of one of these chats is being edited somewhere.
+pub(in crate::chat) fn edited(db: &Connection, chats: &str, key: &str) -> io::Result<bool> {
+    Ok(inbox::has(db, "chat_edit_holds")?
+        && db
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM chat_edit_holds WHERE chat IN {chats} AND expires>?2)"),
+                params![key, now()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?)
+}
+
+/// Why the bot has to stay for now.
+fn refuse(db: &Connection, key: &str) -> io::Result<()> {
+    let active = |sql: String| count(db, &sql, key).map(|n| n > 0);
+    if active(format!(
+        "SELECT count(*) FROM turns WHERE state IN ('queued','running') AND chat IN {CHATS}"
+    ))? {
+        return Err(invalid(
+            "This bot is working. Stop it or wait until it is done, then delete it.",
+        ));
+    }
+    if inbox::has(db, "schedule_run_options")?
+        && active(format!(
+            "SELECT count(*) FROM schedule_run_options WHERE state IN ('waiting','running') AND chat IN {CHATS}"
+        ))?
+    {
+        return Err(invalid(
+            "An automation of this bot is being checked before it runs. Wait until that is done, then delete the bot.",
+        ));
+    }
+    if active(
+        "SELECT count(*) FROM bot_handoffs h JOIN turns t ON t.number=h.turn
+         WHERE h.sender=?1 AND t.state IN ('queued','running')"
+            .into(),
+    )? {
+        return Err(invalid(
+            "Another bot is working on a task from this bot. Stop it or wait until it is done, then delete this bot.",
+        ));
+    }
+    let run: Option<String> = db
+        .query_row(
+            "SELECT coalesce((SELECT objective FROM local_runs WHERE id=k.run),k.run) FROM run_tasks k
+             WHERE bot=?1 ORDER BY seq DESC LIMIT 1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if let Some(run) = run {
+        let run = vault_titles::display_text(&run, 96).unwrap_or(run);
+        return Err(invalid(&format!(
+            "This bot has a task in the run “{run}”, which needs it. Pause or hide the bot instead."
+        )));
+    }
+    let alone: Option<String> = db
+        .query_row(
+            "SELECT g.name FROM bot_groups g JOIN bot_group_members m ON m.g=g.id
+             WHERE m.bot=?1 AND (SELECT count(*) FROM bot_group_members WHERE g=g.id)=1 LIMIT 1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if let Some(group) = alone {
+        return Err(invalid(&format!(
+            "This bot is the only one in the group “{group}”. Add another bot to it or delete the group first."
+        )));
+    }
+    if edited(db, CHATS, key)? {
+        return Err(invalid(
+            "A queued message of this bot is being edited. Finish that first, then delete the bot.",
+        ));
+    }
+    Ok(())
+}
+
+/// A chat that loses its bot or group keeps its messages and `name`, and nothing starts in it
+/// by itself any more. One without any message is removed, which the answer says.
+pub(in crate::chat) fn release(
+    tx: &Transaction<'_>,
+    chat: &str,
+    name: Option<&str>,
+) -> io::Result<bool> {
+    let run = |sql: &str| tx.execute(sql, [chat]).map_err(db_err);
+    if count(tx, "SELECT count(*) FROM turns WHERE chat=?", chat)? == 0 {
+        run(
+            "DELETE FROM chat_attachment_chunks WHERE id IN (SELECT id FROM chat_attachments WHERE chat=?)",
+        )?;
+        let tables = groups::ids(
+            tx,
+            "SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+             WHERE m.type='table' AND m.name!='bot_items' AND c.name=?",
+            "chat",
+        )?;
+        for table in tables {
+            run(&format!("DELETE FROM {table} WHERE chat=?"))?;
+        }
+        run("DELETE FROM chats WHERE id=?")?;
+        return Ok(true);
+    }
+    if let Some(name) = name {
+        titles::keep(tx, chat.parse().map_err(io::Error::other)?, name)?;
+    }
+    run("DELETE FROM chat_prompts WHERE chat=?")?;
+    if inbox::has(tx, "chat_queue_batches")? {
+        run("DELETE FROM chat_queue_batch_items WHERE request IN
+             (SELECT request FROM chat_queue_batches WHERE chat=? AND recovery='pending')")?;
+        run("DELETE FROM chat_queue_batches WHERE chat=? AND recovery='pending'")?;
+    }
+    if inbox::has(tx, "chat_usage_limits")? {
+        run(
+            "UPDATE chat_usage_limits SET auto=3 WHERE session IN (SELECT session FROM turns WHERE chat=?)",
+        )?;
+    }
+    if inbox::has(tx, "chat_prompt_cache")? {
+        idle_compaction::forget(tx, chat)?;
+    }
+    Ok(false)
+}
+
+impl Chats {
+    /// Settles the turns whose worker is gone, so that only live ones count as running.
+    pub(in crate::chat) fn settle(&self, chats: &str, key: &str) -> io::Result<()> {
+        for chat in groups::ids(
+            &self.db,
+            &format!(
+                "SELECT DISTINCT chat FROM turns WHERE state IN ('queued','running') AND chat IN {chats}"
+            ),
+            key,
+        )? {
+            self.reconcile(chat.parse().map_err(io::Error::other)?)?;
+        }
+        Ok(())
+    }
+
+    fn settle_bot(&self, key: &str) -> io::Result<()> {
+        self.settle(CHATS, key)?;
+        self.settle("(SELECT child FROM bot_handoffs WHERE sender=?1)", key)
+    }
+
+    /// What deleting this bot takes with it, or why it cannot be deleted now.
+    pub fn review_bot_deletion(&self, id: Uuid) -> io::Result<Contents> {
+        let key = id.to_string();
+        self.settle_bot(&key)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let bot = self.bot(id)?;
+        refuse(&tx, &key)?;
+        contents(&tx, &bot)
+    }
+
+    /// Returns the chats that are gone, those without any message.
+    pub fn delete_bot(&self, id: Uuid, shown: &Contents) -> io::Result<Vec<Uuid>> {
+        let key = id.to_string();
+        self.settle_bot(&key)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let bot = self.bot(id)?;
+        refuse(&tx, &key)?;
+        if contents(&tx, &bot)? != *shown {
+            return Err(invalid(
+                "This bot changed since you were asked. Nothing was deleted. Check it again.",
+            ));
+        }
+        super::lifecycle::fence(&tx)?;
+        let chats = tx
+            .prepare(&format!(
+                "SELECT c.chat,coalesce((SELECT title FROM bot_work WHERE chat=c.chat),
+                                        (SELECT name FROM bot_threads WHERE chat=c.chat)) FROM {CHATS} c"
+            ))
+            .map_err(db_err)?
+            .query_map([&key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<(String, Option<String>)>>>()
+            .map_err(db_err)?;
+        if inbox::has(&tx, "user_webhooks")? {
+            let hooks = tx
+                .prepare(&format!(
+                    "SELECT id,trigger_id FROM user_webhooks WHERE trigger_id IN {TRIGGERS}"
+                ))
+                .map_err(db_err)?
+                .query_map([&key], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db_err)?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()
+                .map_err(db_err)?;
+            for (hook, trigger) in hooks {
+                self.drop_webhook(&tx, &hook, &trigger)?;
+            }
+        }
+        // An event source stays set up and leads to no bot.
+        tx.execute(
+            &format!(
+                "UPDATE bot_external_scopes SET trigger_id=NULL WHERE trigger_id IN {TRIGGERS}"
+            ),
+            [&key],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "UPDATE bot_groups SET revision=revision+1 WHERE id IN (SELECT g FROM bot_group_members WHERE bot=?)",
+            [&key],
+        )
+        .map_err(db_err)?;
+        for (table, column, what) in GOES {
+            if inbox::has(&tx, table)? {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE {column} IN {what}"),
+                    [&key],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        // An item another bot once held keeps its row: a new item under its number would run
+        // into that bot's events. No board shows it.
+        let items = groups::ids(&tx, &format!("SELECT number||'' FROM {ITEMS}"), &key)?;
+        for item in items {
+            for sql in [
+                "DELETE FROM bot_items WHERE number=?",
+                "DELETE FROM bot_item_events WHERE item=?",
+            ] {
+                tx.execute(sql, [&item]).map_err(db_err)?;
+            }
+        }
+        let mut gone = vec![];
+        for (chat, name) in chats {
+            let name = name.map(|name| match name.as_str() {
+                "home" => format!("{} · Home Chat", bot.role.name),
+                _ => name,
+            });
+            if release(&tx, &chat, name.as_deref())? {
+                gone.push(chat.parse().map_err(io::Error::other)?);
+            }
+        }
+        tx.execute(
+            "INSERT INTO retired_bots(bot,revision) VALUES(?,?)",
+            params![key, shown.role],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM bots WHERE id=?", [&key])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(gone)
+    }
+}
