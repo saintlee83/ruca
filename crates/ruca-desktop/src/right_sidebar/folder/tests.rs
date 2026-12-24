@@ -227,7 +227,7 @@ fn an_external_attachment_follows_working_files_index_and_commits_alongside_the_
     wait(&mut h, "No uncommitted changes.");
     assert!(h.state().watch.is_some());
     assert!(
-        h.state()
+        h.state_mut()
             .folder_tools
             .watches(Some(&folder))
             .next()

@@ -144,7 +144,7 @@ When another tool changes an edited file, choose **Compare** to see the disk ver
 
 In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
 
-Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
 ### Review changes
 
