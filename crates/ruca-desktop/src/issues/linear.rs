@@ -210,6 +210,28 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    /// Drops what can be read again and keeps drafts and an unanswered create.
+    pub(super) fn park(self) -> Option<Self> {
+        let creation = self.creation.park()?;
+        Some(Self {
+            creation,
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn drafting(title: &str) -> Self {
+        Self {
+            creation: create::Creation::drafting(title),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn draft_title(&self) -> Option<&str> {
+        self.creation.draft_title()
+    }
+
     fn load_teams(&mut self, ui: &Ui, path: &Path) {
         self.initialized = true;
         let path = path.to_owned();

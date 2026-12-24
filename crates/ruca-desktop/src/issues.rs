@@ -293,23 +293,33 @@ impl Tasks {
             .take()
             .and_then(Issues::park)
             .map(Box::new);
-        if active.is_some() || other.is_some() {
+        let pulls = self.pulls.take().and_then(Pulls::park).map(Box::new);
+        let linear = std::mem::take(&mut self.linear).park().map(Box::new);
+        let jira = std::mem::take(&mut self.jira).park().map(Box::new);
+        let issues = active.is_some() || other.is_some();
+        if issues || pulls.is_some() || linear.is_some() || jira.is_some() {
             self.drafts.insert(
                 std::mem::take(&mut self.path),
                 WorkspaceDrafts {
                     selected,
                     active,
                     other,
+                    pulls,
+                    linear,
+                    jira,
                 },
             );
         }
         self.path = path.to_owned();
         self.gitlab = Default::default();
-        self.linear = Default::default();
-        self.jira = Default::default();
-        self.pulls = None;
         self.projects = Default::default();
         if let Some(workspace) = self.drafts.remove(path) {
+            self.pulls = workspace.pulls.map(|pulls| *pulls);
+            self.linear = workspace.linear.map(|tasks| *tasks).unwrap_or_default();
+            self.jira = workspace.jira.map(|tasks| *tasks).unwrap_or_default();
+            if workspace.active.is_none() && workspace.other.is_none() {
+                return;
+            }
             // An inactive upstream draft must not redirect an origin search.
             self.issues = Some(Issues::restore(workspace.selected, workspace.active));
             self.other_issues = workspace
@@ -454,6 +464,9 @@ struct WorkspaceDrafts {
     selected: Remote,
     active: Option<Box<IssueDraft>>,
     other: Option<Box<IssueDraft>>,
+    pulls: Option<Box<Pulls>>,
+    linear: Option<Box<linear::Tasks>>,
+    jira: Option<Box<jira::Tasks>>,
 }
 
 struct IssueDraft {
