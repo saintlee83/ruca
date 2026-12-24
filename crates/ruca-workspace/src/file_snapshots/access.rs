@@ -115,8 +115,8 @@ pub(super) mod tests {
         let (file, folder) = (root.path().join("file"), root.path().join("folder"));
         fs::write(&file, "").unwrap();
         fs::create_dir(&folder).unwrap();
-        let dir = |path| Dir::open_ambient_dir(path, cap_std::ambient_authority()).unwrap();
-        let (top, inner) = (dir(root.path()), dir(&folder));
+        let top = pin(&root.path().canonicalize().unwrap()).unwrap();
+        let inner = folder_in(&top, Path::new("folder")).unwrap();
         let state = || {
             let folder = inner.try_clone().unwrap().into_std_file();
             [
