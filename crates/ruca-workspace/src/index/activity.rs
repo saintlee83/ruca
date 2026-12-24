@@ -55,11 +55,11 @@ fn marker(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
 }
 
 fn name(worktree: &Path) -> io::Result<String> {
-    let path = canonical_path(worktree)?;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(path.as_os_str().as_encoded_bytes())
-    ))
+    Ok(hashed(&canonical_path(worktree)?))
+}
+
+fn hashed(path: &Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
 pub(crate) fn begin(worktree: &Path) -> io::Result<File> {
@@ -111,6 +111,48 @@ pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
     let file = marker(&dir, &name, true)?;
     crate::try_lock_settled(&file)?;
     Ok(file)
+}
+
+/// A folder closed by `close`, until this is dropped.
+#[derive(Debug)]
+pub struct Closed(File);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child being spawned may share the lock for a moment.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Keeps sessions from starting in `folder`, which goes for good, while the result lives.
+pub fn close(profile: &Path, folder: &Path) -> io::Result<Closed> {
+    let file = marker(
+        &records(profile, true)?,
+        &format!("{}.closed", name(folder)?),
+        true,
+    )?;
+    crate::try_lock_settled(&file)?;
+    Ok(Closed(file))
+}
+
+/// Whether `folder`, or one that it is in, is closed.
+pub fn closed(profile: &Path, folder: &Path) -> io::Result<bool> {
+    let dir = match records(profile, false) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    for folder in canonical_path(folder)?.ancestors() {
+        let file = match marker(&dir, &format!("{}.closed", hashed(folder)), false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        match file.try_lock_shared() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return Ok(true),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// Probe only existing records. Concurrent mutators hold shared locks until they return or exit.
@@ -169,6 +211,19 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
     use std::sync::Barrier;
+
+    #[test]
+    fn a_folder_opens_at_once_even_while_a_child_holds_the_lock_file() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let profile = folder.path().join("profile");
+        let closed_folder = close(&profile, folder.path())?;
+        // As a child has it between its fork and its exec.
+        let _shared = closed_folder.0.try_clone()?;
+        assert!(closed(&profile, folder.path())?);
+        drop(closed_folder);
+        assert!(!closed(&profile, folder.path())?);
+        Ok(())
+    }
 
     #[test]
     fn first_writers_share_one_activity_record() -> io::Result<()> {

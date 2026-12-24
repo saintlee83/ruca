@@ -11,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Window = Harness<'static, Desktop>;
+pub(in crate::sidebar) type Window = Harness<'static, Desktop>;
 
-fn git(path: &Path, args: &[&str]) -> io::Result<()> {
+pub(in crate::sidebar) fn git(path: &Path, args: &[&str]) -> io::Result<()> {
     let out = std::process::Command::new("git")
         .current_dir(path)
         .args([
@@ -33,7 +33,7 @@ fn git(path: &Path, args: &[&str]) -> io::Result<()> {
 }
 
 /// A window whose project has one linked worktree, `topic`.
-fn window(root: &Path) -> io::Result<(Window, Workspace)> {
+pub(in crate::sidebar) fn window(root: &Path) -> io::Result<(Window, Workspace)> {
     let repo = root.join("repo");
     fs::create_dir(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;
@@ -60,7 +60,7 @@ fn ask(h: &mut Window, workspace: &Workspace) -> io::Result<()> {
     Ok(())
 }
 
-fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
+pub(in crate::sidebar) fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(90);
     while !done(h) {
         assert!(Instant::now() < deadline, "the dialog never got there");
@@ -70,8 +70,12 @@ fn until(h: &mut Window, done: impl Fn(&Window) -> bool) {
     h.run_steps(2);
 }
 
-fn press(h: &mut Window, label: &str) {
+pub(in crate::sidebar) fn press(h: &mut Window, label: &str) {
     let pos = h.get_by_label(label).rect().center();
+    press_at(h, pos);
+}
+
+pub(in crate::sidebar) fn press_at(h: &mut Window, pos: egui::Pos2) {
     h.input_mut().events.push(Event::PointerMoved(pos));
     for pressed in [true, false] {
         h.input_mut().events.push(Event::PointerButton {
@@ -89,7 +93,7 @@ fn offered(h: &Window) -> bool {
         .is_some_and(|button| !NodeT::accesskit_node(&button).is_disabled())
 }
 
-fn says(h: &Window, text: &str) -> bool {
+pub(in crate::sidebar) fn says(h: &Window, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
@@ -218,6 +222,19 @@ fn a_locked_worktree_and_the_main_checkout_are_never_offered() -> io::Result<()>
     Ok(())
 }
 
+/// Records a session that runs in `path`, without starting a program.
+pub(in crate::sidebar) fn record_run(profile: &Path, path: &Path) -> io::Result<Uuid> {
+    let sessions = ruca_sessions::Store::at(profile)?;
+    // A directory cannot be run.
+    assert!(sessions.start(path, &[], path).is_err());
+    let id = sessions.list()?[0].id;
+    let file = profile.join(format!("sessions/{id}/session.sqlite3"));
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute("UPDATE session SET state='running'", [])
+        .unwrap();
+    Ok(id)
+}
+
 #[test]
 fn a_run_outside_the_worktree_s_own_tabs_stops_a_forced_deletion() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -226,16 +243,7 @@ fn a_run_outside_the_worktree_s_own_tabs_stops_a_forced_deletion() -> io::Result
     fs::create_dir(&path)?;
     let path = ruca_workspace::canonical_path(&path)?;
     check_runs(&sessions, &path, &[])?;
-    // A directory cannot be run, so this records a session without starting a program.
-    assert!(sessions.start(&path, &[], &path).is_err());
-    let id = sessions.list()?[0].id;
-    let db = rusqlite::Connection::open(
-        root.path()
-            .join(format!("state/sessions/{id}/session.sqlite3")),
-    )
-    .unwrap();
-    db.execute("UPDATE session SET state='running'", [])
-        .unwrap();
+    let id = record_run(&root.path().join("state"), &path)?;
     assert!(check_runs(&sessions, &path, &[]).is_err());
     // One its own terminal tabs show is stopped with the worktree, as today.
     check_runs(&sessions, &path, &[id])?;
