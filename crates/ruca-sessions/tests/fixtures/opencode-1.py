@@ -239,11 +239,11 @@ def serve():
     server.serve_forever()
 
 
+if "PWD" in os.environ:
+    refuse("it would work in PWD, not in its folder")
 if args == ["--version"]:
     print("1.19.6")
     sys.exit()
-if "PWD" in os.environ:
-    refuse("it would work in PWD, not in its folder")
 if args == ["export", native]:
     ids = [json.loads(line)["part"]["messageID"] for line in recording.splitlines()]
     wrote = [{"info": {"id": id, "providerID": "local", "modelID": "m1"}} for id in ids]

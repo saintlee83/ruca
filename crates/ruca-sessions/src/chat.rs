@@ -1175,10 +1175,6 @@ impl Chats {
             Provider::OpenCode => {
                 open_code_1 = opencode::is_first(&agent)?;
                 context.open_code(&agent, open_code_1);
-                if open_code_1 {
-                    // It takes PWD for its folder, which here is the one Ruca was started in.
-                    cmd.env_remove("PWD");
-                }
                 if open_code_1 && asks {
                     password = Some(opencode_server::command(&mut cmd));
                 } else {

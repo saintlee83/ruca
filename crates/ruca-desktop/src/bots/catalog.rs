@@ -264,6 +264,8 @@ pub(crate) struct Catalog {
     pub(super) deleting: Option<super::delete::Deleting>,
     pub(super) panel: super::panel::Panel,
     pub(super) groups: super::groups::Groups,
+    /// The nightly tidy-up under way in this window.
+    pub(super) nightly: super::memory::nightly::Nightly,
     /// The group rooms opened in this window, with their unsent text.
     pub(crate) rooms: HashMap<Uuid, crate::chat::room::Room>,
 }

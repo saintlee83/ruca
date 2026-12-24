@@ -64,7 +64,6 @@ fn printed(agent: &Agent, args: &[&str], limit: u64) -> io::Result<Option<String
     let mut file = tempfile::tempfile()?;
     let status = agent
         .command()
-        .env_remove("PWD")
         .args(args)
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
