@@ -1,5 +1,6 @@
 //! The models an installed agent offers, asked as Orca asks: by a request that starts no
-//! conversation. Gemini and Copilot list theirs only inside a session, so they are not asked.
+//! conversation. Copilot lists its own only inside a session, so it opens one that is removed again.
+//! Gemini does too, and is not asked.
 use super::{
     Chats, Command, Provider, Stdio, Uuid, copilot, invalid, opencode, options::validate_model,
     schedule::precheck::ended, shell_env,
@@ -14,7 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod session;
+use session::Session;
+
 const LIMIT: Duration = Duration::from_secs(15);
+/// Copilot connects its servers before a session is open.
+const COPILOT_LIMIT: Duration = Duration::from_secs(45);
 /// How long an agent that has answered gets to end by itself: Codex saves its model cache then.
 const GRACE: Duration = Duration::from_millis(1500);
 const OUTPUT: usize = 32 * 1024 * 1024;
@@ -35,7 +41,7 @@ pub struct Program {
 pub fn lists_models(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::Claude | Provider::Codex | Provider::OpenCode
+        Provider::Claude | Provider::Codex | Provider::OpenCode | Provider::Copilot
     )
 }
 
@@ -48,7 +54,20 @@ impl Chats {
         program: Option<&Program>,
         bound: Option<Uuid>,
     ) -> io::Result<Vec<Listed>> {
-        self.models_within(provider, program, bound, LIMIT)
+        let limit = match provider {
+            Provider::Copilot => COPILOT_LIMIT,
+            _ => LIMIT,
+        };
+        self.models_within(provider, program, bound, None, limit)
+    }
+
+    /// The reasoning efforts Copilot offers for `model`.
+    pub fn copilot_efforts(
+        &self,
+        program: Option<&Program>,
+        model: &str,
+    ) -> io::Result<Vec<Listed>> {
+        self.models_within(Provider::Copilot, program, None, Some(model), COPILOT_LIMIT)
     }
 
     fn models_within(
@@ -56,6 +75,7 @@ impl Chats {
         provider: Provider,
         program: Option<&Program>,
         bound: Option<Uuid>,
+        effort_of: Option<&str>,
         limit: Duration,
     ) -> io::Result<Vec<Listed>> {
         let exe = match program {
@@ -63,7 +83,11 @@ impl Chats {
             None => provider.executable()?,
         };
         let until = Instant::now() + limit;
-        let start = |args: &[&str]| {
+        let mut session = match provider {
+            Provider::Copilot => Some(Session::new()?),
+            _ => None,
+        };
+        let mut start = |args: &[&str]| {
             let mut cmd = Command::new(&exe);
             shell_env::lend(&mut cmd, bound.is_none());
             // Never in a workspace: OpenCode runs the plugins of the project it starts in, and a
@@ -79,6 +103,9 @@ impl Chats {
             }
             // OpenCode 1 takes it for its folder, whatever folder it is started in.
             cmd.env_remove("PWD");
+            if let Some(session) = &mut session {
+                session.prepare(&mut cmd);
+            }
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             #[cfg(windows)]
@@ -128,15 +155,30 @@ impl Chats {
                     &["models"]
                 })
             }
+            Provider::Copilot => {
+                let asked = start(&["--version"])?;
+                let mut version = None;
+                while version.is_none()
+                    && let Some(line) = asked.line()?
+                {
+                    version = copilot::read_version(&line);
+                }
+                copilot::old_enough(version.ok_or_else(|| {
+                    invalid("Could not read the version of the installed Copilot CLI")
+                })?)?;
+                start(&["--acp"])
+            }
             _ => {
                 return Err(invalid(
                     "This agent lists its models only inside a conversation",
                 ));
             }
         }?;
+        agent.session = session;
         let rows = match provider {
             Provider::Claude => claude(&mut agent)?,
             Provider::Codex => codex(&mut agent)?,
+            Provider::Copilot => session::list(&mut agent, effort_of)?,
             _ => open_code(&mut agent, version_2)?,
         };
         // Claude may be renewing its sign-in in the background, and one that ends before it has
@@ -275,6 +317,8 @@ struct Asked {
     stopped: bool,
     #[cfg(windows)]
     _tree: std::os::windows::io::OwnedHandle,
+    /// Last, so that it is removed once the agent has ended.
+    session: Option<Session>,
 }
 
 impl Asked {
@@ -302,6 +346,7 @@ impl Asked {
             stopped: false,
             #[cfg(windows)]
             _tree: tree,
+            session: None,
         };
         thread::Builder::new().spawn(move || {
             let mut left = OUTPUT;

@@ -358,6 +358,46 @@ impl GitLab {
         }
         Ok(value)
     }
+    /// The number and head commit of a merge request, which must still be what was reviewed.
+    fn merge_request_head(
+        &self,
+        url: &str,
+        reviewed: Option<&str>,
+    ) -> io::Result<(std::num::NonZeroU32, String)> {
+        let item = self.show(Resource::MergeRequest, url)?;
+        let number = item["iid"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let number = number.and_then(std::num::NonZeroU32::new);
+        let (Some(number), Some(head)) = (number, item["sha"].as_str()) else {
+            return Err(invalid(
+                "GitLab did not name the commit of this merge request.",
+            ));
+        };
+        if reviewed.is_some_and(|sha| !sha.eq_ignore_ascii_case(head)) {
+            return Err(invalid(
+                "The merge request changed. Refresh it in Tasks before creating a workspace.",
+            ));
+        }
+        Ok((number, head.to_owned()))
+    }
+    /// Fetches the reviewed commit of a merge request of `origin`, from a fork too, and
+    /// returns it. The remote must name the same project before and after.
+    pub fn fetch_merge_request_head(
+        profile: &Path,
+        path: &Path,
+        url: &str,
+        reviewed: Option<&str>,
+    ) -> io::Result<String> {
+        let (number, head) = Self::for_worktree(path)?.merge_request_head(url, reviewed)?;
+        let (_, fetched) =
+            crate::index::remote::review_head(profile, path, "origin", "mr", number)?;
+        Self::for_worktree(path)?.iid(Resource::MergeRequest, url)?;
+        if !fetched.eq_ignore_ascii_case(&head) {
+            return Err(invalid(
+                "The merge request changed during the fetch. Refresh it in Tasks.",
+            ));
+        }
+        Ok(fetched)
+    }
     pub fn create_merge_request(
         &self,
         head: &str,
@@ -528,6 +568,27 @@ mod tests {
             (result, incoming.join().unwrap())
         })
     }
+    #[test]
+    fn a_merge_request_head_must_be_the_commit_that_was_reviewed() {
+        let sha = "a".repeat(40);
+        let url = "https://gitlab.com/team/sub/project/-/merge_requests/7";
+        let read = |value: Value, url: &str, reviewed: Option<&str>| {
+            let (result, request) = exchange("200 OK", "", value, |api| {
+                let (number, head) = api.merge_request_head(url, reviewed)?;
+                Ok(json!([number.get(), head]))
+            });
+            assert_eq!(request.method, "GET");
+            result
+        };
+        let item = json!({"iid":7,"sha":sha});
+        for reviewed in [None, Some(&*sha)] {
+            assert_eq!(read(item.clone(), url, reviewed).unwrap(), json!([7, sha]));
+        }
+        let error = read(item, url, Some(&"b".repeat(40))).unwrap_err();
+        assert!(error.to_string().contains("changed"));
+        assert!(read(json!({"iid":7,"sha":null}), url, None).is_err());
+    }
+
     #[test]
     fn create_review_posts_to_the_selected_project_and_checks_the_returned_branches() {
         let value = json!({"iid":4,"source_branch":"topic","target_branch":"main"});
