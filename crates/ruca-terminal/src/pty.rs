@@ -323,7 +323,6 @@ impl PtySession {
 
 impl Drop for PtySession {
     fn drop(&mut self) {
-        self.closing.store(true, Ordering::Release);
         if matches!(self.child.try_wait(), Ok(None)) {
             #[cfg(unix)]
             if let Some(group) = self
@@ -345,9 +344,11 @@ impl Drop for PtySession {
                 }
             }
             if self.child.kill().is_ok() {
+                // On macOS it ends only once its output was read, so the reader closes after it.
                 let _ = self.child.wait();
             }
         }
+        self.closing.store(true, Ordering::Release);
     }
 }
 
@@ -551,5 +552,23 @@ mod tests {
         wait(&session, "reply=hello world");
         assert!(session.with_screen(|s| s.contents().contains("32 96")));
         assert_eq!(session.child.wait().unwrap().exit_code(), 17);
+    }
+
+    #[test]
+    fn a_program_that_still_prints_ends_with_its_terminal() {
+        let print = "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done";
+        let argv = ["/bin/sh".into(), "-c".into(), print.into()];
+        let (updates, updated) = mpsc::channel();
+        let session = PtySession::open(Path::new("/"), &argv, move || {
+            let _ = updates.send(());
+        })
+        .unwrap();
+        updated.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (gone, ended) = mpsc::channel();
+        thread::spawn(move || {
+            drop(session);
+            gone.send(()).unwrap();
+        });
+        ended.recv_timeout(Duration::from_secs(20)).unwrap();
     }
 }
