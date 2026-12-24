@@ -69,7 +69,9 @@ impl Chord {
             ctrl: m.ctrl,
             shift: m.shift,
             command: m.command || m.mac_cmd,
-            key: key.map(|key| key.name().to_owned()).unwrap_or_default(),
+            key: key
+                .map(|key| unshifted(key, m).name().to_owned())
+                .unwrap_or_default(),
             double_tap: key.is_none(),
         }
     }
@@ -87,7 +89,8 @@ impl Chord {
             let one = held(modifiers).iter().filter(|on| **on).count() == 1;
             return one.then_some((modifiers, None));
         }
-        Some((modifiers, Some(Key::from_name(&self.key)?)))
+        let key = unshifted(Key::from_name(&self.key)?, modifiers);
+        Some((modifiers, Some(key)))
     }
 }
 
@@ -113,6 +116,20 @@ fn held(modifiers: Modifiers) -> [bool; 4] {
     }
 }
 
+/// egui names a bracket typed with Shift after its brace; bindings use the key's own name.
+fn unshifted(key: Key, modifiers: Modifiers) -> Key {
+    match key {
+        Key::OpenCurlyBracket if modifiers.shift => Key::OpenBracket,
+        Key::CloseCurlyBracket if modifiers.shift => Key::CloseBracket,
+        key => key,
+    }
+}
+
+/// Whether a key press is exactly these keys: one more modifier makes other keys.
+fn is_press(actual: Key, with: Modifiers, modifiers: Modifiers, key: Key) -> bool {
+    unshifted(actual, with) == key && held(with) == held(modifiers)
+}
+
 /// The other command these keys, or this double-tap with no key, already belong to.
 pub fn taken(
     chords: &Chords,
@@ -120,6 +137,7 @@ pub fn taken(
     key: Option<Key>,
     by: Command,
 ) -> Option<Command> {
+    let key = key.map(|key| unshifted(key, modifiers));
     bindings(chords)
         .into_iter()
         .find(|(command, bound, at)| {
@@ -468,8 +486,8 @@ pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -
 }
 
 /// The binding of each command on this platform, with the user's keys in place of the usual
-/// ones; no key is a double-tap of the modifier. A pattern also matches when more modifiers
-/// are held, so the ones that ask for the most come first.
+/// ones; no key is a double-tap of the modifier. Some also run with Shift added, so the ones
+/// that ask for the most modifiers come first.
 fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Option<Key>)> {
     let mut bindings = vec![];
     let usual = defaults().into_iter().map(|(c, m, k)| (c, Some((m, k))));
@@ -585,19 +603,29 @@ pub fn pressed(
     tapped: Option<Modifiers>,
     changes_available: bool,
 ) -> Option<Command> {
-    pressed_at(ctx, chords, terminal_first, tapped, changes_available).map(|(command, _)| command)
+    pressed_at(
+        ctx,
+        chords,
+        terminal_first,
+        tapped,
+        changes_available,
+        false,
+    )
+    .map(|(command, _)| command)
 }
 
 /// The command whose keys were pressed this frame, or whose modifier was `tapped` twice. The
 /// key press is consumed, so the widget in focus, a terminal included, does not see it.
 /// With Orca's Terminal first and a terminal in focus, only the commands that still run
-/// there are taken; the terminal gets the other keys.
+/// there are taken; the terminal gets the other keys. `composing` says the chat composer has
+/// the keyboard.
 pub fn pressed_at(
     ctx: &egui::Context,
     chords: &Chords,
     terminal_first: bool,
     tapped: Option<Modifiers>,
     changes_available: bool,
+    composing: bool,
 ) -> Option<(Command, usize)> {
     // Terminal Find and other editable fields keep their keys while typing.
     let editing = ctx
@@ -611,6 +639,15 @@ pub fn pressed_at(
         .filter(|(command, ..)| changes_available || *command != Command::ToggleChangesView)
         .filter(|(command, ..)| {
             !editing || !matches!(command, Command::NextPane | Command::PreviousPane)
+        })
+        // In a field the usual keys select to its start or end. As in Orca, the composer
+        // gives them up, and other keys chosen for these commands run everywhere.
+        .filter(|(command, modifiers, key)| {
+            !editing
+                || composing
+                || !matches!(command, Command::NextWorkspace | Command::PreviousWorkspace)
+                || !matches!(key, Some(Key::ArrowUp | Key::ArrowDown))
+                || held(*modifiers) != held(Modifiers::COMMAND | Modifiers::SHIFT)
         });
     // A modifier alone types nothing, so a double-tap runs whatever has the keyboard.
     if let Some(tapped) = tapped {
@@ -619,43 +656,11 @@ pub fn pressed_at(
             .map(|(command, ..)| (command, 0));
     }
     ctx.input_mut(|input| {
-        // egui accepts extra Alt for a plain B binding. When the split chord
-        // is unbound, AltGr+B must reach text input instead of toggling the sidebar.
-        let alt_b = input.events.iter().any(|event| {
-            matches!(event, Event::Key { key: Key::B, pressed: true, modifiers, .. } if modifiers.alt)
-        });
         bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
                 let key = key?;
-                if command == Command::ToggleChangesView {
-                    // egui accepts extra Shift or Alt. Keep Redo available
-                    // even if the user bound this command to the Undo chord.
-                    let mut matched = None;
-                    input.events.retain(|event| {
-                        let Event::Key {
-                            key: pressed,
-                            pressed: true,
-                            repeat,
-                            modifiers: actual,
-                            ..
-                        } = event
-                        else {
-                            return true;
-                        };
-                        if *pressed != key || held(*actual) != held(modifiers) {
-                            return true;
-                        }
-                        matched = Some(matched.unwrap_or(false) || !repeat);
-                        false
-                    });
-                    return matched.map(|first| first.then_some((command, 0)));
-                }
-                if alt_b && key == Key::B && !modifiers.alt {
-                    return None;
-                }
                 // A held shortcut must not keep starting shells or closing tabs.
-                // Consume the repeat too, so a less-specific binding cannot take it.
                 let once = matches!(
                     command,
                     Command::NewTerminal
@@ -667,6 +672,7 @@ pub fn pressed_at(
                         | Command::CloseTab
                         | Command::CloseAllTabs
                         | Command::ReopenClosedTab
+                        | Command::ToggleChangesView
                 );
                 consume_press(&mut input.events, command, modifiers, key, once)
             })
@@ -683,7 +689,12 @@ fn consume_press(
     key: Key,
     once: bool,
 ) -> Option<Option<(Command, usize)>> {
-    let matches_key = |actual: Key, m: Modifiers| actual == key && m.matches_logically(modifiers);
+    // Shift reverses the recent tabs, and Orca's New worktree also has it.
+    let shifts = matches!(command, Command::RecentTab | Command::NewWorkspace);
+    let matches_key = |actual: Key, m: Modifiers| {
+        is_press(actual, m, modifiers, key)
+            || shifts && is_press(actual, m, modifiers | Modifiers::SHIFT, key)
+    };
     let at = events.iter().position(
         |e| matches!(e, Event::Key{key:k,pressed:true,modifiers:m,..} if matches_key(*k,*m)),
     )?;
@@ -739,7 +750,7 @@ pub fn leave_to_system(ctx: &egui::Context, chords: &Chords) {
             let drop = match event {
                 Event::Key { key, modifiers, .. } => ours
                     .iter()
-                    .any(|(_, m, k)| *k == Some(*key) && held(*m) == held(*modifiers)),
+                    .any(|(_, m, k)| k.is_some_and(|k| is_press(*key, *modifiers, *m, k))),
                 Event::Text(_) => typed_by_ours,
                 _ => false,
             };
@@ -861,6 +872,84 @@ mod tests {
     #[test]
     fn every_binding_reaches_its_own_command() {
         each_reaches_its_own(&Chords::new());
+    }
+
+    #[test]
+    fn shift_with_a_bracket_arrives_as_a_brace_and_is_still_that_bracket() {
+        let (none, both) = (Chords::new(), Modifiers::COMMAND | Modifiers::SHIFT);
+        for (brace, bracket, command) in [
+            (Key::CloseCurlyBracket, Key::CloseBracket, Command::NextTab),
+            (
+                Key::OpenCurlyBracket,
+                Key::OpenBracket,
+                Command::PreviousTab,
+            ),
+        ] {
+            let ran = press(&none, frame(both, Some(brace)), false, None);
+            assert_eq!(ran, Some(command));
+            // Recorded, it is the usual shortcut, and it is taken.
+            let recorded = Chord::of(command, both, brace).unwrap();
+            assert_eq!(current(&none, command), [recorded]);
+            let other = taken(&none, both, Some(brace), Command::Find);
+            assert_eq!(other, Some(command));
+            // An earlier build saved the brace.
+            let saved = Chord {
+                key: brace.name().into(),
+                ..Chord::of_binding(both, Some(bracket))
+            };
+            assert_eq!(saved.keys(), Some((both, Some(bracket))));
+        }
+    }
+
+    #[test]
+    fn one_more_modifier_makes_other_keys() {
+        let (command, shift, alt) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
+        let off = Chords::from([(name(Command::ReopenClosedTab), Bound::Many(vec![]))]);
+        for (modifiers, key) in [
+            (command | shift, Key::T),
+            (command | shift, Key::W),
+            (command | shift, Key::L),
+            (command | alt, Key::F),
+        ] {
+            let _ = egui::Context::default().run(frame(modifiers, Some(key)), |ctx| {
+                assert_eq!(pressed(ctx, &off, false, None, true), None, "{key:?}");
+                assert!(ctx.input(|i| i.key_pressed(key)));
+            });
+        }
+        // Shift reverses the recent tabs, and Orca's New worktree has it too.
+        let ran = |modifiers, key| press(&off, frame(modifiers, Some(key)), false, None);
+        assert_eq!(
+            ran(Modifiers::CTRL | shift, Key::Tab),
+            Some(Command::RecentTab)
+        );
+        assert_eq!(ran(command | shift, Key::N), Some(Command::NewWorkspace));
+    }
+
+    #[test]
+    fn a_field_keeps_select_to_the_end_but_the_composer_gives_it_up() {
+        let next = Command::NextWorkspace;
+        let usual = Modifiers::COMMAND | Modifiers::SHIFT;
+        let chosen = Modifiers::COMMAND | Modifiers::ALT;
+        let other = Chord::of(next, chosen, Key::ArrowDown).unwrap();
+        let changed = Chords::from([(name(next), other.into())]);
+        for (chords, modifiers, composing, expected) in [
+            (&Chords::new(), usual, false, None),
+            (&Chords::new(), usual, true, Some(next)),
+            (&changed, chosen, false, Some(next)),
+        ] {
+            let ctx = egui::Context::default();
+            let mut text = String::from("one\ntwo");
+            let mut draw = |ctx: &egui::Context| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| ui.text_edit_multiline(&mut text).request_focus());
+            };
+            let _ = ctx.run(frame(Modifiers::NONE, None), &mut draw);
+            let _ = ctx.run(frame(modifiers, Some(Key::ArrowDown)), |ctx| {
+                let found = pressed_at(ctx, chords, false, None, true, composing);
+                assert_eq!(found.map(|(command, _)| command), expected);
+                draw(ctx);
+            });
+        }
     }
 
     #[test]

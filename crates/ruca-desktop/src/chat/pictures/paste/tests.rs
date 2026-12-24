@@ -46,12 +46,11 @@ fn window(root: &Path, split: bool) -> io::Result<(Window, PathBuf)> {
         .with_size(egui::vec2(1480., 900.))
         .build_state(
             |ctx, app: &mut Desktop| {
-                #[cfg(target_os = "macos")]
                 if ctx
                     .data_mut(|d| d.remove_temp::<bool>(Id::new("test-menu-paste")))
                     .is_some()
                 {
-                    crate::mac_menu::paste_for_test(app, ctx);
+                    crate::app_menu::paste_for_test(app, ctx);
                 }
                 app.show(ctx);
                 finish_paste_frame(ctx);
@@ -395,7 +394,6 @@ fn clipboard_conversions_keep_supported_bytes_and_reject_unbounded_pixels() -> i
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn menu_image_uses_the_focused_chat_and_falls_through_without_a_fixture() -> io::Result<()> {
     let root = tempfile::tempdir()?;
