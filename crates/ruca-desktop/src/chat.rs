@@ -416,11 +416,18 @@ impl Chat {
                 let out = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&root)
-                    .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+                    .args([
+                        "ls-files",
+                        "-z",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                    ])
                     .stderr(std::process::Stdio::null())
                     .output()?;
                 let listed = String::from_utf8_lossy(&out.stdout);
-                Ok(listed.lines().take(50_000).map(str::to_owned).collect())
+                let files = listed.split_terminator('\0').take(50_000);
+                Ok(files.map(str::to_owned).collect())
             });
             self.files = Some((cwd.to_owned(), Some(job), vec![]));
         }
@@ -3166,7 +3173,9 @@ fn take_mention(prompt: &mut String, file: &str) {
     if let Some(query) = mention_query(prompt) {
         let cut = prompt.len() - query.len() - 1;
         prompt.truncate(cut);
-        prompt.push_str(&format!("@{file} "));
+        let mention = documents::mention(Path::new(file));
+        prompt.push_str(&mention.unwrap_or_else(|| format!("@{file}")));
+        prompt.push(' ');
     }
 }
 
@@ -3471,6 +3480,33 @@ mod tests {
         let mut prompt = "look at @ma".to_owned();
         take_mention(&mut prompt, "src/main.rs");
         assert_eq!(prompt, "look at @src/main.rs ");
+    }
+
+    #[test]
+    fn a_file_with_any_name_can_be_mentioned() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let name = "문서/release notes.md";
+        std::fs::create_dir(root.path().join("문서"))?;
+        std::fs::write(root.path().join(name), "")?;
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        let ctx = egui::Context::default();
+        let mut chat = Chat::default();
+        let until = Instant::now() + Duration::from_secs(30);
+        while chat.files(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(chat.files(root.path(), &ctx), [name]);
+        let mut prompt = "read @rel".to_owned();
+        take_mention(&mut prompt, name);
+        assert_eq!(prompt, format!("read @\"{name}\" "));
+        assert_eq!(mention_query(&prompt), None);
+        Ok(())
     }
 
     #[test]
