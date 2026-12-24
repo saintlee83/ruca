@@ -781,7 +781,7 @@ mod tests {
             assert!(import(&root, &outside.join("link"), Path::new("")).is_err());
             let locked = outside.join("kit/locked");
             fs::write(&locked, "")?;
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0))?;
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
             if fs::File::open(&locked).is_err() {
                 assert!(import(&root, &outside.join("kit"), Path::new("")).is_err());
             }
