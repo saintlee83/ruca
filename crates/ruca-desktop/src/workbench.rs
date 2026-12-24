@@ -2944,6 +2944,20 @@ impl Desktop {
             if view.md_toc { 0.16 } else { 0.18 },
             easing::quadratic_out,
         );
+        if markdown
+            && let Some(name) =
+                ui.data_mut(|d| d.remove_temp::<String>(crate::markdown::wanted_anchor(id)))
+        {
+            let (_, body) = crate::markdown::split_front_matter(&doc.text);
+            let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
+            match crate::markdown::anchored(body, first_line, &name) {
+                Some((index, _)) if preview || side => view.md_scroll_to = Some(index),
+                Some((_, line)) => self.reveal_line = Some((doc.path.clone(), line)),
+                None => {
+                    self.error = Some(format!("No heading in this document is named #{name}."));
+                }
+            }
+        }
         if markdown && !changes && (preview || side || toc > 0.0) {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
@@ -3048,7 +3062,7 @@ impl Desktop {
                 };
                 if preview {
                     draw(ui);
-                    self.open_preview_link(ui.ctx(), &root, &dir);
+                    self.open_preview_link(ui.ctx(), id, &root, &dir);
                     if focused
                         && (save
                             | ui.input_mut(|i| {
@@ -3065,7 +3079,7 @@ impl Desktop {
                     .resizable(true)
                     .frame(Frame::new())
                     .show_inside(ui, draw);
-                self.open_preview_link(ui.ctx(), &root, &dir);
+                self.open_preview_link(ui.ctx(), id, &root, &dir);
             }
         }
         let Some(explorer) = &mut self.explorer else {
@@ -3612,18 +3626,43 @@ impl Desktop {
     }
 
     /// Opens the file a clicked link of a Markdown preview names, seen from the document's own
-    /// folder `dir`.
-    fn open_preview_link(&mut self, ctx: &egui::Context, workspace: &Path, dir: &Path) {
+    /// folder `dir`, or goes to the heading it names in the document of the editor `id`.
+    fn open_preview_link(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        workspace: &Path,
+        dir: &Path,
+    ) {
         let link = ctx.data_mut(|d| d.remove_temp::<String>(crate::markdown::clicked_link()));
         let (Some(href), Some(explorer)) = (link, &self.explorer) else {
             return;
         };
+        let want = |id, name: &str| {
+            let at = crate::markdown::wanted_anchor(id);
+            ctx.data_mut(|d| d.insert_temp(at, name.to_owned()));
+            ctx.request_repaint();
+        };
+        let (target, name) = href.split_once('#').unwrap_or((&href, ""));
+        if target.is_empty() && !name.starts_with("orca-native-chat-file") {
+            want(id, name);
+            return;
+        }
         let scope = crate::terminal::LinkWorkspace {
             path: workspace,
             root: &explorer.root,
         };
         match crate::chat::file_link_from(&href, scope, &workspace.join(dir)) {
-            Some(file) => self.request_terminal_file(file),
+            Some(file) => {
+                if file.position.is_none()
+                    && !target.is_empty()
+                    && !name.is_empty()
+                    && let Some(tabs) = self.benches.get(workspace)
+                {
+                    want(tabs.editor_id(workspace, &file.path), name);
+                }
+                self.request_terminal_file(file);
+            }
             None => {
                 self.error =
                     Some("This link does not identify a file in the current workspace.".into());
