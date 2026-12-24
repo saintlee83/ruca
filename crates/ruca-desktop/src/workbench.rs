@@ -2195,7 +2195,10 @@ impl Desktop {
             cwd: &path,
             files: links,
             changed_files: self.settings.chat_changed_files,
-            behavior: self.settings.chat_behavior,
+            behavior: crate::chat::behavior::Behavior {
+                since: self.queues.since,
+                ..self.settings.chat_behavior
+            },
             pictures: Some(&self.bot_list.pictures),
         };
         match front {
