@@ -509,6 +509,8 @@ impl Store {
         }))
     }
 
+    /// `broken` hears of each project that has references but cannot be searched, without an
+    /// error if its folder is missing. An error it returns ends the search.
     pub fn find_references(
         &self,
         query: &str,
@@ -516,6 +518,7 @@ impl Store {
         ws: Option<&Path>,
         archived: bool,
         limit: usize,
+        mut broken: impl FnMut(&Project, Option<io::Error>) -> io::Result<()>,
     ) -> io::Result<(Vec<Hit>, bool)> {
         if !(1..=1000).contains(&limit) {
             return Err(invalid("Reference limit must be 1 to 1000"));
@@ -543,10 +546,19 @@ impl Store {
             {
                 continue;
             }
-            if !p.path.try_exists()? {
-                continue;
-            }
-            for row in workspaces(p)? {
+            let rows = match p.path.try_exists() {
+                Ok(true) => workspaces(p).map_err(Some),
+                Ok(false) => Err(None),
+                Err(e) => Err(Some(e)),
+            };
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(e) => {
+                    broken(p, e)?;
+                    continue;
+                }
+            };
+            for row in rows {
                 if ws.is_some_and(|w| w != row.path) {
                     continue;
                 }
