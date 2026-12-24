@@ -95,6 +95,13 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 - **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
 - Other filters can hide primary or detached checkouts, CLI-created worktrees and worktrees created by paired clients. In the project menu, **Worktree visibility…** lets you choose which unrecorded worktrees stay visible. Older registrations can lack source information. Hiding a worktree keeps its files and sessions.
 
+#### Deleting several workspaces
+
+**Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
+
+- After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
+- In the sidebar, Command-click (Ctrl-click on Linux and Windows) selects cards without opening them, and Shift-click selects a range. Right-click one of them and choose **Delete N Workspaces** to review just these. Primary checkouts cannot be selected. A card that is hidden, filtered out, or switched to another branch leaves the selection.
+
 #### Creating a workspace
 
 Choose **New workspace** and select a Git project. Start from the project default, another ref, or an existing branch under **Advanced**. **Fetch remote base before creating** refreshes a remote-tracking branch. If a fetch fails and Git has a cached commit, the notice identifies the fallback.
@@ -199,7 +206,7 @@ Only text you type or paste is eligible. Attachments, reply selections, unfinish
 
 To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation.
 
-Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories and files over 10 MB. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
+Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, and files or folders with access rules for single accounts (ACLs). Where the workspace folder itself has such rules, no files go back. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
 
 Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git or with more than 100,000 files, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
 
@@ -217,6 +224,8 @@ Choose **Project icon** in project settings to use initials, an emoji, a color o
 Under **Setup script**, choose the repository script or a local override. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup** to start a separate setup terminal alongside an agent.
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
+
+On macOS and Linux, Ruca marks a workspace as trusted just before Claude Code or Codex starts in a terminal there, so the agent does not ask and loads the project's own settings and hooks. To be asked instead, choose **Let agents ask** under **Agent folder trust** in the project settings. This covers the project's worktrees too. **Settings → Agents → Automatically trust folders for agents** turns it off for all projects. Neither takes back trust the agent already has. Ruca never marks a folder outside your projects, your home folder or a folder above it.
 
 ### Pull requests, archives, and imports
 
@@ -257,7 +266,7 @@ Use **Move Tab to Split** to place a second group on the left, right, top or bot
 
 Press Escape to cancel the menu. Focus returns to the same <kbd>+</kbd> button and both groups keep their selected tabs. Press Enter to reopen the menu, then press Enter again with an empty search to start a terminal.
 
-Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
+Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. A terminal where Claude Code runs is then named after the conversation it has open, also when you started it by hand in a shell, once you go to another conversation in it, and after Ruca was restarted. On macOS and Linux, **Agent status hooks** in Settings tell Ruca which conversation that is. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
@@ -363,7 +372,7 @@ Drag a conversation onto a workbench group to resume it without sending text to 
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
 
-From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
+From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. If you opened another conversation in Claude Code there, go back with `/resume` before you use the chat again. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
 
 ### Sessions and bots
 

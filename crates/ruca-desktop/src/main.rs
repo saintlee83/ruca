@@ -1091,6 +1091,8 @@ struct Desktop {
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
     list_cursor: Option<usize>,
+    /// The cards selected with a modifier, to be deleted together.
+    picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
@@ -1357,6 +1359,7 @@ impl Desktop {
             jump_to_top: false,
             revealed_at: None,
             list_cursor: None,
+            picked: Default::default(),
             quick_edit: None,
             git_warning_dismissed: false,
             agent_list: Default::default(),
@@ -3716,6 +3719,7 @@ impl Desktop {
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
+        chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
@@ -5984,6 +5988,8 @@ mod tests {
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
         harness.state_mut().settings_pane = settings::Pane::Agents;
+        // The rows are below the texts of the page, and only what is in view can be clicked.
+        harness.set_size(egui::vec2(1280.0, 1200.0));
         harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
@@ -6060,6 +6066,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
@@ -8358,6 +8366,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();

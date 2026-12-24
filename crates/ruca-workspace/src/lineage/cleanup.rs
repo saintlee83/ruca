@@ -9,6 +9,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+mod size;
+pub use size::{Size, size};
+
 /// Where the work of a branch is, seen from the branch it would be merged into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Landed {
