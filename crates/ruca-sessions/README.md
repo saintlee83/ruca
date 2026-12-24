@@ -469,6 +469,8 @@ ruca-session run --cwd . stop RUN_UUID
 
 `--requires` specifies up to 32 preceding tasks that are already present in the same run. Once all preceding tasks have completed, the task is marked as `ready`. `--parent` records the parent task of the same run. When executed, the owner specifies the run and task ID together. If `current` is specified at the run ID position, it uses the workspace selection from the time the command was initiated. When restarting the same task, it retrieves the original local session and results. If the registered prompt has changed, the task must be reviewed again. When creating a run and task, specifying `--id UUID` ensures that the task is not recreated upon retry.
 
+When the agent of a chat creates a run during its turn, the run belongs to that chat, and the desktop lists the run's working and failed workers over the end of the chat. Ruca recognizes the turn by itself: the chat cannot be named, and a run created anywhere else belongs to no chat.
+
 `worker` returns the original prompt, answer, state and session ID. `stop` blocks new work and waits for the run's current workers to exit. Repeat it after an interruption. Terminated runs remain available for listing and worker lookup. For `list`, `tasks` and `workers`, pass the last row's `sequence` to `--before` and set the page size with `--limit`. The operations guide covers [dependent tasks](../../docs/backend-operations.md#run-dependent-tasks) and [remote worker dispatch](../../docs/backend-operations.md#start-an-approved-worker-on-a-peer-host).
 
 For a worker launched by an approved peer, the worker host can ask a question through that dispatch's existing run mailbox.

@@ -1144,6 +1144,8 @@ impl Chats {
         };
         let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
+        // Without it the turn goes ahead, and a run it creates names no chat.
+        let _ = self.prove_turn(sid, &mut cmd);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
             .stdin(Stdio::piped())

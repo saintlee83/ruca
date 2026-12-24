@@ -526,6 +526,7 @@ impl Store {
                 .env("ORCA_RUST_HOME", &boot.profile)
                 // Of the chat whose agent may have started this session.
                 .env_remove(chat::bots::made_in::CHAT_ENV)
+                .env_remove(chat::bots::made_in::TURN_ENV)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

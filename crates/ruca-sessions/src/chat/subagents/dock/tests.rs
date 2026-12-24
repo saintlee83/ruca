@@ -2,6 +2,7 @@ use super::*;
 use crate::chat::{
     Store,
     bots::Role,
+    runs::Plan,
     subagents,
     subagents::{Background, Subagent, Text},
 };
@@ -204,6 +205,123 @@ fn a_task_handed_to_another_bot_is_listed_while_its_worker_lives() -> io::Result
     // What the owner writes in that chat later is not the task.
     f.turn(child, "running", &[]);
     assert!(f.chats.dock(parent)?.handed.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else() -> io::Result<()>
+{
+    let f = Fixture::new()?;
+    let role = Role {
+        name: "Builder".into(),
+        purpose: "Test".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = f
+        .chats
+        .register_bot(f.root.path(), Provider::Claude, role)?;
+    f.chats.save_prompt(bot, "Build", "Build it")?;
+    let runs = f.chats.runs(f.root.path())?;
+    let (run, old) = (Uuid::new_v4(), Uuid::new_v4());
+    runs.create_in(Some(f.chat), run, "Ship")?;
+    runs.create(old, "Before this was kept")?;
+    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    // Repeated from another chat, a run keeps the chat it has.
+    runs.create_in(Some(other), run, "Ship")?;
+    runs.create_in(Some(other), old, "Before this was kept")?;
+    // Reserved as a run does it, without an agent.
+    let start = |run: Uuid| -> io::Result<(Uuid, Uuid, Uuid)> {
+        let id = Uuid::new_v4();
+        runs.add_task(
+            run,
+            Plan {
+                id,
+                bot,
+                saved: "Build".into(),
+                parent: None,
+                requires: vec![],
+            },
+        )?;
+        let tx = f.chats.db.unchecked_transaction().map_err(db_err)?;
+        let named = f.chats.bot(bot)?;
+        let (chat, session, turn) = f.chats.reserve_task(&tx, &named, "Build", "Build it")?;
+        tx.execute(
+            "INSERT INTO run_workers(task,chat,turn,created) VALUES(?,?,?,?)",
+            params![id.to_string(), chat.to_string(), turn, now()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok((id, chat, session))
+    };
+    let set = |session: Uuid, state: &str, error: Option<&str>, finished: Option<u64>| {
+        let values = params![state, error, finished, session.to_string()];
+        let sql = "UPDATE turns SET state=?,error=?,finished=? WHERE session=?";
+        f.chats.db.execute(sql, values).unwrap();
+    };
+    let listed = || f.chats.dock(f.chat).unwrap().workers;
+
+    start(old)?;
+    assert!(listed().is_empty());
+    let (task, chat, session) = start(run)?;
+    let [worker] = &listed()[..] else {
+        panic!("{:?}", listed())
+    };
+    assert_eq!(
+        (worker.task.bot, worker.task.name.as_str(), worker.task.chat),
+        (bot, "Builder", chat)
+    );
+    assert!(worker.task.saved == "Build" && worker.queued && worker.failed.is_none());
+    set(session, "running", None, None);
+    assert!(!listed()[0].queued);
+    for elsewhere in [other, chat] {
+        assert!(f.chats.dock(elsewhere)?.workers.is_empty());
+    }
+
+    // What failed comes first, and stays when the run lets go of the worker.
+    let (_, second, _) = start(run)?;
+    set(session, "failed", Some("\nOut of room\nmore"), Some(now()));
+    runs.worker_release(run, task)?;
+    let rows = listed();
+    let call = (session, task.to_string());
+    assert_eq!(rows[0].failed, Some((call.clone(), "Out of room".into())));
+    assert_eq!((rows.len(), rows[1].task.chat), (2, second));
+    f.chats.clear_failures(other, std::slice::from_ref(&call))?;
+    assert_eq!(listed().len(), 2, "another chat cannot clear it");
+    f.chats.clear_failures(f.chat, &[call])?;
+    assert_eq!(listed().len(), 1);
+
+    // Its worker died while Ruca was closed. One the user stopped is no failure.
+    f.chats
+        .db
+        .execute(
+            "UPDATE turns SET created=1 WHERE chat=?",
+            [second.to_string()],
+        )
+        .unwrap();
+    let rows = listed();
+    assert_eq!(rows[0].failed.as_ref().unwrap().1, WORKER_DIED);
+    let (_, _, third) = start(run)?;
+    set(
+        third,
+        "interrupted",
+        Some("Session stopped by owner"),
+        Some(now()),
+    );
+    let (_, _, done) = start(run)?;
+    set(done, "completed", None, Some(now()));
+    let (_, _, long_ago) = start(run)?;
+    set(long_ago, "failed", None, Some(1));
+    let (dropped, _, _) = start(run)?;
+    runs.worker_abandon(run, dropped)?;
+    assert_eq!(listed(), rows);
+    for _ in 0..MOST {
+        let (_, _, session) = start(run)?;
+        set(session, "failed", None, Some(now()));
+    }
+    let rows = listed();
+    assert!(rows.len() == MOST && rows.iter().all(|row| row.failed.is_some()));
     Ok(())
 }
 

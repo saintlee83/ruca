@@ -648,3 +648,97 @@ fn a_task_in_another_chat_is_counted_apart_and_leads_there() -> io::Result<()> {
     assert!(drawn(&h, "3 failed"));
     Ok(())
 }
+
+#[test]
+fn the_workers_of_a_chat_s_run_stand_first_and_lead_to_their_chats() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let steps = vec![
+        started("Look", State::Working, vec![], ""),
+        command("web", State::Working),
+    ];
+    let mut h = window(root.path(), &[steps])?;
+    let db = profile(root.path());
+    // Far in the future, so that the turns still count as ones whose worker is starting.
+    db.execute_batch("UPDATE turns SET state='running',finished=NULL,created=4102444800000")
+        .unwrap();
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Builder".into(),
+        purpose: "Test".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = chats.register_bot(root.path(), ruca_sessions::chat::Provider::Claude, role)?;
+    let coordinator = h.state().chat.current;
+    let run = Uuid::new_v4();
+    let runs = chats.runs(root.path())?;
+    runs.create_in(coordinator, run, "Ship")?;
+    let mut workers = vec![];
+    for (saved, state) in [
+        ("Build", "running"),
+        ("Check", "queued"),
+        ("Test", "failed"),
+    ] {
+        chats.save_prompt(bot, saved, "Do it")?;
+        let (task, session) = (Uuid::new_v4(), Uuid::new_v4());
+        runs.add_task(
+            run,
+            ruca_sessions::chat::runs::Plan {
+                id: task,
+                bot,
+                saved: saved.into(),
+                parent: None,
+                requires: vec![],
+            },
+        )?;
+        let chat = chats.open_bot_thread(bot, saved)?;
+        let ids = [chat, bot, session, task].map(|id| id.to_string());
+        db.execute(
+            "INSERT INTO bot_work(chat,bot,title,created) VALUES(?,?,'',1)",
+            [&ids[0], &ids[1]],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created,error)
+             SELECT ?1,?2,prompt,?3,4102444800000,iif(?3='failed','Out of room',NULL)
+             FROM run_tasks WHERE id=?4",
+            [&ids[0], &ids[2], state, &ids[3]],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO run_workers(task,chat,turn,created)
+             SELECT ?,chat,number,4102444800000 FROM turns WHERE session=?",
+            [&ids[3], &ids[2]],
+        )
+        .unwrap();
+        workers.push(chat);
+    }
+    let chip = "1 failed, 2 workers, 1 subagent, 1 background command running";
+    reread(&mut h, |h| drawn(h, chip));
+    click(&mut h, chip);
+    let failed = "Open the chat of Builder · Test, failed: Out of room";
+    let running = "Open the chat of Builder · Build, running";
+    let top = |h: &Harness<'static, Window>, label: &str| h.get_by_label(label).rect().top();
+    assert!(top(&h, failed) < top(&h, running));
+    assert!(top(&h, running) < top(&h, "Go to Look"));
+    assert!(drawn(&h, "Open the chat of Builder · Check, running"));
+    assert!(!drawn(&h, "Stop Builder") && !drawn(&h, "Other chats"));
+    click(&mut h, running);
+    let title = "Build".to_owned();
+    let chat = workers[0];
+    let open = h.state_mut().chat.take_bot_card();
+    assert_eq!(open, Some(Target::Chat { bot, chat, title }));
+
+    click(&mut h, chip);
+    click(&mut h, "Clear Builder · Test");
+    let left = "2 workers, 1 subagent, 1 background command running";
+    assert!(drawn(&h, left));
+    let cleared = || -> u64 {
+        db.query_row("SELECT count(*) FROM chat_dock_cleared", [], |r| r.get(0))
+            .unwrap()
+    };
+    reread(&mut h, |_| cleared() == 1);
+    assert!(drawn(&h, left) && h.state().chat.error.is_none());
+    Ok(())
+}

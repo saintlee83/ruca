@@ -1,7 +1,7 @@
-//! Orca's chip over the transcript's end while subagents or background commands run or have failed,
-//! opened to one row for each, the commands under a heading of their own, then the tasks that run
-//! in other chats. A row leads to where it stands among the steps, or to its chat. A failed one
-//! stays until it is cleared.
+//! Orca's chip over the transcript's end while workers of the chat's runs, subagents or background
+//! commands run or have failed, opened to one row for each: the workers first, the commands under a
+//! heading of their own, then the tasks that run in other chats. A row leads to where it stands
+//! among the steps, or to its chat. A failed one stays until it is cleared.
 use super::{
     super::{
         Turn, Uuid,
@@ -16,7 +16,7 @@ use crate::{icons::Icon, job::Job};
 use egui::{Align2, FontId, Rect, RectAlign, RichText, Ui, vec2};
 use ruca_sessions::{
     Store,
-    chat::subagents::dock::{Call, Dock},
+    chat::subagents::dock::{Call, Dock, Handed},
 };
 use std::{collections::HashSet, io};
 
@@ -27,6 +27,7 @@ const GAP: f32 = 8.0;
 /// In the order they are listed.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
+    Worker,
     Subagent,
     Command,
     Elsewhere,
@@ -113,8 +114,20 @@ impl Folds {
     }
 }
 
-/// The subagents that run now, those inside others too, and those that failed lately, then the
-/// background commands and what runs in other chats.
+/// Its bot and what it works on, and the way to its chat.
+fn task(task: &Handed) -> (String, Lead) {
+    let saved = bot_cards::line(&task.saved);
+    let name = format!("{} · {saved}", bot_cards::line(&task.name));
+    let lead = Lead::Chat(Target::Chat {
+        bot: task.bot,
+        chat: task.chat,
+        title: saved,
+    });
+    (name, lead)
+}
+
+/// The workers of the chat's runs and the subagents that run now, those inside others too, with
+/// those that failed lately, then the background commands and what runs in other chats.
 pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
     fn visit(
         (turn, folds): (&Turn, &Folds),
@@ -166,19 +179,35 @@ pub(in crate::chat) fn rows(turns: &[Turn], folds: &Folds) -> Vec<Row> {
             stop: None,
             failed: Some(failure.call.clone()),
         }));
-        found.extend(dock.handed.iter().map(|task| {
-            let saved = bot_cards::line(&task.saved);
+        let took = |task: &Handed| timing::took(now.saturating_sub(task.since_ms), false);
+        let workers = dock.workers.iter().filter(|worker| {
+            let failed = worker.failed.as_ref();
+            failed.is_none_or(|(call, _)| !folds.beside.cleared.contains(call))
+        });
+        found.extend(workers.map(|worker| {
+            let (name, lead) = task(&worker.task);
             Row {
+                lead,
+                kind: Kind::Worker,
+                name,
+                beside: match &worker.failed {
+                    Some((_, why)) => Some(bot_cards::line(why)),
+                    None if worker.queued => Some("Starting…".to_owned()),
+                    None => took(&worker.task),
+                },
+                stop: None,
+                failed: worker.failed.as_ref().map(|(call, _)| call.clone()),
+            }
+        }));
+        found.extend(dock.handed.iter().map(|handed| {
+            let (name, lead) = task(handed);
+            Row {
+                lead,
                 kind: Kind::Elsewhere,
-                name: format!("{} · {saved}", bot_cards::line(&task.name)),
-                beside: timing::took(now.saturating_sub(task.since_ms), false),
+                name,
+                beside: took(handed),
                 stop: None,
                 failed: None,
-                lead: Lead::Chat(Target::Chat {
-                    bot: task.bot,
-                    chat: task.chat,
-                    title: saved,
-                }),
             }
         }));
     }
@@ -196,20 +225,21 @@ fn count(rows: &[Row]) -> (String, String) {
         let running = rows.iter().filter(|row| row.failed.is_none());
         running.filter(|row| row.kind == kind).count()
     };
-    let (agents, commands, elsewhere) =
-        (of(Kind::Subagent), of(Kind::Command), of(Kind::Elsewhere));
+    let (workers, agents) = (of(Kind::Worker), of(Kind::Subagent));
+    let (commands, elsewhere) = (of(Kind::Command), of(Kind::Elsewhere));
+    let own = workers + agents + commands;
     let (mut words, mut said) = (vec![], vec![]);
     if failed > 0 {
         words.push(format!("{failed} failed"));
         said.push(format!("{failed} failed"));
     }
-    if agents + commands > 0 {
-        let (own, spoken) = running(agents, commands);
-        words.push(own);
+    if own > 0 {
+        let (counted, spoken) = running(workers, agents, commands);
+        words.push(counted);
         said.push(spoken);
     }
     if elsewhere > 0 {
-        words.push(if agents + commands > 0 {
+        words.push(if own > 0 {
             format!("+{elsewhere}")
         } else {
             format!("{elsewhere} running")
@@ -220,24 +250,28 @@ fn count(rows: &[Row]) -> (String, String) {
     (words.join(" · "), said.join(", "))
 }
 
-fn running(agents: usize, commands: usize) -> (String, String) {
+/// Orca counts one kind of agent as what runs, and names the kinds when there are several.
+fn running(workers: usize, agents: usize, commands: usize) -> (String, String) {
     let plural = |count, one: &str| match count {
         1 => format!("1 {one}"),
         count => format!("{count} {one}s"),
     };
-    let count = agents;
-    let agents = plural(agents, "subagent");
-    let background = plural(commands, "background command");
-    if commands == 0 {
-        (format!("{count} running"), format!("{agents} running"))
-    } else if count == 0 {
-        (background.clone(), format!("{background} running"))
-    } else {
-        (
-            format!("{agents} · {}", plural(commands, "command")),
-            format!("{agents}, {background} running"),
-        )
+    let kinds = [(workers, "worker"), (agents, "subagent")];
+    let named = kinds.into_iter().filter(|(count, _)| *count > 0);
+    let mut words: Vec<_> = named.map(|(count, one)| plural(count, one)).collect();
+    let mut said = words.clone();
+    if commands > 0 {
+        let background = plural(commands, "background command");
+        words.push(if words.is_empty() {
+            background.clone()
+        } else {
+            plural(commands, "command")
+        });
+        said.push(background);
+    } else if words.len() == 1 {
+        words = vec![format!("{} running", workers + agents)];
     }
+    (words.join(" · "), format!("{} running", said.join(", ")))
 }
 
 /// What the transcript keeps free at its end for the chip.
@@ -276,6 +310,7 @@ fn line(ui: &mut Ui, run: &Row) -> bool {
     let beside = run.beside.as_deref().filter(|_| !stopping);
     let beside = beside.unwrap_or(if stopping { "Stopping…" } else { "" });
     let label = match (&run.lead, &run.failed) {
+        (Lead::Chat(_), Some(_)) => format!("Open the chat of {}, failed: {beside}", run.name),
         (Lead::Chat(_), _) => format!("Open the chat of {}, running", run.name),
         (_, Some(_)) => format!("Go to {}, failed: {beside}", run.name),
         _ => format!("Go to {}", run.name),
@@ -329,6 +364,9 @@ fn head(ui: &mut Ui, rows: &[Row], pressed: &mut Vec<String>, clear: &mut Vec<Ca
     let left: Vec<_> = left.map(|(call, _)| call.clone()).collect();
     let label = if left.is_empty() {
         "Stopping…"
+    } else if rows.iter().any(|run| run.kind == Kind::Worker) {
+        // It leaves the workers alone.
+        "Stop subagents and commands"
     } else {
         "Stop all"
     };
@@ -393,7 +431,7 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
                     for run in rows {
                         let above = last.replace(run.kind);
                         let heading = match run.kind {
-                            Kind::Subagent => None,
+                            Kind::Worker | Kind::Subagent => None,
                             Kind::Command => Some("Background commands"),
                             Kind::Elsewhere => Some("Other chats"),
                         };

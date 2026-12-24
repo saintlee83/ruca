@@ -174,6 +174,10 @@ impl Runs<'_> {
         Ok(())
     }
     pub fn create(&self, id: Uuid, objective: &str) -> io::Result<Run> {
+        self.create_in(None, id, objective)
+    }
+    /// `chat` coordinates the new run and lists its workers. A run that is already there keeps its own.
+    pub fn create_in(&self, chat: Option<Uuid>, id: Uuid, objective: &str) -> io::Result<Run> {
         if objective.trim().is_empty() || objective.len() > 8192 {
             return Err(invalid("Use an objective of 1–8192 bytes"));
         }
@@ -181,7 +185,14 @@ impl Runs<'_> {
         let n=tx.execute("INSERT INTO local_runs(id,workspace,objective,state,created) VALUES(?,?,?,'active',?) ON CONFLICT(id) DO NOTHING",
             params![id.to_string(),self.workspace,objective,now()]).map_err(db_err)?;
         if n != 0 {
-            self.select(id)?
+            self.select(id)?;
+            if let Some(chat) = chat {
+                tx.execute(
+                    "INSERT INTO run_chats(run,chat) VALUES(?,?)",
+                    [id.to_string(), chat.to_string()],
+                )
+                .map_err(db_err)?;
+            }
         }
         let run = self.show(id)?;
         if run.objective != objective {
