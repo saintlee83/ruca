@@ -68,25 +68,46 @@ impl Onboarding {
         }
     }
 
+    /// The one that opens by itself, until it was finished or put off. A step can ask for a
+    /// relaunch, so it goes on where it was.
+    pub fn first(settings: &crate::state::Settings) -> Option<Self> {
+        (!settings.onboarded).then(|| Self {
+            step: settings.onboarding_step.min(STEPS.len() - 1),
+            ..Self::new()
+        })
+    }
+
     fn check_github(&mut self, ctx: &egui::Context) {
         self.github = None;
         self.checking = Some(Job::start(ctx, || {
-            let Some(gh) = crate::settings::tool("gh") else {
-                return Ok(GitHub::NotInstalled);
-            };
-            let signed_in = std::process::Command::new(gh)
-                .args(["auth", "status"])
-                .env("GH_PROMPT_DISABLED", "1")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()?;
-            Ok(if signed_in.success() {
-                GitHub::Connected
-            } else {
-                GitHub::SignIn
-            })
+            // An app started from the Finder has a shorter PATH than the user's shell.
+            Ok(ruca_terminal::agents::search_path()
+                .map_or(GitHub::NotInstalled, |path| github_on(&path)))
         }));
+    }
+}
+
+fn github_on(path: &std::ffi::OsStr) -> GitHub {
+    let Some(gh) = ruca_workspace::diagnostics::locate("gh", path) else {
+        return GitHub::NotInstalled;
+    };
+    let run = |args: &[&str]| {
+        std::process::Command::new(&gh)
+            .args(args)
+            .env("PATH", path)
+            .env("GH_PROMPT_DISABLED", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+    };
+    match run(&["--version"]) {
+        Ok(version) if version.success() => match run(&["auth", "status"]) {
+            Ok(status) if status.success() => GitHub::Connected,
+            Ok(_) => GitHub::SignIn,
+            Err(_) => GitHub::Unavailable,
+        },
+        _ => GitHub::Unavailable,
     }
 }
 
@@ -170,19 +191,32 @@ impl Desktop {
                                 ui.label(RichText::new("No agent CLI is installed yet.").weak());
                             }
                             let current = self.agent_preferences.default_tui_agent.clone();
-                            for agent in &self.agents {
-                                ui.horizontal(|ui| {
-                                    let (mark, _) = ui.allocate_exact_size(
-                                        egui::vec2(16.0, 16.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    icons::paint_agent(ui.painter(), mark, agent.id, p.foreground);
-                                    let on = current.as_deref() == Some(agent.id);
-                                    if ui.selectable_label(on, named(agent.id)).clicked() {
-                                        default_agent = Some(agent.id);
+                            // Continue and Set up later stay on screen under a long list.
+                            let room = (ctx.screen_rect().height() - 260.0).max(100.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("onboarding-agents")
+                                .max_height(room)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for agent in &self.agents {
+                                        ui.horizontal(|ui| {
+                                            let (mark, _) = ui.allocate_exact_size(
+                                                egui::vec2(16.0, 16.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            icons::paint_agent(
+                                                ui.painter(),
+                                                mark,
+                                                agent.id,
+                                                p.foreground,
+                                            );
+                                            let on = current.as_deref() == Some(agent.id);
+                                            if ui.selectable_label(on, named(agent.id)).clicked() {
+                                                default_agent = Some(agent.id);
+                                            }
+                                        });
                                     }
                                 });
-                            }
                         }
                         2 => {
                             ui.label(RichText::new("Color mode").size(12.0).weak());
@@ -304,6 +338,7 @@ impl Desktop {
         }
         match next {
             Some(Some(step)) => {
+                self.settings.onboarding_step = step;
                 if let Some(onboarding) = &mut self.onboarding {
                     onboarding.step = step;
                 }
@@ -362,6 +397,89 @@ mod tests {
         let restored: crate::state::Settings = serde_json::from_str(&state)?;
         assert_eq!(restored.notify_sound, "none");
         assert_eq!(restored.notify_volume, 37);
+        Ok(())
+    }
+
+    #[test]
+    fn onboarding_goes_on_after_a_relaunch_at_the_step_it_was_left_on() -> std::io::Result<()> {
+        use super::{Desktop, Onboarding, STEPS, egui};
+        use egui_kittest::{Harness, kittest::Queryable};
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(crate::Store::new(root.path().join("state")))?;
+        app.onboarding = Onboarding::first(&app.settings);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280., 850.))
+            .build_state(|ctx, app: &mut Desktop| app.onboarding_dialog(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        h.get_by_label(STEPS[0].0);
+        for _ in 0..2 {
+            h.get_by_label("Continue").click();
+            h.run_steps(4);
+        }
+        let state = serde_json::to_string(&h.state().settings)?;
+        let mut restored: crate::state::Settings = serde_json::from_str(&state)?;
+        assert_eq!(Onboarding::first(&restored).unwrap().step, 2);
+        restored.onboarding_step = 99;
+        assert_eq!(Onboarding::first(&restored).unwrap().step, STEPS.len() - 1);
+        h.get_by_label("Set up later").click();
+        h.run_steps(4);
+        assert!(Onboarding::first(&h.state().settings).is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_list_of_agents_leaves_the_buttons_on_a_small_window() -> std::io::Result<()> {
+        use super::{Desktop, Onboarding, egui};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        for name in [
+            "claude", "codex", "gemini", "copilot", "opencode", "aider", "goose", "amp", "kilo",
+            "crush", "cline", "droid", "kimi", "hermes", "devin", "codebuff", "pi", "grok",
+        ] {
+            let program = bin.join(name);
+            std::fs::write(&program, "")?;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let mut app = Desktop::new(crate::Store::new(root.path().join("state")))?;
+        app.agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        assert!(app.agents.len() > 14, "{}", app.agents.len());
+        app.onboarding = Some(Onboarding {
+            step: 1,
+            ..Onboarding::new()
+        });
+        // The smallest the window gets.
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(760., 480.))
+            .build_state(|ctx, app: &mut Desktop| app.onboarding_dialog(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(6);
+        for label in ["Pick your default agent", "Set up later", "Continue"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                h.ctx.screen_rect().contains_rect(rect),
+                "{label} at {rect:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_github_cli_is_found_where_the_login_shell_finds_it() -> std::io::Result<()> {
+        use super::{GitHub, github_on};
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir()?;
+        let path = bin.path().as_os_str();
+        assert!(github_on(path) == GitHub::NotInstalled);
+        let gh = bin.path().join("gh");
+        std::fs::write(&gh, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
+        assert!(github_on(path) == GitHub::SignIn);
         Ok(())
     }
 

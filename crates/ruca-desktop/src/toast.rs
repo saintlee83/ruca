@@ -151,6 +151,9 @@ pub fn copy(ctx: &egui::Context, text: impl Into<String>, what: &str) {
     info(ctx, format!("Copied {what}"));
 }
 
+/// A notice left after the pointer was on it stays this long.
+const LEFT: f64 = 1.0;
+
 /// Draws the notices, newest last, under the error of the last action. The error waits
 /// until dismissed; `quiet` holds it back while a dialog shows it in place.
 pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
@@ -341,8 +344,14 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                     }
                 });
             }
+            // As Orca's, they wait while the pointer is on them: one that leaves moves the rest
+            // under it.
+            let held = ui.rect_contains_pointer(ui.min_rect());
             ctx.data_mut(|d| {
                 let list = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
+                for notice in list.iter_mut().filter(|_| held) {
+                    notice.shown_at = notice.shown_at.max(now + LEFT - notice.stays);
+                }
                 if let Some(notice) = folded.and_then(|at| list.get_mut(at)) {
                     notice.card.open = !notice.card.open;
                 }
@@ -351,16 +360,16 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                 }
             });
         });
-    // As Orca's, a notice does not leave while it is read or one of its buttons has the focus.
+    // Nor while one of its buttons has the focus.
     let layer = stack.response.layer_id;
     let focused = ctx.memory(|m| m.focused());
-    let read = ctx
-        .pointer_hover_pos()
-        .is_some_and(|at| stack.response.rect.contains(at))
-        // `read_response` would take the focus from what is pressed.
-        || focused.is_some_and(|id| {
-            ctx.viewport(|v| v.this_pass.widgets.get(id).is_some_and(|w| w.layer_id == layer))
-        });
+    // `read_response` would take the focus from what is pressed.
+    let read = focused.is_some_and(|id| {
+        ctx.viewport(|v| {
+            let widget = v.this_pass.widgets.get(id);
+            widget.is_some_and(|w| w.layer_id == layer)
+        })
+    });
     if read {
         let passed = ctx.input(|i| f64::from(i.unstable_dt));
         ctx.data_mut(|d| {
@@ -411,6 +420,29 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert!(h.query_by_label("Could not save its source").is_none());
+    }
+
+    #[test]
+    fn notices_wait_while_the_pointer_is_on_them() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .with_size(vec2(800., 600.))
+            .with_step_dt(0.25)
+            .build(|ctx| show(ctx, &mut None, false));
+        crate::configure_style(&h.ctx);
+        let ctx = h.ctx.clone();
+        info(&ctx, "First");
+        h.run_steps(4);
+        info(&ctx, "Second");
+        h.run_steps(2);
+        let at = h.get_by_label("Second").rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.run_steps(40);
+        h.get_by_label("First");
+        assert_eq!(h.get_by_label("Second").rect().center(), at);
+        h.input_mut().events.push(egui::Event::PointerGone);
+        h.run_steps(8);
+        assert!(h.query_by_label("Second").is_none());
     }
 
     #[test]

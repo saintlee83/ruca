@@ -17,7 +17,7 @@ struct List<'a> {
     count: usize,
 }
 
-fn owner<'a>(dir: &Path, roots: impl Iterator<Item = &'a Path>) -> Option<&'a Path> {
+pub(super) fn owner<'a>(dir: &Path, roots: impl Iterator<Item = &'a Path>) -> Option<&'a Path> {
     roots
         .filter(|path| dir.starts_with(path))
         .max_by_key(|path| path.components().count())
@@ -57,6 +57,7 @@ enum Action {
 
 impl Desktop {
     pub(crate) fn ports_segment(&mut self, ui: &mut Ui) -> bool {
+        self.settle_stop();
         let Some(workspace) = self.workspace.as_deref() else {
             return false;
         };
@@ -179,19 +180,7 @@ impl Desktop {
         );
         match action {
             Some(Action::Browser(port)) => {
-                let url = format!("http://localhost:{port}");
-                if self.settings.links_in_ruca == Some(false) {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                } else if let Err(err) = self.browser.open(&url, ui.ctx()) {
-                    self.error = Some(err.to_string());
-                } else {
-                    // Only the embedded browser needs the selected page to
-                    // return to its tab. Other platforms use a new window.
-                    #[cfg(target_os = "macos")]
-                    {
-                        self.page = crate::Page::Workbench;
-                    }
-                }
+                self.open_port(format!("http://localhost:{port}"), ui.ctx());
             }
             Some(Action::Details(listener)) => {
                 self.ports.details = Some(listener);
@@ -201,6 +190,22 @@ impl Desktop {
             None => {}
         }
         false
+    }
+
+    /// Opens a listener's address where the user has links open.
+    pub(super) fn open_port(&mut self, url: String, ctx: &egui::Context) {
+        if self.settings.links_in_ruca == Some(false) {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        } else if let Err(err) = self.browser.open(&url, ctx) {
+            self.error = Some(err.to_string());
+        } else {
+            // Only the embedded browser needs the selected page to
+            // return to its tab. Other platforms use a new window.
+            #[cfg(target_os = "macos")]
+            {
+                self.page = crate::Page::Workbench;
+            }
+        }
     }
 }
 
