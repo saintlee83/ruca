@@ -14,6 +14,7 @@ pub mod diagnostics;
 mod environments;
 pub mod file_import;
 pub mod file_metadata;
+pub mod file_snapshots;
 pub mod folders;
 pub mod jira;
 pub mod linear;

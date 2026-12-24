@@ -17,6 +17,8 @@ use std::{
 
 #[path = "rewind/codex.rs"]
 mod codex;
+#[path = "rewind/files.rs"]
+mod files;
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
