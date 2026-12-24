@@ -1246,8 +1246,8 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.arg("--print");
-                // Streamed, so the tool calls arrive as steps; the answer is the result's. The
-                // partial messages say when it starts to think.
+                // Streamed, so the tool calls arrive as steps and the answer grows with each
+                // message. The partial messages say when it starts to think.
                 cmd.args(["--output-format", "stream-json", "--verbose"]);
                 cmd.arg("--include-partial-messages");
                 // What subagents say between their steps. An older Claude ignores the variable,
@@ -1476,6 +1476,8 @@ impl Chats {
         let mut reader = subagents::Reader::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
+        // Where the answer to what came after Claude's last result begins.
+        let mut settled = 0;
         // Whether the agent said all it had to say of the messages it was sent.
         let mut read_out = false;
         let store_answer = |answer: &str| {
@@ -1543,6 +1545,7 @@ impl Chats {
                     self.turn_reached(sid, &e, claude.as_deref())?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");
+                let said;
                 let (new_id, text) = match (provider, ty) {
                     (_, subagents::INSIDE) => (None, None),
                     (Provider::OpenCode, _) => {
@@ -1575,7 +1578,10 @@ impl Chats {
                         ));
                     }
                     // Kept from the first response, so that a turn cut short can be continued.
-                    (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
+                    (Provider::Claude, "assistant") => {
+                        said = claude_said(&e);
+                        (e["session_id"].as_str(), said.as_deref())
+                    }
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
                             // A session it can't go on with is only told in the second.
@@ -1589,7 +1595,11 @@ impl Chats {
                             failed = None;
                             completed = true;
                         }
-                        (e["session_id"].as_str(), e["result"].as_str())
+                        // It repeats the last message, but a command's output comes only here.
+                        let result = e["result"].as_str().filter(|text| {
+                            !answer[settled..].trim_end().ends_with(text.trim_end())
+                        });
+                        (e["session_id"].as_str(), result)
                     }
                     (Provider::Gemini, "init") => (e["session_id"].as_str(), None),
                     (Provider::Gemini, "message") if e["role"] == "assistant" => {
@@ -1641,6 +1651,9 @@ impl Chats {
                     answer.push_str(separator);
                     answer.push_str(text);
                     answer_dirty = true;
+                }
+                if ty == "result" {
+                    settled = answer.len();
                 }
                 // Limit full-response writes while providers stream tokens or revise text parts.
                 if answer_dirty
@@ -1718,6 +1731,23 @@ impl Chats {
         let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
+}
+
+/// What Claude says in a message of the main thread. The ones the CLI writes itself, for an error
+/// or a command, are told by the result.
+fn claude_said(event: &serde_json::Value) -> Option<String> {
+    let message = &event["message"];
+    if event["parent_tool_use_id"].is_string()
+        || !event["error"].is_null()
+        || message["model"] == "<synthetic>"
+    {
+        return None;
+    }
+    let blocks = message["content"].as_array()?.iter();
+    let texts =
+        blocks.filter_map(|block| block["text"].as_str().filter(|_| block["type"] == "text"));
+    let texts: Vec<_> = texts.filter(|text| !text.trim().is_empty()).collect();
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
 #[cfg(test)]
