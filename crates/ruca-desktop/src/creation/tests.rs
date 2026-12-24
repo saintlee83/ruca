@@ -382,6 +382,7 @@ fn a_window_asked_to_close_lets_git_finish_a_checkout_but_not_a_fetch() -> io::R
     let progress = Progress::default();
     progress.begin(Phase::Fetching, &ctx)?;
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "kept".into(),
         progress: progress.clone(),
