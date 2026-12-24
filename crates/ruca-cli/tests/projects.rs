@@ -1862,3 +1862,29 @@ fn a_reference_search_names_the_projects_it_could_not_search() {
         assert!(!success && error.contains(name), "{error}");
     }
 }
+
+#[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for args in [
+        &["repo", "list"][..],
+        &["repo", "list", "--json"],
+        &["worktree", "list"],
+        &["worktree", "lineage-list", "--repo", "main"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(root)
+            .env("RUCA_HOME", root.join("profile"))
+            .args(args)
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}");
+    }
+}

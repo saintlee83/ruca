@@ -682,6 +682,43 @@ impl From<Kind> for ProjectKind {
     }
 }
 
+/// The reader of standard output closed it, as `head` does.
+#[derive(Debug)]
+struct ReaderGone;
+impl std::fmt::Display for ReaderGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Standard output was closed")
+    }
+}
+impl std::error::Error for ReaderGone {}
+
+/// Standard output that tells `main` when its reader is gone. Every command writes through it.
+struct Stdout(io::StdoutLock<'static>);
+fn stdout() -> Stdout {
+    Stdout(io::stdout().lock())
+}
+fn reader_gone(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        io::Error::new(error.kind(), ReaderGone)
+    } else {
+        error
+    }
+}
+impl io::Write for Stdout {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).map_err(reader_gone)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(reader_gone)
+    }
+}
+
+/// Opens a file the user named, and names it if that fails.
+fn open(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
 fn print<T: Serialize>(
     json: bool,
     field: &str,
@@ -689,7 +726,7 @@ fn print<T: Serialize>(
     labels: impl IntoIterator<Item = impl std::fmt::Display>,
 ) -> io::Result<()> {
     use io::Write;
-    let mut out = io::stdout().lock();
+    let mut out = stdout();
     if json {
         // Serialize before emitting the envelope so a serialization error cannot leave partial JSON.
         let payload = serde_json::to_value(value)?;
@@ -1127,8 +1164,10 @@ fn run(cli: Cli) -> io::Result<i32> {
                         }
                     })
                     .map_err(io::Error::other)?;
-                serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
-                println!();
+                use io::Write;
+                let mut out = stdout();
+                serde_json::to_writer_pretty(&mut out, &reply)?;
+                writeln!(out)?;
                 return Ok(if reply["ok"] == true { 0 } else { 1 });
             }
         },
@@ -1851,6 +1890,10 @@ fn main() {
     let cli = Cli::parse();
     let json = cli.json;
     let code = run(cli).unwrap_or_else(|error| {
+        if error.get_ref().is_some_and(|e| e.is::<ReaderGone>()) {
+            // What a shell reports for a tool that SIGPIPE ended.
+            return 141;
+        }
         if json {
             eprintln!(
                 "{}",
