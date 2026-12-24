@@ -169,6 +169,16 @@ impl Chats {
         } else {
             "SELECT NULL AS session,NULL AS input,NULL AS output,NULL AS cached,NULL AS written,NULL AS reasoning WHERE 0"
         };
+        // A chat goes on in a new thread once its context is cleared.
+        let cleared = if self
+            .db
+            .table_exists(None, "chat_context_clears")
+            .map_err(db_err)?
+        {
+            "(SELECT count(*) FROM chat_context_clears x WHERE x.chat=t.chat AND x.after_turn<t.number)"
+        } else {
+            "0"
+        };
         let sql = format!(
             "WITH saved AS ({usage}),
             -- Codex reports what the whole thread has spent, so a turn is what that grew by.
@@ -178,12 +188,12 @@ impl Chats {
                 lag(s.output) OVER thread AS output0,lag(s.cached) OVER thread AS cached0,
                 lag(s.reasoning) OVER thread AS reasoning0
               FROM saved s JOIN turns t ON t.session=s.session JOIN chats c ON c.id=t.chat
-              WHERE c.cwd=?1 AND c.provider='codex' WINDOW thread AS (PARTITION BY t.chat ORDER BY t.number)),
+              WHERE c.cwd=?1 AND c.provider='codex' WINDOW thread AS (PARTITION BY t.chat,{cleared} ORDER BY t.number)),
             usage AS (
               SELECT s.* FROM saved s WHERE s.session NOT IN (SELECT session FROM grown WHERE before IS NOT NULL)
               UNION ALL
-              SELECT session,input-iif(same,input0,0),output-iif(same,output0,0),
-                cached-iif(same,coalesce(cached0,0),0),written,reasoning-iif(same,coalesce(reasoning0,0),0)
+              SELECT session,iif(same,input-input0,input),iif(same,output-output0,output),
+                iif(same,cached-cached0,cached),written,iif(same,reasoning-reasoning0,reasoning)
               FROM (SELECT *,input>=input0 AND output>=output0 AND coalesce(cached>=cached0,1)
                   AND coalesce(reasoning>=reasoning0,1) AS same FROM grown WHERE before IS NOT NULL))
             SELECT CASE WHEN c.provider='opencode2' THEN 'opencode' ELSE c.provider END,
@@ -286,21 +296,13 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let chats = Store::at(&temp.path().join("profile"))?.chats()?;
         let root = temp.path().canonicalize()?;
-        let (one, two) = (
-            chats.create(&root, Provider::Codex)?,
-            chats.create(&root, Provider::Codex)?,
-        );
-        // The first turn lies before the window that is asked for.
-        for (chat, at, state, usage) in [
-            (one, DAY - 1, "completed", Some((100, 80, 10))),
-            (two, DAY, "completed", Some((7, 0, 1))),
-            (one, DAY, "completed", Some((250, 200, 25))),
-            // Its tokens are in the next total.
-            (one, DAY, "failed", None),
-            (one, DAY, "completed", Some((400, 300, 40))),
-            (one, DAY, "completed", Some((30, 5, 2))),
-        ] {
+        let run = |chat: Uuid, at: u64, usage: Value| -> io::Result<()> {
             let sid = Uuid::new_v4();
+            let state = if usage.is_null() {
+                "failed"
+            } else {
+                "completed"
+            };
             chats
                 .db
                 .execute(
@@ -308,29 +310,83 @@ mod tests {
                     params![chat.to_string(), sid.to_string(), state, at],
                 )
                 .map_err(db_err)?;
-            if let Some((input, cached, output)) = usage {
-                let mut capture = Capture::default();
-                capture.observe(
-                    Provider::Codex,
-                    &json!({"type":"turn.completed","usage":{
-                        "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output}}),
-                );
-                capture.save(&chats.db, sid)?;
-            }
-        }
+            let mut capture = Capture::default();
+            capture.observe(
+                Provider::Codex,
+                &json!({"type":"turn.completed","usage":usage}),
+            );
+            capture.save(&chats.db, sid)
+        };
+        let spent = |input: u64, cached: u64, output: u64| json!({"input_tokens":input,"cached_input_tokens":cached,"output_tokens":output});
         let report = |days| -> io::Result<_> {
-            let report = chats.workspace_usage(&root, days, Some(DAY + 1), false)?;
-            let all = &report.buckets[0];
-            assert_eq!(all.reasoning_tokens, None);
+            let all = chats.workspace_usage(&root, days, Some(DAY + 1), false)?;
+            let all = &all.buckets[0];
             Ok((
                 all.measured_turns,
                 all.input_tokens,
                 all.cached_input_tokens,
                 all.output_tokens,
+                all.reasoning_tokens,
             ))
         };
-        assert_eq!(report(1)?, (4, Some(337), Some(225), Some(33)));
-        assert_eq!(report(2)?, (5, Some(437), Some(305), Some(43)));
+        let (one, two) = (
+            chats.create(&root, Provider::Codex)?,
+            chats.create(&root, Provider::Codex)?,
+        );
+        // The first turn lies before the shorter window, and the failed one is in the next total.
+        run(one, DAY - 1, spent(100, 80, 10))?;
+        run(two, DAY, spent(7, 0, 1))?;
+        run(one, DAY, spent(250, 200, 25))?;
+        run(one, DAY, Value::Null)?;
+        run(one, DAY, spent(400, 300, 40))?;
+        run(one, DAY, spent(30, 5, 2))?;
+        assert_eq!(report(1)?, (4, Some(337), Some(225), Some(33), None));
+        assert_eq!(report(2)?, (5, Some(437), Some(305), Some(43), None));
+
+        // With its context cleared, the chat goes on in a new thread that can spend more.
+        chats
+            .db
+            .execute_batch(&format!(
+                "CREATE TABLE chat_context_clears(chat TEXT NOT NULL,after_turn INTEGER NOT NULL);
+                 INSERT INTO chat_context_clears SELECT chat,max(number) FROM turns WHERE chat='{one}';"
+            ))
+            .map_err(db_err)?;
+        run(one, DAY, spent(1000, 900, 100))?;
+        run(one, DAY, spent(1100, 950, 110))?;
+        assert_eq!(report(1)?, (6, Some(1437), Some(1175), Some(143), None));
+        Ok(())
+    }
+
+    #[test]
+    fn a_codex_count_that_was_not_known_before_stays_unknown() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = Store::at(&temp.path().join("profile"))?.chats()?;
+        let root = temp.path().canonicalize()?;
+        let chat = chats.create(&root, Provider::Codex)?.to_string();
+        for (at, reasoning) in [(DAY - 1, None), (DAY, Some(9)), (2 * DAY, Some(12))] {
+            let sid = Uuid::new_v4();
+            chats
+                .db
+                .execute(
+                    "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'completed','',?)",
+                    params![chat, sid.to_string(), at],
+                )
+                .map_err(db_err)?;
+            let mut capture = Capture::default();
+            capture.observe(
+                Provider::Codex,
+                &json!({"type":"turn.completed","usage":{
+                "input_tokens":at,"output_tokens":at,"reasoning_output_tokens":reasoning}}),
+            );
+            capture.save(&chats.db, sid)?;
+        }
+        let days = chats.workspace_usage(&root, 3, Some(2 * DAY + 1), true)?;
+        let days: Vec<_> = days
+            .buckets
+            .iter()
+            .map(|day| day.reasoning_tokens)
+            .collect();
+        assert_eq!(days, [None, None, Some(3)]);
         Ok(())
     }
 
