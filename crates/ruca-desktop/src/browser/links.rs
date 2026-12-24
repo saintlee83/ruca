@@ -10,7 +10,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKWebView,
 };
@@ -121,12 +121,12 @@ impl Host {
                     && let Ok(link) = address(&target)
                     && (self.clicked)()
                 {
-                    let (web, url) = (view.retain(), link.clone());
+                    // SAFETY: The checked getter. All of the request, as a form can be sent to a
+                    // new window too.
+                    let (web, request) = (view.retain(), unsafe { action.request() });
                     let open = move || {
-                        if let Some(url) = NSURL::URLWithString(&NSString::from_str(url.as_str())) {
-                            // SAFETY: The checked web address, on the thread of the view.
-                            unsafe { web.loadRequest(&NSURLRequest::requestWithURL(&url)) };
-                        }
+                        // SAFETY: To the checked web address, on the thread of the view.
+                        unsafe { web.loadRequest(&request) };
                     };
                     let asked = Asked::window(source(action).as_ref(), &link, open);
                     (self.tell)(view, asked);
