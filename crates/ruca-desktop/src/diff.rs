@@ -147,7 +147,7 @@ fn locate(
                 // The raw single-file record is authoritative. Git may quote
                 // its patch headers, and a deletion has no new-side name.
                 if literal_path.is_none() {
-                    if line.starts_with("diff --git ") {
+                    if line.starts_with("diff --") {
                         path = None;
                     } else if let Some(name) = line
                         .strip_prefix("+++ b/")
@@ -168,7 +168,7 @@ fn locate(
                 };
                 let mut ranges = line.split(' ').skip(1);
                 let old = ranges.next()?;
-                next = start(ranges.next()?, '+')?;
+                next = start(ranges.find(|range| range.starts_with('+'))?, '+')?;
                 // A deletion-only section starts at +0,0. Use the old side
                 // for its lines and reserve line zero for whole-file notes.
                 deleted = next == 0;

@@ -188,6 +188,68 @@ async fn folder_records_and_path_status_are_limited_to_the_explicit_runtime_gran
 }
 
 #[tokio::test]
+async fn a_reference_search_names_the_projects_it_left_out() -> Result<()> {
+    use super::peer::Peer;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let store = Store::new(home.clone());
+    let url = "https://github.com/example/demo/pull/7";
+    let mut projects = Vec::new();
+    for (name, kind) in [
+        ("broken", ProjectKind::Git),
+        ("missing", ProjectKind::Folder),
+        ("good", ProjectKind::Folder),
+    ] {
+        let path = tmp.path().join(name);
+        fs::create_dir(&path)?;
+        if kind == ProjectKind::Git {
+            let git = Command::new("git").arg("init").arg(&path).output()?;
+            assert!(git.status.success());
+        }
+        let project = store.add_as(&path, kind)?;
+        let ws = store.workspaces(&project, false)?.remove(0);
+        store.edit_reference(&project, &ws, url, true)?;
+        projects.push(project);
+    }
+    fs::rename(
+        projects[0].path.join(".git"),
+        projects[0].path.join("moved"),
+    )?;
+    fs::rename(&projects[1].path, tmp.path().join("elsewhere"))?;
+    let link = home.join("runtime");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-references");
+    let _host = start_command(command, &home, "127.0.0.1:0", &link, None, &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let method = "reference.find";
+    let found = peer.call(method, json!({"query":url})).await?["result"].take();
+    assert_eq!(found["matches"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["matches"][0]["workspace"]["name"], "good");
+    let mut named: Vec<_> = found["leftOut"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    named.sort();
+    assert_eq!(named, ["broken", "missing"]);
+
+    // The projects beside the chosen one do not matter, and the chosen one must be searched.
+    let path = format!("path:{}", projects[2].path.display());
+    let chosen = peer
+        .call(method, json!({"query":url,"worktree":path}))
+        .await?["result"]
+        .take();
+    assert_eq!(chosen["matches"].as_array().unwrap().len(), 1, "{chosen}");
+    assert!(chosen["leftOut"].is_null());
+    for name in ["broken", "missing"] {
+        let reply = peer.call(method, json!({"query":url,"repo":name})).await?;
+        assert_eq!(reply["error"]["code"], "workspace_unavailable", "{reply}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_restart()
 -> Result<()> {
     use super::peer::Peer;

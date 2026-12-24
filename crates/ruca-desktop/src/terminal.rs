@@ -15,8 +15,9 @@ mod live;
 pub(crate) mod preview;
 mod prompt_title;
 mod search;
+mod selection;
 mod session_title;
-use crate::terminal_session::Attachment;
+use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
@@ -52,6 +53,10 @@ fn request_terminal_repaint(ctx: &egui::Context, quiet: Duration) {
 }
 
 type CellPos = (u16, u16);
+
+/// A cell by its row counted from the first one printed, so that it stays on its text as rows
+/// scroll away.
+type Place = (usize, u16);
 
 struct Chip {
     path: std::path::PathBuf,
@@ -113,7 +118,8 @@ pub struct Terminal {
     focus: bool,
     /// Its edge lights up when next drawn: it took the keyboard without a click in it.
     pub flash: bool,
-    selection: Option<(CellPos, CellPos)>,
+    selection: Option<(Place, Place)>,
+    drag: Option<selection::Drag>,
     /// The cell last reported to a program that follows a drag.
     dragged: Option<CellPos>,
     preedit: String,
@@ -314,6 +320,7 @@ impl Terminal {
             focus: true,
             flash: false,
             selection: None,
+            drag: None,
             drawn: None,
             dragged: None,
             preedit: String::new(),
@@ -330,14 +337,10 @@ impl Terminal {
         })
     }
     pub(crate) fn set_scrollback_rows(&mut self, rows: usize) {
-        let before = self.session.with_screen(Screen::scrollback);
         if self.session.set_scrollback_rows(rows) > 0 {
             // Search results are indexed relative to the oldest retained row.
             self.found = None;
             self.find_at = None;
-            if self.session.with_screen(Screen::scrollback) != before {
-                self.selection = None;
-            }
         }
     }
 
@@ -550,6 +553,14 @@ impl Terminal {
         self.session.output_at
     }
 
+    /// It is on screen. Behind another program's window nobody sees what happens in it.
+    fn look(&mut self, ctx: &egui::Context) {
+        if crate::status_bar::foreground(ctx) {
+            self.shown_at = Some(Instant::now());
+            self.unseen = false;
+        }
+    }
+
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports an agent that finished, or without its word a session
     /// that just went quiet, out of sight.
@@ -593,37 +604,43 @@ impl Terminal {
 
     /// Reads new output and keeps the selection on the text it was made on.
     fn follow(&mut self) -> io::Result<Option<String>> {
-        let place = |s: &Screen| {
-            // The row at the top of the pane, counted from the first one printed.
-            let top = s.scrolled_rows().checked_sub(s.scrollback());
-            (s.size(), s.alternate_screen(), top)
-        };
+        let place = |s: &Screen| (s.size(), s.alternate_screen(), s.scrolled_rows());
         let before = self.session.with_screen(place);
-        let text = self.selected_text();
+        // Rows that left the screen do not change any more.
+        let text = self.text_since(before.2);
         let status = self.session.status();
         let after = self.session.with_screen(place);
-        if before != after
-            && let Some(((from, a), (to, b))) = self.selection.take()
-            && (before.0, before.1) == (after.0, after.1)
-            && let Some(up) = after
-                .2
-                .zip(before.2)
-                .and_then(|(now, was)| now.checked_sub(was))
-            && let Ok(up) = u16::try_from(up)
-        {
-            // Rows below a part of the screen that scrolls stand still.
-            let moved = [up, 0].into_iter().filter_map(|up| {
-                let from = from.checked_sub(up)?;
-                Some(((from, a), (to - up, b)))
-            });
-            for selection in moved {
-                self.selection = Some(selection);
-                if self.selected_text() == text {
-                    return status;
+        if before != after {
+            let (selection, drag) = (self.selection.take(), self.drag.take());
+            if (before.0, before.1) == (after.0, after.1)
+                && let Some(up) = after.2.checked_sub(before.2)
+            {
+                self.drag = drag;
+                if let Some((from, to)) = selection {
+                    // Rows below a part of the screen that scrolls stand still.
+                    let kept = [0, up]
+                        .into_iter()
+                        .filter(|up| *up == 0 || from.0 >= before.2)
+                        .find(|up| {
+                            self.selection = Some(((from.0 + up, from.1), (to.0 + up, to.1)));
+                            self.text_since(before.2 + up) == text
+                        });
+                    match (kept, &mut self.drag) {
+                        (Some(up), Some(drag)) => drag.from.0 += up,
+                        (Some(_), None) => {}
+                        (None, _) => self.selection = None,
+                    }
                 }
             }
-            self.selection = None;
         }
+        // Without the rows that are no longer kept.
+        let oldest = self
+            .session
+            .with_screen(|s| s.scrolled_rows() - s.scrollback_len());
+        self.selection = self
+            .selection
+            .filter(|(_, to)| to.0 >= oldest)
+            .map(|(from, to)| (from.max((oldest, 0)), to));
         status
     }
 
@@ -633,11 +650,23 @@ impl Terminal {
         let pass = ctx.cumulative_pass_nr();
         let seen = self.drawn.is_some_and(|last| last + 1 >= pass);
         self.drawn = Some(pass);
-        if let Some(text) = self.session.take_clipboard()
+        if let Some(copied) = self.session.take_clipboard()
             && seen
             && theme::terminal_prefs(ctx).osc52
         {
-            ctx.copy_text(text);
+            match copied {
+                Copied::Text(text) => ctx.copy_text(text),
+                Copied::TooLarge => crate::toast::card(
+                    ctx,
+                    "osc52-too-large",
+                    "Terminal copy is too large",
+                    "A program tried to copy more than 768 KiB of text. The clipboard was not \
+                     changed. Copy a smaller part, or save the text to a file.",
+                    None,
+                    Default::default(),
+                    12.0,
+                ),
+            }
         }
     }
 
@@ -685,21 +714,6 @@ impl Terminal {
         self.session.take_bell()
     }
 
-    /// The text of the selection, when there is one.
-    pub fn selected_text(&self) -> Option<String> {
-        let (a, b) = self.selection?;
-        Some(self.session.with_screen(|s| {
-            let cols = s.size().1.get();
-            s.contents_between(a.0, a.1.min(cols - 1), b.0, (b.1 + 1).min(cols))
-        }))
-    }
-
-    /// `terminal.selectAll`: everything on the screen.
-    pub fn select_all(&mut self) {
-        let (rows, cols) = self.session.with_screen(|s| s.size());
-        self.selection = Some(((0, 0), (rows.get() - 1, cols.get() - 1)));
-    }
-
     #[cfg(test)]
     pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.show_in(ui, None)
@@ -713,8 +727,7 @@ impl Terminal {
         workspace: Option<LinkWorkspace<'_>>,
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.finish_image();
-        self.shown_at = Some(Instant::now());
-        self.unseen = false;
+        self.look(ui.ctx());
         // The bell is answered by using the pane.
         if (self.rung || self.attention)
             && self.focused
@@ -799,6 +812,7 @@ impl Terminal {
         if response.clicked() || response.drag_started() || std::mem::take(&mut self.focus) {
             response.request_focus();
             self.selection = None;
+            self.drag = None;
         }
         // A program that follows the pointer while a button is held gets the drag itself; Shift
         // keeps it for a selection in this pane.
@@ -809,20 +823,7 @@ impl Terminal {
             )
         }) && !ui.input(|i| i.modifiers.shift);
         if response.dragged() && !drags {
-            let pos = |point: Pos2| {
-                (
-                    ((point.y - area.top()) / cell.y) as u16,
-                    ((point.x - area.left()) / cell.x) as u16,
-                )
-            };
-            if let (Some(start), Some(end)) = (
-                ui.input(|i| i.pointer.press_origin()),
-                response.interact_pointer_pos(),
-            ) {
-                let limit = |(r, c): CellPos| (r.min(rows - 1), c.min(cols - 1));
-                let (a, b) = (limit(pos(start)), limit(pos(end)));
-                self.selection = Some(self.session.with_screen(|s| cells::drag(s, a, b)));
-            }
+            self.drag_selection(ui, &response, area, cell, (rows, cols));
         }
         // Orca's copy on select: the selection goes to the clipboard as the drag ends.
         if response.drag_stopped()
@@ -871,7 +872,6 @@ impl Terminal {
             } else {
                 self.session
                     .scroll(lines as isize * delta.signum() as isize);
-                self.selection = None;
             }
         }
         if running
@@ -894,12 +894,14 @@ impl Terminal {
             let line = self
                 .session
                 .with_screen(|s| cells::Line::read(s, row, cols));
-            self.selection = Some(if response.triple_clicked() {
-                ((row, 0), (row, cols - 1))
+            let (start, end) = if response.triple_clicked() {
+                (0, cols - 1)
             } else {
                 let (start, end) = line.word_bounds(usize::from(col), &prefs.word_separators);
-                ((row, start as u16), (row, end as u16))
-            });
+                (start as u16, end as u16)
+            };
+            let row = self.view_top() + usize::from(row);
+            self.selection = Some(((row, start), (row, end)));
             if prefs.copy_on_select
                 && let Some(text) = self.selected_text()
             {
@@ -1105,9 +1107,10 @@ impl Terminal {
             }
         }
         let prefs = theme::terminal_prefs(ui.ctx());
+        let selection = self.visible_selection();
         self.session.with_screen(|s| {
             let marks = Marks {
-                selection: self.selection,
+                selection,
                 find: self.found.as_ref(),
                 active: self.find_at,
             };
@@ -1250,7 +1253,7 @@ impl Terminal {
                 if running
                     && self.images.is_empty()
                     && let Some(position) = self.session.with_screen(|screen| {
-                        notice_position(screen, area, cell, label.size(), self.selection)
+                        notice_position(screen, area, cell, label.size(), selection)
                     })
                 {
                     painter.galley(position, label, ink);

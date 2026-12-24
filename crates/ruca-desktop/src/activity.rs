@@ -480,11 +480,15 @@ impl Desktop {
         }
     }
 
-    /// Follows a click on a notification: to its thread, else its workspace, else nowhere.
-    pub(crate) fn open_notified(&mut self, (workspace, key): crate::notify::Target) {
+    /// Follows a click on a notification: to its thread, else its workspace. False when that is
+    /// gone too.
+    pub(crate) fn open_notified(&mut self, (workspace, key): crate::notify::Target) -> bool {
         // An open prompt keeps its own request.
-        if self.next.is_some() || !workspace.is_dir() {
-            return;
+        if self.next.is_some() {
+            return true;
+        }
+        if !workspace.is_dir() {
+            return false;
         }
         if self.workspace.as_ref() == Some(&workspace) {
             self.page = crate::Page::Workbench;
@@ -493,7 +497,10 @@ impl Desktop {
         } else if self.listed_owner(&workspace).is_some() {
             self.show_latest(&workspace, key);
             self.next = Some(Navigation::Activity(workspace, Some(key)));
+        } else {
+            return false;
         }
+        true
     }
 
     /// Orca's scroll to the new output: a pane the user scrolled back returns to its end. One

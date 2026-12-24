@@ -53,7 +53,7 @@ mod pictures;
 mod plan;
 mod queue;
 mod reply;
-mod rewind;
+pub(crate) mod rewind;
 pub(crate) mod room;
 pub(crate) mod shell_variables;
 mod steers;

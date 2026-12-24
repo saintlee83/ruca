@@ -19,7 +19,8 @@ fn popup_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::new(("resource-manager", ctx.viewport_id()))
 }
 
-fn foreground(ctx: &egui::Context) -> bool {
+/// Whether the user can see this window and works in it.
+pub(crate) fn foreground(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 
