@@ -224,9 +224,9 @@ fn the_setting_for_every_chat_gives_way_to_the_choice_for_one() -> io::Result<()
     chats.continue_due_limits(worker, &BTreeSet::new(), true)?;
     set("UPDATE turns SET state='failed'")?;
     assert!(!chats.usage_limit(id)?.unwrap().failed, "stopped");
-    let queued = chats.queue_add(id, "newer".into())?;
-    assert!(!continues(true)? && !tried(true)?, "another message waits");
-    chats.queue_edit(id, queued.id, queued.revision, None)?;
+    // The queue waits behind the limit, so it cannot keep the chat from going on.
+    chats.queue_add(id, "queued".into())?;
+    assert!(continues(true)?);
 
     // Going on without the user would leave out the plan they asked for first.
     let plan = |on| crate::chat::plans::set(&chats.db, &id.to_string(), on);
@@ -290,10 +290,6 @@ fn a_continuation_waits_only_for_its_own_reset_and_gives_way_to_anything_newer()
     chats.continue_due_limits(worker, &archived, false)?;
     assert_eq!(state()?, (true, false), "archived");
     archived.clear();
-    let queued = chats.queue_add(id, "newer".into())?;
-    chats.continue_due_limits(worker, &archived, false)?;
-    assert_eq!(state()?, (true, false), "another message waits");
-    chats.queue_edit(id, queued.id, queued.revision, None)?;
 
     let due = chats.usage_limit(id)?.unwrap();
     chats.schedule_after_limit(&due, false)?;

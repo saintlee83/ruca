@@ -415,12 +415,10 @@ impl Desktop {
             && self.plus_target.is_none()
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn tree_paste_enabled(&self, ctx: &Context) -> bool {
         self.file_copy.can_paste() && self.tree_owns_clipboard(ctx)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn paste_from_tree_menu(&mut self, ctx: &Context) {
         if !self.tree_paste_enabled(ctx) {
             return;
