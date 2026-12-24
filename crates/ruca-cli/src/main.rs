@@ -27,7 +27,7 @@ mod worktree_caller;
 use clap::{Parser, Subcommand, ValueEnum};
 use ruca_terminal::agents;
 use ruca_workspace::{
-    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, read_changes, workspaces,
+    ChangeView, Project, ProjectKind, Store, Workspace, canonical_path, checkouts, read_changes,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -746,12 +746,27 @@ fn repo_at(store: &Store, path: &Path) -> io::Result<Project> {
     store.get(path)
 }
 
-fn scan(project: &Project) -> io::Result<Vec<Workspace>> {
+fn unnamed(path: &Path) -> String {
+    format!(
+        "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
+        path.display()
+    )
+}
+
+fn scan(project: &Project) -> io::Result<(Vec<Workspace>, Vec<PathBuf>)> {
     if !project.path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
-    workspaces(project)
+    checkouts(project)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", project.path.display())))
+}
+
+fn listed(store: &Store, project: &Project, archived: bool) -> io::Result<Vec<Workspace>> {
+    let (rows, left_out) = store.checkouts(project, archived)?;
+    for path in left_out {
+        eprintln!("ruca: left out {}", unnamed(&path));
+    }
+    Ok(rows)
 }
 
 fn catalog(
@@ -761,10 +776,12 @@ fn catalog(
 ) -> io::Result<Vec<(Project, Workspace)>> {
     let mut entries = Vec::new();
     for project in projects {
-        if !project.path.try_exists()? {
-            continue;
-        }
-        match store.workspaces(&project, archived) {
+        let rows = match project.path.try_exists() {
+            Ok(true) => listed(store, &project, archived),
+            Ok(false) => continue,
+            Err(e) => Err(e),
+        };
+        match rows {
             Ok(rows) => entries.extend(rows.into_iter().map(|w| (project.clone(), w))),
             Err(e) => eprintln!("ruca: left out {}: {e}", project.path.display()),
         }
@@ -804,19 +821,26 @@ fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Wor
     };
     let mut matches = Vec::new();
     let mut failed_owner = None;
+    let mut fail = |owner: &Path, error| {
+        let depth = owner.components().count();
+        if path.starts_with(owner)
+            && failed_owner
+                .as_ref()
+                .is_none_or(|(prior, _)| depth > *prior)
+        {
+            failed_owner = Some((depth, error));
+        }
+    };
     for project in store.list()? {
         let rows = match scan(&project) {
-            Ok(rows) => rows,
-            Err(error) => {
-                if path.starts_with(&project.path) {
-                    let depth = project.path.components().count();
-                    if failed_owner
-                        .as_ref()
-                        .is_none_or(|(prior, _)| depth > *prior)
-                    {
-                        failed_owner = Some((depth, error));
-                    }
+            Ok((rows, left_out)) => {
+                for path in left_out {
+                    fail(&path, io::Error::other(unnamed(&path)));
                 }
+                rows
+            }
+            Err(error) => {
+                fail(&project.path, error);
                 continue;
             }
         };
@@ -1756,7 +1780,7 @@ fn run(cli: Cli) -> io::Result<i32> {
         }
         Command::Worktree(Worktree::List { repo, archived }) => {
             let rows = match repo {
-                Some(path) => store.workspaces(&repo_at(&store, &path)?, archived)?,
+                Some(path) => listed(&store, &repo_at(&store, &path)?, archived)?,
                 None => catalog(&store, store.list()?, archived)?
                     .into_iter()
                     .map(|(_, w)| w)

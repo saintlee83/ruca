@@ -1959,3 +1959,100 @@ fn an_interrupted_clone_removes_only_its_own_folder() {
         assert!(root.join(".ruca-project-other/.git").exists());
     }
 }
+
+/// Linux lets a folder have such a name. macOS does not, but Git can still have it on record,
+/// for a worktree that is gone by now.
+#[cfg(unix)]
+#[test]
+fn a_worktree_with_an_undecodable_path_does_not_hide_the_others() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = &ruca_workspace::canonical_path(t.path()).unwrap();
+    ok(root, &["repo", "create", "--path", "main"]);
+    for path in ["outer", "beside", "outer/odd"] {
+        let name = path.replace('/', "-");
+        ok(
+            root,
+            &[
+                "worktree", "create", "--repo", "main", "--name", &name, "--path", path,
+            ],
+        );
+    }
+    let odd = root
+        .join("outer")
+        .join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+    let moved = fs::rename(root.join("outer/odd"), &odd).is_ok();
+    let record = root.join("main/.git/worktrees/odd");
+    let mut line = odd.as_os_str().as_bytes().to_vec();
+    line.extend(b"/.git\n");
+    fs::write(record.join("gitdir"), line).unwrap();
+    // Git leaves a worktree that it cannot find in the list as long as it is locked.
+    fs::write(record.join("locked"), "").unwrap();
+
+    for args in [
+        &["worktree", "list"][..],
+        &["worktree", "list", "--repo", "main"],
+    ] {
+        let (success, listed, warning) = text(root, args);
+        assert!(success, "{warning}");
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let paths: Vec<_> = listed["result"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| Path::new(row["path"].as_str().unwrap()).to_owned())
+            .collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        for name in ["main", "outer", "beside"] {
+            assert!(paths.contains(&root.join(name)), "{paths:?}");
+        }
+        assert_eq!(
+            warning.contains("odd-\u{fffd}: its path"),
+            moved,
+            "{warning}"
+        );
+    }
+    ok(
+        root,
+        &["worktree", "preview-removal", "--worktree", "beside"],
+    );
+    if moved {
+        // A removal of the worktree around it would take it along.
+        let (success, _, error) = text(
+            root,
+            &["worktree", "preview-removal", "--worktree", "outer"],
+        );
+        assert!(!success && error.contains("odd-\u{fffd}"), "{error}");
+        // From inside it, "active" must not fall back to the worktree around it.
+        let out = Command::new(env!("CARGO_BIN_EXE_ruca"))
+            .current_dir(&odd)
+            .env("RUCA_HOME", root.join("profile"))
+            .args(["worktree", "current"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(error.contains("not valid UTF-8"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_out_of_reach_does_not_hide_the_worktrees_of_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    fs::create_dir(root.join("shut")).unwrap();
+    ok(root, &["repo", "create", "--path", "shut/hidden"]);
+    ok(root, &["repo", "create", "--path", "good"]);
+    let mode = |mode| {
+        fs::set_permissions(root.join("shut"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let listed = text(root, &["worktree", "list"]);
+    mode(0o700);
+    let (success, listed, warning) = listed;
+    assert!(success, "{warning}");
+    assert!(warning.contains("hidden"), "{warning}");
+    assert!(listed.contains("good"), "{listed}");
+}
