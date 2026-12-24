@@ -452,12 +452,21 @@ impl Snapshots {
             fs::create_dir_all(own.join("info"))?;
             fs::write(&attributes, ATTRIBUTES)?;
         }
-        let mut lent = objects.into_os_string().into_encoded_bytes();
-        // Git reads one path a line.
-        if lent.contains(&b'\n') {
-            lent.clear();
+        // Without them a snapshot copies all files into Ruca's own repository.
+        let lent = access::keeps_others_out(&objects)
+            .then(|| objects.into_os_string().into_encoded_bytes())
+            // Git reads one path a line.
+            .filter(|lent| !lent.contains(&b'\n'))
+            .unwrap_or_default();
+        let alternates = own.join("objects/info/alternates");
+        // The index names objects that were only lent. Without it all files are read again.
+        if fs::read(&alternates).is_ok_and(|old| old != lent)
+            && let Err(e) = fs::remove_file(own.join("index"))
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
         }
-        fs::write(own.join("objects/info/alternates"), lent)?;
+        fs::write(alternates, lent)?;
         // Of a Git that was ended.
         match fs::remove_file(own.join("index.lock")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),

@@ -791,3 +791,47 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     f.restore(name);
     assert_eq!(rights("folder/gone").0, 0o600);
 }
+
+#[test]
+fn an_object_that_another_account_could_replace_is_not_borrowed() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    let object = |text: &str| {
+        f.write("other", text);
+        let id = f.git(&["hash-object", "-w", "other"]);
+        fs::remove_file(f.at("other")).unwrap();
+        let id = git::git_line(&id).unwrap();
+        f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let (one, bad) = (object("one"), object("bad"));
+    let borrows = || {
+        let store = fs::read_dir(f.root.path().join("profile").join(FOLDER)).unwrap();
+        let store = store.flatten().map(|entry| entry.path());
+        let mut lists = store.map(|at| fs::read(at.join("git/objects/info/alternates")).unwrap());
+        !lists.next().unwrap().is_empty()
+    };
+    f.take();
+    assert!(borrows());
+
+    // As in a repository that a group shares: only the folder of this one object is open.
+    let folder = one.parent().unwrap();
+    let mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o777);
+    let name = f.take();
+    assert!(!borrows());
+    fs::remove_file(&one).unwrap();
+    fs::copy(&bad, &one).unwrap();
+    f.write("file", "two");
+    f.restore(name);
+    assert_eq!(fs::read(f.at("file")).unwrap(), b"one");
+
+    mode(0o755);
+    f.open().unwrap();
+    assert!(borrows());
+    // Git goes on from there to a repository that nobody looked at.
+    f.write(".git/objects/info/alternates", "/elsewhere\n");
+    f.open().unwrap();
+    assert!(!borrows());
+}

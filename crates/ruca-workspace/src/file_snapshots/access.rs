@@ -126,6 +126,42 @@ pub(super) fn open_to_others(file: &File) -> bool {
     shared(meta.uid(), meta.mode(), me, own_group) || ruled(file)
 }
 
+/// Whether only this account and root can change the objects of a repository. Git takes the name
+/// of an object for its content, so another account could give a snapshot other files.
+pub(super) fn keeps_others_out(objects: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only asks for a number.
+    let me = unsafe { libc::geteuid() };
+    let safe = |meta: &fs::Metadata| {
+        let own_group = || meta.gid() == me && has_own_group(me);
+        !shared(meta.uid(), meta.mode(), me, own_group)
+    };
+    fn inside(folder: &Path, safe: &impl Fn(&fs::Metadata) -> bool) -> io::Result<bool> {
+        if open_to_others(&File::open(folder)?) {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            let kept = if meta.is_dir() {
+                inside(&entry.path(), safe)?
+            } else {
+                meta.is_file() && safe(&meta)
+            };
+            if !kept {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    // Where the sticky bit is set, others cannot put something else in the place of a folder.
+    let above =
+        |folder: &Path| fs::metadata(folder).is_ok_and(|m| safe(&m) || m.mode() & 0o1000 != 0);
+    // Git would also read the repositories that this file names.
+    let borrows = objects.join("info/alternates").symlink_metadata().is_ok();
+    !borrows && objects.ancestors().skip(1).all(above) && inside(objects, &safe).unwrap_or(false)
+}
+
 /// Whether this file or folder has rules of its own. Also if nobody can say.
 #[cfg(target_os = "linux")]
 fn ruled(file: &File) -> bool {
