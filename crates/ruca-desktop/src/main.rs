@@ -136,7 +136,7 @@ fn main() -> eframe::Result {
         Ok(store) => {
             let limit = ruca_sessions::desktop::ANSWER_LIMIT;
             match single_instance::claim(store.profile_dir(), open.as_ref(), limit, background) {
-                Ok(single_instance::Claim::Owner(instance)) => Some(instance),
+                Ok(single_instance::Claim::Owner(instance)) => Some(*instance),
                 Ok(single_instance::Claim::HandedOver) => return Ok(()),
                 Ok(single_instance::Claim::Unguarded(e)) => {
                     eprintln!("ruca-desktop: one window per profile is not ensured: {e}");
@@ -3344,6 +3344,17 @@ impl Desktop {
         }
     }
 
+    /// What the window shows of the open workspace, which Git may not know.
+    fn files_on_screen(&self) -> Vec<PathBuf> {
+        let explorer = self.explorer.iter().flat_map(|e| e.shown());
+        let previewed = self.workspace.iter().flat_map(|root| {
+            let images = self.md_images.values();
+            images.map(move |image| root.join(&image.path))
+        });
+        let pictures = self.pictures.keys().cloned();
+        explorer.chain(pictures).chain(previewed).collect()
+    }
+
     /// Follows what other programs, an agent in a terminal first of all, change in the open
     /// workspace: the tree, the documents without edits and the source control panel.
     fn follow_disk(&mut self, ctx: &egui::Context) {
@@ -3351,20 +3362,26 @@ impl Desktop {
             return;
         }
         if self.watched != self.workspace {
-            // Asked once per workspace: one that cannot be watched is refreshed by hand.
             self.watched.clone_from(&self.workspace);
             self.watch = self
                 .workspace
                 .as_ref()
-                .and_then(|root| watch::Watch::start(ctx, root).ok());
+                .map(|root| watch::Watch::start(ctx, root));
+        }
+        let root = self.workspace.as_deref();
+        if let Some(mut watch) = self.watch.take() {
+            watch.look(ctx, || self.files_on_screen());
+            self.watch = Some(watch);
+        }
+        for (_, watch) in self.folder_tools.watches(root) {
+            watch.look(ctx, Vec::new);
         }
         let outer = self.watch.as_ref();
-        let attached = self.folder_tools.watches(self.workspace.as_deref());
         // At most once a second, however many files change.
         let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
         if !wait.is_zero() {
             if outer.is_some_and(watch::Watch::pending)
-                || attached.clone().any(|(_, watch)| watch.pending())
+                || self.folder_tools.watches(root).any(|(_, w)| w.pending())
             {
                 ctx.request_repaint_after(wait);
             }
@@ -3372,6 +3389,7 @@ impl Desktop {
         }
         // Drain every flag even when one edit was observed by several watchers.
         let workspace_changed = outer.is_some_and(watch::Watch::take);
+        let attached = self.folder_tools.watches(root);
         let changed: Vec<_> = attached.filter(|(_, watch)| watch.take()).collect();
         if workspace_changed || !changed.is_empty() {
             self.watched_at = std::time::Instant::now();
@@ -5988,6 +6006,8 @@ mod tests {
         harness.get_by_label("Diagnostics");
         harness.get_by_label_contains("available on the workspace volume");
         harness.state_mut().settings_pane = settings::Pane::Agents;
+        // The rows are below the texts of the page, and only what is in view can be clicked.
+        harness.set_size(egui::vec2(1280.0, 1200.0));
         harness.run_steps(3);
         // One row per agent, in the order they are installed.
         let nth = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str, row: usize| {
@@ -6064,6 +6084,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
@@ -8362,6 +8384,8 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                #[cfg(unix)]
+                agents_ask_trust: false,
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();

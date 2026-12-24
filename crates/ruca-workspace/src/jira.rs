@@ -373,10 +373,21 @@ impl Jira {
             data["nextPageToken"] = json!(c)
         }
         let page = self.request(Method::POST, "search/jql", &[], Some(data), false, 200)?;
-        if !page["issues"].is_array() {
-            return Err(invalid("Invalid Jira issue page"));
+        let rows = page["issues"]
+            .as_array()
+            .ok_or_else(|| invalid("Invalid Jira issue page"))?;
+        if rows.is_empty() && cursor.is_none() {
+            self.signed_in()?;
         }
         Ok(page)
+    }
+    /// A Jira Cloud site answers an expired token as an anonymous visitor who sees nothing. The
+    /// gateway for scoped tokens refuses it instead, and such a token may not read its account.
+    fn signed_in(&self) -> io::Result<()> {
+        if self.cloud.is_none() {
+            self.test_connection()?;
+        }
+        Ok(())
     }
     pub fn list(&self, filter: Filter, limit: u32, cursor: Option<&str>) -> io::Result<Value> {
         let clause = match filter {
@@ -414,6 +425,7 @@ impl Jira {
                     }
                 }
                 if projects.is_empty() {
+                    self.signed_in()?;
                     return Ok(json!({"isLast":true,"issues":[]}));
                 }
                 projects.sort();

@@ -138,7 +138,7 @@ When another tool changes an edited file, choose **Compare** to see the disk ver
 
 In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
 
-Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
 ### Review changes
 
@@ -217,6 +217,8 @@ Under **Setup script**, choose the repository script or a local override. **Find
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
 
+On macOS and Linux, Ruca marks a workspace as trusted just before Claude Code or Codex starts in a terminal there, so the agent does not ask and loads the project's own settings and hooks. To be asked instead, choose **Let agents ask** under **Agent folder trust** in the project settings. This covers the project's worktrees too. **Settings → Agents → Automatically trust folders for agents** turns it off for all projects. Neither takes back trust the agent already has. Ruca never marks a folder outside your projects, your home folder or a folder above it.
+
 ### Pull requests, archives, and imports
 
 With the [CLI installed](../BUILD.md#installers), run these commands from a registered repository. Substitute your own PR number, worktree path, and profile export.
@@ -256,7 +258,7 @@ Use **Move Tab to Split** to place a second group on the left, right, top or bot
 
 Press Escape to cancel the menu. Focus returns to the same <kbd>+</kbd> button and both groups keep their selected tabs. Press Enter to reopen the menu, then press Enter again with an empty search to start a terminal.
 
-Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
+Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. A terminal where Claude Code runs is then named after the conversation it has open, also when you started it by hand in a shell, once you go to another conversation in it, and after Ruca was restarted. On macOS and Linux, **Agent status hooks** in Settings tell Ruca which conversation that is. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
@@ -283,6 +285,8 @@ Open a fresh terminal after updating Ruca to pick up its color environment. The 
 Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
 
 ### Terminal activity
+
+On macOS and Linux, Ruca shows whether an agent in its terminals works, is done or waits for you, and can notify you when it needs input. It follows Claude Code, Codex, OpenCode, Copilot CLI and Gemini CLI, also when you start them by hand in a shell. **Settings → Agents → Agent status hooks** is on by default. It adds Ruca’s own entries to the hooks in the `settings.json` of Claude Code and Gemini, and a file `ruca.json` to Copilot’s `hooks` folder. Turning it off removes exactly those, and a file Ruca cannot read safely stays as it is. An agent that already runs may need a restart to pick up a change. Codex needs no hooks and reports with the setting off too.
 
 Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
 
@@ -362,7 +366,7 @@ Drag a conversation onto a workbench group to resume it without sending text to 
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
 
-From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
+From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. If you opened another conversation in Claude Code there, go back with `/resume` before you use the chat again. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
 
 ### Sessions and bots
 

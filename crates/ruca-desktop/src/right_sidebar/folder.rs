@@ -28,7 +28,7 @@ pub(crate) struct Panel {
     pending: Option<Job<Snapshot>>,
     snapshot: Option<Snapshot>,
     selected: Option<PathBuf>,
-    watching: Vec<(AttachedWorktree, Option<Watch>)>,
+    watching: Vec<(AttachedWorktree, Watch)>,
     error: Option<String>,
 }
 
@@ -81,12 +81,12 @@ impl Panel {
 
     /// The attached checkouts under `workspace` that are watched apart from it.
     pub(crate) fn watches(
-        &self,
+        &mut self,
         workspace: Option<&Path>,
-    ) -> impl Iterator<Item = (&Path, &Watch)> + Clone {
+    ) -> impl Iterator<Item = (&Path, &mut Watch)> {
         let open = self.path.as_deref() == workspace;
-        let watching = self.watching.iter().filter(move |_| open);
-        watching.filter_map(|(item, watch)| Some((item.workspace.path.as_path(), watch.as_ref()?)))
+        let watching = self.watching.iter_mut().filter(move |_| open);
+        watching.map(|(item, watch)| (item.workspace.path.as_path(), watch))
     }
 
     fn follow_attached(&mut self, ctx: &egui::Context, folder: &Path, enabled: bool) {
@@ -106,7 +106,7 @@ impl Panel {
             let mut known = self.watching.iter();
             !known.any(|(known, _)| item.same_attachment(known))
         }) {
-            let watch = Watch::start(ctx, &item.workspace.path).ok();
+            let watch = Watch::start(ctx, &item.workspace.path);
             self.watching.push((item.clone(), watch));
             ctx.request_repaint();
         }
