@@ -3564,6 +3564,7 @@ impl Desktop {
         }
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
+        self.delete_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.refresh_sleeping_filter(ctx);
