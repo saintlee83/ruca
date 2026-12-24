@@ -658,6 +658,11 @@ impl Chat {
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
+            let stops = chats.subagent_stops(id)?;
+            if self.subagents.stops != stops {
+                self.subagents.stops = stops;
+                self.transcript.reflow();
+            }
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
@@ -2066,7 +2071,7 @@ impl Chat {
                     area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
-                let dock = subagents::dock::running(&self.turns);
+                let dock = subagents::dock::running(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
                     let origin = ui.max_rect().top();
@@ -2583,6 +2588,11 @@ impl Chat {
             && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
         {
             self.error = Some(e.to_string());
+        }
+        if let Some(id) = self.current
+            && let Err(error) = self.subagents.stop(sessions, id)
+        {
+            self.error = Some(error.to_string());
         }
         if let Some(action) = queue_action {
             if let Err(error) = self.queue_action(ui.ctx(), sessions, action) {
