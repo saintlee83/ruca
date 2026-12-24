@@ -407,3 +407,29 @@ fn a_created_description_can_come_back_with_other_markdown() {
     );
     assert_eq!(result.unwrap()["id"], WRITE);
 }
+
+#[test]
+fn a_refused_request_says_why_and_an_expired_key_asks_for_a_sign_in() {
+    for (status, code, kind) in [
+        (400, "RATELIMITED", io::ErrorKind::Other),
+        (400, "AUTHENTICATION_ERROR", io::ErrorKind::PermissionDenied),
+        (401, "", io::ErrorKind::PermissionDenied),
+        (200, "AUTHENTICATION_ERROR", io::ErrorKind::PermissionDenied),
+    ] {
+        let body = json!({"errors":[{"message":"The reason","extensions":{"code":code}}]});
+        let (result, _) = serve(vec![(status, body.to_string())], |origin| {
+            let mut client = Linear::new("qa-fake").unwrap();
+            client.endpoint = format!("{origin}/graphql");
+            client.test_connection()
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), kind, "{status} {code}");
+        assert!(error.to_string().contains("The reason"), "{error}");
+    }
+    let (result, _) = serve(vec![(502, "<html>".into())], |origin| {
+        let mut client = Linear::new("qa-fake").unwrap();
+        client.endpoint = format!("{origin}/graphql");
+        client.test_connection()
+    });
+    assert_eq!(result.unwrap_err().to_string(), "Linear returned HTTP 502");
+}
