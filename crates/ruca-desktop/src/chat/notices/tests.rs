@@ -10,9 +10,11 @@ fn a_failure_is_one_notice_whose_details_and_retry_stand_under_its_first_line() 
     let sessions = Store::at(root.path())?;
     let cwd = root.path().to_owned();
     let mut width = "comfortable".to_owned();
-    let mut chat = Chat::default();
-    chat.error = Some("The message was not sent.\nexit status 1".into());
-    chat.stalled = true;
+    let chat = Chat {
+        error: Some("The message was not sent.\nexit status 1".into()),
+        stalled: true,
+        ..Default::default()
+    };
     let mut h = Harness::builder()
         .with_size(egui::vec2(420.0, 600.0))
         .build_ui_state(
