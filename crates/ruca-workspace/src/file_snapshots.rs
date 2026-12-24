@@ -253,6 +253,8 @@ impl Snapshots {
 
         let place = profile.join(FOLDER).join(activity::hashed(&folder));
         directory(&place)?;
+        // Git on Windows does not take the long form of a path that a profile can come in.
+        let place = crate::canonical_path(&place)?;
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
