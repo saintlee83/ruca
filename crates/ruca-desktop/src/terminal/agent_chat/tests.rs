@@ -50,11 +50,15 @@ struct Fixture {
 
 impl Fixture {
     fn new(app: &Desktop, path: &Path) -> io::Result<Self> {
+        Self::of(Provider::Codex, app, path)
+    }
+
+    fn of(provider: Provider, app: &Desktop, path: &Path) -> io::Result<Self> {
         let sessions = &app.sessions;
         let profile = app.store.profile_dir().join("sessions");
-        let chat = sessions.chats()?.create(path, Provider::Codex)?;
+        let chat = sessions.chats()?.create(path, provider)?;
         let thread = Uuid::new_v4().to_string();
-        let source = TerminalChat::new(chat, Provider::Codex, &thread).unwrap();
+        let source = TerminalChat::new(chat, provider, &thread).unwrap();
         let chats = Connection::open(profile.join("chats.sqlite3")).unwrap();
         chats
             .execute(
@@ -875,5 +879,60 @@ fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Resu
     wait(&mut h, ["Fix the parser again", "Write the docs"]);
     split(&mut h, 0, &|pane| pane.name = Some("Mine".into()));
     assert_eq!(titles(&h)[0], "Mine");
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let fixture = Fixture::of(Provider::Claude, &app, &path)?;
+    let pane = fixture.terminal(&app, "Agent")?;
+    let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0);
+    app.benches.insert(path.clone(), tabs);
+    // The titles are not looked at again, so only the hooks' files tell where the agent is.
+    app.polled_at = Instant::now() + Duration::from_secs(3600);
+    let mut h = paint(app);
+    let pid = std::process::id();
+    let made =
+        "CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER)";
+    fixture.db.execute_batch(made).unwrap();
+    let born = ruca_sessions::resources::birth(pid);
+    let own = params![pid, born];
+    let row = "INSERT INTO resource_root VALUES(0,0,?,?)";
+    fixture.db.execute(row, own).unwrap();
+    let folder = PathBuf::from(fixture.db.path().unwrap());
+    let tell = |id: Uuid| {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, line) in [
+            ("agent-conversation", format!("{pid} {id}\n")),
+            ("agent-report", format!("idle {pid} claude\n")),
+        ] {
+            let file = folder.with_file_name(name);
+            fs::write(&file, line).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
+    click(&mut h, "Continue in chat");
+    text(&mut h, "for the first");
+    tell(Uuid::new_v4());
+    click(&mut h, "Send");
+    let view = |h: &Window| {
+        let view = fixture.pane(h).linked_chat.as_ref().unwrap();
+        (view.draft.clone(), view.error.clone().unwrap_or_default())
+    };
+    let (draft, error) = view(&h);
+    assert_eq!(draft, "for the first");
+    assert!(error.contains("another conversation"), "{error}");
+    assert!(fixture.input().is_empty());
+    click(&mut h, "Continue in terminal");
+    click(&mut h, "Continue in chat");
+    assert!(!fixture.pane(&h).chat_visible());
+    h.state_mut().error = None;
+    tell(fixture.source.thread());
+    click(&mut h, "Continue in chat");
+    click(&mut h, "Send");
+    assert_eq!(fixture.input(), b"for the first\r");
     Ok(())
 }
