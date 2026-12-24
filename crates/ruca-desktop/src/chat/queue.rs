@@ -413,7 +413,8 @@ impl Chat {
     ) {
         let Some(chat) = self.current else { return };
         // A test's worker would be the test binary, so a test only sees what would be sent.
-        if cfg!(test) {
+        let refused = || super::sending::not_in_cli(&sessions.chats()?, chat);
+        if cfg!(test) && refused().is_ok() {
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<Vec<(Uuid, bool)>>("sent-queued".into())
                     .push((item.id, asked))
@@ -428,6 +429,7 @@ impl Chat {
             request: Job::start(ctx, move || {
                 let worker = std::env::current_exe()?;
                 let chats = sessions.chats()?.attended();
+                super::sending::not_in_cli(&chats, chat)?;
                 let sent = if asked {
                     chats
                         .queue_send(chat, item.id, item.revision, &worker)

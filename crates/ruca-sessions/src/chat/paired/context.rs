@@ -43,7 +43,8 @@ impl Chats {
             .map_err(db_err)
     }
 
-    pub(in crate::chat) fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
+    /// Whether the chat goes on in a terminal that Continue in CLI opened in `cwd`.
+    pub fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
         for row in self.store.placed()? {
             if row.cwd != cwd || !matches!(row.state, State::Starting | State::Running) {
                 continue;

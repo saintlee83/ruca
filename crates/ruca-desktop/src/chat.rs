@@ -56,6 +56,7 @@ mod queue;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod sending;
 pub(crate) mod shell_variables;
 mod steers;
 pub(crate) mod stopped;
