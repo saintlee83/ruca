@@ -7,6 +7,8 @@ use crate::controls;
 use egui::{Align2, RichText};
 use std::time::{Duration, Instant};
 
+pub(super) mod native;
+
 /// Characters of a page's words that are shown.
 const TEXT: usize = 10_000;
 /// Seconds before a dialog takes an answer, so that the key or double click that made the page
@@ -17,6 +19,7 @@ const HELD: f64 = 0.5;
 /// How long a page the user is leaving gets no more dialogs. Moving within a page ends without
 /// a word from WebKit, so this ends by itself.
 const LEAVING: Duration = Duration::from_secs(5);
+const STOP: &str = "Don’t let this page open more dialogs";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Kind {
@@ -170,8 +173,7 @@ impl Dialogs {
                         ours.push(field.id);
                     }
                     if self.count > 1 {
-                        let label = "Don’t let this page open more dialogs";
-                        ours.push(ui.checkbox(&mut open.stop, label).id);
+                        ours.push(ui.checkbox(&mut open.stop, STOP).id);
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -206,10 +208,15 @@ impl Dialogs {
                 });
             });
         if let Some(accepted) = answer {
+            self.answer(accepted);
+            ctx.request_repaint();
+        }
+    }
+
+    fn answer(&mut self, accepted: bool) {
+        if let Some(mut open) = self.open.take() {
             self.quiet = open.stop;
             open.asked.reply(accepted);
-            self.open = None;
-            ctx.request_repaint();
         }
     }
 }

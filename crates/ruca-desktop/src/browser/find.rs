@@ -161,15 +161,17 @@ impl Find {
                     egui::Label::new(egui::RichText::new(label).size(11.5).color(color)).truncate(),
                 );
             }
-            if show_case
-                && ui
+            if show_case {
+                let case = ui
                     .selectable_label(self.sensitive, "Aa")
-                    .on_hover_text("Match case")
-                    .clicked()
-            {
-                self.sensitive = !self.sensitive;
-                changed = true;
-                field.request_focus();
+                    .on_hover_text("Match case");
+                ui.ctx()
+                    .accesskit_node_builder(case.id, |node| node.set_label("Match case"));
+                if case.clicked() {
+                    self.sensitive = !self.sensitive;
+                    changed = true;
+                    field.request_focus();
+                }
             }
             if changed {
                 self.request = self.request.wrapping_add(1);
