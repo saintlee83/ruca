@@ -84,13 +84,25 @@ impl Linear {
             )?)
             .send()
             .map_err(io::Error::other)?;
-        if !response.status().is_success() {
-            return Err(io::Error::other(format!(
-                "Linear returned HTTP {}",
-                response.status().as_u16()
-            )));
+        let status = response.status();
+        // A rate limit, an expired key and refused input all explain themselves in the body.
+        let mut reply: Value = match api::read_json(response) {
+            Err(_) if !status.is_success() => Value::Null,
+            reply => reply?,
+        };
+        let refused = |text: String| {
+            let expired = status.as_u16() == 401
+                || reply["errors"][0]["extensions"]["code"] == "AUTHENTICATION_ERROR";
+            let kind = if expired {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Other
+            };
+            io::Error::new(kind, text)
+        };
+        if !status.is_success() && !reply["errors"][0]["message"].is_string() {
+            return Err(refused(format!("Linear returned HTTP {}", status.as_u16())));
         }
-        let mut reply: Value = api::read_json(response)?;
         if reply
             .get("errors")
             .is_some_and(|e| e.as_array().is_none_or(|a| !a.is_empty()))
@@ -98,7 +110,7 @@ impl Linear {
             let message = reply["errors"][0]["message"]
                 .as_str()
                 .unwrap_or("GraphQL request failed");
-            return Err(io::Error::other(format!(
+            return Err(refused(format!(
                 "Linear: {}",
                 message.chars().take(300).collect::<String>()
             )));

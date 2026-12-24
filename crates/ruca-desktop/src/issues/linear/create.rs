@@ -338,6 +338,27 @@ pub(super) struct Creation {
 }
 
 impl Creation {
+    /// A create that has not reported stays open, so its result is still shown.
+    pub(super) fn park(mut self) -> Option<Self> {
+        self.close(false);
+        (self.dialog.is_some() || self.issue.is_some() || self.project.is_some()).then_some(self)
+    }
+
+    #[cfg(test)]
+    pub(super) fn drafting(title: &str) -> Self {
+        let mut draft = Draft::new(Kind::Issue, None);
+        draft.title = title.into();
+        Self {
+            dialog: Some(Box::new(Dialog::new(draft))),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn draft_title(&self) -> Option<&str> {
+        self.issue.as_ref().map(|draft| draft.title.as_str())
+    }
+
     fn saved(&mut self, kind: Kind) -> &mut Option<Draft> {
         match kind {
             Kind::Issue => &mut self.issue,
@@ -463,9 +484,7 @@ impl Creation {
                     }
                     close = if has_text {
                         controls::ghost_button(ui, true, "Keep draft")
-                            .on_hover_text(
-                                "Keep this draft until you change workspaces or quit Ruca.",
-                            )
+                            .on_hover_text("Keep this draft until you quit Ruca.")
                             .clicked()
                     } else {
                         controls::ghost_button(ui, true, "Cancel").clicked()

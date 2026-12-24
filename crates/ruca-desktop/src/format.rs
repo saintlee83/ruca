@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 /// How long a formatter may take before the file is saved without it.
 const LIMIT: Duration = Duration::from_secs(5);
-/// More than a file the editor saves can hold.
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// One byte more than a file the editor saves can hold, so that output cut short is told apart.
+const MAX_BYTES: u64 = crate::document::MAX_BYTES as u64 + 1;
 
 fn drain(from: impl Read + Send + 'static, to: mpsc::Sender<(bool, Vec<u8>)>, errors: bool) {
     std::thread::spawn(move || {
@@ -81,6 +81,14 @@ pub fn format(
         }
     }
     let [output, errors] = read;
+    // Never saved: the rest of the file would be lost.
+    if output.len() as u64 >= MAX_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other(
+            "the formatter printed more than the 4 MiB the editor can save",
+        ));
+    }
     // A program may close its output and still not end: the same deadline holds.
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -158,6 +166,17 @@ mod tests {
         let silent = program("silent", "cat >/dev/null")?;
         let said = run(&chosen(&silent, &[])?, "a.txt");
         assert_eq!(said, Err("the formatter printed nothing".into()));
+
+        // Text up to the editor's limit comes back whole, and more is refused, never cut short.
+        let extra = folder.path().join("extra");
+        std::fs::write(&extra, "x")?;
+        let cat = Path::new("/bin/cat");
+        let same = chosen(cat, &[])?;
+        let more = chosen(cat, &["-", &extra.to_string_lossy()])?;
+        let large = "x".repeat(crate::document::MAX_BYTES);
+        let whole = |config| format(config, &workspace, Path::new("a.txt"), &large);
+        assert!(whole(&same)?.is_some_and(|text| text == large));
+        assert!(whole(&more).is_err());
 
         // A program replaced after it was chosen is not run.
         std::fs::write(&upper, "#!/bin/sh\ntouch ran\n")?;
