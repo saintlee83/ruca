@@ -182,6 +182,14 @@ impl Chats {
             [chat.to_string(), key],
         )
         .map_err(db_err)?;
+        // The message goes next even if nobody looks at the chat by the time the turn has stopped.
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_send_now(session TEXT PRIMARY KEY)")
+            .map_err(db_err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO chat_send_now(session) VALUES(?)",
+            [active_session.to_string()],
+        )
+        .map_err(db_err)?;
         if state == "queued" {
             tx.execute(
                 "UPDATE turns SET state='canceled',error='Interrupted by Send now' WHERE chat=? AND session=? AND state='queued'",

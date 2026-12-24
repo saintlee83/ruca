@@ -1124,6 +1124,7 @@ struct Desktop {
     chat_watch: (Option<std::time::Instant>, u64),
     chat_completions: ruca_sessions::chat::CompletionReader,
     stopped: chat::stopped::Stopped,
+    queues: chat::Queues,
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
@@ -1362,6 +1363,7 @@ impl Desktop {
             activity_view: false,
             chat_watch: (None, opened_ms),
             chat_completions: Default::default(),
+            queues: chat::Queues::new(opened_ms),
             stopped: Default::default(),
             bot_list: Default::default(),
             composer_row: Default::default(),
@@ -3498,6 +3500,7 @@ impl Desktop {
         self.cli_requests(ctx);
         self.poll_chat_activity(ctx);
         self.stopped_chats(ctx);
+        self.continue_queues(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(
             ctx,

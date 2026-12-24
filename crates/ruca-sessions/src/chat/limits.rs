@@ -57,7 +57,7 @@ const LIMITED: &str = "FROM chat_usage_limits l JOIN turns t ON t.session=l.sess
     JOIN chats c ON c.id=t.chat LEFT JOIN chat_account_homes a ON a.chat=c.id
     WHERE t.state='failed' AND t.number=(SELECT max(number) FROM turns WHERE chat=t.chat)";
 /// Nothing goes on by itself in a paused bot's chats. Its owner can still continue one.
-const UNPAUSED: &str = "NOT EXISTS(SELECT 1 FROM paused_bots WHERE bot IN (
+pub(super) const UNPAUSED: &str = "NOT EXISTS(SELECT 1 FROM paused_bots WHERE bot IN (
     SELECT bot FROM bot_work WHERE chat=c.id UNION ALL SELECT bot FROM bot_threads WHERE chat=c.id))";
 fn resumable() -> String {
     // A compaction leaves no work to continue.

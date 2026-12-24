@@ -557,7 +557,7 @@ ruca-session chat queue list "$CHAT"
 
 Editing the prompt text preserves the image selection. A queued image cannot be deleted while the prompt still refers to it. If the chat cannot start the turn, the prompt and its images stay queued.
 
-Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
+Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number. While the desktop app runs, it sends the next message itself after each turn that completed, also for a chat it does not show. Pause the queue to keep that from happening.
 
 To keep a pending message from being sent during an edit, run
 `ruca-session chat queue hold CHAT ID acquire --revision N --edit-id UUID`
