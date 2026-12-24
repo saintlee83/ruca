@@ -1,21 +1,30 @@
 //! What the hooks Ruca puts into a terminal agent's own config say the agent is doing. A hook
 //! writes one short line into the folder of the session it runs in, over the line before it,
 //! and the window looks at that file. So nothing listens, and nothing piles up.
+//!
+//! OpenCode writes the same line from a plugin, which it is told of in the session's
+//! environment. Codex says it to its terminal: see [`from_terminal`].
 
 use crate::{Session, owner_directory, private, resources};
 use std::{
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::Path,
+    process::Command,
     time::{Duration, SystemTime},
 };
 
 /// The agents whose hooks report.
-pub const AGENTS: &[&str] = &["claude"];
+pub const AGENTS: &[&str] = &["claude", "opencode"];
 
 const SCRIPTS: &str = "agent-hooks";
 const SCRIPT: &str = "status.sh";
 const REPORT: &str = "agent-report";
+const PLUGIN: &str = "opencode.js";
+const PLUGIN_CONFIG: &str = "opencode-tui.json";
+/// Names a config OpenCode reads besides the user's own, whose settings stay in force.
+pub(crate) const PLUGIN_VARIABLE: &str = "OPENCODE_TUI_CONFIG";
 /// Far more than a report is.
 const LIMIT: u64 = 128;
 
@@ -100,23 +109,83 @@ pub fn has_script(profile: &Path) -> bool {
 
 /// Puts the script the hooks run into the profile, or takes it away, which silences them.
 pub fn set_script(profile: &Path, on: bool) -> io::Result<()> {
+    set_file(profile, SCRIPT, STATUS, on)
+}
+
+/// The same for the plugin of OpenCode, which needs no change to the user's own config.
+pub fn set_plugin(profile: &Path, on: bool) -> io::Result<()> {
+    let config = format!("{{\"plugin\":[\"./{PLUGIN}\"]}}\n");
+    set_file(profile, PLUGIN_CONFIG, &config, on)?;
+    let plugin = include_str!("agent_report/opencode.js");
+    set_file(profile, PLUGIN, plugin, on)
+}
+
+fn set_file(profile: &Path, name: &str, text: &str, on: bool) -> io::Result<()> {
     let folder = profile.join(SCRIPTS);
-    let script = folder.join(SCRIPT);
+    let file = folder.join(name);
     if !on {
-        return match fs::remove_file(script) {
+        return match fs::remove_file(file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
     }
     let folder = owner_directory(&folder)?;
-    if fs::read(&script).is_ok_and(|old| old == STATUS.as_bytes()) {
+    if fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
         return Ok(());
     }
-    // Replaced whole: a hook may be reading it.
+    // Replaced whole: an agent may be reading it.
     let mut partial = tempfile::NamedTempFile::new_in(folder)?;
-    partial.write_all(STATUS.as_bytes())?;
-    partial.persist(script)?;
+    partial.write_all(text.as_bytes())?;
+    partial.persist(file)?;
     Ok(())
+}
+
+/// Tells OpenCode in a new terminal of the plugin. A config the user named there wins.
+pub(crate) fn offer_plugin(command: &mut Command, profile: &Path, named: Option<OsString>) {
+    // Ruca itself can run in a terminal of another profile.
+    let ours = Path::new(SCRIPTS).join(PLUGIN_CONFIG);
+    if named.is_some_and(|path| !Path::new(&path).ends_with(&ours)) {
+        return;
+    }
+    let config = profile.join(ours);
+    if config.exists() {
+        command.env(PLUGIN_VARIABLE, config);
+    } else {
+        command.env_remove(PLUGIN_VARIABLE);
+    }
+}
+
+/// The agent that says its state to the terminal, unasked and by itself.
+pub const TERMINAL_AGENT: &str = "codex";
+
+/// What [`TERMINAL_AGENT`] says in `OSC 7501`, whose body is `state=blocked:app=codex` and the
+/// like: its state, or nothing any more when it leaves. `None` when this says nothing of it.
+/// Any program can print one, so no text of it is passed on.
+pub fn from_terminal(body: &[u8]) -> Option<Option<State>> {
+    let pairs = || {
+        body.split(|b| *b == b':').filter_map(|pair| {
+            let at = pair.iter().position(|b| *b == b'=')?;
+            Some((&pair[..at], &pair[at + 1..]))
+        })
+    };
+    let find = |name: &[u8]| {
+        pairs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    };
+    // One with an ID is of something below the agent. It asks for that itself.
+    if find(b"id").is_some() {
+        return None;
+    }
+    let state = match find(b"state")? {
+        b"clear" => return Some(None),
+        b"idle" => State::Idle,
+        b"working" => State::Working,
+        b"blocked" => State::Waiting,
+        b"done" | b"error" => State::Done,
+        _ => return None,
+    };
+    (find(b"app")? == TERMINAL_AGENT.as_bytes()).then_some(Some(state))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

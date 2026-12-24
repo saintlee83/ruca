@@ -17,6 +17,7 @@ use std::{
 
 pub(crate) const LABEL: &str = "Agent status hooks";
 const CLAUDE: &str = "claude";
+const OPENCODE: &str = "opencode";
 
 type Version = (u32, u32, u32);
 
@@ -157,6 +158,8 @@ pub(crate) struct Hooks {
     /// that names none.
     root: Option<PathBuf>,
     applied: Option<bool>,
+    /// Whether the plugin of OpenCode was last put into the profile or taken out.
+    plugin: Option<bool>,
     job: Option<Job<()>>,
     problem: Option<String>,
 }
@@ -194,6 +197,19 @@ impl Desktop {
             let Some(done) = job.poll() else { return };
             hooks.job = None;
             hooks.problem = done.err().map(|e| e.to_string());
+        }
+        let plugin = self.settings.agent_status_hooks
+            && !self
+                .agent_preferences
+                .disabled_tui_agents
+                .contains(OPENCODE);
+        if hooks.plugin != Some(plugin) {
+            hooks.plugin = Some(plugin);
+            let profile = self.store.profile_dir().to_owned();
+            hooks.job = Some(Job::start(ctx, move || {
+                agent_report::set_plugin(&profile, plugin)
+            }));
+            return;
         }
         if hooks.applied == Some(on) {
             return;
@@ -236,7 +252,9 @@ impl Desktop {
                 "Show when agents are working, waiting or done. For this Ruca adds its own \
                  entries to the hooks in {folder}/settings.json. In Ruca’s terminals they tell \
                  Ruca what Claude Code is doing, and never what you or it wrote. Elsewhere they \
-                 do nothing. Turning this off removes them for every Ruca profile."
+                 do nothing. Turning this off removes them for every Ruca profile. OpenCode \
+                 started in a new terminal gets a plugin of Ruca’s that does the same, without \
+                 a change to its config. Codex says it by itself, also with this off."
             ),
         );
         if let Some(problem) = &self.agent_hooks.problem {
