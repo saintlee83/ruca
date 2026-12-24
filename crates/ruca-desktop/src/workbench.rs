@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 pub(crate) use terminal_launch::LaunchTarget;
 
 /// The largest file the editor colors.
-const HIGHLIGHT_LIMIT: usize = 256 * 1024;
+pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 mod picture;
 
@@ -1222,6 +1222,9 @@ impl Desktop {
                 (theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0)
             };
             ui.add_space(room + 12.0);
+            if !list {
+                self.app_menu_in_row(ui);
+            }
             ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
             if self.page == Page::Tasks && self.tasks.source == crate::issues::Source::GitHub {
                 self.project_tasks.picker(
@@ -1301,6 +1304,7 @@ impl Desktop {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if left && !self.sidebar_open {
                     ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 8.0);
+                    self.app_menu_in_row(ui);
                     let tip = shortcuts::tip(
                         ui.ctx(),
                         &self.settings.shortcuts,
@@ -2195,7 +2199,10 @@ impl Desktop {
             cwd: &path,
             files: links,
             changed_files: self.settings.chat_changed_files,
-            behavior: self.settings.chat_behavior,
+            behavior: crate::chat::behavior::Behavior {
+                since: self.queues.since,
+                ..self.settings.chat_behavior
+            },
             pictures: Some(&self.bot_list.pictures),
         };
         match front {
@@ -3041,6 +3048,7 @@ impl Desktop {
                 };
                 if preview {
                     draw(ui);
+                    self.open_preview_link(ui.ctx(), &root, &dir);
                     if focused
                         && (save
                             | ui.input_mut(|i| {
@@ -3057,6 +3065,7 @@ impl Desktop {
                     .resizable(true)
                     .frame(Frame::new())
                     .show_inside(ui, draw);
+                self.open_preview_link(ui.ctx(), &root, &dir);
             }
         }
         let Some(explorer) = &mut self.explorer else {
@@ -3602,6 +3611,26 @@ impl Desktop {
         }
     }
 
+    /// Opens the file a clicked link of a Markdown preview names, seen from the document's own
+    /// folder `dir`.
+    fn open_preview_link(&mut self, ctx: &egui::Context, workspace: &Path, dir: &Path) {
+        let link = ctx.data_mut(|d| d.remove_temp::<String>(crate::markdown::clicked_link()));
+        let (Some(href), Some(explorer)) = (link, &self.explorer) else {
+            return;
+        };
+        let scope = crate::terminal::LinkWorkspace {
+            path: workspace,
+            root: &explorer.root,
+        };
+        match crate::chat::file_link_from(&href, scope, &workspace.join(dir)) {
+            Some(file) => self.request_terminal_file(file),
+            None => {
+                self.error =
+                    Some("This link does not identify a file in the current workspace.".into());
+            }
+        }
+    }
+
     /// Moves a pane out of its split into a tab of its own in the same strip.
     fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
@@ -3641,6 +3670,7 @@ impl Desktop {
             || self.plus_target.is_some()
             || matches!(self.next, Some(Navigation::CloseFile { .. }))
             || ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.app_menu.is_open(ctx)
             // The keys pressed next are a command's new ones, not a command.
             || self.rebinding.is_some()
         {

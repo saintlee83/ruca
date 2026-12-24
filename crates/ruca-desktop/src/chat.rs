@@ -42,7 +42,10 @@ mod github_links;
 pub(crate) mod hidden;
 mod mcp_tray;
 mod message;
-pub(crate) use message::{FileAction, links::external as web_link, links::resolve as file_link};
+pub(crate) use message::{
+    FileAction, links::external as web_link, links::resolve as file_link,
+    links::resolve_from as file_link_from,
+};
 pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
@@ -659,6 +662,7 @@ impl Chat {
             }
             self.owner = chats.bot_of_chat(id)?;
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
+            self.queue_state.upcoming = chats.queue_upcoming(id, self.behavior.since)?;
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
             let stops = chats.subagent_stops(id)?;
@@ -1326,7 +1330,9 @@ impl Chat {
                             );
                         }
                     }
+                    // The queue itself says when its messages wait for another reason.
                     if (self.stalled || self.held)
+                        && self.queue_state.upcoming.held.is_none()
                         && self.error.is_none()
                         && self.queued.first().is_some_and(|next| self.queue_state.can_dispatch(next))
                     {
@@ -2613,6 +2619,9 @@ impl Chat {
                 && self.queued.is_empty()
                 && !self.prompt.trim().is_empty()
                 && !submitting;
+            if replyable && !submitting && self.resume_queue(ui.ctx(), sessions) {
+                return;
+            }
         }
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
@@ -2692,26 +2701,9 @@ impl Chat {
             // load. Wait for the live turn and queue before sending.
             && self.updated.is_some()
             && replyable
-            && let (Some(chat), Some(next)) = (self.current, self.queued.first())
-            && self.queue_state.can_dispatch(next)
+            && let Some(next) = self.queue_state.next(&self.queued)
         {
-            let (id, revision) = (next.id, next.revision);
-            let sessions = sessions.clone();
-            self.pending = Some(Pending {
-                conversation: Some(chat),
-                typed: false,
-                reply: None,
-                request: Job::start(ui.ctx(), move || {
-                    let worker = std::env::current_exe()?;
-                    let chats = sessions.chats()?.attended();
-                    match chats.queue_send(chat, id, revision, &worker) {
-                        // Another sender was first, or somebody pauses or edits it: look again.
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                        sent => _ = sent?,
-                    }
-                    Ok(chat)
-                }),
-            });
+            self.send_queued(ui.ctx(), sessions, next, false);
         } else if send {
             let (prompt, reply) = self.outgoing();
             if !self.documents.is_empty() && self.current.is_none() && self.provider != agent {

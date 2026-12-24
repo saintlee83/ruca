@@ -12,7 +12,7 @@ const EVERY: Duration = Duration::from_secs(3);
 
 pub(crate) struct Queues {
     /// When this Ruca started. What was queued before waits until its chat is used again.
-    since: u64,
+    pub(crate) since: u64,
     looked: Option<Instant>,
     job: Option<Job<QueuePass>>,
     /// A message waits for the end of a turn, so look again without the user doing anything.

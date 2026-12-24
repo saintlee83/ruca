@@ -70,6 +70,9 @@ pub(crate) struct ProjectPage {
     pub adding: String,
     /// The fields as they were read or last saved.
     pub saved: Option<crate::settings::project::Fields>,
+    /// Orca's Agent folder trust, saved as it is chosen.
+    #[cfg(unix)]
+    pub agents_ask_trust: bool,
 }
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
@@ -1836,6 +1839,7 @@ impl Desktop {
         controls::window_drag(ui);
         ui.horizontal_centered(|ui| {
             ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 14.0);
+            self.app_menu_in_row(ui);
             // Orca's app name, which its menu can hide.
             if self.settings.show_app_name {
                 let name = ui.add(
@@ -4591,6 +4595,11 @@ impl Desktop {
             base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
+            #[cfg(unix)]
+            agents_ask_trust: self
+                .store
+                .agents_ask_trust(&project.path)
+                .unwrap_or_default(),
             project,
             saved: None,
         };

@@ -52,7 +52,8 @@ fn settle(tree: &mut Explorer, ctx: &egui::Context) -> io::Result<()> {
     let until = Instant::now() + Duration::from_secs(12);
     loop {
         tree.poll_scope(ctx, true)?;
-        if tree.scope.pending.is_none() && tree.scope.checked {
+        tree.read_marks(ctx);
+        if tree.scope.pending.is_none() && tree.scope.checked && tree.marking.is_none() {
             return Ok(());
         }
         assert!(Instant::now() < until, "sparse folder read timed out");
