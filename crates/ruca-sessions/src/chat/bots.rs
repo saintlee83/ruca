@@ -1,5 +1,6 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
+pub mod agent;
 pub mod avatar;
 pub mod delete;
 pub mod import;
@@ -476,6 +477,23 @@ impl Chats {
         self.db
             .query_row(
                 "SELECT bot FROM bot_work WHERE chat=?1 UNION ALL SELECT bot FROM bot_threads WHERE chat=?1 LIMIT 1",
+                [chat.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
+    }
+
+    /// The bot that answers in a chat, also in one of a group.
+    pub fn bot_behind_chat(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
+        if let Some(bot) = self.bot_of_chat(chat)? {
+            return Ok(Some(bot));
+        }
+        self.db
+            .query_row(
+                "SELECT bot FROM bot_group_chats WHERE chat=?",
                 [chat.to_string()],
                 |r| r.get::<_, String>(0),
             )
