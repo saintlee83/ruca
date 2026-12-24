@@ -311,6 +311,15 @@ impl Store {
         let db = connect(&directory.join("session.sqlite3"), false)?;
         Session::from_db(id, directory, db)
     }
+    /// Every session, for who has to know all that run in a folder. It fails when one may run
+    /// and cannot tell where.
+    pub fn placed(&self) -> io::Result<Vec<Info>> {
+        let mut rows = self.list()?;
+        match rows.iter_mut().find(|row| row.unplaced()) {
+            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+            None => Ok(rows),
+        }
+    }
     /// Every session, newest first. One whose record cannot be read is listed without a folder.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         Ok(self

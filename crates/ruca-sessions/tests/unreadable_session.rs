@@ -33,5 +33,24 @@ fn one_unreadable_session_is_listed_with_the_others() -> io::Result<()> {
     assert_eq!(row.state, State::Running);
     assert!(row.unplaced());
     assert_eq!(store.capacity(None)?.running, 1);
+    assert!(store.placed().is_err());
+
+    // So another one cannot be certified as the last that ran here.
+    #[cfg(unix)]
+    {
+        let program = ["/bin/sh".into(), "-c".into(), "read -r _".into()];
+        let worker = std::path::Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let live = store.start(root.path(), &program, worker)?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while live.info()?.state != State::Running {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (cwd, directory) = (live.info()?.cwd, std::fs::File::open(root.path())?);
+        let error = store.stop_exact(&cwd, &directory, live.id(), false).err();
+        assert_eq!(error.unwrap().to_string(), "terminal_liveness_unavailable");
+        let stop = store.stop_exact(&cwd, &directory, live.id(), true)?;
+        assert!(stop.post_stop_verified);
+    }
     Ok(())
 }

@@ -156,6 +156,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // No write before this, once one has failed.
     let mut hold = Instant::now();
     let mut published = hold;
+    // Where the input modes were reset, until that is saved.
+    let mut reset_at = None;
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -176,7 +178,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             let done = db
                 .execute("UPDATE session SET reset_pending=0", [])
                 .map_err(db_err)
-                .and_then(|_| snapshot(db, &pty, &position, &unsaved, true));
+                .and_then(|_| snapshot(db, &pty, &position, &unsaved, true, &mut reset_at));
             if done.is_err() {
                 dirty.store(true, Ordering::Release);
                 hold = Instant::now() + RETRY;
@@ -273,14 +275,14 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 || published.elapsed() > RETRY && unsaved.lock().unwrap().is_some())
         {
             published = Instant::now();
-            if snapshot(db, &pty, &position, &unsaved, false).is_err() {
+            if snapshot(db, &pty, &position, &unsaved, false, &mut reset_at).is_err() {
                 dirty.store(true, Ordering::Release);
                 hold = Instant::now() + RETRY;
             }
         }
         thread::sleep(Duration::from_millis(35));
     };
-    let last = snapshot(db, &pty, &position, &unsaved, false);
+    let last = snapshot(db, &pty, &position, &unsaved, false, &mut reset_at);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(tree) = &mut tree {
         // Once the agent is gone its children no longer say whose they are.
@@ -405,6 +407,7 @@ fn snapshot(
     position: &AtomicU64,
     unsaved: &Unsaved,
     reset: bool,
+    reset_at: &mut Option<u64>,
 ) -> io::Result<()> {
     let (rows, cols, bytes, position, error, flags) = pty.with_screen_state(reset, |s, flags| {
         let (rows, cols) = s.size();
@@ -420,28 +423,25 @@ fn snapshot(
             flags,
         )
     });
+    if reset {
+        *reset_at = Some(position);
+    }
+    let mut sql =
+        "UPDATE session SET rows=?,cols=?,screen=?,position=?,error=?,revision=revision+1"
+            .to_owned();
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&rows, &cols, &bytes, &position, &error];
     // New attachments need the live keyboard state even after the negotiation
     // bytes have fallen out of the journal. Keep it atomic with the grid.
-    let sql = match (reset, flags.is_some()) {
-        (true, true) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,error=?5,reset_at=?4,keyboard_flags=?6"
-        }
-        (false, true) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,error=?5,keyboard_flags=?6"
-        }
-        (true, false) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,error=?5,reset_at=?4"
-        }
-        (false, false) => {
-            "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1,error=?"
-        }
-    };
-    let values = params![rows, cols, bytes, position, error, flags];
-    db.execute(sql, &values[..if flags.is_some() { 6 } else { 5 }])
-        .map_err(db_err)?;
+    if flags.is_some() {
+        sql += ",keyboard_flags=?";
+        values.push(&flags);
+    }
+    if reset_at.is_some() {
+        sql += ",reset_at=?";
+        values.push(&*reset_at);
+    }
+    db.execute(&sql, &values[..]).map_err(db_err)?;
+    *reset_at = None;
     Ok(())
 }
 

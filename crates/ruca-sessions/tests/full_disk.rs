@@ -111,6 +111,22 @@ done"#;
         "{above}"
     );
 
+    // Input modes that were reset meanwhile are told afterwards, where it was.
+    let at = session.screen()?.position;
+    refuse("no_screen", "UPDATE OF revision ON session")?;
+    assert!(session.request_input_mode_reset()?);
+    wait("reset", || {
+        db.query_row("SELECT reset_pending=0 FROM session", [], |row| row.get(0))
+            .unwrap()
+    });
+    session.send(b"five\n")?;
+    wait("output", || log(&session).contains("print five"));
+    change("DROP TRIGGER no_screen")?;
+    wait("told", || session.screen().unwrap().reset_at.is_some());
+    let told = session.screen()?;
+    assert_eq!(told.reset_at, Some(at));
+    assert!(told.position > at);
+
     // The program can also end before there is room.
     refuse("no_output", "INSERT ON output")?;
     session.send(b"quit\n")?;

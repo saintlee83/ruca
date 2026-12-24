@@ -44,11 +44,7 @@ impl Chats {
     }
 
     pub(in crate::chat) fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
-        for row in self.store.list()? {
-            if row.unplaced() {
-                // It may be the one that holds this conversation.
-                return Err(io::Error::other(row.error.unwrap_or_default()));
-            }
+        for row in self.store.placed()? {
             if row.cwd != cwd || !matches!(row.state, State::Starting | State::Running) {
                 continue;
             }
