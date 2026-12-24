@@ -342,13 +342,7 @@ impl Turn<'_> {
                 _ => {}
             }
             if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
-                self.chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET steps=? WHERE session=?",
-                        params![serde_json::to_string(&taken)?, self.sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                self.chats.store_steps(self.sid, &mut taken)?;
             }
         }
     }
