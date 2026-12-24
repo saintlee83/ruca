@@ -861,6 +861,60 @@ mod tests {
 
     #[test]
     fn every_kept_line_is_read_in_order_and_the_view_stays() {
+    #[test]
+    fn a_snapshot_alone_continues_a_full_screen_program_with_a_status_line() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(5), n(16), 24, Titles::default());
+        // A program that keeps its first and last rows, and draws them before it scrolls the rest.
+        let start = b"$ tui\r\n\x1b[?1049h\x1b[H\x1b[31mtop\x1b[5;1Hstatus\x1b[2;4r\x1b[2;1Hone\r\ntwo\r\nthree";
+        let after = b"\r\nfour\r\nfive";
+        for origin in [&b""[..], b"\x1b[?6h\x1b[3;2H"] {
+            let mut worker = make();
+            worker.process(start);
+            worker.process(origin);
+            // The window missed the bytes that set all this, and holds the region of another time.
+            let mut attached = make();
+            attached.process(b"\x1b[1;2r\x1b(0\x1b[2;1H");
+            attached.process(worker.screen().state_formatted().as_bytes());
+            assert!(attached.screen().alternate_screen());
+            for _ in 0..2 {
+                assert_eq!(attached.screen().contents(), worker.screen().contents());
+                assert_eq!(
+                    attached.screen().cursor_position(),
+                    worker.screen().cursor_position()
+                );
+                assert_eq!(attached.screen().fgcolor(), worker.screen().fgcolor());
+                worker.process(after);
+                attached.process(after);
+            }
+            assert!(worker.screen().contents().starts_with("top\n"));
+            assert!(worker.screen().contents().ends_with("\nstatus"));
+        }
+    }
+
+    #[test]
+    fn line_drawing_programs_get_lines_and_ordinary_text_stays() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(3), n(24), 24, Titles::default());
+        let mut parser = make();
+        // What terminfo's smacs and rmacs send for xterm-256color, then screen's SO and SI.
+        parser.process(b"\x1b(0lqk\x1b(Blqk\r\n\x1b)0\x0ex\x0fx\x0e");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x");
+        let mut attached = make();
+        attached.process(parser.screen().state_formatted().as_bytes());
+        attached.process(b"q\x1bcq");
+        assert_eq!(attached.screen().contents(), "q");
+        parser.process(b"q");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x─");
+        // A program that died in this mode must not leave the shell unreadable.
+        reset_modes(&mut parser);
+        parser.process(b"q");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x─q");
+        // CSI s and u save and restore the cursor.
+        parser.process(b"\x1b[H\x1b[s\x1b[3;5H\x1b[uX");
+        assert!(parser.screen().contents().starts_with("X─┐"));
+    }
+
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
         let mut parser = Parser::new(size(3), size(10), 100);
         let output: String = (1..=8).map(|n| format!("line {n}\r\n")).collect();
