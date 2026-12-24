@@ -3,8 +3,8 @@
 //! They live in a Git repository of Ruca's own in the profile, with its own index, objects and
 //! refs, and hold each file's bytes as they are on disk. The user's repository is only read: it
 //! says which files there are, and lends its objects, so that what Git has already is not kept
-//! twice. An object it no longer has makes a snapshot unavailable, and is noticed before a file
-//! is touched.
+//! twice. An object it no longer has, or that is not what its name says, makes a snapshot
+//! unavailable, and is noticed before a file is touched.
 //!
 //! Only what no other account can change is kept and put back: see `access.rs`.
 use crate::{comparison, git, index::activity, invalid};
@@ -72,6 +72,8 @@ pub struct Plan {
     /// All files as they are now.
     now: String,
     changes: Vec<Change>,
+    /// The permissions of the snapshot. An older one has none.
+    modes: Option<Vec<u8>>,
     /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
     /// repository of their own, or open to other accounts.
     pub left: usize,
@@ -190,6 +192,64 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
     let mut bytes = vec![];
     out.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An object as `cat-file --batch` gives it. Git does not look whether its content belongs to its
+/// name, and an agent can replace what the user's repository lends.
+struct Object<'a, R> {
+    from: io::Take<&'a mut R>,
+    id: &'a str,
+    digest: ring::digest::Context,
+}
+
+impl<'a, R: BufRead> Object<'a, R> {
+    fn next(from: &'a mut R, id: &'a str, kind: &str) -> io::Result<Self> {
+        let mut head = String::new();
+        from.read_line(&mut head)?;
+        let size = head
+            .trim_end()
+            .strip_prefix(&format!("{id} {kind} "))
+            .and_then(|size| size.parse::<u64>().ok())
+            .ok_or_else(|| invalid(GONE))?;
+        let mut digest = ring::digest::Context::new(if id.len() == 40 {
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+        } else {
+            &ring::digest::SHA256
+        });
+        digest.update(format!("{kind} {size}\0").as_bytes());
+        Ok(Self {
+            from: from.take(size),
+            id,
+            digest,
+        })
+    }
+
+    /// Once it was read: whether that was all, and what its name says.
+    fn end(self) -> io::Result<()> {
+        if self.from.limit() > 0 || hex(self.digest.finish().as_ref()) != self.id {
+            return Err(invalid(GONE));
+        }
+        self.from.into_inner().read_exact(&mut [0])
+    }
+
+    fn all(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![];
+        self.read_to_end(&mut bytes)?;
+        self.end()?;
+        Ok(bytes)
+    }
+}
+
+impl<R: BufRead> Read for Object<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(into)?;
+        self.digest.update(&into[..read]);
+        Ok(read)
+    }
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -510,6 +570,41 @@ impl Snapshots {
         Ok(git::git_line(&self.ask(args, input)?)?.to_owned())
     }
 
+    /// Everything in a tree, by objects that are what their names say.
+    fn files(&self, tree: String) -> io::Result<BTreeMap<Vec<u8>, Content>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![(vec![], tree)];
+        while !folders.is_empty() {
+            let ids: String = folders.iter().map(|(_, id)| format!("{id}\n")).collect();
+            let found = self.ask(&["cat-file", "--batch"], ids.as_bytes())?;
+            let (mut found, mut inner) = (&found[..], vec![]);
+            for (folder, id) in &folders {
+                let tree = Object::next(&mut found, id, "tree")?.all()?;
+                let mut rest = &tree[..];
+                while !rest.is_empty() {
+                    // The mode, a space, the name, a zero and the bytes of the object's own name.
+                    let entry = rest.iter().position(|b| *b == 0).and_then(|end| {
+                        let (id, next) = rest[end + 1..].split_at_checked(id.len() / 2)?;
+                        let space = rest[..end].iter().position(|b| *b == b' ')?;
+                        let mode = String::from_utf8_lossy(&rest[..space]).into_owned();
+                        let path = [folder, &rest[space + 1..end]].concat();
+                        Some((mode, path, hex(id), next))
+                    });
+                    let (mode, mut path, id, next) = entry.ok_or_else(|| invalid(GONE))?;
+                    rest = next;
+                    if mode == "40000" {
+                        path.push(b'/');
+                        inner.push((path, id));
+                    } else {
+                        files.insert(path, (mode, id));
+                    }
+                }
+            }
+            folders = inner;
+        }
+        Ok(files)
+    }
+
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
     /// say: three octal digits, the group's number, `d` for a download, a space and the path for
@@ -665,54 +760,48 @@ impl Snapshots {
                 "Git is busy in this workspace (its index.lock is there). Wait for the other Git operation to finish and try again.",
             ));
         }
-        let then = |part: &str| {
-            self.line(
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{REFS}{name}:{part}"),
-                ],
-                &[],
-            )
-            .map_err(|_| invalid(GONE))
-        };
-        let (files, before_left) = (then("files")?, then("left")?);
         let gone = |_| invalid(GONE);
-        let had = self
-            .ask(&["ls-tree", "-r", "-z", "--name-only", &files], &[])
+        let kept = format!("{REFS}{name}");
+        let kept = self
+            .line(&["rev-parse", "--verify", "--quiet", &kept], &[])
+            .and_then(|tree| self.files(tree))
             .map_err(gone)?;
-        let before_left = self
-            .ask(&["cat-file", "blob", &before_left], &[])
-            .map_err(gone)?;
+        let list = |part: &[u8]| {
+            let (_, id) = kept.get(part).ok_or_else(|| invalid(GONE))?;
+            let found = self.ask(&["cat-file", "--batch"], format!("{id}\n").as_bytes())?;
+            Object::next(&mut &found[..], id, "blob")?.all()
+        };
+        let before_left = list(b"left").map_err(gone)?;
         let before_left: BTreeSet<Vec<u8>> = paths(&before_left).map(<[u8]>::to_vec).collect();
+        let modes = kept.contains_key(b"modes".as_slice());
+        let modes = modes.then(|| list(b"modes").map_err(gone)).transpose()?;
+        let files: BTreeMap<&[u8], &Content> = kept
+            .iter()
+            .filter_map(|(path, content)| Some((path.strip_prefix(b"files/")?, content)))
+            .collect();
+        let had = joined(files.keys().copied());
         let (now, now_left, _) = self.keep(&had)?;
-        let raw = self.ask(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--raw",
-                "--no-renames",
-                &now,
-                &files,
-            ],
-            &[],
-        )?;
-        let mut changes = vec![];
-        let mut fields = raw.split(|b| *b == 0);
-        while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
-            let about = std::str::from_utf8(about).map_err(io::Error::other)?;
-            let mut about = about.trim_start_matches(':').split(' ');
-            let mut next = || about.next().unwrap_or_default().to_owned();
-            let (now_mode, then_mode, now_id, then_id) = (next(), next(), next(), next());
-            let content = |mode: String, id| (mode != "000000").then_some((mode, id));
-            changes.push(Change {
+        let index = self.ask(&["ls-files", "--stage", "-z"], &[])?;
+        let index: BTreeMap<&[u8], Content> = paths(&index)
+            .map(|entry| {
+                // The mode, the object, a zero for no conflict, a tab and the path.
+                let tab = entry.iter().position(|b| *b == b'\t')?;
+                let mut about = std::str::from_utf8(&entry[..tab]).ok()?.split(' ');
+                let content = (about.next()?.to_owned(), about.next()?.to_owned());
+                Some((&entry[tab + 1..], content))
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| io::Error::other("Git gave no list of the files"))?;
+        let all: BTreeSet<&[u8]> = index.keys().chain(files.keys()).copied().collect();
+        let mut changes: Vec<Change> = all
+            .into_iter()
+            .filter(|path| index.get(path) != files.get(path).copied())
+            .map(|path| Change {
                 path: path.to_vec(),
-                now: content(now_mode, now_id),
-                then: content(then_mode, then_id),
-            });
-        }
+                now: index.get(path).cloned(),
+                then: files.get(path).copied().cloned(),
+            })
+            .collect();
         let dir = &self.dir;
         // Not new: it was there, and was not kept.
         changes.retain(|c| c.then.is_some() || !covered(&before_left, &c.path));
@@ -758,6 +847,7 @@ impl Snapshots {
         Ok(Plan {
             now,
             changes,
+            modes,
             left,
             unfinished,
         })

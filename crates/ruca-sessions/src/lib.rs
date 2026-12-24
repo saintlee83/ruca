@@ -72,6 +72,19 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
+/// Repeats a write while the disk is full or another process holds the database: neither may end
+/// a running turn or lose what its agent said.
+fn outlast<T>(mut write: impl FnMut() -> rusqlite::Result<T>) -> io::Result<T> {
+    use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
+    loop {
+        match write() {
+            Err(e) if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy)) => {
+                thread::sleep(Duration::from_millis(250));
+            }
+            done => return done.map_err(db_err),
+        }
+    }
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
