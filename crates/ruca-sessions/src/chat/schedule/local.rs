@@ -64,6 +64,7 @@ pub enum Timing<'a> {
     Interval(u64),
     Calendar {
         expression: &'a str,
+        /// None follows this computer's.
         timezone: Option<&'a str>,
     },
 }
@@ -175,6 +176,7 @@ impl Chats {
         options: Option<Options>,
     ) -> io::Result<Schedule> {
         let name = bots::validate_prompt(name, prompt)?;
+        let local_zone = matches!(timing, Timing::Calendar { timezone: None, .. });
         let (seconds, expression, rule) = match timing {
             Timing::Interval(seconds) if (1..=366 * 24 * 3600).contains(&seconds) => {
                 (Some(seconds), None, None)
@@ -196,6 +198,7 @@ impl Chats {
         let zone = rule.as_ref().map(Calendar::timezone);
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.follow_zone()?;
         let original = match action {
             Save::Edit(previous) => Some(self.checked_schedule(previous)?),
             Save::Create { .. } => None,
@@ -212,7 +215,7 @@ impl Chats {
         let next = if let Some(old) = &original
             && old.every_seconds == seconds
             && old.schedule.as_deref() == expression
-            && old.timezone.as_deref() == zone
+            && old.timezone.as_deref() == zone.filter(|_| !local_zone)
         {
             old.next_ms
         } else if let Some(rule) = rule.as_ref() {
@@ -241,6 +244,7 @@ impl Chats {
             }
         };
         self.store_definition(id, bot, new_run.as_ref(), &options, enabled)?;
+        self.store_local_zone(&id.to_string(), local_zone)?;
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;
         Ok(saved)

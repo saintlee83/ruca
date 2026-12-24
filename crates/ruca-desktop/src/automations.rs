@@ -545,8 +545,9 @@ impl Desktop {
                                 shown
                             };
                             detail(ui, "Schedule", cadence(&row.schedule));
-                            if let Some(zone) = &row.schedule.timezone {
-                                detail(ui, "Time zone", zone.clone());
+                            if row.schedule.schedule.is_some() {
+                                let zone = row.schedule.timezone.as_deref();
+                                detail(ui, "Time zone", zone.unwrap_or("System time zone").into());
                             }
                             if let Some(bot) = &row.bot {
                                 detail(ui, "Bot", bot.name.clone());
