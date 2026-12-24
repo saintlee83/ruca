@@ -266,6 +266,18 @@ fn a_hook_names_the_conversation_the_user_has_open() -> io::Result<()> {
         later.poll(&session);
         assert_eq!(open(&later), None);
     }
+    // Copilot writes it another way. A subagent's hook can name a session of its own.
+    let event = |id: Uuid, rest: &str| format!(r#"{{"sessionId":"{id}","timestamp":1{rest}}}"#);
+    for (id, rest) in [
+        (first, ""),
+        (first, r#","recoverable":true"#),
+        (foreign, r#","agentId":"a1""#),
+    ] {
+        agent.runs_as("copilot", State::Working, &event(id, rest));
+        let mut later = Reports::default();
+        later.poll(&session);
+        assert_eq!(open(&later), Some(first), "{rest}");
+    }
     agent.kill();
     Ok(())
 }

@@ -55,6 +55,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check_catalog(Path::new(&boot.profile))?;
     }
     let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
+    // Another version of Ruca can have made the record.
+    let followed = boot.interactive_workspace
+        && !linked
+        && !session
+            .db
+            .column_exists(None, "input", "chat_enter")
+            .map_err(db_err)?;
+    if followed {
+        session.follow_typed_line()?;
+    }
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
@@ -131,16 +141,19 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     }
     let mut exit = None;
     let mut size = (24, 80);
-    // Only a verified chat worker owns the extra column. Plain sessions
-    // and older databases keep their existing input format.
+    // Only a worker that follows the typed line owns the extra columns. Background
+    // turns and older databases keep their existing input format.
     let input_sql = if linked {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,NULL FROM input i
+         LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+    } else if followed {
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,i.reader FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else if boot.interactive_workspace {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0 FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0,NULL FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else {
-        "SELECT id,data,0,NULL,NULL,0,0 FROM input ORDER BY id LIMIT 1"
+        "SELECT id,data,0,NULL,NULL,0,0,NULL FROM input ORDER BY id LIMIT 1"
     };
     let mut enter_due = None;
     let mut line = terminal_chat::InputLine::default();
@@ -188,11 +201,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                         r.get::<_, Option<u16>>(3)?.zip(r.get::<_, Option<u16>>(4)?),
                         r.get::<_, bool>(5)?,
                         r.get::<_, bool>(6)?,
+                        r.get::<_, Option<u32>>(7)?,
                     ))
                 })
                 .optional()
                 .map_err(db_err)?;
-            let Some((id, bytes, remote, new_size, chat_enter, chat_body)) = input else {
+            let Some((id, bytes, remote, new_size, chat_enter, chat_body, reader)) = input else {
                 break;
             };
             if chat_enter {
@@ -204,6 +218,27 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 if Instant::now() < *due || exit.is_some() {
                     break;
                 }
+            }
+            if let Some(reader) = reader
+                && (!pty.reads(reader) || agent_report::asks(&session.directory))
+            {
+                enter_due = None;
+                if chat_enter {
+                    // The message itself is typed already and still stands there.
+                    line.feed(b" ");
+                }
+                let tx = db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(db_err)?;
+                tx.execute("DELETE FROM input WHERE reader IS NOT NULL", [])
+                    .map_err(db_err)?;
+                tx.execute(
+                    "UPDATE typed_line SET refused=1, pending=pending OR ?",
+                    [chat_enter],
+                )
+                .map_err(db_err)?;
+                tx.commit().map_err(db_err)?;
+                continue;
             }
             if let Some((rows, cols)) = new_size {
                 pty.resize(rows, cols)?;
@@ -217,7 +252,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             enter_due = None;
-            let pending = if linked && !chat_enter && !chat_body && new_size.is_none() {
+            let pending = if (linked || followed) && !chat_enter && !chat_body && new_size.is_none()
+            {
                 line.feed(&bytes)
             } else {
                 None
@@ -234,8 +270,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                     .map_err(db_err)?;
                 }
                 if let Some(pending) = pending {
-                    tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])
-                        .map_err(db_err)?;
+                    let publish = if linked {
+                        "UPDATE terminal_chat SET line_pending=?"
+                    } else {
+                        "UPDATE typed_line SET pending=?"
+                    };
+                    tx.execute(publish, [pending]).map_err(db_err)?;
                 }
                 tx.execute("DELETE FROM input WHERE id=?", [id])
                     .map_err(db_err)?;

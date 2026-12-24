@@ -100,6 +100,20 @@ impl PtySession {
         self.child.process_id()
     }
 
+    /// Whether typed keys go to this process: its group is the one in the foreground.
+    #[cfg(unix)]
+    pub fn reads(&self, pid: u32) -> bool {
+        // SAFETY: only looks up a process.
+        let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+        group > 0 && self.master.process_group_leader() == Some(group)
+    }
+    // shortcut: a Windows console names no foreground program, and no agent's hooks run there
+    // yet. Find another proof when they do.
+    #[cfg(windows)]
+    pub fn reads(&self, _: u32) -> bool {
+        false
+    }
+
     pub fn open(
         cwd: &Path,
         argv: &[OsString],

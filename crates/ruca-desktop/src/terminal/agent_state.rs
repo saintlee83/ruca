@@ -3,7 +3,8 @@
 use super::Terminal;
 use ruca_sessions::{
     Uuid,
-    agent_report::{Reports, State, TERMINAL_AGENT},
+    agent_report::{Report, Reports, State, TERMINAL_AGENT},
+    chat::Provider,
     resources,
 };
 use std::time::{Duration, Instant};
@@ -131,14 +132,43 @@ impl Terminal {
             .or(reported.map(|report| report.agent))
     }
 
-    /// The conversation Claude Code says it has open here. One that another agent runs is not
-    /// the pane's.
+    /// The conversation Claude Code says it has open here.
     pub(super) fn told_conversation(&self) -> Option<Uuid> {
+        self.told_chat()
+            .filter(|(provider, ..)| *provider == Provider::Claude)
+            .map(|(_, id, _)| id)
+    }
+
+    /// The conversation an agent whose history a chat can show says it has open here, and its
+    /// report. One that another agent runs is not the pane's.
+    pub(super) fn told_chat(&self) -> Option<(Provider, Uuid, Report)> {
         let report = self.reported.reports.current()?;
+        let provider = match report.agent {
+            "claude" => Provider::Claude,
+            "copilot" => Provider::Copilot,
+            _ => return None,
+        };
         let own = self.agent().is_none_or(|agent| agent == report.agent);
         report
             .conversation
-            .filter(|_| own && report.agent == "claude" && self.reported.on && !self.ended)
+            .filter(|_| own && self.reported.on && !self.ended)
+            .map(|id| (provider, id, report))
+    }
+
+    /// Why its agent has to be left alone. What it last asked counts until it says something
+    /// else, whatever was typed: Enter would accept what it still offers.
+    pub(super) fn occupied(&mut self) -> Option<&'static str> {
+        let last = self.reported.reports.current()?.state;
+        let state = self.reported.state(self.session.output_at);
+        if last == State::Waiting {
+            Some(
+                "The agent asked you something. Answer it in the terminal. If you turned it down there, send your next message there too.",
+            )
+        } else if state == Some(State::Working) {
+            Some("The agent is working. Wait until it is done.")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn follow_agent(&mut self, on: bool) {

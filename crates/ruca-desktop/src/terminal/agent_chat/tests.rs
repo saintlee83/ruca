@@ -617,6 +617,8 @@ fn raw_and_chat_clients_cannot_insert_between_the_input_check_and_submission() -
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod by_hand;
 mod fork;
 mod image_paste;
 

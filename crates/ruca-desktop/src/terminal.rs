@@ -61,6 +61,8 @@ pub struct Terminal {
     /// Only a known Continue in CLI handoff can supply this provider ID.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
+    /// Its worker can hand a chat message to an agent that was started by hand.
+    takes_messages: bool,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
     /// The conversation the agent last said it has open.
@@ -275,6 +277,7 @@ impl Terminal {
     ) -> io::Result<Self> {
         let info = session.info()?;
         let source = session.terminal_chat().ok().flatten();
+        let takes_messages = session.typed_line().is_ok_and(|line| line.is_some());
         let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
             cwd: info.cwd,
@@ -288,6 +291,7 @@ impl Terminal {
             session,
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
+            takes_messages,
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),

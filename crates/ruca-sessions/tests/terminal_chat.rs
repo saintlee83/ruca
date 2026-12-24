@@ -2,7 +2,8 @@
 #![cfg(unix)]
 
 use ruca_sessions::{
-    Session, State, Store, TerminalChat, Uuid,
+    Session, State, Store, TerminalChat, TypedLine, Uuid,
+    agent_report::{self, Reports, State as Agent},
     chat::Provider,
     control::{Control, open_directory},
 };
@@ -153,5 +154,152 @@ while IFS= read -r line; do printf 'received <%s>\n' "$line"; done"#,
     assert!(
         !text.contains("received <>") && !text.contains("never-submit") && !text.contains("stale")
     );
+    Ok(())
+}
+
+/// A shell with job control in which the user starts a synthetic agent, whose hooks report as
+/// Claude Code's do.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_message_reaches_only_the_agent_that_was_started_by_hand() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = &temp.path().canonicalize()?;
+    let profile = root.join("state");
+    let store = Store::at(&profile)?;
+    agent_report::set_script(&profile, true)?;
+    let id = Uuid::new_v4();
+    fs::create_dir(root.join("fixture"))?;
+    symlink(env!("CARGO_BIN_EXE_ruca-session"), root.join("worker"))?;
+    let launch = root.join("launch");
+    script(
+        &launch,
+        r#"unset ENV
+export PATH=./fixture HOME="$PWD" PS1='$ '
+exec ./worker "$@""#,
+    )?;
+    script(
+        &root.join("fixture/claude"),
+        &format!(
+            r#"
+report() {{
+  printf '{{"session_id":"{id}"}}' | /bin/sh "$RUCA_HOME/agent-hooks/status.sh" claude "$1" $$
+}}
+report idle
+printf 'agent %s\n' ready
+while IFS= read -r line; do
+  printf 'agent got <%s>\n' "$line"
+  case $line in
+    ask) report waiting ;;
+    bye) exit ;;
+    *) report done ;;
+  esac
+done"#
+        ),
+    )?;
+    // macOS checks a new script before its first run.
+    let until = Instant::now() + Duration::from_secs(120);
+    let mut worker = Worker(store.start(root, &["/bin/sh".into(), "-i".into()], &launch)?);
+    let shell = &mut worker.0;
+    let mut reports = Reports::default();
+    let text = |shell: &Session| -> io::Result<String> {
+        Ok(ruca_sessions::plain_transcript(&shell.transcript()?))
+    };
+    let sees = |shell: &Session, what: &str| -> io::Result<()> {
+        while !text(shell)?.contains(what) {
+            assert!(Instant::now() < until, "no {what:?} in {:?}", text(shell)?);
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    let line_is = |shell: &Session, wanted: TypedLine| -> io::Result<()> {
+        while shell.typed_line()? != Some(wanted) {
+            assert!(Instant::now() < until, "{:?}", shell.typed_line()?);
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    // Again while the worker still takes in what was typed before.
+    let tell = |shell: &mut Session, agent: &agent_report::Report, body: &[u8]| loop {
+        match shell.submit_to_agent(agent, body) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    };
+    let mut says = |shell: &Session, wanted: Agent| {
+        loop {
+            reports.poll(shell);
+            if let Some(report) = reports.current().filter(|r| r.state == wanted) {
+                return report;
+            }
+            assert!(Instant::now() < until, "{:?}", reports.current());
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(shell.terminal_chat()?, None);
+    shell.send(b"claude\r")?;
+    sees(shell, "agent ready")?;
+    let agent = says(shell, Agent::Idle);
+    assert_eq!(agent.conversation, Some(id));
+    line_is(shell, TypedLine::Empty)?;
+
+    tell(shell, &agent, b"first")?;
+    assert_eq!(shell.typed_line()?, Some(TypedLine::Sending));
+    sees(shell, "agent got <first>")?;
+    says(shell, Agent::Done);
+    // What the user types meanwhile is not sent with a message.
+    store.open(shell.id())?.send(b"partial")?;
+    line_is(shell, TypedLine::Typed)?;
+    let refused = shell.submit_to_agent(&agent, b"intruder").unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    shell.send(b"\r")?;
+    sees(shell, "agent got <partial>")?;
+    line_is(shell, TypedLine::Empty)?;
+
+    // It asks something: a message would answer it.
+    tell(shell, &agent, b"ask")?;
+    says(shell, Agent::Waiting);
+    line_is(shell, TypedLine::Empty)?;
+    tell(shell, &agent, b"yes")?;
+    line_is(shell, TypedLine::Refused)?;
+    shell.send(b"no\r")?;
+    sees(shell, "agent got <no>")?;
+    says(shell, Agent::Done);
+
+    // Stopped, it still runs, but a shell reads the terminal and would run the message.
+    shell.send(b"\x1a")?;
+    sees(shell, "topped")?;
+    let agent = says(shell, Agent::Done);
+    tell(shell, &agent, b"echo in''truder")?;
+    line_is(shell, TypedLine::Refused)?;
+    shell.send(b"fg\r")?;
+    sees(shell, "fg")?;
+    // Until the shell gave the terminal back.
+    loop {
+        tell(shell, &agent, b"again")?;
+        while shell.typed_line()? == Some(TypedLine::Sending) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if shell.typed_line()? == Some(TypedLine::Empty) {
+            break;
+        }
+        assert!(Instant::now() < until);
+    }
+    sees(shell, "agent got <again>")?;
+    says(shell, Agent::Done);
+
+    // It is gone.
+    tell(shell, &agent, b"bye")?;
+    sees(shell, "agent got <bye>")?;
+    while Reports::default().poll(shell).is_some() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    line_is(shell, TypedLine::Empty)?;
+    tell(shell, &agent, b"echo in''truder")?;
+    line_is(shell, TypedLine::Refused)?;
+    let all = text(shell)?;
+    assert!(!all.contains("in''truder") && !all.contains("intruder") && !all.contains("<yes>"));
     Ok(())
 }

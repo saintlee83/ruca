@@ -14,7 +14,7 @@ pub mod resources;
 pub mod stop;
 mod terminal_chat;
 pub mod terminal_recovery;
-pub use terminal_chat::TerminalChat;
+pub use terminal_chat::{TerminalChat, TypedLine};
 mod worker;
 #[cfg(windows)]
 pub use worker::bind_process_tree;
