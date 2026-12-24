@@ -1189,9 +1189,10 @@ impl Chats {
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                open_code_1 = opencode::is_first(&agent)?;
+                let serves;
+                (open_code_1, serves) = opencode::is_first(&agent)?;
                 context.open_code(&agent, open_code_1);
-                if open_code_1 && asks {
+                if serves && asks {
                     password = Some(opencode_server::command(&mut cmd));
                 } else {
                     let (cwd, previous) = (Path::new("."), previous.as_deref());

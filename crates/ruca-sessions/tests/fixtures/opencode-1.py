@@ -138,7 +138,8 @@ def settle(id, reply, message=None):
     tell("permission.replied", session, requestID=id, reply=reply)
     answer.put(reply if reply == "once" or message else "end")
     if reply == "reject":
-        for other in [k for k, v in Server.waiting.items() if v[0] == session]:
+        # The session's other requests, but not its questions.
+        for other in [k for k, v in Server.waiting.items() if v[0] == session and k[:3] == "per"]:
             settle(other, reply)
 
 
@@ -242,7 +243,8 @@ def serve():
 if "PWD" in os.environ:
     refuse("it would work in PWD, not in its folder")
 if args == ["--version"]:
-    print("1.19.6")
+    version = here / "version"
+    print(version.read_text() if version.exists() else "1.19.6")
     sys.exit()
 if args == ["export", native]:
     ids = [json.loads(line)["part"]["messageID"] for line in recording.splitlines()]
