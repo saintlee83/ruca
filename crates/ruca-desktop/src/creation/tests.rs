@@ -372,6 +372,62 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
 }
 
 #[test]
+fn a_window_asked_to_close_lets_git_finish_a_checkout_but_not_a_fetch() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let request = asked(&app, "kept");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let made = app.store.create_worktree(&request.project, "kept", None)?;
+    let progress = Progress::default();
+    progress.begin(Phase::Fetching, &ctx)?;
+    app.creation = Some(Creation {
+        project: request.project,
+        branch: "kept".into(),
+        progress: progress.clone(),
+        opening: request.opening,
+        argv: vec![],
+        title: None,
+        result: job::Job::start(&ctx, move || {
+            rx.recv().unwrap();
+            Ok((made, None))
+        }),
+    });
+    app.next = Some(Navigation::Close);
+    assert!(!app.finishes_checkout(&ctx, false) && !progress.cancelled());
+    progress.begin(Phase::CheckingOut, &ctx)?;
+    app.finish_navigation(&ctx);
+    assert!(app.creation.is_some() && progress.cancelled());
+    assert!(matches!(app.next, Some(Navigation::Close)));
+    // A second request does not wait for a hook that never ends.
+    assert!(!app.finishes_checkout(&ctx, true));
+    tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.finishes_checkout(&ctx, false) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.creation.is_none() && app.session_starts.is_empty());
+    assert!(matches!(app.next, Some(Navigation::Close)));
+    Ok(())
+}
+
+#[test]
+fn a_workspace_goes_into_a_directory_that_is_not_there_yet() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    app.settings.workspace_directory = temp.path().join("workspaces").display().to_string();
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "topic");
+    request.path = crate::workspace_destination(&app.settings, &request.project, "topic");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(temp.path().join("workspaces/repo/topic/notes").exists());
+    Ok(())
+}
+
+#[test]
 fn a_failed_checkout_reopens_the_draft_on_a_short_screen_without_replaying_it() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
