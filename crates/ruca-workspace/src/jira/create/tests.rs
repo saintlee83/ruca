@@ -197,6 +197,18 @@ fn a_lost_or_wrong_project_confirmation_never_creates_a_second_issue() {
 }
 
 #[test]
+fn a_refused_create_does_not_claim_that_an_issue_may_exist() {
+    let mut steps = replies(false);
+    let refusal = json!({"errors":{"summary":"Summary is not allowed."}});
+    steps.push((400, refusal.to_string()));
+    let (result, _) = submit(false, steps, true);
+    let Submission::Blocked(message) = result else {
+        panic!("{result:?}")
+    };
+    assert!(message.contains("Summary is not allowed."), "{message}");
+}
+
+#[test]
 fn metadata_pages_and_required_fields_fail_closed_on_missing_or_unexpected_values() {
     let rows = collect("fields", |start, _| {
         Ok(if start == 0 {
