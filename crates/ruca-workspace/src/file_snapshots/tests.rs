@@ -832,8 +832,25 @@ fn an_object_that_another_account_could_replace_is_not_borrowed() {
     mode(0o755);
     f.open().unwrap();
     assert!(borrows());
+
+    let alone = || access::keeps_others_out(&f.at(".git/objects"), soon()).unwrap();
     // Git goes on from there to a repository that nobody looked at.
     f.write(".git/objects/info/alternates", "/elsewhere\n");
-    f.open().unwrap();
-    assert!(!borrows());
+    assert!(!alone());
+    fs::remove_file(f.at(".git/objects/info/alternates")).unwrap();
+    // macOS gives this one to every home folder.
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("/bin/chmod");
+        command.args(["+a", "everyone deny delete"]).arg(f.at(""));
+        assert!(command.status().unwrap().success());
+    }
+    assert!(alone());
+    // Rules let an account in that the mode does not show, on the object and above it.
+    access::tests::admit(&one);
+    assert!(!alone());
+    fs::remove_file(&one).unwrap();
+    assert!(alone());
+    access::tests::admit(&f.at(".git"));
+    assert!(!alone());
 }

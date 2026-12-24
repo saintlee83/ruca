@@ -113,71 +113,73 @@ fn only_member(me: u32, group: &str, accounts: &str) -> bool {
             .all(|a| number(a.get(3)) != Some(me) || number(a.get(2)) == Some(me))
 }
 
+/// Whether only this account and root could change what has this owner and group, if it had `mode`.
+fn only_mine(meta: &fs::Metadata, mode: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: only asks for a number.
+    let me = unsafe { libc::geteuid() };
+    let own_group = || meta.gid() == me && has_own_group(me);
+    !shared(meta.uid(), mode, me, own_group)
+}
+
 /// Whether this file or folder has access rules, or another account can change it. Also if
 /// nobody can say.
 pub(super) fn open_to_others(file: &File) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = file.metadata() else {
-        return true;
-    };
-    // SAFETY: only asks for a number.
-    let me = unsafe { libc::geteuid() };
-    let own_group = || meta.gid() == me && has_own_group(me);
-    shared(meta.uid(), meta.mode(), me, own_group) || ruled(file)
+    file.metadata()
+        .map_or(true, |meta| !only_mine(&meta, meta.mode()))
+        || ruled(file, false)
 }
 
 /// Whether only this account and root can change the objects of a repository. Git takes the name
 /// of an object for its content, so another account could give a snapshot other files.
 pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: only asks for a number.
-    let me = unsafe { libc::geteuid() };
-    let safe = |meta: &fs::Metadata| {
-        let own_group = || meta.gid() == me && has_own_group(me);
-        !shared(meta.uid(), meta.mode(), me, own_group)
-    };
-    fn inside(
-        folder: &Path,
-        safe: &impl Fn(&fs::Metadata) -> bool,
-        until: Instant,
-    ) -> io::Result<bool> {
-        if open_to_others(&File::open(folder)?) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    fn inside(at: &Path, until: Instant) -> io::Result<bool> {
+        if Instant::now() >= until {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(at)?;
+        if open_to_others(&file) {
             return Ok(false);
         }
-        for entry in fs::read_dir(folder)? {
-            if Instant::now() >= until {
-                return Err(ErrorKind::TimedOut.into());
-            }
-            let entry = entry?;
-            let meta = entry.metadata()?;
-            let kept = if meta.is_dir() {
-                inside(&entry.path(), safe, until)?
-            } else {
-                meta.is_file() && safe(&meta)
-            };
-            if !kept {
+        let kind = file.metadata()?.file_type();
+        if !kind.is_dir() {
+            return Ok(kind.is_file());
+        }
+        for entry in fs::read_dir(at)? {
+            if !inside(&entry?.path(), until)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
-    // Where the sticky bit is set, others cannot put something else in the place of a folder.
-    let above =
-        |folder: &Path| fs::metadata(folder).is_ok_and(|m| safe(&m) || m.mode() & 0o1000 != 0);
+    let above = |folder: &Path| {
+        let Ok((file, meta)) = File::open(folder).and_then(|f| f.metadata().map(|m| (f, m))) else {
+            return false;
+        };
+        // With the sticky bit others cannot put something else in the place of a folder.
+        let writers = if meta.mode() & 0o1000 != 0 { 0o022 } else { 0 };
+        only_mine(&meta, meta.mode() & !writers) && !ruled(&file, true)
+    };
     // Git would also read the repositories that this file names.
     let borrows = objects.join("info/alternates").symlink_metadata().is_ok();
     if borrows || !objects.ancestors().skip(1).all(above) {
         return Ok(false);
     }
-    match inside(objects, &safe, until) {
+    match inside(objects, until) {
         Err(e) if e.kind() != ErrorKind::TimedOut => Ok(false),
         kept => kept,
     }
 }
 
-/// Whether this file or folder has rules of its own. Also if nobody can say.
+/// Whether this file or folder has rules of its own, or, where rules can also only forbid, one that
+/// allows something. Also if nobody can say.
 #[cfg(target_os = "linux")]
-fn ruled(file: &File) -> bool {
+fn ruled(file: &File, _allowing: bool) -> bool {
     use xattr::FileExt;
     // The second is for what is made in a folder.
     ["system.posix_acl_access", "system.posix_acl_default"]
@@ -189,16 +191,19 @@ fn ruled(file: &File) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn ruled(file: &File) -> bool {
+fn ruled(file: &File, allowing: bool) -> bool {
     use std::ffi::{c_int, c_uint, c_void};
     use std::os::fd::AsRawFd;
 
     // `sys/acl.h`, which the libc crate leaves out.
     const EXTENDED: c_uint = 0x100;
     const FIRST: c_int = 0;
+    const NEXT: c_int = -1;
+    const DENY: c_int = 2;
     unsafe extern "C" {
         fn acl_get_fd_np(file: c_int, kind: c_uint) -> *mut c_void;
         fn acl_get_entry(rules: *mut c_void, entry: c_int, found: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
         fn acl_free(rules: *mut c_void) -> c_int;
     }
 
@@ -208,13 +213,18 @@ fn ruled(file: &File) -> bool {
         let error = io::Error::last_os_error().raw_os_error();
         return !matches!(error, Some(libc::ENOENT | libc::ENOTSUP));
     }
-    let mut entry = std::ptr::null_mut();
-    // SAFETY: the list was just made, and is given back once.
+    let (mut entry, mut at, mut found) = (std::ptr::null_mut(), FIRST, false);
+    // SAFETY: the list was just made, its entries are asked for before it is given back, once.
     unsafe {
-        let found = acl_get_entry(rules, FIRST, &mut entry) == 0;
+        while !found && acl_get_entry(rules, at, &mut entry) == 0 {
+            let mut tag = 0;
+            // Every home folder has one that forbids to delete it.
+            found = !allowing || acl_get_tag_type(entry, &mut tag) != 0 || tag != DENY;
+            at = NEXT;
+        }
         acl_free(rules);
-        found
     }
+    found
 }
 
 #[cfg(test)]
@@ -298,8 +308,8 @@ pub(super) mod tests {
         let state = || {
             let folder = inner.try_clone().unwrap().into_std_file();
             [
-                ruled(&open(&top, Path::new("file")).unwrap()),
-                ruled(&folder),
+                ruled(&open(&top, Path::new("file")).unwrap(), false),
+                ruled(&folder, false),
             ]
         };
         assert_eq!(state(), [false, false]);
@@ -307,6 +317,6 @@ pub(super) mod tests {
         admit(&folder);
         assert_eq!(state(), [true, true]);
         let made = restore::create(&inner, Path::new("made")).unwrap();
-        assert!(ruled(&made));
+        assert!(ruled(&made, false));
     }
 }
