@@ -283,3 +283,65 @@ fn closing_before_launch_finishes_returns_input_without_reviving_the_slot() -> i
     );
     Ok(())
 }
+
+/// Both a shell that waits at its prompt and one that runs something quiet print nothing.
+#[cfg(unix)]
+#[test]
+fn only_a_quiet_command_asks_before_its_pane_closes() -> io::Result<()> {
+    struct Stop(ruca_sessions::Session);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let mut started = Vec::new();
+    let mut tabs = Tabs::default();
+    for script in ["echo ready; read -r _", "echo ready; sleep 600; :"] {
+        let argv = ["/bin/sh", "-c", script].map(std::ffi::OsString::from);
+        let session = app
+            .sessions
+            .start(&path, &argv, &std::env::current_exe()?)?;
+        started.push(Stop(app.sessions.open(session.id())?));
+        tabs.insert_in_group(
+            Tab::Terminal(Split::Leaf(Terminal::attach(session)?)),
+            false,
+            None,
+        );
+    }
+    app.benches.insert(path.clone(), tabs);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started[1].0.inspect_process(true)?.has_child_processes {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200., 700.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    for (session, asks) in [(1, true), (0, false)] {
+        let id = started[session].0.id();
+        let index = h.state().benches[&path]
+            .list
+            .iter()
+            .position(|tab| tab.has_session(id))
+            .unwrap();
+        h.state_mut().close_or_ask(&path, index);
+        h.run_steps(4);
+        let asked = h.query_by_label("Stop the running command?").is_some();
+        assert_eq!(asked, asks);
+        assert_eq!(
+            h.state().benches[&path]
+                .list
+                .iter()
+                .any(|tab| tab.has_session(id)),
+            asks
+        );
+        if asks {
+            h.get_by_label("Cancel").click();
+            h.run_steps(4);
+        }
+    }
+    Ok(())
+}

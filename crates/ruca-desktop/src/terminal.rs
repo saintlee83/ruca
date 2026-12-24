@@ -619,6 +619,17 @@ impl Terminal {
         }
     }
 
+    /// Whether a program runs in the pane's shell, however quiet it is. An agent the pane was
+    /// started with has helpers of its own while it waits.
+    pub(crate) fn runs_command(&self) -> bool {
+        self.agent().is_none()
+            && self
+                .session
+                .session
+                .inspect_process(true)
+                .is_ok_and(|process| process.has_child_processes)
+    }
+
     /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
     /// that from what is printed while the window watches. Not knowing counts as working.
     pub(crate) fn examine(&mut self) -> io::Result<()> {
