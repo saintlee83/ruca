@@ -26,12 +26,15 @@ const LISTENS: &str = "opencode server listening on ";
 /// A tool's whole output comes in one line.
 const FRAME_LIMIT: usize = 32 * 1024 * 1024;
 const REPLY_LIMIT: u64 = 1024 * 1024;
+pub(super) const DENIED: &str = "OpenCode ended its turn, as it does when a question is dismissed or one of several requests is denied. It reads your answers with your next message.";
 
 /// Completes the command that starts the server, and gives back its password.
 pub(super) fn command(cmd: &mut Command) -> String {
     let password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     // Given so, both win over what the user's settings say. It takes a free port.
     cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
+        // The question tool otherwise depends on a client name the user may have set.
+        .env("OPENCODE_ENABLE_QUESTION_TOOL", "1")
         .env("OPENCODE_SERVER_USERNAME", "opencode")
         .env("OPENCODE_SERVER_PASSWORD", &password);
     password
@@ -48,7 +51,9 @@ pub(super) fn message(prompt: &str, images: &[PathBuf], model: Option<&str>) -> 
             "mime":if png { "image/png" } else { "image/jpeg" }}));
     }
     parts.push(json!({"type":"text","text":prompt}));
-    let mut message = json!({"parts":parts});
+    // These replace what the session denied so far. `opencode run` also denies `question` in the
+    // sessions it creates.
+    let mut message = json!({"parts":parts,"tools":{"plan_enter":false,"plan_exit":false}});
     if let Some(model) = model {
         let (provider, id) = model.split_once('/').unwrap_or((model, ""));
         message["model"] = json!({"providerID":provider,"modelID":id});
@@ -119,7 +124,12 @@ impl Api {
     /// Answers a request. The turn ends if the server cannot take that, since it would wait on.
     pub fn answer(&self, id: &str, reply: &Value) {
         let (path, body) = if id.starts_with("que") {
-            (format!("/question/{id}/reject"), &json!({}))
+            let what = if reply["answers"].is_array() {
+                "reply"
+            } else {
+                "reject"
+            };
+            (format!("/question/{id}/{what}"), reply)
         } else {
             (format!("/permission/{id}/reply"), reply)
         };
@@ -182,10 +192,7 @@ impl Server {
         api.session = match previous {
             Some(id) => id.to_owned(),
             None => {
-                // What `opencode run` denies in a session it creates.
-                let deny = ["question", "plan_enter", "plan_exit"]
-                    .map(|tool| json!({"permission":tool,"pattern":"*","action":"deny"}));
-                let created = api.post("/session", &json!({"permission":deny}), SILENCE);
+                let created = api.post("/session", &json!({}), SILENCE);
                 let (_, created) = created.map_err(|_| unsent("does not answer"))?;
                 let id = created["id"].as_str();
                 id.filter(|id| Provider::OpenCode.valid_session(id))
@@ -224,8 +231,8 @@ impl Server {
         Ok((Self { api, state }, events))
     }
 
-    /// Whether OpenCode ended the turn because the user denied something. It withdraws what else
-    /// the agent asked at that time, and then does not go on.
+    /// Whether OpenCode ended the turn because the user dismissed a question, or denied one
+    /// of several requests: it withdraws the others, and then does not go on, whatever the user wrote.
     pub fn denied(&self) -> bool {
         self.state.denied.load(Ordering::Acquire)
     }
@@ -327,6 +334,7 @@ impl Events {
             "permission.replied" if told["reply"] == "reject" => {
                 self.state.denied.store(true, Ordering::Release);
             }
+            "question.rejected" => self.state.denied.store(true, Ordering::Release),
             "session.error" => {
                 let mut error = told["error"].clone();
                 let said = error["data"]["message"].as_str();

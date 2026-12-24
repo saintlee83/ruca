@@ -101,10 +101,45 @@ fn an_unclear_request_is_refused_and_only_a_yes_allows_a_clear_one() {
     untold["params"]["tool"] = json!({"messageID":"m","callID":"c"});
     let empty = json!({"method":METHOD,"params":{"permission":"odd","patterns":["*"]}});
     let question = json!({"method":QUESTION,"params":{"questions":[]}});
-    for request in [foreign, untold, empty, question, json!({"method":METHOD})] {
+    let mut closed = question.clone();
+    closed["params"]["questions"] = json!([{"question":"Q?","options":[],"custom":false}]);
+    for request in [
+        foreign,
+        untold,
+        empty,
+        question,
+        closed,
+        json!({"method":METHOD}),
+    ] {
         assert!(read(&request).is_err(), "{request}");
         let reply = decision(&request, &Answer::Once);
         assert_eq!(reply["reply"], "reject");
         assert!(reply["message"].is_string());
+    }
+}
+
+#[test]
+fn a_question_takes_only_what_it_offers() {
+    let question = json!({"method":QUESTION,"params":{"questions":[
+        {"question":"Q?","options":[{"label":"One","description":"1"}],"custom":false}]}});
+    let picked = |options: &[usize], other: &str| {
+        let (options, other) = (options.to_vec(), other.to_owned());
+        Answer::Picked(vec![Picked { options, other }])
+    };
+    let right = decision(&question, &picked(&[0], ""));
+    assert_eq!(right, json!({"answers":[["One"]]}));
+    for wrong in [
+        picked(&[], "Two"),
+        picked(&[1], ""),
+        Answer::Once,
+        Answer::Dismiss,
+    ] {
+        assert_eq!(decision(&question, &wrong)["reply"], "reject");
+    }
+    // Without words, a denial would end OpenCode's turn.
+    let clear = json!({"method":METHOD,"params":{"permission":"read","metadata":{"path":"a"}}});
+    for (words, sent) in [("Use b", "Use b"), (" ", "The user denied this action.")] {
+        let reply = decision(&clear, &Answer::Deny(Some(words.into())));
+        assert_eq!(reply, json!({"reply":"reject","message":sent}));
     }
 }

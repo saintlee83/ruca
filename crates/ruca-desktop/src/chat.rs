@@ -1290,7 +1290,7 @@ impl Chat {
                         cwd,
                         previews: self.behavior.link_previews,
                     };
-                    if self.asks.card(ui, sessions, self.current, &mut text) {
+                    if self.asks.card(ui, sessions, self.current, agent, &mut text) {
                         self.updated = None;
                     }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
