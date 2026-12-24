@@ -1,4 +1,5 @@
-//! Rewind to here through the detached worker, with an offline Claude that has sessions on disk.
+//! Rewind to here through the detached worker, with offline agents that have
+//! sessions on disk.
 #![cfg(unix)]
 use ruca_sessions::{
     Store, Uuid,
@@ -14,16 +15,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "rewind/codex.rs"]
+mod codex;
+#[path = "rewind/files.rs"]
+mod files;
+
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
     if env::var_os("RUCA_REWIND_FIXTURE").is_some() {
-        return test(&Chat::new()?);
+        let codex = name.starts_with("codex::");
+        return test(&Chat::new(if codex {
+            Provider::Codex
+        } else {
+            Provider::Claude
+        })?);
     }
     let root = tempfile::tempdir()?;
     let dir = root.path().canonicalize()?;
-    let claude = dir.join("claude");
-    fs::write(&claude, include_bytes!("fixtures/rewind-provider.py"))?;
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    let agents: [(&str, &[u8]); 2] = [
+        ("claude", include_bytes!("fixtures/rewind-provider.py")),
+        ("codex", include_bytes!("fixtures/rewind-codex.py")),
+    ];
+    for (name, program) in agents {
+        let agent = dir.join(name);
+        fs::write(&agent, program)?;
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    }
     let path = env::join_paths(
         std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
@@ -32,6 +49,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
         .env("RUCA_REWIND_FIXTURE", "1")
         .env("HOME", &dir)
         .env("CLAUDE_CONFIG_DIR", dir.join("kept"))
+        .env("CODEX_HOME", dir.join("codex-home"))
         .env("RUCA_HOME", dir.join("profile"))
         .env("PATH", path)
         .current_dir(&dir)
@@ -52,11 +70,11 @@ struct Chat {
 }
 
 impl Chat {
-    fn new() -> io::Result<Self> {
+    fn new(agent: Provider) -> io::Result<Self> {
         let dir = env::current_dir()?;
         let id = Store::at(&dir.join("profile"))?
             .chats()?
-            .create(&dir, Provider::Claude)?;
+            .create(&dir, agent)?;
         Ok(Self { dir, id })
     }
 

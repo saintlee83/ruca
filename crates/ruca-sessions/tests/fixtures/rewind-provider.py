@@ -54,6 +54,9 @@ emit(type="system", subtype="init")
 keep(type="user", said=prompt)
 if prompt == "summarize":
     emit(**keep(type="system", subtype="compact_boundary"))
+if prompt.startswith("edit "):
+    Path("work.txt").write_text(prompt, encoding="utf-8")
+    Path(prompt.split()[1]).write_text("new", encoding="utf-8")
 answer = " ".join(row["said"] for row in rows if "said" in row)
 emit(**keep(type="assistant", message={"content": [{"type": "text", "text": answer}]}))
 # What a subagent says is no place in the conversation.

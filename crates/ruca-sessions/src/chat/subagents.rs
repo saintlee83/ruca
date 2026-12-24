@@ -5,8 +5,8 @@
 //! prompt and how it stands, OpenCode a finished one with its result, neither what it did. Gemini's
 //! stream shows a tool call like any other, so it keeps its line.
 //!
-//! The commands Claude runs in the background are told in the same events, so they are kept here
-//! too, each on the step of its call.
+//! The commands and workflows Claude runs in the background are told in the same events, so they are
+//! kept here too, each on the step of its call.
 use super::{
     Provider,
     steps::{self, Step},
@@ -14,6 +14,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod dock;
 pub(super) mod stops;
 pub use stops::Stops;
 
@@ -65,12 +66,16 @@ pub struct Subagent {
     pub thread: Option<String>,
 }
 
-/// A command that runs beside the turn: its call is answered as soon as it has started.
+/// A command or a workflow that runs beside the turn: its call is answered as soon as it has
+/// started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Background {
     pub state: State,
     /// Claude's id for it, also in the request to stop it.
     pub task: String,
+    /// Why it failed, when Claude told more than an exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 impl Background {
@@ -78,6 +83,7 @@ impl Background {
         Self {
             state: State::Working,
             task,
+            why: None,
         }
     }
 }
@@ -356,7 +362,13 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
                 return true;
             }
             // A command that takes a few seconds is told as a task too while the turn waits for it.
-            let behind = event["task_type"] == "local_bash" && event["is_backgrounded"] == true;
+            let workflow = event["task_type"] == "local_workflow";
+            let command = event["task_type"] == "local_bash" && event["is_backgrounded"] == true;
+            if workflow {
+                // The call itself only holds the script.
+                step.target = steps::step("", event["description"].as_str().unwrap_or("")).target;
+            }
+            let behind = workflow || command;
             if behind {
                 step.background = Some(Background::of(task.to_owned()));
             }
@@ -380,7 +392,9 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             if let Some(command) = &mut step.background {
                 command.state = state;
                 step.failed = state == State::Failed;
-                step.exit = exit(event["summary"].as_str().unwrap_or(""));
+                let summary = event["summary"].as_str().unwrap_or("");
+                step.exit = exit(summary);
+                command.why = why(summary).filter(|_| step.failed && step.exit.is_none());
                 return true;
             }
             let Some(agent) = &mut step.agent else {
@@ -441,6 +455,12 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
 fn exit(summary: &str) -> Option<i64> {
     let (_, code) = summary.rsplit_once("exit code ")?;
     code.trim_end_matches(')').parse().ok()
+}
+
+/// The error a workflow ended with, after the words that name the workflow.
+fn why(summary: &str) -> Option<String> {
+    let (_, said) = summary.split_once("\" failed: ")?;
+    Some(steps::step("", said).target).filter(|said| !said.is_empty())
 }
 
 /// Ends the step of a subagent or a background command when that ended, which is not when its

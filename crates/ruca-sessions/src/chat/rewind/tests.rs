@@ -180,6 +180,7 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
             f.sql(&sql, params![item, session]);
         }
         f.sql("INSERT INTO stopped_turns VALUES(?)", [&session]);
+        f.sql("INSERT INTO chat_dock_cleared VALUES(?,'call')", [&session]);
         f.sql(
             "INSERT INTO chat_usage_limits(session) VALUES(?)",
             [&session],
@@ -266,9 +267,9 @@ fn an_earlier_ruca_that_starts_a_session_ends_the_fork() -> io::Result<()> {
 }
 
 #[test]
-fn a_chat_that_is_not_the_user_s_own_claude_chat_is_refused() -> io::Result<()> {
+fn a_chat_that_is_not_the_user_s_own_claude_or_codex_chat_is_refused() -> io::Result<()> {
     let f = Fixture::new()?;
-    let codex = f.chats.create(f.root.path(), Provider::Codex)?;
+    let gemini = f.chats.create(f.root.path(), Provider::Gemini)?;
     let bot = f.chats.register_bot(
         f.root.path(),
         Provider::Claude,
@@ -286,7 +287,7 @@ fn a_chat_that_is_not_the_user_s_own_claude_chat_is_refused() -> io::Result<()> 
         "INSERT INTO chat_imports(chat,format,source_id) VALUES(?,'claude','x')",
         [imported.to_string()],
     );
-    for chat in [codex, home, imported] {
+    for chat in [gemini, home, imported] {
         let turn = f.turn(chat, "one", &[])?;
         let refused = f.chats.review_rewind(chat, turn.0).unwrap_err().to_string();
         assert!(refused.contains("can't go back"), "{refused}");

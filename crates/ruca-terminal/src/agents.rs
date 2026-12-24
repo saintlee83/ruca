@@ -372,6 +372,11 @@ pub fn installed() -> Vec<Agent> {
         .unwrap_or_default()
 }
 
+/// A program on the PATH, with the endings Windows gives its programs and scripts.
+pub fn find_program(name: &OsStr) -> Option<PathBuf> {
+    which::which(name).ok()
+}
+
 pub fn installed_on(path: &OsStr) -> Vec<Agent> {
     discover(
         path,

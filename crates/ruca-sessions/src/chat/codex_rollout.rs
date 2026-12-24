@@ -32,11 +32,13 @@ pub(super) struct Rollout {
     last: Option<(u64, u64)>,
     /// The size a compaction left, told just before the compaction itself.
     left: Option<u64>,
+    /// The turn that began last, for `began`.
+    turn: Option<String>,
 }
 
 /// The folder of the day a thread began, and its neighbours for a clock near midnight.
 /// Codex's ids are UUIDv7, which start with that time.
-fn days(home: &Path, thread: &str) -> Vec<PathBuf> {
+pub(super) fn days(home: &Path, thread: &str) -> Vec<PathBuf> {
     let Ok(id) = thread.parse::<Uuid>() else {
         return vec![];
     };
@@ -60,7 +62,7 @@ fn days(home: &Path, thread: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn find(home: &Path, thread: &str) -> Option<File> {
+pub(super) fn find(home: &Path, thread: &str) -> Option<File> {
     let end = format!("-{thread}.jsonl");
     let folders = days(home, thread).into_iter();
     let mut entries = folders
@@ -91,6 +93,7 @@ impl Rollout {
             long: false,
             last: None,
             left: None,
+            turn: None,
         };
         if let Some(thread) = previous {
             rollout.open(thread);
@@ -126,6 +129,7 @@ impl Rollout {
                 continue;
             }
             match told["type"].as_str() {
+                Some("task_started") => self.turn = told["turn_id"].as_str().map(str::to_owned),
                 Some("token_count") => self.measure(&told["info"], context),
                 // One word for each of the two ways Codex keeps a thread's history.
                 Some("context_compacted") => changed |= self.compacted(kept),
@@ -136,6 +140,11 @@ impl Rollout {
             }
         }
         changed
+    }
+
+    /// The turn that began since the last call, by Codex's own id, and the home of its session file.
+    pub(super) fn began(&mut self) -> Option<(String, PathBuf)> {
+        Some((self.turn.take()?, self.home.clone()?))
     }
 
     fn measure(&mut self, info: &Value, context: &mut Tracker) {

@@ -68,7 +68,7 @@ impl Fixture {
 
     fn window(&self) -> Window {
         let mut chat = Chat::of(self.id);
-        chat.providers = Some(vec![Provider::Claude, Provider::Codex]);
+        chat.providers = Some(vec![Provider::Claude, Provider::Codex, Provider::Gemini]);
         let (sessions, cwd) = (self.sessions.clone(), self.root.path().to_owned());
         let mut width = "comfortable".to_owned();
         let mut h = Harness::builder()
@@ -208,7 +208,7 @@ fn a_chat_left_meanwhile_gets_its_message_as_a_draft() -> io::Result<()> {
 }
 
 #[test]
-fn a_chat_that_went_on_or_works_or_is_not_claude_s_is_left_alone() -> io::Result<()> {
+fn a_chat_that_went_on_or_works_or_cannot_go_back_is_left_alone() -> io::Result<()> {
     let f = Fixture::new(Provider::Claude)?;
     let mut h = f.window();
     ask(&mut h, "Second question");
@@ -237,11 +237,132 @@ fn a_chat_that_went_on_or_works_or_is_not_claude_s_is_left_alone() -> io::Result
     let item = h.get_by_label("Rewind to here");
     assert!(item.accesskit_node().is_disabled());
 
-    let f = Fixture::new(Provider::Codex)?;
+    let f = Fixture::new(Provider::Gemini)?;
     let mut h = f.window();
     menu(&mut h, "Second question");
     // In the toolbar and in the menu.
     assert_eq!(h.query_all_by_label("Find in chat").count(), 2);
     assert!(h.query_by_label("Rewind to here").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_codex_chat_goes_back_too_and_the_question_names_codex() -> io::Result<()> {
+    let f = Fixture::new(Provider::Codex)?;
+    let mut h = f.window();
+    // Codex has no session file here.
+    ask(&mut h, "Second question");
+    h.get_by_label("Codex's own record of this conversation no longer has the place before that message. Choose another message, or start a new chat.");
+    assert!(h.query_by_label("Rewind").is_none());
+    click(&mut h, "Cancel");
+
+    ask(&mut h, "First question");
+    h.get_by_label("Codex starts with your next message as in a new chat.");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert!(f.said()?.is_empty());
+    assert_eq!(h.state().composer(), "First question");
+    Ok(())
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let mut git = std::process::Command::new("git");
+    let done = git.arg("-C").arg(folder).args(args).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// The files as they are now are those before the second question.
+fn snapshot(f: &Fixture) -> io::Result<()> {
+    git(f.root.path(), &["init", "-q"]);
+    fs::write(
+        f.root.path().join(".git/info/exclude"),
+        "/profile\n/claude\n",
+    )?;
+    fs::write(f.root.path().join("a"), "one")?;
+    let sql = "SELECT session FROM turns WHERE prompt='Second question'";
+    let turn: String = f.db.query_row(sql, [], |r| r.get(0)).unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    let profile = f.root.path().join("profile");
+    ruca_workspace::file_snapshots::Snapshots::open(&profile, f.root.path(), until)?
+        .take(turn.parse().unwrap())?;
+    f.db.execute(
+        "INSERT INTO chat_file_snapshots(session) VALUES(?)",
+        [&turn],
+    )
+    .unwrap();
+    Ok(())
+}
+
+const ALSO: &str = "Also rewind workspace files";
+
+fn asked_with_files(h: &mut Window) {
+    ask(h, "Second question");
+    wait(h, |h| h.query_by_label("Checking file snapshot…").is_none());
+}
+
+#[test]
+fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    snapshot(&f)?;
+    let file = f.root.path().join("a");
+    fs::write(&file, "two")?;
+    fs::write(f.root.path().join("new"), "new")?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    h.get_by_label_contains(
+        "This puts 1 file back as before this message and deletes 1 file made since.",
+    );
+    h.get_by_label("File changes on disk are kept.");
+    h.get_by_label("Rewind");
+    click(&mut h, ALSO);
+    assert!(h.query_by_label("File changes on disk are kept.").is_none());
+    assert!(h.query_by_label("Rewind").is_none());
+
+    // The files change while the question is open.
+    fs::write(&file, "three")?;
+    click(&mut h, "Rewind chat & files");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("changed since you were asked"), "{error}");
+    assert_eq!(fs::read(&file)?, b"three");
+    assert_eq!(f.said()?.len(), 3);
+
+    // It is not ticked again by itself.
+    asked_with_files(&mut h);
+    h.get_by_label("Rewind");
+    click(&mut h, ALSO);
+    click(&mut h, "Rewind chat & files");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().error, None);
+    assert_eq!(f.said()?, ["First question"]);
+    assert_eq!(h.state().composer(), "Second question");
+    assert_eq!(fs::read(&file)?, b"one");
+    assert!(!f.root.path().join("new").exists());
+    assert!(crate::toast::showing(&h.ctx, super::FILES_BACK));
+    let kept = h.state().rewind.replaced.clone().unwrap();
+    assert_eq!(fs::read(kept.join("a"))?, b"three");
+    Ok(())
+}
+
+#[test]
+fn without_a_snapshot_the_dialog_says_why_and_the_chat_still_goes_back() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    h.get_by_label("No file snapshot was saved for this message.");
+    let ticks = h.get_by_label(ALSO);
+    assert!(ticks.accesskit_node().is_disabled());
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(f.said()?, ["First question"]);
+    assert!(!crate::toast::showing(&h.ctx, super::FILES_BACK));
+
+    let f = Fixture::new(Provider::Claude)?;
+    snapshot(&f)?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    h.get_by_label("The files are as they were before this message.");
+    let ticks = h.get_by_label(ALSO);
+    assert!(ticks.accesskit_node().is_disabled());
     Ok(())
 }

@@ -163,9 +163,20 @@ Pick a model and, for supported Codex conversations, a reasoning effort. **Chat 
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
+In **Ask for approval** and **Accept edits**, an MCP server that Codex uses can ask you for something. A card over the composer names the server and waits for you, also when you close the window and come back.
+
+- **A form** shows the server's fields with their limits. **Submit** sends it once every field fits. Ruca does not keep what you entered in the chat, but the server gets it, so do not enter passwords or keys.
+- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer.
+
+**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends or the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call.
+
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
 
-The list also shows the commands and monitors that Claude runs in the background, and **Stop all** ends everything in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
+The list also shows the commands, monitors and workflows that Claude runs in the background, and **Stop all** ends all of those and the subagents in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands and workflows have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
+
+A subagent, command, monitor or workflow that failed stays in the list with its reason, also after its turn, until you choose **Clear**. **Clear failed** clears several. The list shows the four newest failures of the last four hours. A cleared one does not come back when you reopen the chat, and the transcript keeps it. What you stopped is not a failure.
+
+In a bot's chat, **Other chats** at the end of the list shows the tasks this chat handed to other bots, while they run. Choose one to open its chat; it is stopped there.
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
@@ -184,7 +195,14 @@ To recover unsent text between launches, enable **Settings → Chat → Remember
 
 Only text you type or paste is eligible. Attachments, reply selections, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 
-To take back a message in a Claude chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and Claude goes on from before it. Files on disk stay as they are. The chat has to be idle, and the turn before that message must have run in a Ruca that has this command.
+To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation.
+
+Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories and files over 10 MB. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
+
+Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git or with more than 100,000 files, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
+
+- **Claude** — The turn before that message must have run in a Ruca that has this command, and Claude must not have summarized the conversation since.
+- **Codex** — This needs Codex 0.180.0 or later. Your next message goes to a fork of the conversation, so Codex's own list shows both. If the fork fails, nothing is sent and you can send the message again. For a turn that ran in an earlier Ruca, the command works if Ruca can tell for certain which of Codex's turns it was.
 
 In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest message are doing, as the agent reported them. Codex reports connections in **Ask for approval** and **Accept edits**; in other modes it names only the servers it used.
 
@@ -356,6 +374,10 @@ Terminals run as background PTYs for each workspace. Reopen the desktop app or a
 Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 
 **Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot's editor also sets which of its news raises a notification, and can give the bot another agent: the Home Chat then starts fresh, and existing chats keep the agent they have. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
+
+**Tools** under a bot in **Settings → Bots** lists the MCP servers that only this bot's chats start with, in addition to the ones its agent has already. A tool is a server name with either a URL and its headers, or a command with its arguments and variables. For the value of a header or variable, enter the name of an environment variable. Ruca saves only that name, reads the value from your login shell or its own environment when a turn starts, and hands it to the agent. The agent and the programs it starts can read the value. The rest is saved as typed, so keep keys out of URLs and arguments. A bare token for an `Authorization` header is sent as `Bearer <token>`. A change applies from the next turn, and Ruca never writes a tool into the agent's or the project's own settings.
+
+Groups and automations use the bot's tools too. Tasks handed over by another bot, **Look around** and the memory tidy-up do not. If a variable is not set, the turn runs without that tool, and in Claude and Codex chats the list of MCP servers shows why. If the agent has a server of the same name, Claude uses the bot's. Codex combines the two, or keeps its own when one is a URL and the other a command. Bot chats cannot stop to ask for permission, so without **Full access** the agent may refuse a tool that its own settings do not allow. Gemini cannot take servers for one run, so a Gemini bot starts without them.
 
 ### Artifacts
 

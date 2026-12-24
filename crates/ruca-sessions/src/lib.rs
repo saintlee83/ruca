@@ -421,7 +421,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
-            return Err(io::Error::other("This folder is being deleted"));
+            return Err(io::Error::other(
+                "This folder is being deleted, or its files are being put back. Try again in a moment",
+            ));
         }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
@@ -980,6 +982,7 @@ fn detach(command: &mut Command) {
 pub fn run_worker_if_requested() -> bool {
     chat::run_turn_if_requested()
         || chat::schedule::precheck::run_if_requested()
+        || chat::bots::own_tools::launch::run_if_requested()
         || run_pty_worker_if_requested()
 }
 

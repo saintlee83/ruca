@@ -69,11 +69,12 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=18 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=22 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
               'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','bot_look_seen','bot_settings',
               'bot_look_chats','chat_asks','chat_plans','chat_steers','chat_mcp_servers','chat_rewinds',
-              'chat_subagent_stops','bot_tidy_ups','schedule_terminal_runs')",
+              'chat_subagent_stops','bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
+              'chat_dock_cleared','schedule_terminal_runs')",
             [],
             |r| r.get(0),
         )
@@ -98,8 +99,10 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::plans::schema(&tx)?;
     super::queued::steers::schema(&tx)?;
     super::subagents::stops::schema(&tx)?;
+    super::subagents::dock::schema(&tx)?;
     super::mcp_servers::schema(&tx)?;
     super::bots::settings::schema(&tx)?;
+    super::bots::own_tools::schema(&tx)?;
     super::rewind::schema(&tx)?;
     tx.commit().map_err(db_err)
 }
