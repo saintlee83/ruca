@@ -4,7 +4,9 @@ use super::{
     Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
     params, protocol, thread,
 };
-use crate::chat::{Conversation, RESULT_LIMIT, context_usage, limits, steps, stopped, usage};
+use crate::chat::{
+    Conversation, RESULT_LIMIT, context_usage, limits, mcp_servers, steps, stopped, usage,
+};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
@@ -279,6 +281,8 @@ impl Turn<'_> {
                 }
                 self.native = Some(session.to_owned());
                 context.observe(Provider::Claude, &frame);
+                mcp_servers::Tracker::new(&self.chats.db, self.chat, self.sid)
+                    .observe(Provider::Claude, &frame);
                 continue;
             }
             if (matches!(kind, "assistant" | "user" | "result")

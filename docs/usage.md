@@ -178,6 +178,8 @@ To recover unsent text between launches, enable **Settings → Chat → Remember
 
 Only text you type or paste is eligible. Attachments, reply selections, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 
+In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest message are doing, as the agent reported them. Codex reports connections in **Ask for approval** and **Accept edits**; in other modes it names only the servers it used.
+
 ### Project settings
 
 Save sparse checkout presets in the project settings to use them in **Create workspace**. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
@@ -185,6 +187,8 @@ Save sparse checkout presets in the project settings to use them in **Create wor
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 
 Under **Setup script**, choose the repository script or a local override. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup** to start a separate setup terminal alongside an agent.
+
+**MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
 
 ### Pull requests, archives, and imports
 

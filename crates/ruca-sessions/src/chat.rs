@@ -31,6 +31,7 @@ pub mod items;
 pub mod limits;
 pub mod mailbox;
 pub mod marks;
+pub mod mcp_servers;
 pub mod memory;
 pub mod model_list;
 mod opencode;
@@ -1149,6 +1150,7 @@ impl Chats {
         }
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
         let mut context = context_usage::Tracker::new(&self.db, info.id);
+        let mut mcp = mcp_servers::Tracker::new(&self.db, info.id, sid);
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
@@ -1278,7 +1280,10 @@ impl Chats {
             None
         };
         let (mut child, pipes, served) = match served {
-            Some(opened) => (opened.child, Some(opened.pipes), Some(opened.thread)),
+            Some(opened) => {
+                let served = (opened.thread, opened.early);
+                (opened.child, Some(opened.pipes), Some(served))
+            }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
                 (child, None, None)
@@ -1353,8 +1358,8 @@ impl Chats {
             }
         };
         let mut server = None;
-        let (asker, writing) = if let Some(thread) = served {
-            let (started, writing) = codex_server::Server::start(
+        let (asker, writing) = if let Some((thread, early)) = served {
+            let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
                 (info.id, sid),
                 thread,
@@ -1363,6 +1368,11 @@ impl Chats {
                 files.as_ref().map_or(&[], |files| files.paths()),
                 options.reasoning_effort.as_deref(),
             );
+            for frame in early {
+                if let Ok(Some(e)) = started.event(&frame) {
+                    mcp.observe(provider, &e);
+                }
+            }
             server = Some(started);
             (None, writing)
         } else if asks && provider == Provider::Claude {
@@ -1450,6 +1460,7 @@ impl Chats {
                 }
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
+                mcp.observe(provider, &e);
                 limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
                     self.store_steps(sid, &taken)?;

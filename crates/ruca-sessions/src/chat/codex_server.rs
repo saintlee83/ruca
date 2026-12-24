@@ -24,6 +24,9 @@ const OPENING: Duration = Duration::from_secs(60);
 const CLOSING: Duration = Duration::from_secs(10);
 /// The id of the request that starts the turn.
 const TURN: u64 = 3;
+const MCP_STATUS: &str = "mcpServer/startupStatus/updated";
+/// How many of these are kept from before the thread is open.
+const EARLY: usize = 1024;
 /// Not read here, and long or many.
 const UNREAD: [&str; 6] = [
     "turn/diff/updated",
@@ -49,6 +52,8 @@ pub(super) struct Opened {
     pub child: Child,
     pub pipes: Pipes,
     pub thread: String,
+    /// What it told of MCP servers before it answered, for `Server::event`.
+    pub early: Vec<Value>,
 }
 
 /// Opens the chat's thread in an app-server with the program and environment of `exec`. None
@@ -102,14 +107,17 @@ pub(super) fn open(
     });
     let opened = opened.recv_timeout(OPENING);
     let checked = match opened {
-        Ok(Ok((thread, pipes))) => check(&thread, sandbox).map(|id| Some((id, pipes))),
+        Ok(Ok(((thread, early), pipes))) => {
+            check(&thread, sandbox).map(|id| Some((id, early, pipes)))
+        }
         _ => Ok(None),
     };
     match checked {
-        Ok(Some((thread, pipes))) => Ok(Some(Opened {
+        Ok(Some((thread, early, pipes))) => Ok(Some(Opened {
             child,
             pipes,
             thread,
+            early,
         })),
         refused => {
             let _ = child.kill();
@@ -119,12 +127,13 @@ pub(super) fn open(
     }
 }
 
-fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<Value> {
+fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<(Value, Vec<Value>)> {
+    let mut early = Vec::new();
     let client = json!({"name":"ruca","title":"Ruca","version":env!("CARGO_PKG_VERSION")});
     // Without the experimental fields, a command's request does not say what else it would get.
     let about = json!({"clientInfo":client,"capabilities":{"experimentalApi":true,
         "requestAttestation":false,"optOutNotificationMethods":UNREAD}});
-    let server = call(pipes, 1, "initialize", about)?;
+    let server = call(pipes, &mut early, 1, "initialize", about)?;
     let version = server["userAgent"]
         .as_str()
         .and_then(|agent| read_version(agent.split_once('/')?.1));
@@ -132,10 +141,17 @@ fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<Value
         return Err(invalid("This Codex cannot ask the user"));
     }
     writeln!(pipes.0, "{}", json!({"method":"initialized"}))?;
-    call(pipes, 2, method, params)
+    let thread = call(pipes, &mut early, 2, method, params)?;
+    Ok((thread, early))
 }
 
-fn call((input, output): &mut Pipes, id: u64, method: &str, params: Value) -> io::Result<Value> {
+fn call(
+    (input, output): &mut Pipes,
+    early: &mut Vec<Value>,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> io::Result<Value> {
     let request = json!({"id":id,"method":method,"params":params});
     writeln!(input, "{request}")?;
     loop {
@@ -155,6 +171,9 @@ fn call((input, output): &mut Pipes, id: u64, method: &str, params: Value) -> io
                 Value::Null => Err(invalid("Codex refused the request")),
                 result => Ok(result),
             };
+        }
+        if frame["method"] == MCP_STATUS && early.len() < EARLY {
+            early.push(frame);
         }
     }
 }
@@ -246,6 +265,11 @@ impl Server {
                 None
             }
             "turn/plan/updated" => Some(json!({"type":"item.updated","item":plan(params)})),
+            MCP_STATUS => {
+                let mut told = params.clone();
+                told["type"] = super::mcp_servers::REPORT.into();
+                Some(told)
+            }
             "item/started" => {
                 item(&params["item"]).map(|item| json!({"type":"item.started","item":item}))
             }

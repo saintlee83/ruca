@@ -6,6 +6,7 @@ use ruca_sessions::{
     chat::{
         Chats, Provider, Turn,
         asks::{Answer, Ask, Picked, Wants},
+        mcp_servers::Status,
     },
 };
 use serde_json::{Value, json};
@@ -163,6 +164,17 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
             }
             f.answer(&Answer::Once)?;
             let turn = f.settled()?;
+            let servers = |chats: &Chats| -> io::Result<Vec<_>> {
+                let found = chats.mcp_servers(f.id)?.unwrap_or_default();
+                Ok(found.into_iter().map(|s| (s.name, s.status)).collect())
+            };
+            let reported = [
+                ("early".to_owned(), Status::Connected),
+                ("docs".into(), Status::Connected),
+                ("locked".into(), Status::NeedsSignIn),
+                ("slow".into(), Status::Connecting),
+            ];
+            assert_eq!(servers(&chats)?, reported);
             assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
             assert_eq!(turn.steps.len(), 1);
             assert_eq!((turn.steps[0].exit, turn.steps[0].failed), (Some(0), false));
@@ -205,6 +217,7 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
             let away = Store::at(&f.dir.join("profile"))?.chats()?;
             away.send(f.id, "command", worker)?;
             assert_eq!(f.settled()?.answer, "nobody to ask");
+            assert_eq!(servers(&away)?, [("docs".to_owned(), Status::Used)]);
             for mode in [Some("full-access"), None] {
                 f.chats()?.set_permission(f.id, mode)?;
                 f.send("command")?;
