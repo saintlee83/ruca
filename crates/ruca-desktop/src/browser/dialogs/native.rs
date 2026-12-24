@@ -1,26 +1,34 @@
 //! WebKit's side of the dialogs: the delegate that hears a page ask, and the sheets that ask for
 //! a page in a window of its own, which has no egui to draw them.
 use super::{Asked, Dialogs, HELD, Kind, STOP};
-use crate::browser::address;
+use crate::browser::{Url, address, links::Host, printing};
 use block2::{Block, RcBlock};
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{Bool, ProtocolObject, Sel},
+    runtime::{AnyObject, Bool, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSControlStateValueOn, NSModalResponse, NSTextField,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSSize, NSString, NSTimer};
-use objc2_web_kit::{WKFrameInfo, WKUIDelegate, WKWebView};
-use std::{cell::RefCell, ptr::NonNull, rc::Rc};
+use objc2_web_kit::{
+    WKFrameInfo, WKNavigationAction, WKUIDelegate, WKWebView, WKWebViewConfiguration,
+    WKWindowFeatures,
+};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+    rc::Rc,
+    time::Instant,
+};
 use wry::WebViewExtMacOS;
-
-type Tell = dyn Fn(&WKWebView, Asked);
 
 pub(in crate::browser) struct State {
     original: Retained<ProtocolObject<dyn WKUIDelegate>>,
-    tell: Box<Tell>,
+    host: Rc<Host>,
+    /// When the last print a script asked for was done.
+    printed: Rc<Cell<Option<Instant>>>,
 }
 
 define_class!(
@@ -34,7 +42,7 @@ define_class!(
     unsafe impl NSObjectProtocol for RucaBrowserDialogs {}
 
     impl RucaBrowserDialogs {
-        // wry goes on answering for new windows, file choosers and permissions.
+        // wry goes on answering for file choosers and permissions, and for new windows' links.
         #[unsafe(method(respondsToSelector:))]
         fn responds(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
@@ -46,9 +54,51 @@ define_class!(
             let original = &self.ivars().original;
             original.respondsToSelector(selector).then(|| original.clone())
         }
+
+        // WebKit asks to print by this private method only, and does nothing without it. The
+        // page's script waits until `done` is called, which WebKit insists on.
+        #[unsafe(method(_webView:printFrame:pdfFirstPageSize:completionHandler:))]
+        fn print(&self, view: &WKWebView, frame: &AnyObject, _size: NSSize, done: &Block<dyn Fn()>) {
+            let printed = self.ivars().printed.clone();
+            if view.isHiddenOrHasHiddenAncestor() || !printing::may_ask(printed.get(), Instant::now()) {
+                done.call(());
+                return;
+            }
+            let done = done.copy();
+            printing::print(view, Some(frame), move || {
+                printed.set(Some(Instant::now()));
+                done.call(());
+            });
+        }
     }
 
     unsafe impl WKUIDelegate for RucaBrowserDialogs {
+        // A script opens a window without asking the navigation delegate about its address.
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn window(
+            &self,
+            view: &WKWebView,
+            configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            let State { original, host, .. } = self.ivars();
+            if host.new_window(view, action) {
+                None
+            } else {
+                // SAFETY: Passes the call on as WebKit made it.
+                unsafe {
+                    original
+                        .webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
+                            view,
+                            configuration,
+                            action,
+                            features,
+                        )
+                }
+            }
+        }
+
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
         fn alert(
             &self,
@@ -97,17 +147,15 @@ define_class!(
 
 impl RucaBrowserDialogs {
     /// Passes on what the page of `view` asks for as long as the delegate is kept.
-    pub fn install(
-        view: &wry::WebView,
-        tell: impl Fn(&WKWebView, Asked) + 'static,
-    ) -> Option<Retained<Self>> {
+    pub fn install(view: &wry::WebView, host: Rc<Host>) -> Option<Retained<Self>> {
         let web = view.webview();
         // SAFETY: These are the original weak delegate and its replacement
         // for this exact WKWebView. Both have strong owners until teardown.
         unsafe {
             let this = Self::alloc(web.mtm()).set_ivars(State {
                 original: web.UIDelegate()?,
-                tell: Box::new(tell),
+                host,
+                printed: Rc::default(),
             });
             let this: Retained<Self> = msg_send![super(this), init];
             web.setUIDelegate(Some(ProtocolObject::from_ref(&*this)));
@@ -124,21 +172,25 @@ impl RucaBrowserDialogs {
         text: Option<&NSString>,
         answer: impl FnOnce(Option<&str>) + 'static,
     ) {
-        // SAFETY: Side-effect-free getters of the frame WebKit passed to its delegate. The
-        // frame that asks is named, so an embedded page cannot speak as the site around it.
-        let origin = unsafe {
-            let origin = frame.securityOrigin();
-            let (scheme, host) = (origin.protocol(), origin.host());
-            match origin.port() {
-                0 => format!("{scheme}://{host}"),
-                port => format!("{scheme}://{host}:{port}"),
-            }
-        };
         let text = text.map(NSString::to_string).unwrap_or_default();
-        let origin = address(&origin).ok();
+        let origin = origin(frame);
         let asked = Asked::new(kind, origin.as_ref(), &message.to_string(), &text, answer);
-        (self.ivars().tell)(view, asked);
+        (self.ivars().host.tell)(view, asked);
     }
+}
+
+/// The site of the frame that asks, so an embedded page cannot speak as the one around it.
+pub(in crate::browser) fn origin(frame: &WKFrameInfo) -> Option<Url> {
+    // SAFETY: Side-effect-free getters of the frame WebKit passed to its delegate.
+    let origin = unsafe {
+        let origin = frame.securityOrigin();
+        let (scheme, host) = (origin.protocol(), origin.host());
+        match origin.port() {
+            0 => format!("{scheme}://{host}"),
+            port => format!("{scheme}://{host}:{port}"),
+        }
+    };
+    address(&origin).ok()
 }
 
 /// `message` as far as a sheet keeps its buttons on the screen.
@@ -200,7 +252,7 @@ impl Sheets {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(&asked.title));
         alert.setInformativeText(&NSString::from_str(&brief(&asked.message)));
-        let mut buttons = vec![alert.addButtonWithTitle(&NSString::from_str("OK"))];
+        let mut buttons = vec![alert.addButtonWithTitle(&NSString::from_str(&asked.accept))];
         if asked.kind != Kind::Alert {
             buttons.push(alert.addButtonWithTitle(&NSString::from_str("Cancel")));
         }
