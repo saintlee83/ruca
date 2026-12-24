@@ -739,12 +739,16 @@ fn stop_sessions(store: &Store, checkout: &Path) -> io::Result<()> {
         return Ok(());
     }
     let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+    let mut result = Ok(());
     for info in sessions.list()? {
-        if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
-            sessions.open(info.id)?.stop()?;
+        // One that cannot be stopped does not keep the others running.
+        if info.unplaced() {
+            result = result.and(Err(io::Error::other(info.error.unwrap_or_default())));
+        } else if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
+            result = result.and(sessions.open(info.id).and_then(|s| s.stop()));
         }
     }
-    Ok(())
+    result
 }
 
 fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Workspace)> {
