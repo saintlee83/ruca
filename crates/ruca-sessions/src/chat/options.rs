@@ -20,6 +20,8 @@ pub struct Options {
 pub const PERMISSIONS: [&str; 3] = ["ask", "accept-edits", "full-access"];
 
 /// The ones `provider` can hold to. Copilot has no mode that accepts edits and asks for the rest.
+/// Its `auto` lets a model judge each request, and the `kind` of a request is only for display,
+/// so neither can stand in for one.
 pub fn permissions(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Copilot => &["ask", "full-access"],
@@ -70,7 +72,11 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
 pub fn takes_model(provider: Provider) -> bool {
     matches!(
         provider,
-        Provider::Codex | Provider::Claude | Provider::Gemini | Provider::OpenCode
+        Provider::Codex
+            | Provider::Claude
+            | Provider::Gemini
+            | Provider::OpenCode
+            | Provider::Copilot
     )
 }
 
@@ -90,7 +96,7 @@ pub fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b".:_/@-".contains(&b))
     {
         return Err(invalid(
-            "Choose a Codex, Claude, Gemini or OpenCode model identifier of 1 to 160 characters",
+            "Choose a Codex, Claude, Gemini, OpenCode or Copilot model identifier of 1 to 160 characters",
         ));
     }
     Ok(())
@@ -125,11 +131,18 @@ impl Chats {
             return Err(invalid("Imported conversations are read-only"));
         }
         if let Some(selected) = pick {
-            if info.provider != Provider::Codex || info.account.as_ref().is_some_and(|a| !a.active)
+            if !matches!(info.provider, Provider::Codex | Provider::Copilot)
+                || info.account.as_ref().is_some_and(|a| !a.active)
             {
-                return Err(invalid("Choose an active Codex conversation."));
+                return Err(invalid("Choose an active Codex or Copilot conversation."));
             }
-            selected.validate()?;
+            if info.provider == Provider::Codex {
+                selected.validate()?;
+            } else if let Some(effort) = &selected.effort
+                && (selected.model.is_none() || validate_model(Provider::Copilot, effort).is_err())
+            {
+                return Err(invalid("Choose a reasoning effort of the chosen model."));
+            }
         }
         if let Some(Some(m)) = &model {
             validate_model(info.provider, m)?;
@@ -160,6 +173,15 @@ impl Chats {
                 "The model changed. Choose a reasoning effort for the current model.",
             ));
         }
+        let resets = match &model {
+            Some(m) => m.is_none() && result.model.is_some(),
+            None => pick.is_some_and(|p| p.effort.is_none()) && result.reasoning_effort.is_some(),
+        };
+        if resets && info.provider == Provider::Copilot && self.thread(id)?.is_some() {
+            return Err(invalid(
+                "Copilot’s session keeps its model and reasoning effort. Choose another by name. To go back to Copilot’s defaults, send /clear first",
+            ));
+        }
         if let Some(m) = model {
             if result.model != m {
                 result.reasoning_effort = None;
@@ -172,8 +194,10 @@ impl Chats {
         tx.execute("INSERT INTO chat_options(chat,model,goal) VALUES(?1,?2,?3) ON CONFLICT(chat) DO UPDATE SET model=excluded.model,goal=excluded.goal",
             params![id.to_string(),result.model,result.goal]).map_err(db_err)?;
         if let Some(pick) = pick {
-            super::codex::write_effort(&tx, id, pick)?;
-            super::codex::remember_for_chat(&tx, id, pick)?;
+            super::codex::store_effort(&tx, id, pick)?;
+            if info.provider == Provider::Codex {
+                super::codex::remember_for_chat(&tx, id, pick)?;
+            }
             result.reasoning_effort = pick.effort.clone();
         }
         tx.commit().map_err(db_err)?;

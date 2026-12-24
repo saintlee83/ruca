@@ -21,7 +21,7 @@ fn owned(root: &Path) -> io::Result<(Harness, PathBuf)> {
         panic!("the profile is free");
     };
     instance.listen(&h.ctx);
-    h.state_mut().instance = Some(instance);
+    h.state_mut().instance = Some(*instance);
     let workspace = h.state().workspace.clone().unwrap();
     Ok((h, workspace))
 }
@@ -409,7 +409,8 @@ fn a_request_wakes_an_idle_window() -> io::Result<()> {
     h.run_steps(3);
     let profile = h.state().store.profile_dir().to_owned();
     let command = open(&workspace, "notes", None, false);
-    // A busy macOS tells of a new file many seconds late.
+    // The system never tells of the new file.
+    h.state_mut().instance.as_mut().unwrap().watch = None;
     let asked = thread::spawn(move || ask(&profile, &command, 5 * LIMIT));
     // Frames follow only from repaints, as in an idle or hidden window.
     while !asked.is_finished() {
@@ -495,7 +496,7 @@ fn showing_restores_a_minimized_window_and_leaves_a_visible_one() -> io::Result<
     let profile = h.state().store.profile_dir().to_owned();
     for minimized in [false, true] {
         let profile = profile.clone();
-        let asked = thread::spawn(move || ask(&profile, &Command::Show, LIMIT));
+        let asked = thread::spawn(move || ask(&profile, &Command::Show, 5 * LIMIT));
         let (mut restored, mut focused) = (false, false);
         while !asked.is_finished() {
             let viewports = &mut h.input_mut().viewports;

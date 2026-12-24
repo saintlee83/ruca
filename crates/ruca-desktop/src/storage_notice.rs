@@ -270,7 +270,7 @@ impl Desktop {
             ui.label("Changing the workspace directory affects only new workspaces.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Show folder").clicked() {
-                    crate::sidebar::reveal(&reading.at);
+                    crate::sidebar::reveal(ui.ctx(), &reading.at);
                 }
                 if ui.button("Copy path").clicked() {
                     toast::copy(ctx, reading.at.display().to_string(), "path");

@@ -32,7 +32,7 @@ pub struct UsageLimit {
     unchosen: bool,
     /// The automatic continuation could not be started.
     pub failed: bool,
-    /// The provider's conversation can be continued, and nothing else waits to be sent.
+    /// The provider's conversation can be continued. What is queued goes after that.
     pub resumable: bool,
 }
 
@@ -64,7 +64,6 @@ fn resumable() -> String {
     format!("({RESUMABLE} AND NOT {})", idle_compaction::COMMAND)
 }
 const RESUMABLE: &str = "(c.thread IS NOT NULL AND coalesce(a.active,1)=1
-    AND NOT EXISTS(SELECT 1 FROM chat_prompts WHERE chat=c.id)
     AND NOT EXISTS(SELECT 1 FROM chat_imports WHERE chat=c.id)
     AND NOT EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=c.id)
     AND NOT EXISTS(SELECT 1 FROM run_workers WHERE chat=c.id))";
@@ -367,8 +366,7 @@ impl Chats {
         Ok(())
     }
 
-    /// Continue the limited turn once. None when a message, another turn or a cancellation got
-    /// there first.
+    /// Continue the limited turn once. None when another turn or a cancellation got there first.
     pub fn continue_after_limit(
         &self,
         limit: &UsageLimit,

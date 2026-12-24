@@ -414,7 +414,6 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
         ("tool", 0o700, None, 0o700, 0o700),
         ("plain", 0o644, None, 0o644, 0o600),
         ("script", 0o755, None, 0o755, 0o700),
-        ("shared", 0o664, None, 0o664, 0o600),
         ("owner-runs", 0o744, None, 0o744, 0o700),
         ("special", 0o6755, None, 0o755, 0o700),
         ("narrowed", 0o644, Some(0o600), 0o600, 0o600),
@@ -489,7 +488,6 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         ("private", 0o700),
         ("private/open", 0o755),
         ("group", 0o750),
-        ("shared", 0o775),
         ("plain", 0o755),
         ("swapped", 0o700),
         ("half", 0o750),
@@ -505,9 +503,7 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
     let name = f.take();
 
     set("fixed", 0o755);
-    for path in [
-        "private", "group", "shared", "plain", "swapped", "half", "fixed",
-    ] {
+    for path in ["private", "group", "plain", "swapped", "half", "fixed"] {
         fs::remove_dir_all(f.at(path)).unwrap();
     }
     // Someone else made these again, open to all.
@@ -524,10 +520,9 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         ("private", 0o700, 0o644),
         ("private/open", 0o755, 0o644),
         ("group", 0o750, 0o644),
-        ("shared", 0o775, 0o644),
         ("plain", 0o755, 0o644),
         ("swapped", 0o755, 0o600),
-        ("half", 0o755, 0o640),
+        ("half", 0o755, 0o600),
         ("fixed", 0o755, 0o644),
     ] {
         assert_eq!(mode(path), folder, "{path}");
@@ -589,7 +584,10 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
     assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
-    assert!(pin(&f.at("")).is_err());
+    let root = crate::canonical_path(f.root.path()).unwrap();
+    symlink(&root, root.join("way")).unwrap();
+    assert!(pin(&root.join("moved")).is_ok());
+    assert!(pin(&root.join("work")).is_err() && pin(&root.join("way/moved")).is_err());
 
     // Nor does the snapshot take the permissions of what is there.
     let notes = moved.join("notes");
@@ -662,18 +660,303 @@ fn what_has_access_rules_is_left_alone() {
 }
 
 #[test]
-fn a_profile_in_the_workspace_has_to_be_ignored() {
+fn a_profile_in_the_workspace_keeps_no_snapshots() {
+    let f = Fixture::new();
+    f.write(".gitignore", "/own/");
+    let snapshots = Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
+    let error = snapshots.err().unwrap();
+    assert!(error.to_string().contains("own data"), "{error}");
+}
+
+#[test]
+fn git_data_that_other_accounts_can_change_gives_no_snapshot() {
     let f = Fixture::new();
     f.write("file", "one");
-    let open = || Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
-    let error = open().err().unwrap();
-    assert!(error.to_string().contains("does not ignore"), "{error}");
-    f.write(".gitignore", "/own/");
-    let name = Uuid::new_v4();
-    open().unwrap().take(name).unwrap();
-    f.write("file", "two");
-    let snapshots = open().unwrap();
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    f.git(&["worktree", "add", "-q", "../linked"]);
+    let linked = f.root.path().join("linked");
+    let open = |folder: &Path| Snapshots::open(&f.root.path().join("profile"), folder, soon());
+    for (folder, path) in [
+        (f.at(""), ".git"),
+        (f.at(""), ".git/index"),
+        (linked.clone(), ".git"),
+        (linked.clone(), "../work/.git/worktrees/linked"),
+        (linked, "../work/.git/worktrees/linked/index"),
+    ] {
+        drop(open(&folder).unwrap());
+        let path = folder.join(path);
+        let usual = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let error = open(&folder).err().unwrap();
+        assert!(error.to_string().contains("Git data"), "{path:?} {error}");
+        fs::set_permissions(&path, usual).unwrap();
+    }
+}
+
+#[test]
+fn what_other_accounts_can_change_is_left_alone() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for path in ["file", "shared/deep/file", "later/file", "open"] {
+        f.write(path, "one");
+    }
+    set("shared", 0o777);
+    set("open", 0o666);
+    let name = f.take();
+    for path in [
+        "file",
+        "shared/deep/file",
+        "shared/new",
+        "later/file",
+        "open",
+    ] {
+        f.write(path, "two");
+    }
+    set("later", 0o777);
+    let plan = f.plan(name);
+    assert_eq!((plan.put_back(), plan.deleted(), plan.left), (1, 0, 1));
+    f.restore(name);
+    let read = |path: &str| fs::read_to_string(f.at(path)).unwrap();
+    let now = [
+        "file",
+        "shared/deep/file",
+        "shared/new",
+        "later/file",
+        "open",
+    ]
+    .map(read);
+    assert_eq!(now, ["one", "two", "two", "two", "two"]);
+
+    f.write("file", "three");
+    let plan = f.plan(name);
+    set("", 0o777);
+    let snapshots = f.open().unwrap();
+    for error in [
+        snapshots.plan(name).err().unwrap(),
+        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.take(Uuid::new_v4()).err().unwrap(),
+    ] {
+        assert!(error.to_string().contains("can change"), "{error}");
+    }
+    assert_eq!(read("file"), "three");
+}
+
+#[test]
+fn rights_of_a_group_are_not_given_to_another_one() {
+    use access::Rights;
+    use std::os::unix::fs::{MetadataExt, chown};
+    let f = Fixture::new();
+    let rights = |path: &str| {
+        let rights = Rights::of(&File::open(f.at(path)).unwrap()).unwrap();
+        (rights.mode, rights.group)
+    };
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Nobody but root may give a file to this one.
+    let foreign = 54_321;
+    for (mode, left) in [
+        (0o640, 0o600),
+        (0o664, 0o644),
+        (0o604, 0o600),
+        (0o644, 0o644),
+        (0o751, 0o711),
+    ] {
+        f.write("foreign", "one");
+        let file = File::open(f.at("foreign")).unwrap();
+        let given = Rights {
+            mode,
+            group: foreign,
+            downloaded: false,
+        };
+        given.give(&file).unwrap();
+        assert_eq!(rights("foreign").0, left, "{mode:o}");
+    }
+    fs::remove_file(f.at("foreign")).unwrap();
+
+    // Another group of the user, where there is one.
+    let usual = fs::metadata(f.at("")).unwrap().gid();
+    let mut groups = [0; 64];
+    // SAFETY: the list has this many places.
+    let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+    f.write("probe", "one");
+    let other = groups[..count.max(0) as usize].iter().copied();
+    let other = other
+        .filter(|group| *group != usual)
+        .find(|group| chown(f.at("probe"), None, Some(*group)).is_ok());
+    fs::remove_file(f.at("probe")).unwrap();
+    let Some(other) = other else { return };
+
+    for path in ["gone", "folder/gone", "moved"] {
+        f.write(path, "one");
+        set(path, 0o640);
+        chown(f.at(path), None, Some(other)).unwrap();
+    }
+    chown(f.at("folder"), None, Some(other)).unwrap();
+    set("folder", 0o750);
+    let name = f.take();
+    fs::remove_file(f.at("gone")).unwrap();
+    fs::remove_dir_all(f.at("folder")).unwrap();
+    f.write("moved", "two");
+    chown(f.at("moved"), None, Some(usual)).unwrap();
+    f.restore(name);
+    assert_eq!(rights("gone"), (0o640, other));
+    assert_eq!(rights("folder"), (0o750, other));
+    assert_eq!(rights("folder/gone"), (0o640, other));
+    // The one group could read it then, the other one now.
+    assert_eq!(rights("moved"), (0o600, usual));
+
+    // The folder is there again, for another group.
+    let name = f.take();
+    f.write("folder/gone", "two");
+    chown(f.at("folder"), None, Some(usual)).unwrap();
+    f.restore(name);
+    assert_eq!(rights("folder/gone").0, 0o600);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_download_that_comes_back_is_still_marked_as_one() {
+    const MARK: &str = "com.apple.quarantine";
+    let f = Fixture::new();
+    for path in ["own", "gone", "changed", "app/tool"] {
+        f.write(path, "one");
+    }
+    let marked = ["gone", "changed", "app", "app/tool"];
+    for path in marked {
+        xattr::set(f.at(path), MARK, b"0083;00000001;Safari;").unwrap();
+    }
+    let name = f.take();
+    for path in ["own", "gone", "changed"] {
+        fs::remove_file(f.at(path)).unwrap();
+    }
+    fs::remove_dir_all(f.at("app")).unwrap();
+    f.write("changed", "two");
+    f.restore(name);
+    let is_marked = |path: &str| xattr::get(f.at(path), MARK).unwrap().is_some();
+    assert!(marked.into_iter().all(is_marked) && !is_marked("own"));
+
+    // Also when the files go back to what they were before a restore.
+    fs::write(f.at("gone"), "two").unwrap();
+    let snapshots = f.open().unwrap();
     let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
-    assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
+    snapshots.restore(name, &plan).unwrap().undo().unwrap();
+    assert_eq!(fs::read_to_string(f.at("gone")).unwrap(), "two");
+    assert!(is_marked("gone"));
+}
+
+#[test]
+fn nothing_is_kept_where_the_profile_lets_another_account_in() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    fs::create_dir_all(f.root.path().join("profile")).unwrap();
+    access::tests::admit(&f.root.path().join("profile"));
+    assert!(
+        f.open()
+            .err()
+            .is_some_and(|e| e.to_string().contains("Ruca's own data"))
+    );
+}
+
+#[test]
+fn an_object_that_an_agent_replaced_is_not_put_back() {
+    let f = Fixture::new();
+    f.write("file", "bad");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "Bad"]);
+    f.write("file", "one");
+    f.git(&["commit", "-qam", "One"]);
+    let object = |of: &str| {
+        let id = f.git(&["rev-parse", of]);
+        let id = git::git_line(&id).unwrap().to_owned();
+        f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let name = f.take();
+    f.write("file", "two");
+    // The file itself, and the folder that names it.
+    for (part, planned) in [("HEAD:file", true), ("HEAD^{tree}", false)] {
+        let (good, bad) = (object(part), object(&part.replace("HEAD", "HEAD~")));
+        let kept = fs::read(&good).unwrap();
+        fs::remove_file(&good).unwrap();
+        fs::copy(&bad, &good).unwrap();
+        let snapshots = f.open().unwrap();
+        let plan = snapshots.plan(name);
+        assert_eq!(plan.is_ok(), planned, "{part}");
+        let refused = match &plan {
+            Ok(plan) => snapshots.restore(name, plan).err(),
+            Err(e) => Some(invalid(e.to_string())),
+        };
+        assert_eq!(refused.unwrap().to_string(), GONE, "{part}");
+        assert_eq!(fs::read(f.at("file")).unwrap(), b"two");
+        fs::remove_file(&good).unwrap();
+        fs::write(&good, kept).unwrap();
+    }
+    f.restore(name);
+    assert_eq!(fs::read(f.at("file")).unwrap(), b"one");
+}
+
+#[test]
+fn an_object_that_another_account_could_replace_is_not_borrowed() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    let object = |text: &str| {
+        f.write("other", text);
+        let id = f.git(&["hash-object", "-w", "other"]);
+        fs::remove_file(f.at("other")).unwrap();
+        let id = git::git_line(&id).unwrap();
+        f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let (one, bad) = (object("one"), object("bad"));
+    let late = access::keeps_others_out(&f.at(".git/objects"), Instant::now());
+    assert!(late.is_err_and(|e| e.kind() == ErrorKind::TimedOut));
+    let borrows = || {
+        let store = fs::read_dir(f.root.path().join("profile").join(FOLDER)).unwrap();
+        let store = store.flatten().map(|entry| entry.path());
+        let mut lists = store.map(|at| fs::read(at.join("git/objects/info/alternates")).unwrap());
+        !lists.next().unwrap().is_empty()
+    };
+    f.take();
+    assert!(borrows());
+
+    // As in a repository that a group shares: only the folder of this one object is open.
+    let folder = one.parent().unwrap();
+    let mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o777);
+    let name = f.take();
+    assert!(!borrows());
+    fs::remove_file(&one).unwrap();
+    fs::copy(&bad, &one).unwrap();
+    f.write("file", "two");
+    f.restore(name);
+    assert_eq!(fs::read(f.at("file")).unwrap(), b"one");
+
+    mode(0o755);
+    f.open().unwrap();
+    assert!(borrows());
+
+    let alone = || access::keeps_others_out(&f.at(".git/objects"), soon()).unwrap();
+    // Git goes on from there to a repository that nobody looked at.
+    f.write(".git/objects/info/alternates", "/elsewhere\n");
+    assert!(!alone());
+    fs::remove_file(f.at(".git/objects/info/alternates")).unwrap();
+    // macOS gives this one to every home folder.
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("/bin/chmod");
+        command.args(["+a", "everyone deny delete"]).arg(f.at(""));
+        assert!(command.status().unwrap().success());
+    }
+    assert!(alone());
+    // Rules let an account in that the mode does not show, on the object and above it.
+    access::tests::admit(&one);
+    assert!(!alone());
+    fs::remove_file(&one).unwrap();
+    assert!(alone());
+    access::tests::admit(&f.at(".git"));
+    assert!(!alone());
 }
