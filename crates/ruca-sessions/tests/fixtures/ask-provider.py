@@ -30,6 +30,20 @@ def ask(number, tool, given, **more):
         "input": given, **more})
 
 
+def elicit(number, **more):
+    emit(type="control_request", request_id=f"ask-{number}", request={
+        "subtype": "elicitation", "mcp_server_name": "docs", **more})
+
+
+def page(number, url="https://a.example/x"):
+    elicit(number, message="Sign in", mode="url", url=url, elicitation_id=f"e-{number}")
+
+
+def page_done(number):
+    emit(type="system", subtype="elicitation_complete", mcp_server_name="docs",
+         elicitation_id=f"e-{number}")
+
+
 def lifecycle(message, state):
     emit(type="command_lifecycle", command_uuid=message, state=state)
 
@@ -164,6 +178,31 @@ elif mode == "withdrawn":
     while not Path("withdraw").exists():
         pass
     emit(type="control_cancel_request", request_id="ask-1")
+elif mode in ("mcp", "mcp-withdrawn"):
+    elicit(1, message="Name?", mode="form", property_order=["name"], requested_schema={
+        "type": "object", "properties": {"name": {"type": "string", "minLength": 3}},
+        "required": ["name"]})
+    if mode == "mcp":
+        reply()
+        page(2)
+        reply()
+        page_done(2)
+        page(3)
+        page_done(3)
+        reply()
+        page(4)
+        reply()
+    else:
+        while not Path("withdraw").exists():
+            time.sleep(0.01)
+        emit(type="control_cancel_request", request_id="ask-1")
+        while not Path("gone").exists():
+            time.sleep(0.01)
+elif mode == "mcp-refused":
+    page(1, "http://a.example/x")
+    elicit(2, message="Which?", mode="later")
+    reply()
+    reply()
 elif mode == "nameless":
     emit(type="control_request", request={"subtype": "can_use_tool"})
     reply()
