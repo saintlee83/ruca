@@ -877,3 +877,43 @@ fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Resu
     assert_eq!(titles(&h)[0], "Mine");
     Ok(())
 }
+
+#[test]
+fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let fixture = Fixture::new(&app, &path)?;
+    let pane = fixture.terminal(&app, "Agent")?;
+    let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0);
+    app.benches.insert(path.clone(), tabs);
+    // The window's look at the hooks would take back what this test says for them.
+    app.polled_at = Instant::now() + Duration::from_secs(3600);
+    let mut h = paint(app);
+    let tell = |h: &mut Window, id: Uuid| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        let split = tabs.terminals_mut().next().unwrap();
+        split.focused_mut().told = Some(id);
+    };
+    click(&mut h, "Continue in chat");
+    text(&mut h, "for the first");
+    tell(&mut h, Uuid::new_v4());
+    click(&mut h, "Send");
+    let view = |h: &Window| {
+        let view = fixture.pane(h).linked_chat.as_ref().unwrap();
+        (view.draft.clone(), view.error.clone().unwrap_or_default())
+    };
+    let (draft, error) = view(&h);
+    assert_eq!(draft, "for the first");
+    assert!(error.contains("another conversation"), "{error}");
+    assert!(fixture.input().is_empty());
+    click(&mut h, "Continue in terminal");
+    click(&mut h, "Continue in chat");
+    assert!(!fixture.pane(&h).chat_visible());
+    h.state_mut().error = None;
+    tell(&mut h, fixture.source.thread());
+    h.run_steps(3);
+    click(&mut h, "Continue in chat");
+    click(&mut h, "Send");
+    assert_eq!(fixture.input(), b"for the first\r");
+    Ok(())
+}
