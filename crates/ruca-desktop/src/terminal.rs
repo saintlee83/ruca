@@ -1,4 +1,5 @@
 mod agent_chat;
+mod agent_state;
 mod braille;
 mod cells;
 pub(crate) mod claude_panel;
@@ -23,6 +24,7 @@ pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, regis
 pub(crate) use links::{
     Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
 };
+use ruca_sessions::agent_report::State;
 use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use search::Found;
@@ -85,8 +87,11 @@ pub struct Terminal {
     argv: Option<Vec<OsString>>,
     /// As of the last frame it was shown.
     pub ended: bool,
-    /// The session is printing: a program is at work in it.
+    /// Its agent says it works, or else the session is printing: a program is at work in it.
     pub working: bool,
+    /// Its agent asks for permission or an answer, and nobody has typed since.
+    pub waiting: bool,
+    reported: agent_state::Reported,
     /// It went quiet while out of sight: it holds output nobody has looked at.
     pub unseen: bool,
     /// Its program rang the bell, and nobody has clicked or typed in it since.
@@ -290,6 +295,8 @@ impl Terminal {
             argv: None,
             ended: false,
             working: false,
+            waiting: false,
+            reported: Default::default(),
             unseen: false,
             rung: false,
             attention: false,
@@ -434,6 +441,7 @@ impl Terminal {
     }
 
     fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.reported.typed = Some(Instant::now());
         self.note_input(bytes);
         if let Some(images) = &mut self.pasted
             && let Some(result) = images.defer(bytes)
@@ -535,20 +543,34 @@ impl Terminal {
     }
 
     /// Reads what the session printed since the last look, shown or not, and tells whether a
-    /// program is at work in it. Reports a session that just went quiet out of sight.
+    /// program is at work in it. Reports an agent that finished, or without its word a session
+    /// that just went quiet, out of sight.
     pub fn poll(&mut self) -> bool {
         self.finish_image();
         match self.session.status() {
             Ok(exit) => self.ended = exit.is_some(),
             Err(err) => self.error = Some(err.to_string()),
         }
-        let working = !self.ended
-            && self
-                .session
-                .output_at
-                .is_some_and(|at| at.elapsed() < WORKING);
+        let reported = self.reported();
+        let working = match reported {
+            Some((state, _)) => state == State::Working,
+            None => {
+                let printed = self.session.output_at;
+                !self.ended && printed.is_some_and(|at| at.elapsed() < WORKING)
+            }
+        };
         let seen = self.shown_at.is_some_and(|at| at.elapsed() < WORKING);
-        let finished = self.working && !working && !seen;
+        let finished = !seen
+            && match reported {
+                Some((state, new)) => new && state == State::Done,
+                None => self.working && !working,
+            };
+        let waiting = matches!(reported, Some((State::Waiting, _)));
+        if waiting && !self.waiting && matches!(reported, Some((_, true))) {
+            self.ask();
+            self.unseen |= !seen;
+        }
+        self.waiting = waiting;
         // Told once: the pane stays unseen until someone looks at it.
         let news = finished && !self.unseen;
         if working {

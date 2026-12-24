@@ -1,0 +1,233 @@
+use super::*;
+use crate::{Store, resources::birth};
+use rusqlite::params;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command, Stdio},
+};
+
+/// A session whose program is this test. A folder as the worker cannot start one.
+fn session(profile: &Path) -> io::Result<Session> {
+    let store = Store::at(profile)?;
+    assert!(store.start(profile, &[], profile).is_err());
+    let session = store.open(store.list()?[0].id)?;
+    let pid = std::process::id();
+    let db = &session.db;
+    db.execute_batch(
+        "CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER);
+         UPDATE session SET state='running';",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO resource_root VALUES(0,0,?,?)",
+        params![pid, birth(pid)],
+    )
+    .unwrap();
+    Ok(session)
+}
+
+/// A program that runs the hook in each line it is given as an agent would, with the text after
+/// a tab as its input, and says how it ended and what it printed.
+struct Agent(Child, io::BufReader<std::process::ChildStdout>);
+
+impl Agent {
+    fn start(profile: &Path, session: &Session) -> io::Result<Self> {
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"while IFS="	" read -r hook input; do
+                    printf '%s' "$input" >input
+                    /bin/sh -c "$hook" <input >output 2>&1
+                    echo "$? $(cat output)"
+                done"#,
+            ])
+            .current_dir(profile)
+            .env("RUCA_HOME", profile)
+            .env("RUCA_TERMINAL_HANDLE", session.id().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let out = io::BufReader::new(child.stdout.take().unwrap());
+        Ok(Self(child, out))
+    }
+
+    fn runs(&mut self, state: State, input: &str) -> String {
+        use io::BufRead;
+        let hook = command("claude", state);
+        writeln!(self.0.stdin.as_mut().unwrap(), "{hook}\t{input}").unwrap();
+        let mut line = String::new();
+        self.1.read_line(&mut line).unwrap();
+        line
+    }
+
+    fn says(&mut self, state: State) {
+        assert_eq!(self.runs(state, "{}"), "0 \n");
+    }
+
+    fn kill(mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+fn state(reports: &Reports) -> Option<State> {
+    reports.current().map(|report| report.state)
+}
+
+#[test]
+fn a_hook_reports_its_own_terminal_and_ends_with_the_agent() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().canonicalize()?;
+    let session = session(&profile)?;
+    let mut agent = Agent::start(&profile, &session)?;
+    let mut reports = Reports::default();
+    // Without the script nothing is written, and the agent sees a success all the same.
+    agent.says(State::Working);
+    assert!(!session.directory.join(REPORT).exists());
+    set_script(&profile, true)?;
+    for said in [State::Idle, State::Working, State::Waiting, State::Done] {
+        agent.says(said);
+        assert_eq!(reports.poll(&session), Some(true));
+        assert_eq!(state(&reports), Some(said));
+        assert_eq!(reports.poll(&session), None, "one report is told once");
+    }
+    // Only the state is kept, and only for this user.
+    let secret = r#"{"prompt":"a secret","tool_input":{"command":"cat key"}}"#;
+    assert_eq!(agent.runs(State::Working, secret), "0 \n");
+    let file = session.directory.join(REPORT);
+    let line = format!("working {} claude\n", agent.0.id());
+    assert_eq!(fs::read_to_string(&file)?, line);
+    assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+    // A window opened later knows the state, but it is no news.
+    let mut later = Reports::default();
+    assert_eq!(later.poll(&session), Some(false));
+    assert_eq!(state(&later), Some(State::Working));
+    agent.kill();
+    assert_eq!(reports.poll(&session), None);
+    assert_eq!(state(&reports), None);
+    set_script(&profile, false)?;
+    set_script(&profile, false)
+}
+
+#[test]
+fn a_subagent_only_says_that_it_needs_the_user() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().canonicalize()?;
+    let session = session(&profile)?;
+    set_script(&profile, true)?;
+    let mut agent = Agent::start(&profile, &session)?;
+    let mut reports = Reports::default();
+    let child = r#"{"agent_id":"a1","tool_name":"Bash"}"#;
+    agent.says(State::Done);
+    agent.runs(State::Working, child);
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Done));
+    agent.runs(State::Waiting, child);
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Waiting));
+    agent.runs(State::Working, child);
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Working));
+    // The turn ended, and the end of the subagent will start the next one.
+    let left = |status| {
+        format!(r#"{{"background_tasks":[{{"id":"a1","type":"subagent","status":"{status}"}}]}}"#)
+    };
+    agent.runs(State::Done, &left("running"));
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Working));
+    agent.runs(State::Done, &left("completed"));
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Done));
+    // One that quotes the key in its input is the agent itself.
+    agent.runs(State::Waiting, r#"{"command":"echo \"agent_id\":"}"#);
+    agent.runs(State::Working, child);
+    reports.poll(&session);
+    assert_eq!(state(&reports), Some(State::Waiting));
+    agent.kill();
+    Ok(())
+}
+
+#[test]
+fn an_agent_started_by_the_agent_does_not_speak_for_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().canonicalize()?;
+    let session = session(&profile)?;
+    let file = session.directory.join(REPORT);
+    let report = |state: &str, pid: u32| -> io::Result<()> {
+        fs::write(&file, format!("{state} {pid} claude\n"))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))
+    };
+    let mut outer = Command::new("/bin/sh")
+        .args(["-c", "sleep 60 & echo $!; wait"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut inner = String::new();
+    io::BufRead::read_line(
+        &mut io::BufReader::new(outer.stdout.as_mut().unwrap()),
+        &mut inner,
+    )?;
+    let inner: u32 = inner.trim().parse().unwrap();
+    let mut reports = Reports::default();
+    report("working", outer.id())?;
+    reports.poll(&session);
+    report("done", inner)?;
+    assert_eq!(reports.poll(&session), None);
+    assert_eq!(state(&reports), Some(State::Working));
+    // Seen first, it gives way to the one that started it.
+    let mut late = Reports::default();
+    late.poll(&session);
+    assert_eq!(state(&late), Some(State::Done));
+    report("waiting", outer.id())?;
+    late.poll(&session);
+    assert_eq!(state(&late), Some(State::Waiting));
+    outer.kill()?;
+    outer.wait()?;
+    // SAFETY: the `sleep` this test started, which nothing else has waited for.
+    unsafe { libc::kill(inner as i32, libc::SIGKILL) };
+    Ok(())
+}
+
+#[test]
+fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let session = session(&temp.path().canonicalize()?)?;
+    let file = session.directory.join(REPORT);
+    let own = std::process::id();
+    let long = format!("working {own} claude{}\n", " x".repeat(500));
+    for text in [
+        "",
+        &format!("working {own} claude"),
+        &format!("resting {own} claude\n"),
+        &format!("working {own} other\n"),
+        "working 1 claude\n",
+        "working -1 claude\n",
+        &long,
+    ] {
+        fs::write(&file, text)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        let mut reports = Reports::default();
+        assert_eq!(reports.poll(&session), None, "{text:.40}");
+        assert_eq!(state(&reports), None);
+    }
+    // A link or a file others can write is not read either.
+    let good = format!("working {own} claude\n");
+    fs::write(&file, &good)?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666))?;
+    assert_eq!(Reports::default().poll(&session), None);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(Reports::default().poll(&session), Some(false));
+    let elsewhere = session.directory.join("elsewhere");
+    fs::rename(&file, &elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, &file)?;
+    assert_eq!(Reports::default().poll(&session), None);
+    Ok(())
+}
+
+#[test]
+fn only_ruca_s_own_command_is_its_own() {
+    let own = command("claude", State::Waiting);
+    assert!(is_command(&own));
+    assert!(!is_command(&format!("{own}; say done")));
+    assert!(!is_command(&own.replace(" waiting", " $(id)")));
+    assert!(!is_command(&own.replace("RUCA", "ORCA")));
+}

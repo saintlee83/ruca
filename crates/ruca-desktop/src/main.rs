@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod activity;
+#[cfg(unix)]
+mod agent_hooks;
 mod agent_list;
 mod agent_marks;
 mod artifacts;
@@ -228,6 +230,11 @@ fn run_desktop(
                 #[cfg(windows)]
                 instance.publish_window(cc);
                 instance.listen(&cc.egui_ctx);
+            }
+            #[cfg(unix)]
+            {
+                let on = desktop.wants_agent_hooks();
+                desktop.agent_hooks.start(on, desktop.store.profile_dir());
             }
             #[cfg(target_os = "macos")]
             notify::introduce(&cc.egui_ctx, &mut desktop.settings);
@@ -940,6 +947,8 @@ struct Desktop {
     agents: Vec<Agent>,
     installed_agents: Vec<Agent>,
     agent_preferences: Preferences,
+    #[cfg(unix)]
+    agent_hooks: agent_hooks::Hooks,
     form: Option<Form>,
     native_picker: Option<picker::Pending>,
     /// The one-time note about the workspace cards is open.
@@ -1259,6 +1268,8 @@ impl Desktop {
             agents: offered(&installed_agents, &agent_preferences),
             installed_agents,
             agent_preferences,
+            #[cfg(unix)]
+            agent_hooks: Default::default(),
             form: None,
             native_picker: None,
             cards_intro: false,
@@ -2262,6 +2273,7 @@ impl Desktop {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
                     let place = path.file_name().unwrap_or(path.as_os_str());
+                    terminal.follow_agent(self.settings.agent_status_hooks);
                     let finished = terminal.poll();
                     terminal.follow_title(ctx);
                     if let Some(output) = terminal.last_output()
@@ -2282,7 +2294,16 @@ impl Desktop {
                     }
                     let rang = terminal.rang();
                     terminal.rung |= rang;
-                    terminal.attention |= rang || finished;
+                    let asked = terminal.asked();
+                    terminal.attention |= rang || finished || asked;
+                    if asked && !muted && self.settings.notify_needs_input {
+                        quiet.push((
+                            format!("{} needs your input.", terminal.label()),
+                            place.to_owned(),
+                            path.clone(),
+                            activity::ThreadKey::Terminal(terminal.id()),
+                        ));
+                    }
                     if rang && !muted && self.settings.notify_bell {
                         quiet.push((
                             format!("{} rang the bell.", terminal.label()),
@@ -2311,7 +2332,11 @@ impl Desktop {
                     let key = info.cwd.to_str();
                     let muted =
                         key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
-                    if muted || !self.settings.notify_complete {
+                    let wanted = match state {
+                        "asking" => self.settings.notify_needs_input,
+                        _ => self.settings.notify_complete,
+                    };
+                    if muted || !wanted {
                         return;
                     }
                     let title = info.title.as_deref().map_or_else(
@@ -3460,6 +3485,8 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_file_paste(ctx);
+        #[cfg(unix)]
+        self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
         }
@@ -3685,6 +3712,8 @@ impl eframe::App for Desktop {
         self.file_copy.finish_writes();
         self.cleanup.finish();
         self.finish_window_writes();
+        #[cfg(unix)]
+        self.agent_hooks.finish();
         #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }

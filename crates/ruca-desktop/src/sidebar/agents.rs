@@ -14,7 +14,9 @@ impl Desktop {
                 continue;
             };
             for pane in split.leaves().into_iter().filter(|pane| !pane.ended) {
-                let Some(agent) = pane.agent() else { continue };
+                let Some(agent) = pane.running_agent() else {
+                    continue;
+                };
                 let cache_left = pane
                     .idle_since
                     .filter(|_| self.settings.cache_timer && agent == "claude")
