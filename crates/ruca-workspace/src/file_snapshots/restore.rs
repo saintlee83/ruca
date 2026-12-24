@@ -70,43 +70,32 @@ fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
 }
 
 /// A new file that nobody else can read until it gets its own permissions.
-pub(super) fn create(dir: &Dir, at: &Path) -> io::Result<cap_std::fs::File> {
+pub(super) fn create(dir: &Dir, at: &Path) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
     let mut options = cap_std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true).mode(0o600);
-    dir.open_with(at, &options)
-}
-
-/// Never with setuid, setgid and sticky: they were given to a file, not to what Ruca writes.
-fn only(allowed: u32, permissions: cap_std::fs::Permissions) -> cap_std::fs::Permissions {
-    use cap_std::fs::PermissionsExt;
-    cap_std::fs::Permissions::from_mode(permissions.mode() & allowed & 0o777)
+    Ok(dir.open_with(at, &options)?.into_std())
 }
 
 /// Gives a folder of Ruca's own the permissions that the one in the workspace has to get. The
 /// owner can always get in, or nothing could be put there.
-fn admit(folder: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode & 0o777 | 0o700))
+fn admit(folder: &Path, mut rights: Rights) -> io::Result<()> {
+    rights.mode |= 0o700;
+    rights.give(&File::open(folder)?)
 }
 
-fn folder_mode(dir: &Dir) -> io::Result<u32> {
-    use cap_std::fs::PermissionsExt;
-    Ok(dir.dir_metadata()?.permissions().mode())
-}
-
-/// The permission bits a file may have in a folder that had the mode `then`: where it keeps out
-/// fewer by now, the file has to keep them out itself.
-fn allowed(dir: &Dir, then: u32) -> io::Result<u32> {
-    use cap_std::fs::MetadataExt;
+/// The permission bits a file may have in a folder that had `then`. Where that keeps out fewer by
+/// now, the file has to do it, and can't tell those from the others that it lets in.
+fn allowed(dir: &File, then: Rights) -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = dir.metadata()?;
+    let then = then.mode_in(meta.gid());
     // SAFETY: only asks for a number.
-    let own = dir.dir_metadata()?.uid() == unsafe { libc::geteuid() };
+    let own = meta.uid() == unsafe { libc::geteuid() };
     // Its owner can change it at any time.
-    let now = if own { folder_mode(dir)? } else { 0o777 };
-    Ok([0o070, 0o007]
-        .into_iter()
-        .filter(|others| now & !then & 0o111 & others != 0)
-        .fold(0o777, |allowed, others| allowed & !others))
+    let now = if own { meta.mode() } else { 0o777 };
+    let more = now & !then & 0o011 != 0;
+    Ok(if more { 0o700 } else { 0o777 })
 }
 
 /// Opens the folder a file goes to, see [`way`]. Those that are missing are made, with the
@@ -115,22 +104,23 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
     let mut at = dir.try_clone()?;
     let mut private = cap_std::fs::DirBuilder::new();
     cap_std::fs::DirBuilderExt::mode(&mut private, 0o700);
-    let mut bits = allowed(&at, mode(&from.metadata()?))?;
+    let file = |dir: &Dir| dir.try_clone().map(Dir::into_std_file);
+    let mut bits = allowed(&file(&at)?, Rights::of(&from.metadata()?))?;
     for folder in parents(path) {
         let made = match at.create_dir_with(name(folder), &private) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
             done => done.map(|()| true)?,
         };
         at = step(&at, folder)?;
-        let then = mode(&from.join(local(folder)).metadata()?);
+        let mut then = Rights::of(&from.join(local(folder)).metadata()?);
+        let file = file(&at)?;
         if made {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::MetadataExt;
             // A folder can have got its group's bit from the one it is in.
-            let mode = folder_mode(&at)? & 0o7000 | then;
-            let file = at.try_clone()?.into_std_file();
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            then.mode |= file.metadata()?.mode() & 0o7000;
+            then.give(&file)?;
         } else {
-            bits &= allowed(&at, then)?;
+            bits &= allowed(&file, then)?;
         }
     }
     Ok((at, bits))
@@ -153,13 +143,13 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
         } else {
             let mut from = File::open(from)?;
             let mut to = create(&dir, &new)?;
-            if access::open_to_others(&to.try_clone()?.into_std()) {
+            if access::open_to_others(&to) {
                 return Err(invalid(RULED));
             }
             io::copy(&mut from, &mut to)?;
-            let permissions = from.metadata()?.permissions();
-            let permissions = cap_std::fs::Permissions::from_std(permissions);
-            to.set_permissions(only(allowed, permissions))?;
+            let mut rights = Rights::of(&from.metadata()?);
+            rights.mode &= allowed;
+            rights.give(&to)?;
         }
         dir.rename(&new, &dir, at)
     })();
@@ -243,15 +233,26 @@ impl Snapshots {
         let modes = self
             .ask(&["cat-file", "blob", &format!("{REFS}{name}:modes")], &[])
             .ok();
-        let modes: Option<BTreeMap<&[u8], u32>> = modes.as_deref().map(|list| {
+        let modes: Option<BTreeMap<&[u8], Rights>> = modes.as_deref().map(|list| {
             paths(list)
                 .filter_map(|entry| {
-                    let (mode, path) = entry.split_at_checked(3)?;
-                    let mode = std::str::from_utf8(mode).ok()?;
-                    Some((path, u32::from_str_radix(mode, 8).ok()?))
+                    let end = entry.iter().position(|byte| *byte == b' ')?;
+                    let (rights, path) = (entry.get(..end)?, entry.get(end + 1..)?);
+                    let (mode, group) = std::str::from_utf8(rights).ok()?.split_at_checked(3)?;
+                    let mode = u32::from_str_radix(mode, 8).ok()?;
+                    let group = group.parse().ok()?;
+                    Some((path, Rights { mode, group }))
                 })
                 .collect()
         });
+        let then = |path: &[u8]| match &modes {
+            Some(modes) => modes.get(path).copied().unwrap_or(Rights::USUAL),
+            // An older snapshot doesn't say who else could get at it.
+            None => Rights {
+                mode: 0o700,
+                ..Rights::USUAL
+            },
+        };
         let staged = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
         let mut ids = String::new();
         let puts: Vec<_> = changes
@@ -289,22 +290,25 @@ impl Snapshots {
                 if io::copy(&mut content, &mut file)? != size {
                     return Err(ErrorKind::UnexpectedEof.into());
                 }
-                use cap_std::fs::PermissionsExt;
-                let then = match &modes {
-                    Some(modes) => modes.get(path.as_slice()).copied().unwrap_or(0o755),
-                    // An older snapshot doesn't say who else could read the file.
-                    None => 0o700,
-                };
+                let mut rights = then(path);
+                let mut now = 0o777;
                 // Nobody gets to read or write it who could not both then and now.
-                let now = match dir.symlink_metadata(at) {
-                    Ok(now) if now.is_file() => now.permissions().mode(),
-                    _ => 0o777,
-                };
-                let mut mode = then & now & 0o666;
-                if kind == "100755" {
-                    mode |= then & (now & 0o444) >> 2;
+                if let Ok(meta) = dir.symlink_metadata(at)
+                    && meta.is_file()
+                {
+                    use cap_std::fs::MetadataExt as _;
+                    let group = meta.gid();
+                    now = meta.mode();
+                    let mode = rights.mode_in(group);
+                    rights = Rights { mode, group };
                 }
-                file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
+                let runs = if kind == "100755" {
+                    (now & 0o444) >> 2
+                } else {
+                    0
+                };
+                rights.mode &= now & 0o666 | runs;
+                rights.give(&file)?;
             }
             contents.read_exact(&mut [0])?;
         }
@@ -312,11 +316,7 @@ impl Snapshots {
             .iter()
             .flat_map(|(path, _)| std::iter::once(ROOT).chain(parents(path)))
         {
-            let then = match &modes {
-                Some(modes) => modes.get(folder).copied().unwrap_or(0o755),
-                None => 0o700,
-            };
-            admit(&to.join(local(folder)), then)?;
+            admit(&to.join(local(folder)), then(folder))?;
         }
         Ok(())
     }
@@ -337,13 +337,14 @@ impl Snapshots {
             } else {
                 let mut options = cap_std::fs::OpenOptions::new();
                 options.read(true).follow(FollowSymlinks::No);
-                let mut from = from.open_with(name, &options)?;
+                let mut from = from.open_with(name, &options)?.into_std();
                 let mut to = create(&copies, at)?;
                 io::copy(&mut from, &mut to)?;
-                to.set_permissions(only(0o777, from.metadata()?.permissions()))?;
+                Rights::of(&from.metadata()?).give(&to)?;
             }
             for (folder, dir) in std::iter::once(ROOT).chain(parents(&change.path)).zip(&way) {
-                admit(&to.join(local(folder)), folder_mode(dir)?)?;
+                let rights = Rights::of(&dir.try_clone()?.into_std_file().metadata()?);
+                admit(&to.join(local(folder)), rights)?;
             }
         }
         Ok(())

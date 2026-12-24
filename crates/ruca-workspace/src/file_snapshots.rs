@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 mod access;
 mod restore;
+use access::Rights;
 pub use restore::Restored;
 
 /// A larger file is neither kept nor touched.
@@ -96,8 +97,8 @@ impl Plan {
 
 #[derive(Clone, Copy)]
 enum Found {
-    /// With its size and permission bits.
-    Take(u64, u32),
+    /// With its size.
+    Take(u64, Rights),
     Gone,
     Leave,
 }
@@ -189,11 +190,6 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
     let mut bytes = vec![];
     out.read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-fn mode(meta: &fs::Metadata) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o777
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -306,9 +302,9 @@ impl Walk<'_> {
         if repository || access::open_to_others(&dir) {
             return Ok(Found::Leave);
         }
-        let mode = mode(&dir.metadata()?);
+        let rights = Rights::of(&dir.metadata()?);
         self.way.push((folder.to_vec(), Dir::from_std_file(dir)));
-        Ok(Found::Take(0, mode))
+        Ok(Found::Take(0, rights))
     }
 
     /// Whether a path can be kept. What is in a repository of its own, or behind a link, is not
@@ -350,7 +346,7 @@ impl Walk<'_> {
             });
         }
         if meta.is_symlink() {
-            return Ok(Found::Take(meta.len(), 0o755));
+            return Ok(Found::Take(meta.len(), Rights::USUAL));
         }
         if !meta.is_file() {
             return Ok(Found::Leave);
@@ -361,11 +357,11 @@ impl Walk<'_> {
             file => file?,
         };
         let meta = file.metadata()?;
-        let mode = mode(&meta);
+        let rights = Rights::of(&meta);
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
         Ok(
-            if small && mode & 0o444 != 0 && !access::open_to_others(&file) {
-                Found::Take(meta.len(), mode)
+            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
+                Found::Take(meta.len(), rights)
             } else {
                 Found::Leave
             },
@@ -495,7 +491,7 @@ impl Snapshots {
 
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
     /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
-    /// say: three octal digits and the path for each such file or folder.
+    /// say: three octal digits, the group's number, a space and the path for each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
         if access::open_to_others(&root) {
@@ -523,11 +519,11 @@ impl Snapshots {
         let mut walk = Walk {
             dir: &self.dir,
             way: vec![],
-            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, mode(&root.metadata()?)))]),
+            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root.metadata()?)))]),
         };
         let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
-        let mut note = |path: &[u8], mode: u32| {
-            modes.extend(format!("{mode:03o}").bytes());
+        let mut note = |path: &[u8], Rights { mode, group }: Rights| {
+            modes.extend(format!("{mode:03o}{group} ").bytes());
             modes.extend(path);
             modes.push(0);
         };
@@ -537,9 +533,10 @@ impl Snapshots {
                 return Err(ErrorKind::TimedOut.into());
             }
             match walk.look(path)? {
-                Found::Take(size, mode) => {
-                    if mode != if mode & 0o100 == 0 { 0o644 } else { 0o755 } {
-                        note(path, mode);
+                Found::Take(size, rights) => {
+                    let program = rights.mode & 0o100 != 0;
+                    if rights.mode != if program { 0o755 } else { 0o644 } {
+                        note(path, rights);
                     }
                     if had.remove(path) {
                         again.push(path);
@@ -554,10 +551,10 @@ impl Snapshots {
             }
         }
         for (path, found) in &walk.folders {
-            if let Found::Take(_, mode) = found
-                && *mode != 0o755
+            if let Found::Take(_, rights) = found
+                && rights.mode != Rights::USUAL.mode
             {
-                note(path, *mode);
+                note(path, *rights);
             }
         }
         if !had.is_empty() {

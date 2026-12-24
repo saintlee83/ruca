@@ -4,6 +4,51 @@
 //! neither kept nor touched.
 use super::*;
 
+/// A file's or folder's permission bits, and the group that the middle three are for.
+#[derive(Clone, Copy)]
+pub(super) struct Rights {
+    pub mode: u32,
+    pub group: u32,
+}
+
+impl Rights {
+    /// The usual ones of a folder or program. All that Git's own modes don't say is noted.
+    pub const USUAL: Self = Self {
+        mode: 0o755,
+        group: 0,
+    };
+
+    pub fn of(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            mode: meta.mode() & 0o777,
+            group: meta.gid(),
+        }
+    }
+
+    /// The bits that are the same for the people of this group. In another group than its own,
+    /// that is only what its group and all the others had alike.
+    pub fn mode_in(self, group: u32) -> u32 {
+        let both = self.mode >> 3 & self.mode & 0o7;
+        if group == self.group {
+            self.mode
+        } else {
+            self.mode & !0o077 | both << 3 | both
+        }
+    }
+
+    /// Gives them to a new file or folder. Its group stays where it makes no difference, and
+    /// where the user may not give it to the other one.
+    pub fn give(self, file: &File) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+        let mut group = file.metadata()?.gid();
+        if self.mode_in(group) != self.mode && fchown(file, None, Some(self.group)).is_ok() {
+            group = self.group;
+        }
+        file.set_permissions(fs::Permissions::from_mode(self.mode_in(group)))
+    }
+}
+
 /// Opens a file to look at it, with no more access than that takes.
 pub(super) fn open(dir: &Dir, name: &Path) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
@@ -149,6 +194,6 @@ pub(super) mod tests {
         admit(&folder);
         assert_eq!(state(), [true, true]);
         let made = restore::create(&inner, Path::new("made")).unwrap();
-        assert!(ruled(&made.into_std()));
+        assert!(ruled(&made));
     }
 }

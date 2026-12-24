@@ -523,7 +523,7 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         ("group", 0o750, 0o644),
         ("plain", 0o755, 0o644),
         ("swapped", 0o755, 0o600),
-        ("half", 0o755, 0o640),
+        ("half", 0o755, 0o600),
         ("fixed", 0o755, 0o644),
     ] {
         assert_eq!(mode(path), folder, "{path}");
@@ -708,4 +708,73 @@ fn what_other_accounts_can_change_is_left_alone() {
         assert!(error.to_string().contains("can change"), "{error}");
     }
     assert_eq!(read("file"), "three");
+}
+
+#[test]
+fn rights_of_a_group_are_not_given_to_another_one() {
+    use access::Rights;
+    use std::os::unix::fs::{MetadataExt, chown};
+    let f = Fixture::new();
+    let rights = |path: &str| {
+        let Rights { mode, group } = Rights::of(&fs::metadata(f.at(path)).unwrap());
+        (mode, group)
+    };
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Nobody but root may give a file to this one.
+    let foreign = 54_321;
+    for (mode, left) in [
+        (0o640, 0o600),
+        (0o664, 0o644),
+        (0o604, 0o600),
+        (0o644, 0o644),
+        (0o751, 0o711),
+    ] {
+        f.write("foreign", "one");
+        let file = File::open(f.at("foreign")).unwrap();
+        let group = foreign;
+        Rights { mode, group }.give(&file).unwrap();
+        assert_eq!(rights("foreign").0, left, "{mode:o}");
+    }
+    fs::remove_file(f.at("foreign")).unwrap();
+
+    // Another group of the user, where there is one.
+    let usual = fs::metadata(f.at("")).unwrap().gid();
+    let mut groups = [0; 64];
+    // SAFETY: the list has this many places.
+    let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+    f.write("probe", "one");
+    let other = groups[..count.max(0) as usize].iter().copied();
+    let other = other
+        .filter(|group| *group != usual)
+        .find(|group| chown(f.at("probe"), None, Some(*group)).is_ok());
+    fs::remove_file(f.at("probe")).unwrap();
+    let Some(other) = other else { return };
+
+    for path in ["gone", "folder/gone", "moved"] {
+        f.write(path, "one");
+        set(path, 0o640);
+        chown(f.at(path), None, Some(other)).unwrap();
+    }
+    chown(f.at("folder"), None, Some(other)).unwrap();
+    set("folder", 0o750);
+    let name = f.take();
+    fs::remove_file(f.at("gone")).unwrap();
+    fs::remove_dir_all(f.at("folder")).unwrap();
+    f.write("moved", "two");
+    chown(f.at("moved"), None, Some(usual)).unwrap();
+    f.restore(name);
+    assert_eq!(rights("gone"), (0o640, other));
+    assert_eq!(rights("folder"), (0o750, other));
+    assert_eq!(rights("folder/gone"), (0o640, other));
+    // The one group could read it then, the other one now.
+    assert_eq!(rights("moved"), (0o600, usual));
+
+    // The folder is there again, for another group.
+    let name = f.take();
+    f.write("folder/gone", "two");
+    chown(f.at("folder"), None, Some(usual)).unwrap();
+    f.restore(name);
+    assert_eq!(rights("folder/gone").0, 0o600);
 }
