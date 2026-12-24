@@ -76,5 +76,11 @@ fn what_a_server_is_called_and_says_is_one_short_line_without_its_tokens() {
         "{error}"
     );
     assert_eq!(error.chars().count(), ERROR + 1);
+    let error = format!("https://me:{}@mcp.example.com/k3y", "pw".repeat(3300));
+    let told = json!({"name":"a","status":"failed","error":error});
+    assert_eq!(
+        codex(&told).unwrap().error.as_deref(),
+        Some("https://mcp.example.com")
+    );
     assert!(codex(&json!({"name":" \n","status":"ready"})).is_none());
 }
