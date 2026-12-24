@@ -1822,3 +1822,43 @@ fn git_failures_name_their_reason_in_the_json_error_alone() {
     let merge = message(&["git", "--worktree", "main", "merge", &topic]);
     assert!(merge.contains("CONFLICT"), "{merge}");
 }
+
+/// The tests' usual command, with its output and errors as text.
+fn text(root: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = run(root, args);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into(),
+        String::from_utf8_lossy(&out.stderr).into(),
+    )
+}
+
+#[test]
+fn a_reference_search_names_the_projects_it_could_not_search() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let url = "https://github.com/example/demo/pull/7";
+    for name in ["broken", "missing", "good"] {
+        ok(root, &["repo", "create", "--path", name]);
+        ok(root, &["reference", "add", url, "--worktree", name]);
+    }
+    fs::rename(root.join("broken/.git"), root.join("moved")).unwrap();
+    fs::rename(root.join("missing"), root.join("elsewhere")).unwrap();
+    let (success, found, warning) = text(root, &["reference", "find", url]);
+    assert!(success, "{warning}");
+    let found: Value = serde_json::from_str(&found).unwrap();
+    let matches = found["result"]["references"]["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["repo"]["name"], "good");
+    let named: Vec<_> = warning.lines().collect();
+    assert_eq!(named.len(), 2, "{warning}");
+    assert!(named[0].contains("broken"), "{warning}");
+    assert!(named[1].contains("missing"), "{warning}");
+    // The projects beside the chosen one do not matter, and the chosen one must be searched.
+    let (success, _, warning) = text(root, &["reference", "find", url, "--worktree", "good"]);
+    assert!(success && warning.is_empty(), "{warning}");
+    for name in ["broken", "missing"] {
+        let (success, _, error) = text(root, &["reference", "find", url, "--repo", name]);
+        assert!(!success && error.contains(name), "{error}");
+    }
+}
