@@ -3,7 +3,7 @@
 //! an item acts on is read before the menu shows, and leaves here only by the user's choice.
 use super::{
     ENGINES, Url, address, commands, dialogs::native::RucaBrowserDialogs, external::web_url,
-    native::Sink, search_address,
+    links::Host, native::Sink, search_address,
 };
 use crate::browser::{Told, commands::Action};
 use block2::{Block, RcBlock};
@@ -20,7 +20,7 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKContentWorld, WKDownload, WKDownloadDelegate, WKFrameInfo, WKUIDelegate, WKWebView,
 };
-use std::{cell::RefCell, path::PathBuf, ptr::NonNull};
+use std::{cell::RefCell, path::PathBuf, ptr::NonNull, rc::Rc};
 use wry::WebViewExtMacOS;
 
 /// Characters of an image kept in its own address, and of a selection.
@@ -353,23 +353,20 @@ impl RucaBrowserMenus {
     pub fn install(
         view: &wry::WebView,
         sink: Sink,
-        local: bool,
+        host: Rc<Host>,
         starts: impl FnMut(String, &mut PathBuf) -> bool + 'static,
         ends: impl Fn(String, Option<PathBuf>, bool) + 'static,
     ) -> Option<Retained<Self>> {
         let web = view.webview();
-        let dialogs = sink.clone();
         // The delegate that follows keeps this one.
-        let _dialogs = RucaBrowserDialogs::install(view, move |_, asked| {
-            dialogs.tell(Told::Dialog(asked));
-        })?;
+        let _dialogs = RucaBrowserDialogs::install(view, host.clone())?;
         // SAFETY: These are the original weak delegate and its replacement
         // for this exact WKWebView. Both have strong owners until teardown.
         unsafe {
             let this = Self::alloc(web.mtm()).set_ivars(State {
                 original: web.UIDelegate()?,
                 sink,
-                local,
+                local: host.local,
                 starts: RefCell::new(Box::new(starts)),
                 ends: Box::new(ends),
             });

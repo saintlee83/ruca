@@ -9,9 +9,11 @@ pub(crate) mod picked;
 mod sections;
 mod visibility;
 pub(crate) use card_drop::Placement;
+pub(crate) use deletion::Deletion;
 use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
+mod deletion;
 #[cfg(test)]
 mod drop_tests;
 mod folder;
@@ -68,6 +70,8 @@ pub(crate) struct ProjectPage {
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
     pub shared: Vec<String>,
     pub adding: String,
+    /// The fields as they were read or last saved.
+    pub saved: Option<crate::settings::project::Fields>,
     /// Orca's Agent folder trust, saved as it is chosen.
     #[cfg(unix)]
     pub agents_ask_trust: bool,
@@ -97,7 +101,7 @@ impl FormatterFields {
 
     /// The formatter the fields ask for, with the program as it is on disk now.
     // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
-    fn chosen(&self) -> io::Result<Option<Formatter>> {
+    pub(crate) fn chosen(&self) -> io::Result<Option<Formatter>> {
         let words = |text: &str| {
             text.split_whitespace()
                 .map(str::to_owned)
@@ -3504,7 +3508,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.settings_project = Some(self.project_page(project));
+                self.open_project_page(project);
             }
             None => {}
         }
@@ -4114,6 +4118,9 @@ impl Desktop {
 
     /// Shows the open prompt and carries out its answer.
     pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        if self.deletion_dialog(ctx) {
+            return;
+        }
         // What removing a project leaves behind, counted before the dialog borrows the prompt.
         let removal = match &self.prompt {
             Some(Prompt::RemoveProject(project)) => {
@@ -4129,9 +4136,11 @@ impl Desktop {
             _ => None,
         };
         let mut held = force_delete::Held::default();
+        let mut below = deletion::Below::default();
         if let Some(Prompt::Delete(plan, force)) = &self.prompt {
             let path = plan.workspace.path.clone();
             held = self.held_in(&path);
+            below = self.below(plan);
             // Only once the ordinary deletion is known to be refused, and by more than children.
             if force.is_none() && (!plan.removable_without_children || !held.unsaved.is_empty()) {
                 let opened = force_delete::ForceDelete::open(ctx, self, &path, &held);
@@ -4291,6 +4300,9 @@ impl Desktop {
                                  in the repository."
                                     .into(),
                             );
+                            if !held.terminals.is_empty() {
+                                quiet(ui, deletion::stopped(held.terminals.len()));
+                            }
                             (Some("Delete worktree"), true)
                         } else {
                             if plan.dirty_or_ignored {
@@ -4309,8 +4321,8 @@ impl Desktop {
                                 quiet(
                                     ui,
                                     format!(
-                                        "{} workspaces are nested under it.",
-                                        plan.children.len()
+                                        "{} nested under it.",
+                                        plural(below.worktrees, "workspace is", "workspaces are")
                                     ),
                                 );
                             }
@@ -4330,6 +4342,10 @@ impl Desktop {
                                     && plan.removable_without_children
                                     && force.is_none();
                             if only_children {
+                                if !held.terminals.is_empty() {
+                                    quiet(ui, deletion::stopped(held.terminals.len()));
+                                }
+                                quiet(ui, below.go_too());
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
                                     if controls::destructive_button(ui, true, "Delete all").clicked() {
@@ -4466,7 +4482,7 @@ impl Desktop {
             && let Some(Prompt::Delete(plan, _)) = self.prompt.take()
         {
             let path = plan.workspace.path.clone();
-            if let Err(e) = self.delete_with_children(plan, delete_all) {
+            if let Err(e) = self.delete_worktree(ctx, plan, Some(delete_all)) {
                 self.card_notices.insert(path, e.to_string());
             }
             return;
@@ -4512,7 +4528,7 @@ impl Desktop {
             }
             Some(Prompt::Delete(plan, _)) => {
                 let path = plan.workspace.path.clone();
-                match self.delete_worktree(plan) {
+                match self.delete_worktree(ctx, plan, None) {
                     // A removal that failed once the dialog closed is told on its card, as Orca's.
                     Err(e) if self.prompt.is_none() => {
                         self.card_notices.insert(path, e.to_string());
@@ -4579,7 +4595,7 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
-        ProjectPage {
+        let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
             setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
             mcp: Default::default(),
@@ -4599,21 +4615,24 @@ impl Desktop {
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
             project,
-        }
+            saved: None,
+        };
+        page.saved = Some(page.fields());
+        page
     }
 
+    /// Without a `formatter`, the one chosen before stays.
     pub(crate) fn save_project(
         &mut self,
         project: &Project,
         name: &str,
         base: &str,
-        formatter: &FormatterFields,
+        formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
     ) -> io::Result<()> {
-        // Checked before anything is written: a refused program changes nothing.
-        let formatter = formatter.chosen()?;
         if project.kind == ProjectKind::Git {
-            let stored = self.store.repo_settings(&project.path)?.sparse_presets;
+            let settings = self.store.repo_settings(&project.path)?;
+            let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
                 .filter(|(name, _)| !name.trim().is_empty())
@@ -4627,6 +4646,18 @@ impl Desktop {
                     (name.trim().to_owned(), dirs)
                 })
                 .collect();
+            let typed = |(name, dirs): &&(String, String)| {
+                !name.trim().is_empty() || !dirs.trim().is_empty()
+            };
+            if wanted.len() < presets.iter().filter(typed).count() {
+                return Err(io::Error::other(
+                    "Give each sparse checkout preset a name of its own.",
+                ));
+            }
+            let base = (!base.is_empty()).then_some(base);
+            if settings.base_ref.as_deref() != base {
+                self.store.set_base(&project.path, base)?;
+            }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
                 self.store.sparse_preset(&project.path, name, None)?;
             }
@@ -4637,70 +4668,21 @@ impl Desktop {
                 self.store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
-        if self.store.formatter(&project.path)? != formatter {
+        if let Some(formatter) = formatter
+            && self.store.formatter(&project.path)? != formatter
+        {
             self.store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
             self.store.rename_project(&project.path, name)?;
-        }
-        if project.kind == ProjectKind::Git {
-            self.store
-                .set_base(&project.path, (!base.is_empty()).then_some(base))?;
-        }
-        self.next = Some(Navigation::Refresh);
-        Ok(())
-    }
-
-    /// Stops the worktree's sessions and removes its checkout.
-    /// Deletes a worktree that has children: with `delete_all` they go first, each as it
-    /// would be deleted alone, else they are detached and stay as workspaces of their own.
-    fn delete_with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
-        let Some(project) = self.project.clone() else {
-            return Err(io::Error::other("No project is open."));
-        };
-        // The worktree chosen is still the one there before its children are touched.
-        let unchanged = |plan_now: &Removal| plan_now.workspace.head == plan.workspace.head;
-        let changed = || {
-            io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
-        };
-        // Before any child is touched, the worktree is read again: still the one chosen, with
-        // the same children, and nothing but them holding it, unsaved edits included.
-        let now = self.store.preview_removal(&project, &plan.workspace.path)?;
-        let same_children = {
-            let (mut was, mut is) = (plan.children.clone(), now.children.clone());
-            was.sort();
-            is.sort();
-            was == is
-        };
-        if !unchanged(&now) || !same_children {
-            return Err(changed());
-        }
-        if !now.removable_without_children || self.unsaved_in(&plan.workspace.path) {
-            return Err(io::Error::other(
-                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
-            ));
-        }
-        if delete_all {
-            // Every worktree below is checked before any is touched, then they go deepest first.
-            self.check_below(&project, &plan.children)?;
-            self.delete_below(&project, &plan.children)?;
-        } else {
-            for child in &plan.children {
-                self.store.set_parent(&project, child, None)?;
+            // Not a refresh, which opens the workspace again and asks about unsaved files.
+            let open = self.project.iter_mut().chain(&mut self.projects);
+            for known in open.filter(|p| p.path == project.path) {
+                known.name = name.trim().to_owned();
             }
         }
-        // Read again: with its children gone or detached, it can go as any other, as long as
-        // it is still the checkout that was chosen.
-        let again = self.store.preview_removal(&project, &plan.workspace.path)?;
-        if !unchanged(&again) {
-            return Err(changed());
-        }
-        if !again.removable {
-            return Err(io::Error::other(
-                "It still cannot be deleted: resolve what holds it.",
-            ));
-        }
-        self.delete_worktree(again)
+        self.listings_stale = true;
+        Ok(())
     }
 
     /// Whether `workspace` is the open one and its editor holds unsaved edits, which the store
@@ -4709,60 +4691,11 @@ impl Desktop {
         self.workspace.as_deref() == Some(workspace) && self.has_edits()
     }
 
-    /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
-    /// as the store judges, and with unsaved edits in the editor.
-    fn check_below(&self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(project, child)?;
-            if !plan.removable_without_children || self.unsaved_in(child) {
-                return Err(io::Error::other(format!(
-                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
-                    child.display()
-                )));
-            }
-            self.check_below(project, &plan.children)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes the worktrees below, each after its own children.
-    fn delete_below(&mut self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(project, child)?;
-            self.delete_below(project, &plan.children)?;
-            let plan = self.store.preview_removal(project, child)?;
-            if !plan.removable {
-                return Err(io::Error::other(format!(
-                    "{} cannot be deleted: resolve what holds it, then delete again.",
-                    child.display()
-                )));
-            }
-            self.delete_worktree(plan)?;
-        }
-        Ok(())
-    }
-
-    fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
-        let path = &plan.workspace.path;
-        if self.workspace.as_ref() == Some(path) && self.has_edits() {
-            let refused = io::Error::other("Save or discard your edits in this worktree first.");
-            self.prompt = Some(Prompt::Delete(plan, None));
-            return Err(refused);
-        }
-        let (Some(project), Some(head)) = (&self.project, &plan.workspace.head) else {
-            return Err(io::Error::other(
-                "The worktree has no commit to check against.",
-            ));
-        };
-        self.store.remove_linked_worktree(project, path, head)?;
-        self.forget_worktree(path);
-        Ok(())
-    }
-
     /// Lets go of a worktree whose checkout is gone, and reads the workspaces again.
     fn forget_worktree(&mut self, path: &Path) {
         self.let_go(path);
-        self.next = Some(Navigation::Refresh);
+        // What waited for the deletion, such as closing, stays.
+        self.next.get_or_insert(Navigation::Refresh);
     }
 
     fn let_go(&mut self, path: &Path) {
