@@ -22,6 +22,7 @@ use std::{
 
 pub(super) mod acp;
 pub(super) mod codex;
+pub mod form;
 
 const POLL: Duration = Duration::from_millis(200);
 /// A card has to show all of what would run.
@@ -47,6 +48,12 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             UPDATE chat_asks SET state='closed',request=NULL
                 WHERE session=NEW.session AND state IN ('pending','answered');
             DELETE FROM chat_ask_turns WHERE session=NEW.session;
+         END;
+         -- What a user typed is kept only until the worker took it.
+         CREATE TRIGGER IF NOT EXISTS forget_chat_answers AFTER UPDATE OF state ON chat_asks
+            WHEN NEW.state IN ('done','closed') AND NEW.answer IS NOT NULL
+         BEGIN
+            UPDATE chat_asks SET answer=NULL WHERE item=NEW.item;
          END;",
     )
     .map_err(db_err)
@@ -90,6 +97,8 @@ pub enum Wants {
     Tool(Tool),
     Questions(Vec<Question>),
     Plan(Plan),
+    Form(form::Form),
+    Page(form::Page),
 }
 
 /// The plan Claude would go on with. [`Answer::Once`] approves it, [`Answer::Deny`] keeps it
@@ -117,7 +126,9 @@ pub enum Answer {
     Deny(Option<String>),
     /// One for each question; an empty one is skipped.
     Picked(Vec<Picked>),
-    /// Questions closed without an answer.
+    /// One for each field of a form.
+    Filled(Vec<form::Entry>),
+    /// Closed without an answer.
     Dismiss,
 }
 
@@ -243,6 +254,9 @@ impl Wants {
                 asked.join(" · ")
             }
             Self::Plan(_) => "Claude's plan".to_owned(),
+            Self::Form(form::Form { server, .. }) | Self::Page(form::Page { server, .. }) => {
+                format!("a request from the MCP server {server}")
+            }
         }
     }
 
@@ -273,7 +287,7 @@ impl Wants {
                 format!("You answered: {}", said.collect::<Vec<_>>().join("\n"))
             }
             (Self::Questions(_), Answer::Dismiss) => format!("You dismissed: {}", self.label()),
-            _ => return None,
+            _ => return form::said(self, answer),
         })
     }
 }
@@ -831,6 +845,8 @@ impl Chats {
             Some((state, Some(answer))) if state == "answered" => answer,
             _ => return Ok(Some(refused)),
         };
+        // Freed space in the file must not keep what was typed.
+        let _ = self.db.pragma_update(None, "secure_delete", true);
         // Only for the very request the user was shown.
         let taken = self
             .db

@@ -1,6 +1,7 @@
 //! What Codex asks in a turn over its app-server: to run a command, to change files, for more
-//! permissions, and its questions. A request is kept as `method`, `params` and, for a file change,
-//! the `changes` its item named. A yes grants only what the card shows, and only for this once or
+//! permissions, its questions, and what its MCP servers ask for. A request is kept as `method`,
+//! `params` and, for a file change, the `changes` its item named, or for a tool of an MCP server
+//! the `call`. A yes grants only what the card shows, and only for this once or
 //! for the turn: what Codex offers for the whole session or for good is not taken. The desk that
 //! waits for the answers also sends the user's messages into the turn, and serves the agents of
 //! `asks/acp.rs`.
@@ -13,6 +14,7 @@ const FILES: &str = "item/fileChange/requestApproval";
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const QUESTIONS: &str = "item/tool/requestUserInput";
 const ELICITATION: &str = "mcpServer/elicitation/request";
+const MCP_CALL: &str = "mcp_tool_call";
 
 /// Fields that grant nothing with the answers given here.
 const PLAIN: [&str; 12] = [
@@ -91,7 +93,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         }
         Some(QUESTIONS) => return questions(&params["questions"]),
         Some(acp::METHOD) => return acp::read(request),
-        Some(ELICITATION) => return Err("Ruca cannot show what an MCP server asks for yet"),
+        Some(ELICITATION) => return elicitation(request),
         _ => return Err("Ruca does not know this kind of request"),
     };
     if let Some(cwd) = text(&params["cwd"]) {
@@ -111,6 +113,57 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         input,
         once: turn.is_empty(),
         turn,
+        words: false,
+    }))
+}
+
+/// A server's own request, or Codex's for leave to call one of the server's tools. A server can
+/// claim to be the second, so that one is read from the call Codex announced.
+fn elicitation(request: &Value) -> Result<Wants, &'static str> {
+    let (params, about) = (&request["params"], &request["params"]["_meta"]);
+    let fields = params["requestedSchema"]["properties"].as_object();
+    match &about["codex_approval_kind"] {
+        Value::Null => return form::read(&params["serverName"], params),
+        kind if kind != MCP_CALL => return Err("Ruca does not know this kind of request"),
+        _ if params["mode"] == "url" || fields.is_some_and(|fields| !fields.is_empty()) => {
+            return form::read(&params["serverName"], params);
+        }
+        _ => {}
+    }
+    let call = &request["call"];
+    let (Some(server), Some(tool)) = (text(&call["server"]), text(&call["tool"])) else {
+        return Err("it asks for a tool of an MCP server that Codex did not say it would use");
+    };
+    let mut input = match &call["arguments"] {
+        Value::Null => vec![],
+        Value::Object(given) => arguments(given),
+        other => vec![("input".to_owned(), other.to_string())],
+    };
+    let said = text(&about["tool_description"]);
+    input.extend(said.map(|said| ("the server says of this tool".to_owned(), said)));
+    // A field of a later version is shown as it is.
+    let known = [
+        "codex_approval_kind",
+        "persist",
+        "tool_name",
+        "tool_title",
+        "tool_description",
+        "tool_annotations",
+        "tool_params",
+        "tool_params_display",
+    ];
+    let rest = about.as_object().into_iter().flatten();
+    let rest = rest.filter(|(key, value)| !known.contains(&key.as_str()) && !value.is_null());
+    input.extend(rest.map(|(key, value)| (key.clone(), value.to_string())));
+    Ok(Wants::Tool(Tool {
+        title: None,
+        name: format!("{tool} of the MCP server {server}"),
+        description: None,
+        reason: None,
+        path: None,
+        input,
+        turn: vec![],
+        once: true,
         words: false,
     }))
 }
@@ -233,6 +286,10 @@ pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
         return refusal(request);
     };
     match (wants, answer) {
+        (wants @ (Wants::Form(_) | Wants::Page(_)), answer) => form::reply(&wants, answer),
+        (Wants::Tool(_), Answer::Once) if request["method"] == ELICITATION => {
+            json!({"action":"accept","content":null,"_meta":null})
+        }
         (Wants::Tool(_), Answer::Once) => json!({"decision":"accept"}),
         (Wants::Tool(_), Answer::Turn) => {
             let mut granted = request["params"]["permissions"].clone();
@@ -274,6 +331,10 @@ pub(in crate::chat) struct Asker {
     thread: String,
     /// What each file change under way would do, by its thread and item.
     changes: HashMap<(String, String), Value>,
+    /// The calls of MCP servers' tools under way, by the same.
+    calls: HashMap<(String, String), Value>,
+    /// What servers asked during their calls: the request, its thread and its server.
+    asked: Vec<(Value, String, Value)>,
 }
 
 pub(super) enum Said {
@@ -305,6 +366,8 @@ impl Asker {
             said,
             thread,
             changes: HashMap::new(),
+            calls: HashMap::new(),
+            asked: vec![],
         };
         (asker, thread::spawn(work))
     }
@@ -337,8 +400,17 @@ impl Asker {
                     .insert(of(&params["itemId"]), params["changes"].clone());
                 return false;
             }
+            (Some("item/started"), _) if params["item"]["type"] == "mcpToolCall" => {
+                let item = &params["item"];
+                self.calls.insert(of(&item["id"]), item.clone());
+                return false;
+            }
             (Some("item/completed"), _) => {
-                self.changes.remove(&of(&params["item"]["id"]));
+                let at = of(&params["item"]["id"]);
+                self.changes.remove(&at);
+                if let Some(call) = self.calls.remove(&at) {
+                    self.over(&at.0, &call["server"]);
+                }
                 return false;
             }
             (Some(method), id) if !id.is_null() => {
@@ -346,6 +418,9 @@ impl Asker {
                 if method == FILES {
                     let changes = self.changes.get(&of(&params["itemId"]));
                     request["changes"] = changes.cloned().unwrap_or_default();
+                } else if method == ELICITATION {
+                    let (thread, _) = of(&Value::Null);
+                    self.elicited(id, thread, &mut request);
                 }
                 if params["threadId"]
                     .as_str()
@@ -360,6 +435,51 @@ impl Asker {
         // It fails only once the server's input is gone, which its reader sees too.
         let _ = self.said.send(said);
         true
+    }
+}
+
+impl Asker {
+    fn elicited(&mut self, id: &Value, thread: String, request: &mut Value) {
+        let (server, about) = (
+            &request["params"]["serverName"],
+            &request["params"]["_meta"],
+        );
+        let calls = self.calls.iter().filter(|((of, _), _)| *of == thread);
+        let mut calls = calls
+            .map(|(_, call)| call)
+            .filter(|call| call["server"] == *server)
+            .peekable();
+        let during = calls.peek().is_some();
+        let given = |arguments: &Value| match arguments {
+            Value::Null => json!({}),
+            arguments => arguments.clone(),
+        };
+        let call = calls.find(|call| {
+            call["tool"] == about["tool_name"]
+                && given(&call["arguments"]) == given(&about["tool_params"])
+        });
+        let call = call
+            .filter(|_| about["codex_approval_kind"] == MCP_CALL)
+            .map(|call| json!({"server":server,"tool":call["tool"],"arguments":call["arguments"]}));
+        if during {
+            self.asked.push((id.clone(), thread, server.clone()));
+        }
+        if let Some(call) = call {
+            request["call"] = call;
+        }
+    }
+
+    /// Codex does not tell when a server takes back what it asked. Once the last call to the
+    /// server has ended, nobody waits for the answer.
+    fn over(&mut self, thread: &str, server: &Value) {
+        let mut calls = self.calls.iter();
+        if calls.any(|((of, _), call)| of == thread && call["server"] == *server) {
+            return;
+        }
+        let gone = |(_, of, by): &mut (Value, String, Value)| of == thread && by == server;
+        for (id, ..) in self.asked.extract_if(.., gone) {
+            let _ = self.said.send(Said::Withdrawn(id));
+        }
     }
 }
 
