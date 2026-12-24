@@ -10,9 +10,13 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
+    time::{Duration, Instant},
 };
 
 const LOCK: &str = "desktop.json.lock";
+/// How long the time a workspace was last active may wait. It moves every second while a program
+/// prints, and each write waits for the disk on the UI thread.
+const ACTIVITY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct WindowWrites {
@@ -21,6 +25,7 @@ pub(crate) struct WindowWrites {
     last: Option<Vec<u8>>,
     /// `Desktop::saved` holds a tab that the file does not.
     ahead: bool,
+    stored: Option<Instant>,
     stopped: Option<&'static str>,
     exit_context: Option<egui::Context>,
     recovery: recovery::Recovery,
@@ -108,7 +113,22 @@ impl WindowWrites {
             replace(profile, &bytes)?;
         }
         self.last = Some(bytes);
+        self.stored = Some(Instant::now());
         Ok(())
+    }
+
+    /// Whether nothing but the times of activity moved since a recent write.
+    fn can_wait(&self, saved: &Saved, now: &Saved) -> bool {
+        if self.ahead || self.stored.is_none_or(|at| at.elapsed() >= ACTIVITY) {
+            return false;
+        }
+        let mut still = now.clone();
+        for (key, strip) in &mut still.workspaces {
+            if let Some(old) = saved.workspaces.get(key) {
+                strip.last_activity_at = old.last_activity_at;
+            }
+        }
+        still == *saved
     }
 }
 
@@ -126,6 +146,9 @@ impl Desktop {
         // legacy map in desktop.json, even if an external edit is invalid.
         now.settings.shortcuts.clone_from(&self.keybindings.legacy);
         if !retry && now == self.saved && !self.window_writes.ahead {
+            return;
+        }
+        if !retry && self.window_writes.can_wait(&self.saved, &now) {
             return;
         }
         match self.window_writes.store(self.store.profile_dir(), &now) {
@@ -170,6 +193,23 @@ impl Desktop {
         Ok(())
     }
 
+    /// Drop what is remembered of a workspace that is gone. A new one made at its path must not
+    /// open with the other's tabs, terminals and notes.
+    pub(crate) fn forget_workspace(&mut self, workspace: &Path) {
+        if let Some(key) = self.saved.workspace_key(workspace).map(str::to_owned) {
+            self.saved.workspaces.remove(&key);
+            self.window_writes.ahead = true;
+        }
+        self.review.notes.remove(workspace);
+        self.review.comparisons.remove(workspace);
+        self.graphs.remove(workspace);
+        self.conflict_reviews.remove(workspace);
+        if let Some(key) = workspace.to_str() {
+            self.settings.muted_workspaces.retain(|muted| muted != key);
+            self.legacy_pane_owners.retain(|_, owner| owner != key);
+        }
+    }
+
     /// Write the state at once, and say why when that is not possible. The file is compared
     /// with the one this window knows even when there is nothing new to write.
     pub(crate) fn save_now(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
@@ -212,6 +252,10 @@ impl Desktop {
     pub(crate) fn finish_window_writes(&mut self) {
         if let Some(ctx) = self.window_writes.exit_context.take() {
             self.take_imported_themes(&ctx, std::time::Duration::from_secs(2));
+            // The times of activity that were waiting go with it. What stopped saving may be over,
+            // and a newer file is still not written over.
+            self.window_writes.ahead = true;
+            self.window_writes.stopped = None;
             self.save_state(&ctx);
         }
     }
