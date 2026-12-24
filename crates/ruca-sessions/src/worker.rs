@@ -1,5 +1,6 @@
 use super::*;
 use ruca_terminal::PtySession;
+use rusqlite::Transaction;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -32,7 +33,7 @@ pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
 fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     #[cfg(windows)]
     bind_process_tree()?;
-    let mut journal = connect(&session.directory.join("session.sqlite3"), false)?;
+    let journal = connect(&session.directory.join("session.sqlite3"), false)?;
     journal.execute_batch("CREATE TABLE IF NOT EXISTS journal_cursor(id INTEGER PRIMARY KEY CHECK(id=1), completed INTEGER NOT NULL); INSERT OR IGNORE INTO journal_cursor VALUES(1,0)").map_err(db_err)?;
     let dirty = Arc::new(AtomicBool::new(true));
     let notify = dirty.clone();
@@ -60,23 +61,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         &boot.argv,
         boot.interactive_workspace && session.has_keyboard,
         move |bytes| {
-            let tx = journal
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(db_err)?;
-            let lines = bytes.iter().filter(|&&b| b == b'\n').count();
-            if lines != 0 {
-                tx.execute("UPDATE journal_cursor SET completed=completed+?", [lines])
-                    .map_err(db_err)?;
-            }
-            tx.execute("INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",[bytes]).map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
-                [JOURNAL_LIMIT],
-            )
-            .map_err(db_err)?;
-            tx.execute("UPDATE workspace_activity SET last_output_at = ?", [now()])
-                .map_err(db_err)?;
-            tx.commit().map_err(db_err)?;
+            // The program waits at its full pipe meanwhile, as it does for a slow terminal.
+            outlast(|| stopping(&journal), || record(&journal, bytes))?;
             logged.fetch_add(bytes.len() as u64, Ordering::Release);
             Ok(())
         },
@@ -125,7 +111,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             "SELECT stop,0 FROM session",
         )
     };
-    let db = &mut session.db;
+    let db = &session.db;
     if db.execute(start, []).map_err(db_err)? != 1 {
         return Err(io::Error::other("session startup cancelled"));
     }
@@ -157,8 +143,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         }
         if reset {
             // Claim before capture so a click racing the snapshot stays pending.
-            db.execute("UPDATE session SET reset_pending=0", [])
-                .map_err(db_err)?;
+            let claim = || db.execute("UPDATE session SET reset_pending=0", []);
+            outlast(|| stopping(db), claim)?;
             snapshot(db, &pty, &position, true)?;
         }
         if let Some(error) = pty.take_io_error() {
@@ -223,28 +209,25 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 None
             };
             if remote || pending.is_some() {
-                let tx = db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(db_err)?;
-                if let Some((rows, cols)) = new_size {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO size(id,rows,cols) VALUES(1,?,?)",
-                        params![rows, cols],
-                    )
-                    .map_err(db_err)?;
-                }
-                if let Some(pending) = pending {
-                    tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])
-                        .map_err(db_err)?;
-                }
-                tx.execute("DELETE FROM input WHERE id=?", [id])
-                    .map_err(db_err)?;
-                tx.execute("DELETE FROM control_pending WHERE input_id=?", [id])
-                    .map_err(db_err)?;
-                tx.commit().map_err(db_err)?;
+                let taken = || {
+                    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+                    if let Some((rows, cols)) = new_size {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO size(id,rows,cols) VALUES(1,?,?)",
+                            params![rows, cols],
+                        )?;
+                    }
+                    if let Some(pending) = pending {
+                        tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])?;
+                    }
+                    tx.execute("DELETE FROM input WHERE id=?", [id])?;
+                    tx.execute("DELETE FROM control_pending WHERE input_id=?", [id])?;
+                    tx.commit()
+                };
+                outlast(|| stopping(db), taken)?;
             } else {
-                db.execute("DELETE FROM input WHERE id=?", [id])
-                    .map_err(db_err)?;
+                let taken = || db.execute("DELETE FROM input WHERE id=?", [id]);
+                outlast(|| stopping(db), taken)?;
             }
         }
         if exit.is_none()
@@ -264,13 +247,38 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     };
     snapshot(db, &pty, &position, false)?;
     drop(pty);
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_err)?;
-    tx.execute("DELETE FROM input", []).map_err(db_err)?;
-    tx.execute("UPDATE session SET state=?,code=?", params![state, code])
-        .map_err(db_err)?;
-    tx.commit().map_err(db_err)
+    let end = || {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM input", [])?;
+        tx.execute("UPDATE session SET state=?,code=?", params![state, code])?;
+        tx.commit()
+    };
+    outlast(|| stopping(db), end)
+}
+
+/// Whether the session was told to stop, which a write that waits must not outlast.
+fn stopping(db: &Connection) -> bool {
+    db.query_row("SELECT stop FROM session", [], |r| r.get(0))
+        .unwrap_or(true)
+}
+
+/// Adds what the program printed to the journal, all of it or nothing.
+fn record(journal: &Connection, bytes: &[u8]) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(journal, TransactionBehavior::Immediate)?;
+    let lines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if lines != 0 {
+        tx.execute("UPDATE journal_cursor SET completed=completed+?", [lines])?;
+    }
+    tx.execute(
+        "INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",
+        [bytes],
+    )?;
+    tx.execute(
+        "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
+        [JOURNAL_LIMIT],
+    )?;
+    tx.execute("UPDATE workspace_activity SET last_output_at = ?", [now()])?;
+    tx.commit()
 }
 
 /// Whether the program asked for time to end what its signal would leave running.
@@ -319,9 +327,8 @@ fn snapshot(
         }
     };
     let values = params![rows, cols, bytes, position, flags];
-    db.execute(sql, &values[..if flags.is_some() { 5 } else { 4 }])
-        .map_err(db_err)?;
-    Ok(())
+    let values = &values[..if flags.is_some() { 5 } else { 4 }];
+    outlast(|| stopping(db), || db.execute(sql, values)).map(drop)
 }
 
 /// A per-session job keeps a stopped or crashed Windows owner from orphaning its provider.
@@ -362,5 +369,63 @@ pub(crate) fn process_tree(
             return Err(io::Error::last_os_error());
         }
         Ok(job)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_waits_for_space_on_a_full_disk_until_the_session_is_stopped() -> io::Result<()> {
+        for stop in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().canonicalize()?.join("session.sqlite3");
+            let journal = connect(&path, true)?;
+            journal
+                .execute_batch(
+                    "PRAGMA journal_mode=WAL;
+                    CREATE TABLE session(stop INTEGER); INSERT INTO session VALUES(0);
+                    CREATE TABLE journal_cursor(completed INTEGER); INSERT INTO journal_cursor VALUES(0);
+                    CREATE TABLE output(end INTEGER PRIMARY KEY,data BLOB NOT NULL);
+                    CREATE TABLE workspace_activity(last_output_at INTEGER);
+                    CREATE TABLE others(data BLOB); INSERT INTO others VALUES(zeroblob(1000000));",
+                )
+                .map_err(db_err)?;
+            let pages: i64 = journal
+                .query_row("PRAGMA page_count", [], |r| r.get(0))
+                .map_err(db_err)?;
+            // SQLite answers a file at this limit as it does a full disk.
+            journal
+                .query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))
+                .map_err(db_err)?;
+            let full = record(&journal, &[b'x'; 65536]).unwrap_err();
+            assert_eq!(
+                full.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DiskFull)
+            );
+            let other = connect(&path, false)?;
+            let printing = thread::spawn(move || {
+                outlast(|| stopping(&journal), || record(&journal, &[b'\n'; 65536]))
+            });
+            thread::sleep(Duration::from_millis(400));
+            assert!(!printing.is_finished());
+            let change = if stop {
+                "UPDATE session SET stop=1"
+            } else {
+                "DELETE FROM others"
+            };
+            other.execute(change, []).map_err(db_err)?;
+            assert_eq!(printing.join().unwrap().is_err(), stop);
+            let kept: (i64, i64) = other
+                .query_row(
+                    "SELECT coalesce(max(end),0),(SELECT completed FROM journal_cursor) FROM output",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(db_err)?;
+            assert_eq!(kept, if stop { (0, 0) } else { (65536, 65536) });
+        }
+        Ok(())
     }
 }

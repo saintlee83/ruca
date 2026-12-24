@@ -72,6 +72,25 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
+/// Repeats a write while the disk is full or another process holds the database: neither may end
+/// a running program or lose what it said.
+fn outlast<T>(
+    given_up: impl Fn() -> bool,
+    mut write: impl FnMut() -> rusqlite::Result<T>,
+) -> io::Result<T> {
+    use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
+    loop {
+        match write() {
+            Err(e)
+                if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy))
+                    && !given_up() =>
+            {
+                thread::sleep(Duration::from_millis(250));
+            }
+            done => return done.map_err(db_err),
+        }
+    }
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -324,12 +343,41 @@ impl Store {
             else {
                 continue;
             };
-            // Published directories always have a complete schema.
-            let session = self.open(id)?;
-            result.push((session.info()?, extra(&session)?));
+            let row = self
+                .open(id)
+                .and_then(|session| Ok((session.info()?, extra(&session)?)));
+            match row {
+                Ok(row) => result.push(row),
+                // One damaged record must not hide every other terminal.
+                Err(e) if self.damaged(id, &e) => {}
+                Err(e) => return Err(e),
+            }
         }
         result.sort_by_key(|(i, _)| std::cmp::Reverse((i.created_ms, i.id)));
         Ok(result)
+    }
+
+    /// Whether a session's own files are why it cannot be read, and no worker holds it.
+    fn damaged(&self, id: Uuid, error: &io::Error) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let directory = self.root.join(id.to_string());
+        let missing = |name: &str| {
+            let meta = fs::metadata(directory.join(name));
+            meta.map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |m| !m.is_file())
+        };
+        let code = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+            .and_then(rusqlite::Error::sqlite_error_code);
+        if missing("owner.lock") {
+            return true;
+        }
+        let database = directory.join("session.sqlite3");
+        (matches!(code, Some(DatabaseCorrupt | NotADatabase))
+            || missing("session.sqlite3")
+            || fs::metadata(database).is_ok_and(|m| m.len() == 0))
+            && fs::File::open(directory.join("owner.lock"))
+                .is_ok_and(|lock| lock.try_lock().is_ok())
     }
 
     pub fn start(&self, cwd: &Path, argv: &[OsString], worker_exe: &Path) -> io::Result<Session> {
