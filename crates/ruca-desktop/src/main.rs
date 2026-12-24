@@ -23,6 +23,7 @@ mod document;
 mod explorer;
 mod file_icons;
 mod find;
+mod focus;
 mod format;
 mod github_refresh;
 mod history;
@@ -3491,6 +3492,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        focus::begin(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
@@ -3737,6 +3739,7 @@ impl Desktop {
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        focus::finish(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());

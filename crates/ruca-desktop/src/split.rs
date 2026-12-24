@@ -921,7 +921,7 @@ fn header(
                         ui,
                         &beside,
                         theme::sans(11.0),
-                        theme::on_pane(surface, 0.28, 0.34),
+                        theme::on_pane(surface, 0.49, 0.59),
                         f32::INFINITY,
                     );
                     if line.size().x <= room && room >= 48.0 {
@@ -929,20 +929,26 @@ fn header(
                         ui.label(
                             RichText::new(&beside)
                                 .font(theme::sans(11.0))
-                                .color(theme::on_pane(surface, 0.28, 0.34)),
+                                .color(theme::on_pane(surface, 0.49, 0.59)),
                         );
                     }
                 }
                 // The rest of the header belongs to the title: its menu opens anywhere on it.
                 let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                let name = format!("Rename pane {title}");
+                rest.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                });
+                let focused = rest.clone();
                 let bar = match said {
                     Some(label) => label | rest,
                     None => rest,
                 }
                 .on_hover_text(format!("Edit pane title: {title}"));
-                if bar.double_clicked() {
+                if bar.double_clicked() || focused.has_focus() && focused.clicked() {
                     terminal.naming = Some(title.clone());
                 }
+                crate::focus::menu_key(&focused, egui::Popup::default_response_id(&bar));
                 bar.context_menu(|ui| {
                     context_items(ui, terminal, workspace, action);
                     ui.separator();
@@ -954,7 +960,7 @@ fn header(
 }
 
 fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
-    let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::drag());
+    let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::DRAG);
     let handle = handle.on_hover_text("Drag to move the pane");
     handle.dnd_set_drag_payload(terminal.id());
     let ink = theme::palette(ui.ctx()).muted_foreground;

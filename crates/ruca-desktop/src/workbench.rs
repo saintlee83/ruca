@@ -445,9 +445,12 @@ fn tab_button(
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
-    if let Some(state) = &tab.tooltip {
+    // The close button's dot says to the eye that a tab is not saved.
+    let unsaved = tab.dirty.then_some("Unsaved changes");
+    let state: Vec<_> = unsaved.into_iter().chain(tab.tooltip.as_deref()).collect();
+    if !state.is_empty() {
         ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_description(state.clone()));
+            .accesskit_node_builder(response.id, |node| node.set_description(state.join(". ")));
     }
     let pill = Rect::from_center_size(rect.center(), vec2(width, theme::PILL_HEIGHT));
     let close_rect =
@@ -504,7 +507,12 @@ fn tab_button(
         let mut x = pill.left() + 8.0;
         let glyph = |x: f32| Rect::from_min_size(pos2(x, pill.center().y - 6.0), vec2(12.0, 12.0));
         if waiting {
-            icons::paint(painter, glyph(x), Icon::Bell, icons::AMBER);
+            let bell = if p.dark {
+                icons::AMBER
+            } else {
+                p.status_warning
+            };
+            icons::paint(painter, glyph(x), Icon::Bell, bell);
             x += 16.0;
         } else if tab.working {
             let time = ui.input(|i| i.time);
@@ -1208,7 +1216,8 @@ impl Desktop {
             _ => "",
         };
         // Escape leaves the page unless a field or a menu is taking the keys.
-        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let free = ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx());
         let escape = free
             && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
             && !(self.page == Page::Skills && self.skills.owns_escape())
@@ -2795,6 +2804,7 @@ impl Desktop {
                                 .font(theme::mono(12.0))
                                 .desired_width(240.0),
                         );
+                        controls::name(&field, "File name");
                         if !field.has_focus() && !field.lost_focus() {
                             field.request_focus();
                         }
@@ -2819,6 +2829,10 @@ impl Desktop {
                             .sense(egui::Sense::click()),
                         )
                         .on_hover_text(format!("Rename file {name}"));
+                    // Not named a button: its tab is one of the same name.
+                    ui.ctx().accesskit_node_builder(path.id, |node| {
+                        node.set_description("Rename file");
+                    });
                     if path.clicked() {
                         header_rename = Some(name);
                     }
@@ -3363,7 +3377,7 @@ impl Desktop {
                                 egui::Align2::RIGHT_CENTER,
                                 line,
                                 font.clone(),
-                                p.muted_foreground.gamma_multiply(0.7),
+                                p.muted_foreground,
                             );
                             // Orca's gutter menu on the line's number.
                             let gutter = egui::Rect::from_x_y_ranges(
@@ -3373,7 +3387,8 @@ impl Desktop {
                             ui.interact(
                                 gutter,
                                 ui.id().with(("gutter", line)),
-                                egui::Sense::click(),
+                                // Tab would stop at every line of the file.
+                                egui::Sense::CLICK,
                             )
                             .context_menu(|ui| {
                                 for (label, kind) in [
@@ -3479,7 +3494,7 @@ impl Desktop {
                             egui::Align2::LEFT_CENTER,
                             said,
                             font.clone(),
-                            p.muted_foreground.gamma_multiply(0.8),
+                            p.muted_foreground,
                         );
                         ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
                             .on_hover_ui(|ui| crate::blame::card(ui, blame));

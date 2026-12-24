@@ -2429,7 +2429,10 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if let Some(at) = self.list_cursor {
+        // The keys belong to a dialog over the list, such as the one that deletes a card.
+        if let Some(at) = self.list_cursor
+            && ui.memory(|m| m.top_modal_layer().is_none())
+        {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
@@ -2914,6 +2917,7 @@ impl Desktop {
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
+                    controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
