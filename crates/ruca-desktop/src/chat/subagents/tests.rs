@@ -714,8 +714,17 @@ fn the_workers_of_a_chat_s_run_stand_first_and_lead_to_their_chats() -> io::Resu
         .unwrap();
         workers.push(chat);
     }
+    // One that waits for its worker counts for a few seconds only.
+    let waits = || {
+        let sql = "UPDATE turns SET created=? WHERE state='queued'";
+        db.execute(sql, [timing::now_ms().cast_signed()]).unwrap();
+    };
+    waits();
     let chip = "1 failed, 2 workers, 1 subagent, 1 background command running";
-    reread(&mut h, |h| drawn(h, chip));
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, chip)
+    });
     click(&mut h, chip);
     let failed = "Open the chat of Builder · Test, failed: Out of room";
     let running = "Open the chat of Builder · Build, running";
@@ -738,7 +747,10 @@ fn the_workers_of_a_chat_s_run_stand_first_and_lead_to_their_chats() -> io::Resu
         db.query_row("SELECT count(*) FROM chat_dock_cleared", [], |r| r.get(0))
             .unwrap()
     };
-    reread(&mut h, |_| cleared() == 1);
+    reread(&mut h, |_| {
+        waits();
+        cleared() == 1
+    });
     assert!(drawn(&h, left) && h.state().chat.error.is_none());
     Ok(())
 }
