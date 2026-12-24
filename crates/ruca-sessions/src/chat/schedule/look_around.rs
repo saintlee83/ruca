@@ -568,7 +568,7 @@ impl Chats {
                 "SELECT sw.chat,t.answer FROM bot_look_arounds l JOIN scheduled_work sw ON sw.schedule=l.schedule
                  JOIN schedule_run_turns r ON r.run=sw.chat JOIN turns t ON t.number=r.turn
                  WHERE l.bot=? AND t.state='completed'
-                   AND NOT EXISTS(SELECT 1 FROM bot_look_reads WHERE run=sw.chat) ORDER BY sw.slot",
+                   AND NOT EXISTS(SELECT 1 FROM bot_look_reads WHERE run=sw.chat) ORDER BY sw.rowid",
             )
             .map_err(db_err)?
             .query_map([bot.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))

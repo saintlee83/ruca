@@ -255,10 +255,7 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
         let Some(bot) = bots.iter().find(|b| b.id == schedule.bot) else {
             continue;
         };
-        let mut runs = chats.schedule_history(schedule.id, runs::PER_SCHEDULE)?;
-        // A delayed dispatch and a manual run can have differing slot and
-        // creation order. Last run always means the most recent actual launch.
-        runs.sort_by_key(|run| std::cmp::Reverse((run.created_ms, run.slot_ms, run.id)));
+        let runs = chats.schedule_history(schedule.id, runs::PER_SCHEDULE)?;
         rows.push(Row {
             schedule,
             workspace: bot.cwd.clone(),

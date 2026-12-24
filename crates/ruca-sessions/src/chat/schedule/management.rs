@@ -192,6 +192,8 @@ impl Chats {
         Ok(json!({"runs":rows,"nextBefore":next}))
     }
 
+    /// Newest first, by when they were claimed: a clock that was set back gives later runs lower
+    /// slots. `before` is the slot of the last run read.
     fn read_runs(
         &self,
         id: Uuid,
@@ -209,8 +211,10 @@ impl Chats {
                     "SELECT sw.slot,sw.chat,w.error,w.created,w.bot,c.cwd,
                     EXISTS(SELECT 1 FROM bots b WHERE b.id=w.bot AND b.cwd<>c.cwd)
                 FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat JOIN chats c ON c.id=w.chat
-                WHERE sw.schedule=?1 AND (?2 IS NULL OR sw.slot<?2) AND (?4 IS NULL OR w.bot=?4)
-                ORDER BY sw.slot DESC LIMIT ?3",
+                WHERE sw.schedule=?1 AND (?2 IS NULL OR sw.rowid<COALESCE(
+                        (SELECT rowid FROM scheduled_work WHERE schedule=?1 AND slot=?2),
+                        (SELECT max(rowid)+1 FROM scheduled_work WHERE schedule=?1 AND slot<?2))) AND (?4 IS NULL OR w.bot=?4)
+                ORDER BY sw.rowid DESC LIMIT ?3",
                 )
                 .map_err(db_err)?;
             q.query_map(
