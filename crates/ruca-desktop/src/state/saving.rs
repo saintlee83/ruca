@@ -170,6 +170,28 @@ impl Desktop {
         Ok(())
     }
 
+    /// Write the state at once, and say why when that is not possible. The file is compared
+    /// with the one this window knows even when there is nothing new to write.
+    pub(crate) fn save_now(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
+        if self.save_locked {
+            return Err("Ruca could not read its saved tabs. Look at its window.");
+        }
+        self.window_writes.ahead = true;
+        self.save_state(ctx);
+        self.window_writes.stopped.map_or(Ok(()), Err)
+    }
+
+    /// Take the strips and pane names of `now` for workspaces this window has not opened.
+    pub(crate) fn keep_strips(
+        &mut self,
+        ctx: &egui::Context,
+        now: Saved,
+    ) -> Result<(), &'static str> {
+        self.saved.workspaces = now.workspaces;
+        self.saved.pane_names = now.pane_names;
+        self.save_now(ctx)
+    }
+
     pub(crate) fn saving_notice(&mut self, ctx: &egui::Context) {
         let Some(detail) = self.window_writes.stopped else {
             return;

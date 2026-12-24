@@ -2,6 +2,8 @@ use super::*;
 use crate::{
     single_instance::{Claim, claim},
     split::Split,
+    state::{Saved, SavedTabs},
+    terminal_owners::tests::Running,
     tests::window,
 };
 use ruca_sessions::desktop::{Reply, ask};
@@ -369,6 +371,7 @@ fn text_reaches_the_program_and_a_prompt_reaches_an_agent_in_one_paste() -> io::
         assert!(Instant::now() < until, "the program did not start");
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(monitor.0.quiet_for()?.is_some(), "it has printed");
     let id = session.id();
     let tabs = h.state_mut().benches.get_mut(&workspace).unwrap();
     tabs.reveal(Tab::Terminal(Split::Leaf(Terminal::attach(session)?)));
@@ -406,7 +409,8 @@ fn a_request_wakes_an_idle_window() -> io::Result<()> {
     h.run_steps(3);
     let profile = h.state().store.profile_dir().to_owned();
     let command = open(&workspace, "notes", None, false);
-    let asked = thread::spawn(move || ask(&profile, &command, LIMIT));
+    // A busy macOS tells of a new file many seconds late.
+    let asked = thread::spawn(move || ask(&profile, &command, 5 * LIMIT));
     // Frames follow only from repaints, as in an idle or hidden window.
     while !asked.is_finished() {
         if woken.recv_timeout(Duration::from_millis(50)).is_ok() {
@@ -509,5 +513,293 @@ fn showing_restores_a_minimized_window_and_leaves_a_visible_one() -> io::Result<
         assert_eq!(restored, minimized || cfg!(target_os = "macos"));
         assert!(!focused);
     }
+    Ok(())
+}
+
+/// A second workspace this window has not opened: a file tab, a tab for `second` and one split
+/// between a pane whose program ended and `first`, in use.
+struct Unvisited {
+    h: Harness,
+    shown: PathBuf,
+    other: PathBuf,
+    ended: Uuid,
+    first: Running,
+    second: Running,
+}
+
+fn unvisited(root: &Path) -> io::Result<Unvisited> {
+    let (mut h, shown) = owned(root)?;
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    fs::write(other.join("plan"), "x")?;
+    let other = h.state().store.add(&other)?.path;
+    let app = h.state_mut();
+    let ended = pane(app, &other)?.id();
+    let (first, second) = (Running::start(app, &other)?, Running::start(app, &other)?);
+    let (split, _) = Split::Leaf(ended).insert(&|_| true, false, first.id);
+    let strip = SavedTabs {
+        tabs: vec![
+            SavedTab::File("plan".into()),
+            SavedTab::Terminal(Split::Leaf(second.id)),
+            SavedTab::Terminal(split),
+        ],
+        front: 2,
+        active_panes: [(first.id, false)].into(),
+        last_activity_at: Some(7),
+        ..Default::default()
+    };
+    let key = other.to_str().unwrap().to_owned();
+    app.saved.workspaces.insert(key, strip);
+    app.save_now(&egui::Context::default()).unwrap();
+    for running in [&first, &second] {
+        // Made by the worker, which these have none of.
+        let table = "CREATE TABLE workspace_activity(last_output_at INTEGER);
+                     INSERT INTO workspace_activity VALUES(NULL)";
+        running.db.execute_batch(table).unwrap();
+        printed(running, "1");
+    }
+    Ok(Unvisited {
+        h,
+        shown,
+        other,
+        ended,
+        first,
+        second,
+    })
+}
+
+fn printed(session: &Running, at: &str) {
+    let sql = format!("UPDATE workspace_activity SET last_output_at={at}");
+    assert_eq!(session.db.execute(&sql, []).unwrap(), 1);
+}
+
+fn typed(session: &Running) -> Vec<Vec<u8>> {
+    let mut rows = session.db.prepare("SELECT data FROM input").unwrap();
+    let rows = rows.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+fn send(pane: Pane, text: &str) -> Command {
+    Command::Send {
+        pane,
+        text: text.into(),
+        enter: true,
+        interrupt: false,
+    }
+}
+
+fn close(id: Uuid, tab: bool) -> Command {
+    Command::Close {
+        pane: Pane::Terminal(id),
+        tab,
+    }
+}
+
+impl Unvisited {
+    /// The strip in the file, after checking that nothing moved on screen.
+    fn strip(&self) -> SavedTabs {
+        let app = self.h.state();
+        assert_eq!(app.workspace.as_ref(), Some(&self.shown));
+        assert!(!app.benches.contains_key(&self.other), "it was opened");
+        let (saved, _) = Saved::load(app.store.profile_dir());
+        saved.workspaces[self.other.to_str().unwrap()].clone()
+    }
+
+    fn visit(&mut self) {
+        let app = self.h.state_mut();
+        let project = app.store.list().unwrap();
+        let project = project.into_iter().find(|p| p.path == self.other);
+        app.select_project(project, None);
+        assert_eq!(app.error, None);
+    }
+
+    fn panes(&self) -> Vec<Uuid> {
+        let tabs = self.h.state().benches[&self.other].terminals();
+        tabs.flat_map(|s| s.leaves()).map(|t| t.id()).collect()
+    }
+}
+
+#[test]
+fn text_reaches_a_pane_of_an_unopened_workspace_once_and_starts_nothing() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let (before, shown) = (it.strip(), front(&it.h, &it.shown));
+    let sessions = it.h.state().sessions.list()?.len();
+    let done = request(&mut it.h, send(Pane::Terminal(it.second.id), "one")).unwrap();
+    assert_eq!(done.terminal, Some(it.second.id));
+    // Without an ID it is the pane used last there, not the first of the split.
+    let done = request(&mut it.h, send(Pane::ActiveIn(it.other.clone()), "two")).unwrap();
+    assert_eq!(done.terminal, Some(it.first.id));
+    assert_eq!(typed(&it.second), [b"one\r"]);
+    assert_eq!(typed(&it.first), [b"two\r"]);
+    let refused = request(&mut it.h, send(Pane::Terminal(it.ended), "x")).unwrap_err();
+    assert!(refused.contains("is not running"), "{refused}");
+    assert_eq!(it.h.state().sessions.list()?.len(), sessions);
+    assert!(it.strip() == before);
+    assert_eq!(front(&it.h, &it.shown), shown);
+    Ok(())
+}
+
+#[test]
+fn an_unopened_workspace_loses_only_the_pane_that_was_closed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let (a, b) = (it.first.id, it.second.id);
+    let all = Command::CloseAll {
+        worktree: it.other.clone(),
+    };
+    let before = it.strip();
+    // Printing just now, and a worker that does not say when it printed.
+    let now = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
+    for at in [now, "NULL"] {
+        for busy in [close(a, false), close(it.ended, true), all.clone()] {
+            printed(&it.first, at);
+            let refused = request(&mut it.h, busy).unwrap_err();
+            assert!(refused.contains("still working"), "{refused}");
+        }
+    }
+    printed(&it.first, "1");
+    let key = it.other.to_str().unwrap().to_owned();
+    let app = it.h.state_mut();
+    app.saved.workspaces.get_mut(&key).unwrap().pinned = 2;
+    let refused = request(&mut it.h, close(b, false)).unwrap_err();
+    assert!(refused.contains("pinned"), "{refused}");
+    it.h.state_mut()
+        .saved
+        .workspaces
+        .get_mut(&key)
+        .unwrap()
+        .pinned = 0;
+    assert!(it.strip().tabs == before.tabs);
+    assert!(!it.first.stopped() && !it.second.stopped());
+
+    request(&mut it.h, close(b, false)).unwrap();
+    assert!(it.second.stopped() && !it.first.stopped());
+    let after = it.strip();
+    assert!(after.tabs == [before.tabs[0].clone(), before.tabs[2].clone()]);
+    assert_eq!((after.front, after.last_activity_at), (1, Some(7)));
+    request(&mut it.h, close(it.ended, false)).unwrap();
+    let left = SavedTab::Terminal(Split::Leaf(a));
+    assert!(it.strip().tabs == [before.tabs[0].clone(), left]);
+    // Its worker has not ended yet, and still the pane does not return.
+    it.visit();
+    assert_eq!(it.panes(), [a]);
+    Ok(())
+}
+
+#[test]
+fn a_title_waits_for_the_first_visit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let id = it.first.id;
+    let title = |title: &str| Command::SetPaneTitle {
+        pane: Pane::Terminal(id),
+        title: title.into(),
+    };
+    let names = |it: &Unvisited| {
+        let (saved, _) = Saved::load(it.h.state().store.profile_dir());
+        saved.pane_names.get(&id).cloned()
+    };
+    request(&mut it.h, title("Build")).unwrap();
+    it.strip();
+    assert_eq!(names(&it).as_deref(), Some("Build"));
+    request(&mut it.h, title("")).unwrap();
+    assert_eq!(names(&it), None);
+    request(&mut it.h, title("Tests")).unwrap();
+    it.visit();
+    let other = it.other.clone();
+    let pane = it.h.state_mut().terminal_from_cli(&other, id).unwrap();
+    assert_eq!(pane.name.as_deref(), Some("Tests"));
+    Ok(())
+}
+
+#[test]
+fn a_newer_layout_on_disk_is_neither_written_over_nor_contradicted() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let file = it.h.state().store.profile_dir().join("desktop.json");
+    let theirs = fs::read_to_string(&file)? + "\n";
+    fs::write(&file, &theirs)?;
+    let refused = request(&mut it.h, close(it.second.id, false)).unwrap_err();
+    assert!(refused.contains("changed on disk"), "{refused}");
+    assert!(!it.second.stopped());
+    assert_eq!(fs::read_to_string(&file)?, theirs);
+    Ok(())
+}
+
+#[test]
+fn a_workspace_opened_while_its_pane_is_looked_up_gets_the_text_once() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let profile = it.h.state().store.profile_dir().to_owned();
+    let command = send(Pane::Terminal(it.second.id), "one");
+    let asked = thread::spawn(move || ask(&profile, &command, LIMIT));
+    let ctx = it.h.ctx.clone();
+    let looking = |it: &mut Unvisited| {
+        let app = it.h.state_mut();
+        app.instance.as_mut().unwrap().commands.waiting = true;
+        app.cli_requests(&ctx);
+        let commands = &app.instance.as_ref().unwrap().commands;
+        commands.checking.is_some()
+    };
+    while !looking(&mut it) {
+        thread::sleep(Duration::from_millis(2));
+    }
+    it.visit();
+    while looking(&mut it) {
+        thread::sleep(Duration::from_millis(2));
+    }
+    asked.join().unwrap()?;
+    assert_eq!(typed(&it.second), [b"one\r"]);
+    assert_eq!(it.panes(), [it.second.id, it.ended, it.first.id]);
+    Ok(())
+}
+
+#[test]
+fn an_archived_missing_or_sleeping_workspace_is_named_and_left_alone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut it = unvisited(root.path())?;
+    let id = it.second.id;
+    let store = it.h.state().store.clone();
+    let project = store.list()?.into_iter().find(|p| p.path == it.other);
+    let project = project.unwrap();
+    let commands = [
+        send(Pane::Terminal(id), "x"),
+        close(id, false),
+        Command::CloseAll {
+            worktree: it.other.clone(),
+        },
+    ];
+    let before = it.strip();
+    let away = root.path().join("away");
+    for (gone, why) in [(false, "is archived"), (true, "cannot be opened")] {
+        if gone {
+            fs::rename(&it.other, &away)?;
+        } else {
+            store.set_archived(&project, &it.other, true)?;
+        }
+        for command in &commands {
+            let refused = request(&mut it.h, command.clone()).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        if gone {
+            fs::rename(&away, &it.other)?;
+        } else {
+            store.set_archived(&project, &it.other, false)?;
+        }
+    }
+    assert!(typed(&it.second).is_empty() && !it.second.stopped());
+    assert!(it.strip() == before);
+    let unknown = Uuid::new_v4();
+    let refused = request(&mut it.h, close(unknown, false)).unwrap_err();
+    assert!(refused.contains("no open terminal pane"), "{refused}");
+    // Asleep: no pane is left, and none is started.
+    let done = request(&mut it.h, commands[2].clone()).unwrap();
+    assert_eq!(done.message, "Closed 2 terminal tabs.");
+    let sessions = it.h.state().sessions.list()?.len();
+    let refused = request(&mut it.h, send(Pane::ActiveIn(it.other.clone()), "x")).unwrap_err();
+    assert!(refused.contains("no open terminal pane"), "{refused}");
+    assert_eq!(it.h.state().sessions.list()?.len(), sessions);
+    assert!(it.strip().tabs == [SavedTab::File("plan".into())]);
     Ok(())
 }

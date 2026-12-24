@@ -1,8 +1,10 @@
 use super::{
-    Admission, Chats, Connection, OptionalExtension, PROMPT_LIMIT, Uuid, db_err, invalid, now,
-    params,
+    Admission, Chats, Connection, OptionalExtension, PROMPT_LIMIT, StillCurrent, Uuid, db_err,
+    invalid, now, params,
 };
 use serde::{Deserialize, Serialize};
+mod background;
+pub use background::QueuePass;
 mod batch;
 pub use batch::BatchReceipt;
 mod delivery;
@@ -387,9 +389,22 @@ impl Chats {
         revision: u32,
         worker: &Path,
     ) -> io::Result<u64> {
+        self.queue_send_if(chat, id, revision, worker, None)?
+            .ok_or_else(|| invalid("turn is no longer current"))
+    }
+
+    /// None when the message no longer is what `still_current` asks for.
+    fn queue_send_if(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        revision: u32,
+        worker: &Path,
+        still_current: Option<StillCurrent<'_>>,
+    ) -> io::Result<Option<u64>> {
         self.check_manual(chat)?;
         if let Some(n) = self.queue_receipt(chat, id)? {
-            return Ok(n);
+            return Ok(Some(n));
         }
         let held = || -> io::Result<bool> {
             Ok(self
@@ -410,19 +425,21 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some(queued) = queued else {
-            return self
-                .queue_receipt(chat, id)?
-                .ok_or_else(|| invalid("Queued prompt has changed or was removed"));
+            return match self.queue_receipt(chat, id)? {
+                None => Err(invalid("Queued prompt has changed or was removed")),
+                sent => Ok(sent),
+            };
         };
         if delivery::paused(&self.db, chat)? {
             return Err(delivery::busy());
         }
-        let result = self.admit_turn(
+        let result = self.admit_if_current(
             chat,
             &queued.prompt,
             worker,
             Admission::Queued(id, revision),
             &queued.image_attachments,
+            still_current,
         );
         if matches!(&result,Err(e) if e.kind()==io::ErrorKind::WouldBlock) {
             if held()? {
