@@ -388,8 +388,7 @@ impl Screen {
         });
         // The reader may still have a region or line drawing of its own.
         contents.push_str("\x1b[?6l\x1b[r\x1b[m");
-        // This comes first, since it moves the cursor. A blank last column
-        // before a wrap is drawn with a save of its own, which replaces it.
+        // This comes first, since it moves the cursor.
         self.saved_attrs.write_escape_code_diff(
             &mut contents,
             &crate::attrs::Attrs::default(),
@@ -399,8 +398,7 @@ impl Screen {
         contents.push_str("\x1b[?6l");
         Charsets::default().write_formatted(&mut contents);
         self.write_contents_formatted(&mut contents);
-        self.grid()
-            .write_region_formatted(&mut contents, self.attrs);
+        self.grid().write_region_formatted(&mut contents);
         self.write_input_mode_formatted(&mut contents);
         self.charsets.write_formatted(&mut contents);
         contents
@@ -1376,6 +1374,11 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     // CSI C
     pub fn cuf(&mut self, offset: u16) {
         self.screen.grid_mut().col_inc_clamp(offset);
+    }
+
+    // CSI ? C
+    pub fn past_end(&mut self) {
+        self.screen.grid_mut().col_past_end();
     }
 
     // CSI D

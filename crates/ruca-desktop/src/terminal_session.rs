@@ -918,16 +918,17 @@ mod tests {
         .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
         {
             let (mut worker, mut attached) = (make(), make());
-            worker.process(format!("{region}{line}").as_bytes());
+            // The program's own saved cursor stays what it was.
+            worker.process(format!("\x1b[1;2H\x1b7{region}{line}").as_bytes());
             attached.process(worker.screen().state_formatted().as_bytes());
-            for _ in 0..2 {
+            for after in ["", "X", "X", "\x1b8Y"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
                 assert_eq!(
                     attached.screen().contents_formatted(),
                     worker.screen().contents_formatted(),
-                    "{region:?} {line:?}"
+                    "{region:?} {line:?} {after:?}"
                 );
-                worker.process(b"X");
-                attached.process(b"X");
             }
         }
     }
