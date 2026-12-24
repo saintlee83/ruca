@@ -141,7 +141,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
-- ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, settings.rs`
+- ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, terminal/selection.rs, settings.rs` — A program can copy up to 768 KiB; a larger copy shows a notice and leaves the clipboard alone. A drag past the edge selects through the scrollback, and wrapped lines follow the pane's width.
 - ✓ [M] Support Option as Alt, Shift+Enter and negotiated kitty keyboard events for keys exposed by egui — `terminal/keyboard.rs, ruca-terminal/src/keyboard.rs`. Separate modifier-only, keypad and lock-key events depend on the native input backend.
 - ✓ [S] Zoom the focused terminal's font with an overlay, and add UI zoom and font controls — `main.rs zoom, terminal.rs, settings.rs` — Font size changes apply to all terminals together.
 - ✓ [M] Configure terminal font family, ligatures, weight, line height and cursor blinking with Block as the default — `settings.rs, terminal/fonts.rs, terminal/ligatures.rs`.

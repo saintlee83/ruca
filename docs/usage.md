@@ -324,6 +324,8 @@ Open a fresh terminal after updating Ruca to pick up its color environment. The 
 
 **Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
 
+Drag past the top or bottom edge of a terminal to scroll and go on selecting. The selection stays when you scroll with the wheel, and **Select All** includes the scrollback. A copy joins wrapped lines and leaves out blanks at the end of a line. When the pane's width changes, wrapped lines are laid out again; full-screen programs draw their own screen. A program can copy up to 768 KiB of text to the clipboard. If it tries to copy more, Ruca shows a notice and the clipboard stays as it was.
+
 Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
 
 ### Terminal activity
