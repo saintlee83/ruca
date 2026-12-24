@@ -1207,6 +1207,25 @@ impl Review {
         }
     }
 
+    /// The notes being written on the changes, by worktree.
+    pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
+        let shown = self.worktree.as_ref().zip(self.patch.as_ref());
+        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
+        (self.noted.iter().chain(shown))
+            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+    }
+
+    /// Drops what is kept of a worktree that is gone.
+    pub(crate) fn forget(&mut self, worktree: &Path) {
+        self.notes.remove(worktree);
+        self.noted.remove(worktree);
+        self.comparisons.remove(worktree);
+        // Leaving it would keep the note on it once more.
+        if self.worktree.as_deref() == Some(worktree) {
+            self.patch = None;
+        }
+    }
+
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
     /// to send them, in place of its pull requests or history.
     pub fn reveal_notes(&mut self, worktree: &Path) -> bool {

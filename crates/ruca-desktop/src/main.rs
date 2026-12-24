@@ -2162,6 +2162,25 @@ impl Desktop {
             }
             workspaces.insert(key.to_owned(), saved);
         }
+        let mut review_notes: std::collections::BTreeMap<String, Vec<diff::Note>> = self
+            .review
+            .notes
+            .iter()
+            .filter(|(_, notes)| !notes.is_empty())
+            .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
+            .collect();
+        // One still being written is nowhere else: after a quit it is back among the others.
+        let files = self.benches.iter().flat_map(|(path, tabs)| {
+            tabs.list.iter().filter_map(move |tab| match tab {
+                Tab::Diff(view) => Some((&**path, view.unfinished()?)),
+                _ => None,
+            })
+        });
+        for (path, note) in self.review.unfinished().chain(files) {
+            if let Some(path) = path.to_str() {
+                review_notes.entry(path.to_owned()).or_default().push(note);
+            }
+        }
         // Panes of workspaces not opened in this run keep the names they had.
         let mut pane_names = self.saved.pane_names.clone();
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
@@ -2210,13 +2229,7 @@ impl Desktop {
                 .filter(|(_, choice)| **choice != review::Selection::default())
                 .filter_map(|(path, choice)| Some((path.to_str()?.to_owned(), choice.clone())))
                 .collect(),
-            review_notes: self
-                .review
-                .notes
-                .iter()
-                .filter(|(_, notes)| !notes.is_empty())
-                .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
-                .collect(),
+            review_notes,
             newer: self.saved.newer.clone(),
         }
     }

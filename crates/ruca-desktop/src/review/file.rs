@@ -1,6 +1,6 @@
 //! Each file diff owns its read, presentation and review state. A tab key
 //! identifies a path in one source, including frozen commits for branch rows.
-use super::{Activation, Ask, ChangeView, Changes, DiffView, Entry, Job, Review};
+use super::{Activation, Ask, ChangeView, Changes, DiffView, Entry, Job, Note, Review};
 use crate::{controls, icons::Icon};
 use eframe::egui::{self, Ui};
 pub(crate) use ruca_workspace::comparison::file::{Source, Target};
@@ -251,6 +251,18 @@ impl View {
     #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The note being written on it.
+    pub fn unfinished(&self) -> Option<Note> {
+        let mut note = self.patch.as_ref()?.as_ref().ok()?.unfinished()?;
+        note.source = Some(self.target.source.clone());
+        Some(note)
+    }
+
+    #[cfg(test)]
+    pub(super) fn begin(&mut self, note: Note) {
+        self.patch = Some(Ok(DiffView::noting_on(note)));
     }
 
     pub fn viewed(&self) -> bool {

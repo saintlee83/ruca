@@ -1,4 +1,4 @@
-//! What happens to review notes when they are cleared.
+//! What happens to review notes when they are cleared, and to the unfinished ones after a quit.
 use super::*;
 use crate::{Desktop, tabs::Tab, tests::window};
 use egui_kittest::kittest::Queryable;
@@ -81,5 +81,71 @@ fn clear_notes_asks_every_time() -> io::Result<()> {
     h.run_steps(3);
     h.get_by_label("Clear 1 note from this workspace?");
     assert!(h.query_by_label("Don't ask again").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_note_being_written_is_back_after_a_quit_unless_its_workspace_went() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let workspace = h.state().workspace.clone().unwrap();
+    let source = file::Source::Unstaged;
+    let mut open = file::View::new(
+        file::Target {
+            path: "b".into(),
+            old_path: None,
+            source: source.clone(),
+        },
+        false,
+    );
+    open.begin(note("b", "in a file's tab"));
+    let app = h.state_mut();
+    app.review
+        .notes
+        .insert(workspace.clone(), vec![note("a", "added")]);
+    let left = DiffView::noting_on(note("a", "in the changes"));
+    app.review.noted.insert(workspace.clone(), left);
+    let empty = DiffView::noting_on(note("a", " "));
+    app.review.noted.insert("/elsewhere".into(), empty);
+    let tabs = app.benches.get_mut(&workspace).unwrap();
+    tabs.list.push(Tab::Diff(open));
+    // What Command-Q reaches, without another frame.
+    app.window_writes.remember_context(&ctx);
+    app.finish_window_writes();
+    // Nothing was added to the notes of the window itself.
+    assert_eq!(app.review.notes[&workspace].len(), 1);
+
+    let mut again = Desktop::new(app.store.clone())?;
+    let texts = |app: &Desktop| -> Vec<String> {
+        let notes = app.review.notes.values().flatten();
+        notes.map(|note| note.text.clone()).collect()
+    };
+    assert_eq!(
+        texts(&again),
+        ["added", "in the changes", "in a file's tab"]
+    );
+    assert_eq!(again.review.notes[&workspace][2].source, Some(source));
+
+    // One on the page, and one that waits for its worktree.
+    let shown = DiffView::noting_on(note("a", "on the page"));
+    again.review.worktree = Some(workspace.clone());
+    again.review.patch = Some(DisplayedPatch {
+        generation: 0,
+        request: Default::default(),
+        revision: None,
+        truncated: false,
+        view: shown,
+    });
+    let waiting = DiffView::noting_on(note("a", "waiting"));
+    again.review.noted.insert(workspace.clone(), waiting);
+    assert_eq!(
+        again.snapshot(&ctx).review_notes.values().flatten().count(),
+        5
+    );
+    again.forget_workspace(&workspace);
+    again.review.leave_note();
+    assert!(again.review.noted.is_empty());
+    assert!(again.snapshot(&ctx).review_notes.is_empty());
     Ok(())
 }
