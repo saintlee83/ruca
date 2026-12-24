@@ -1,6 +1,6 @@
-//! What OpenCode 1 asks in a turn over its server. A request is kept as its `method` and `params`,
-//! with the `call` it belongs to. A yes is `once`. OpenCode's `always` is not offered: for one
-//! `echo` it would allow every other.
+//! What OpenCode 1 asks in a turn over its server: leave for a call, and its questions. A
+//! request is kept as its `method` and `params`, with the `call` it belongs to. A yes is `once`.
+//! OpenCode's `always` is not offered: for one `echo` it would allow every other.
 use super::codex::{Desk, Said};
 use super::*;
 use crate::chat::{edits, opencode_server::Api};
@@ -17,12 +17,15 @@ const LATE: Duration = Duration::from_secs(5);
 
 /// Reads a request, or says why it is refused.
 pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
-    if request["method"] == QUESTION {
-        return Err("Ruca cannot show OpenCode's questions yet");
-    }
     let params = &request["params"];
     if request["foreign"] == true {
         return Err("it came from another session");
+    }
+    if request["method"] == QUESTION {
+        return questions(params)
+            .filter(|asked| asked.iter().all(|q| q.other || !q.options.is_empty()))
+            .map(Wants::Questions)
+            .ok_or("Ruca could not read its questions");
     }
     let permission = text(&params["permission"]).ok_or("it does not say what it is for")?;
     let empty = Map::new();
@@ -115,7 +118,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         input,
         turn: vec![],
         once: true,
-        words: false,
+        words: true,
     }))
 }
 
@@ -129,8 +132,16 @@ pub(super) fn refusal() -> Value {
 }
 
 pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
-    match answer {
-        Answer::Once if read(request).is_ok() => json!({"reply":"once"}),
+    let wants = read(request).ok();
+    match (wants.filter(|wants| wants.said(answer).is_some()), answer) {
+        (Some(Wants::Questions(asked)), Answer::Picked(picked)) => {
+            let answers = asked.iter().zip(picked);
+            let answers: Vec<_> = answers.map(|(asked, picked)| asked.said(picked)).collect();
+            json!({"answers":answers})
+        }
+        (Some(_), Answer::Once) => json!({"reply":"once"}),
+        // OpenCode puts them after "The user rejected … with the following feedback: ".
+        (Some(_), Answer::Deny(Some(words))) if !words.trim().is_empty() => reject(words),
         _ => reject("The user denied this action."),
     }
 }
@@ -230,6 +241,9 @@ impl Asker {
                 self.held
                     .retain(|(_, request)| request["params"]["id"] != *id);
                 let _ = self.said.send(Said::Withdrawn(id.clone()));
+            }
+            "question.replied" | "question.rejected" => {
+                let _ = self.said.send(Said::Withdrawn(told["requestID"].clone()));
             }
             // It would wait for an answer that never comes.
             kind if kind.ends_with(".asked") => {

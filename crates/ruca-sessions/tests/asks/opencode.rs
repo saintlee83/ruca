@@ -5,6 +5,7 @@ use std::{
     net::TcpStream,
 };
 
+const ENDED: &str = "OpenCode ended its turn, as it does when a question is dismissed";
 const RECORDING: &str = include_str!("../fixtures/opencode-run-1.19.6.jsonl");
 
 fn opencode(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
@@ -65,13 +66,14 @@ fn a_turn_over_the_server_reads_like_any_other() -> io::Result<()> {
         );
 
         assert_eq!(f.lines("created").len(), 1);
-        assert_eq!(f.lines("created")[0]["permission"][0]["action"], "deny");
+        assert_eq!(f.lines("created")[0], json!({}));
         let sent = f.lines("sent");
         assert_eq!(sent.len(), 3);
         assert!(sent[0]["model"].is_null());
         assert_eq!(
             sent[1],
             json!({"parts":[{"type":"text","text":"continue"}],
+                "tools":{"plan_enter":false,"plan_exit":false},
                 "model":{"providerID":"local","modelID":"m1"}})
         );
         let programs = f.lines("asked");
@@ -120,9 +122,7 @@ fn it_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
 
         thread::sleep(Duration::from_millis(500));
         assert!(f.lines("replies").is_empty());
-        for bad in [Answer::Turn, Answer::Deny(Some("No".into()))] {
-            assert!(f.answer(&ask, &bad).is_err());
-        }
+        assert!(f.answer(&ask, &Answer::Turn).is_err());
         assert!(f.answer(&ask, &Answer::Once)?);
         assert!(!f.answer(&ask, &Answer::Deny(None))?);
         let turn = f.settled()?;
@@ -131,6 +131,12 @@ fn it_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
         f.send("command")?;
         let ask = f.waiting(1)?.remove(0);
         assert!(f.answer(&ask, &Answer::Deny(None))?);
+        assert_eq!(f.settled()?.answer, "done");
+
+        // OpenCode goes on with what the user wants instead.
+        f.send("command")?;
+        let ask = f.waiting(1)?.remove(0);
+        assert!(f.answer(&ask, &Answer::Deny(Some("Keep the logs".into())))?);
         assert_eq!(f.settled()?.answer, "done");
 
         f.send("subagent")?;
@@ -144,6 +150,7 @@ fn it_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
             [
                 json!(["per_1", {"reply":"once"}]),
                 denied("per_1"),
+                json!(["per_1", {"reply":"reject","message":"Keep the logs"}]),
                 json!(["per_1", {"reply":"once"}])
             ]
         );
@@ -152,6 +159,7 @@ fn it_waits_for_the_answer_and_goes_on_with_it() -> io::Result<()> {
             [
                 "You allowed this command",
                 "You denied this command",
+                "You denied this command: Keep the logs",
                 "You allowed this web request"
             ]
         );
@@ -184,16 +192,78 @@ fn two_requests_wait_at_once() -> io::Result<()> {
         // OpenCode withdraws the other one and ends its turn.
         f.send("two")?;
         let asks = f.waiting(2)?;
-        assert!(f.answer(&asks[0], &Answer::Deny(None))?);
+        assert!(f.answer(&asks[0], &Answer::Deny(Some("Not that file".into())))?);
         let turn = f.settled()?;
         assert_eq!((&*turn.state, turn.error), ("completed", None));
         assert!(!f.answer(&asks[1], &Answer::Once)?);
         assert_eq!(f.lines("replies").len(), 3);
-        assert_eq!(f.lines("replies")[2], denied("per_a"));
+        assert_eq!(f.lines("replies")[2][1]["message"], "Not that file");
+        let said = f.said()?;
         assert_eq!(
-            f.said()?[3],
+            said[3],
             "Ended without an answer: access outside the project"
         );
+        assert!(said[4].starts_with(ENDED), "{said:?}");
+        assert_eq!(said.len(), 5);
+        Ok(())
+    })
+}
+
+#[test]
+fn its_questions_wait_for_the_answers() -> io::Result<()> {
+    opencode("its_questions_wait_for_the_answers", |f| {
+        start(f)?;
+        f.send("question")?;
+        let ask = f.waiting(1)?.remove(0);
+        let Some(Wants::Questions(asked)) = &ask.waiting else {
+            panic!("{ask:?}")
+        };
+        let shown = asked
+            .iter()
+            .map(|q| (&*q.text, q.many, q.other, q.options.len()));
+        let shown: Vec<_> = shown.collect();
+        assert_eq!(
+            shown,
+            [
+                ("Which?", false, true, 2),
+                ("What else?", true, true, 2),
+                ("Why?", false, true, 0)
+            ]
+        );
+        assert_eq!(
+            asked[0].options[0].description.as_deref(),
+            Some("The first")
+        );
+        let pick = |options: &[usize], other: &str| Picked {
+            options: options.to_vec(),
+            other: other.into(),
+        };
+        let picked = vec![pick(&[0], ""), pick(&[0, 1], " a demo "), pick(&[], "")];
+        assert!(f.answer(&ask, &Answer::Picked(picked))?);
+        assert_eq!(f.settled()?.answer, "done");
+        let reply = json!(["que_1", {"answers":[["One"],["One","Two","a demo"],[]]}]);
+        assert_eq!(f.lines("replies"), [reply]);
+        assert_eq!(f.said()?.len(), 1);
+
+        // A question stays when a request beside it is denied, and the turn goes on after both.
+        f.send("both")?;
+        let asks = f.waiting(2)?;
+        assert!(f.answer(&asks[0], &Answer::Deny(Some("No".into())))?);
+        f.until(|_| Ok((f.lines("replies").len() == 2).then_some(())))?;
+        thread::sleep(Duration::from_millis(500));
+        let picked = vec![pick(&[], "Neither"), pick(&[], ""), pick(&[], "")];
+        assert!(f.answer(&asks[1], &Answer::Picked(picked))?);
+        assert_eq!(f.settled()?.answer, "done");
+        assert_eq!(f.said()?.len(), 3);
+
+        f.send("question")?;
+        let ask = f.waiting(1)?.remove(0);
+        assert!(f.answer(&ask, &Answer::Dismiss)?);
+        let turn = f.settled()?;
+        assert_eq!((&*turn.state, &*turn.answer), ("completed", ""));
+        let said = f.said()?;
+        assert_eq!(said[3], "You dismissed: Which? · What else? · Why?");
+        assert!(said[4].starts_with(ENDED), "{said:?}");
         Ok(())
     })
 }
@@ -203,7 +273,7 @@ fn what_cannot_be_shown_is_refused() -> io::Result<()> {
     opencode("what_cannot_be_shown_is_refused", |f| {
         start(f)?;
         f.send("unclear")?;
-        assert_eq!(f.settled()?.answer, "done");
+        assert_eq!(f.settled()?.state, "completed");
         let replies = f.lines("replies");
         assert_eq!(replies.len(), 3);
         for (reply, id) in replies.iter().zip(["per_1", "per_2"]) {
@@ -214,8 +284,9 @@ fn what_cannot_be_shown_is_refused() -> io::Result<()> {
             assert!(reply[1]["message"].is_string());
         }
         assert_eq!(replies[2][0], "que_1");
-        let said = f.said()?;
-        assert_eq!(said.len(), 3);
+        let mut said = f.said()?;
+        assert_eq!(said.len(), 4);
+        assert!(said.pop().unwrap().starts_with(ENDED));
         for said in said {
             assert!(said.starts_with("Ruca refused a request from OpenCode: "));
         }
@@ -246,27 +317,30 @@ fn a_turn_ends_with_its_requests_and_its_server() -> io::Result<()> {
             ("final", "completed"),
         ] {
             f.send(mode)?;
-            let ask = f.waiting(1)?.remove(0);
+            let asks = f.waiting(if mode == "final" { 2 } else { 1 })?;
             fs::write(f.dir.join("go"), "")?;
             assert_eq!(f.settled()?.state, state, "{mode}");
-            assert!(!f.answer(&ask, &Answer::Once)?);
+            for ask in asks {
+                assert!(!f.answer(&ask, &Answer::Once)?);
+            }
             fs::remove_file(f.dir.join("go"))?;
             gone(f, "pid")?;
         }
 
         f.send("stop")?;
-        let ask = f.waiting(1)?.remove(0);
+        let asks = f.waiting(2)?;
         let shell = fs::read_to_string(f.dir.join("shell"))?;
         assert!(alive(&shell));
         f.chats()?.cancel(f.id)?;
         assert_eq!(f.settled()?.state, "interrupted");
-        assert!(!f.answer(&ask, &Answer::Once)?);
+        assert!(!f.answer(&asks[0], &Answer::Once)?);
+        assert!(!f.answer(&asks[1], &Answer::Dismiss)?);
         gone(f, "shell")?;
         gone(f, "pid")?;
 
         // The turn's own process dies.
         f.send("stop")?;
-        f.waiting(1)?;
+        f.waiting(2)?;
         let pid = fs::read_to_string(f.dir.join("pid"))?;
         let parent = Command::new("ps")
             .args(["-o", "ppid=", "-p", pid.trim()])
@@ -283,7 +357,14 @@ fn a_turn_ends_with_its_requests_and_its_server() -> io::Result<()> {
         let shell = fs::read_to_string(f.dir.join("shell"))?;
         Command::new("kill").args(["-9", shell.trim()]).status()?;
         assert!(f.lines("replies").is_empty());
-        assert_eq!(f.said()?, ["Ended without an answer: this read"; 5]);
+        let (read, which) = (
+            "Ended without an answer: this read",
+            "Ended without an answer: Which?",
+        );
+        assert_eq!(
+            f.said()?,
+            [read, read, read, which, read, which, read, which]
+        );
         Ok(())
     })
 }

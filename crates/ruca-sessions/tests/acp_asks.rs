@@ -5,7 +5,7 @@ use ruca_sessions::{
     Store, Uuid,
     chat::{
         Chats, Provider, Turn,
-        asks::{Answer, Ask, Wants},
+        asks::{Answer, Ask, Picked, Wants},
     },
 };
 use serde_json::{Value, json};
