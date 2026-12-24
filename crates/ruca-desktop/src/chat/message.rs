@@ -117,10 +117,13 @@ impl Message {
             .ui_stack_info(info);
         cache.render_link = Some(render_link);
         cache.render_code_block = Some(render_code);
-        ui.scope_builder(scope, |ui| {
+        let shown = ui.scope_builder(scope, |ui| {
             egui_commonmark::CommonMarkViewer::new().show(ui, cache, text)
-        })
-        .response
+        });
+        // The cache also draws other pages, whose links and code would lose their buttons.
+        cache.render_link = None;
+        cache.render_code_block = None;
+        shown.response
     }
 
     pub fn scrollers(&self) -> Vec<CodeScroll> {
