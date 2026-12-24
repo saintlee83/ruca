@@ -92,6 +92,8 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     h.state_mut().installed_agents.clear();
     settle(&mut h);
     assert!(!script.exists(), "no Claude, no hooks");
+    let plugin = script.with_file_name("opencode.js");
+    assert!(plugin.exists(), "OpenCode has its own");
     let app = h.state_mut();
     app.settings.agent_paths.insert(CLAUDE.into(), path);
     settle(&mut h);
@@ -103,7 +105,7 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
     fs::write(config.join("settings.json"), "{}")?;
     h.get_by_label(LABEL).click();
     settle(&mut h);
-    assert!(!script.exists());
+    assert!(!script.exists() && !plugin.exists());
     assert_eq!(fs::read_to_string(config.join("settings.json"))?, "{}");
     assert!(
         h.query_by_label_contains("which was left as it is")
@@ -123,7 +125,13 @@ fn the_setting_adds_the_hooks_and_takes_them_out() -> io::Result<()> {
         .disabled_tui_agents
         .insert(CLAUDE.into());
     settle(&mut h);
-    assert!(installed(&config)?.is_empty());
+    assert!(installed(&config)?.is_empty() && plugin.exists());
+    let app = h.state_mut();
+    app.agent_preferences
+        .disabled_tui_agents
+        .insert(OPENCODE.into());
+    settle(&mut h);
+    assert!(!plugin.exists());
     next.start(false, h.state().store.profile_dir());
     assert_eq!(next.applied, Some(false));
     Ok(())

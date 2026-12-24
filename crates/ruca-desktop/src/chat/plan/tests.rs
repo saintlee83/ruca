@@ -39,7 +39,7 @@ fn plan_is_a_choice_of_a_claude_chat_that_queued_messages_take_along() -> io::Re
     // Any window, and Ruca after a restart, reads it from there.
     assert_eq!(sessions.chats()?.plan_mode(id)?, Some(true));
     h.state_mut().prompt = "Move the parser".into();
-    h.state_mut().enqueue(&sessions)?;
+    h.state_mut().enqueue(&sessions, None)?;
     h.state_mut().prompt = "/plan then the lexer".into();
     h.state_mut().set_plan_mode(&sessions, false);
     let ctx = h.ctx.clone();
@@ -49,7 +49,7 @@ fn plan_is_a_choice_of_a_claude_chat_that_queued_messages_take_along() -> io::Re
     assert_eq!(sessions.chats()?.plan_mode(id)?, Some(true));
     h.state_mut().set_plan_mode(&sessions, false);
     h.state_mut().prompt = "Do this now".into();
-    h.state_mut().enqueue(&sessions)?;
+    h.state_mut().enqueue(&sessions, None)?;
     let queue = sessions.chats()?.queue_list(id)?;
     assert_eq!(
         queue.iter().map(|row| row.plan).collect::<Vec<_>>(),

@@ -347,6 +347,10 @@ impl Chats {
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
                 WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+                UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
+                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+                UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
+                WHERE q.chat=?1 AND i.value=?2
                 UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
                 WHERE q.chat=?1 AND i.value=?2)",
                 params![chat.to_string(), id.to_string(), keep_history],

@@ -56,6 +56,19 @@ pub struct Step {
     pub started_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// A message of the user's that went into the turn here, its text in `target`. It `failed`
+    /// if nobody can tell whether the agent read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<Steer>,
+}
+
+pub const STEERED: &str = "Steered";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steer {
+    pub images: Vec<super::Uuid>,
+    /// How many bytes of the turn's answer came before it.
+    pub after: usize,
 }
 
 /// A tool's result: the id of the call it answers, what came back, whether it was an error, and

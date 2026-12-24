@@ -632,16 +632,20 @@ impl Chats {
     /// Visit one conversation's message bodies, newest turn first, from a single
     /// snapshot. A local Find can stop on a changed query without loading the
     /// history's attachments, tool activity or a profile-wide search index.
+    /// Between prompt and answer come the messages that went into the turn.
     /// Return `false` from `visit` to stop before the next turn.
     pub fn visit_messages(
         &self,
         id: Uuid,
-        mut visit: impl FnMut(u64, &str, &str) -> bool,
+        mut visit: impl FnMut(u64, &str, &[steps::Step], &str) -> bool,
     ) -> io::Result<()> {
         self.info(id)?;
         let mut query = self
             .db
-            .prepare("SELECT number,prompt,answer FROM turns WHERE chat=? ORDER BY number DESC")
+            .prepare(
+                "SELECT number,prompt,answer,CASE WHEN instr(steps,'\"steer\"') THEN steps ELSE '[]' END
+                 FROM turns WHERE chat=? ORDER BY number DESC",
+            )
             .map_err(db_err)?;
         let mut rows = query.query([id.to_string()]).map_err(db_err)?;
         while let Some(row) = rows.next().map_err(db_err)? {
@@ -651,7 +655,9 @@ impl Chats {
                     .as_str()
                     .map_err(io::Error::other)
             };
-            if !visit(row.get(0).map_err(db_err)?, text(1)?, text(2)?) {
+            let mut steps: Vec<steps::Step> = serde_json::from_str(text(3)?)?;
+            steps.retain(|step| step.steer.is_some());
+            if !visit(row.get(0).map_err(db_err)?, text(1)?, &steps, text(2)?) {
                 break;
             }
         }
@@ -1385,6 +1391,9 @@ impl Chats {
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
+        // The reply Claude failed at, while it still has a message to read.
+        let mut failed: Option<String> = None;
+        let mut read_out = false;
         let store_answer = |answer: &str| {
             self.db
                 .execute(
@@ -1434,6 +1443,13 @@ impl Chats {
                 {
                     continue;
                 }
+                if asker.is_some() && e["type"] == "command_lifecycle" {
+                    if self.steer_reported(sid, &e, &mut taken, answer.len())? {
+                        // The reply before it does not answer it.
+                        completed = false;
+                    }
+                    continue;
+                }
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
                 limit.observe(provider, &e);
@@ -1473,11 +1489,15 @@ impl Chats {
                     (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
-                            return Err(io::Error::other(
-                                e["result"].as_str().unwrap_or("Claude turn failed"),
-                            ));
+                            let error = e["result"].as_str().unwrap_or("Claude turn failed");
+                            if asker.is_none() || !self.has_unread_steers(sid)? {
+                                return Err(io::Error::other(error));
+                            }
+                            failed = Some(error.to_owned());
+                        } else {
+                            failed = None;
+                            completed = true;
                         }
-                        completed = true;
                         (e["session_id"].as_str(), e["result"].as_str())
                     }
                     (Provider::Gemini, "init") => (e["session_id"].as_str(), None),
@@ -1540,7 +1560,8 @@ impl Chats {
                     last_update = Some(Instant::now());
                 }
             }
-            Ok(())
+            read_out = true;
+            failed.map_or(Ok(()), |error| Err(io::Error::other(error)))
         })();
         if let Err(error) = &parsed {
             limit.record(self, provider, sid, &error.to_string());
@@ -1556,6 +1577,10 @@ impl Chats {
         let wrote = writing
             .join()
             .map_err(|_| io::Error::other("prompt sender ended"))?;
+        if asks && read_out {
+            // Claude is gone and said nothing of them, so it did not read them.
+            self.return_unread_steers(sid)?;
+        }
         if answer_dirty {
             store_answer(&answer)?;
         }
@@ -1621,7 +1646,7 @@ mod schema_tests {
             ).map_err(db_err)?;
         }
         let mut messages = vec![];
-        chats.visit_messages(chat, |number, prompt, answer| {
+        chats.visit_messages(chat, |number, prompt, _, answer| {
             messages.push((number, prompt.to_owned(), answer.to_owned()));
             true
         })?;
@@ -1632,7 +1657,7 @@ mod schema_tests {
                 (1, "first".into(), "한".into())
             ]
         );
-        chats.visit_messages(chat, |number, _, _| {
+        chats.visit_messages(chat, |number, _, _, _| {
             assert_eq!(number, 3);
             false
         })?;

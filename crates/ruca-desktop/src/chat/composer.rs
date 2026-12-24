@@ -145,7 +145,14 @@ fn change(
     true
 }
 
-/// Return true only for a submit. Process Enter after TextEdit has applied
+/// How the user sent the message: with Enter, or with Cmd/Ctrl+Enter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Submit {
+    Enter,
+    Chord,
+}
+
+/// Return something only for a submit. Process Enter after TextEdit has applied
 /// any text events in the same frame, using the resulting cursor and draft.
 pub(super) fn show(
     ui: &mut Ui,
@@ -155,7 +162,7 @@ pub(super) fn show(
     field: Field,
     ime: bool,
     markdown: bool,
-) -> bool {
+) -> Option<Submit> {
     let queued = matches!(field, Field::QueueEdit);
     let picker = matches!(field, Field::Message { picker: true, .. });
     // A handled Tab is an indent. egui schedules traversal before widgets
@@ -287,18 +294,18 @@ pub(super) fn show(
             shift,
             shift || queued,
         ) {
-            return false;
+            return None;
         }
-        return !shift && !queued;
+        return (!shift && !queued).then_some(Submit::Enter);
     }
-    command
+    command.then_some(Submit::Chord)
 }
 
-pub(super) fn hint(ctx: &egui::Context, queue: bool) -> String {
-    let verb = if queue { "queue" } else { "send" };
+/// What Enter does with the message, and what Cmd/Ctrl+Enter does.
+pub(super) fn hint(ctx: &egui::Context, enter: &str, command: &str) -> String {
     let chord = ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter));
     format!(
-        "Enter to {verb} · Shift+Enter for a new line or list item\nInside a code block, Enter adds a line. {chord} to {verb}."
+        "Enter to {enter} · Shift+Enter for a new line or list item\nInside a code block, Enter adds a line. {chord} to {command}."
     )
 }
 
@@ -339,7 +346,7 @@ mod tests {
                     let top = ui.cursor().top();
                     let id = field_id();
                     let ime = composing(ui, id);
-                    if show(ui, id, &mut d.text, true, d.field, ime, true) {
+                    if show(ui, id, &mut d.text, true, d.field, ime, true).is_some() {
                         d.sent.push(d.text.clone());
                     }
                     d.height = ui.cursor().top() - top - ui.spacing().item_spacing.y;

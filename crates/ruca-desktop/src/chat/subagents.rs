@@ -11,7 +11,7 @@ use super::{
 use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
 use ruca_sessions::chat::subagents::{State, Subagent, Text};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, ops::Range, path::Path};
 
 pub(super) mod dock;
 
@@ -202,14 +202,27 @@ impl Steps<'_> {
     /// Draws the steps at `place`: the turn's own, or those of the subagent that stands there.
     /// They are `live` while what they stand in still works.
     pub(super) fn show(&mut self, ui: &mut Ui, steps: &[Step], place: &mut Place, live: bool) {
+        self.part(ui, steps, 0..steps.len(), place, live);
+    }
+
+    /// The same for some of the steps.
+    pub(super) fn part(
+        &mut self,
+        ui: &mut Ui,
+        steps: &[Step],
+        shown: Range<usize>,
+        place: &mut Place,
+        live: bool,
+    ) {
         // Several stand together where the first does, as in Orca.
-        let mut agents = steps.iter().filter(|step| step.agent.is_some()).count();
-        for (index, step) in steps.iter().enumerate() {
-            if agents != 1 && step.agent.is_some() {
-                if agents > 1 {
+        let first = steps.iter().position(|step| step.agent.is_some());
+        let several = steps.iter().filter(|step| step.agent.is_some()).count() > 1;
+        for index in shown {
+            let step = &steps[index];
+            if several && step.agent.is_some() {
+                if first == Some(index) {
                     self.group(ui, steps, place, live);
                 }
-                agents = 0;
             } else if listed(step, self.turn) && timing::listed(step, live) {
                 self.step(ui, index, step, place, live);
             }

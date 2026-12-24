@@ -257,7 +257,7 @@ fn a_queued_message_leaves_the_transcript_where_it_is_with_the_setting_off() -> 
         h.state_mut().behavior.scroll_on_send = follow;
         detach(&mut h);
         h.state_mut().chat.prompt = "one more".into();
-        h.state_mut().chat.enqueue(&fixture.sessions)?;
+        h.state_mut().chat.enqueue(&fixture.sessions, None)?;
         h.run_steps(20);
         let away = h.query_by_label("Jump to latest").is_some();
         assert_eq!(away, !follow);
