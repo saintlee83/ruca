@@ -383,9 +383,28 @@ impl Serialize for SnapshotTurns<'_> {
                 let steps: Vec<steps::Step> =
                     serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
                 let mut messages = vec![message("user", r.get(2)?)];
-                let steered = steps.into_iter().filter(|step| step.steer.is_some());
-                messages.extend(steered.map(|step| message("user", step.target)));
-                messages.push(message("assistant", r.get(3)?));
+                let answer: String = r.get(3)?;
+                let mut said = 0;
+                for step in steps {
+                    let Some(steer) = step.steer else { continue };
+                    // What the agent had said when it read the message.
+                    let until = steer.after.clamp(said, answer.len());
+                    if let Some(part) = answer.get(said..until) {
+                        said = until;
+                        let part = part.trim_matches('\n');
+                        if !part.is_empty() {
+                            messages.push(message("assistant", part.into()));
+                        }
+                    }
+                    messages.push(message("user", step.target));
+                }
+                let rest = match said {
+                    0 => &*answer,
+                    _ => answer[said..].trim_start_matches('\n'),
+                };
+                if said == 0 || !rest.is_empty() {
+                    messages.push(message("assistant", rest.into()));
+                }
                 Ok(serde_json::json!({
                     "turn":r.get::<_,u64>(0)?,"state":r.get::<_,String>(1)?,"messages":messages
                 }))

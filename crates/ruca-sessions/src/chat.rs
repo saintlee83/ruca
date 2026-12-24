@@ -1442,7 +1442,10 @@ impl Chats {
                     continue;
                 }
                 if asker.is_some() && e["type"] == "command_lifecycle" {
-                    self.steer_reported(sid, &e, &mut taken, answer.len())?;
+                    if self.steer_reported(sid, &e, &mut taken, answer.len())? {
+                        // The reply before it does not answer it.
+                        completed = false;
+                    }
                     continue;
                 }
                 token_usage.observe(provider, &e);

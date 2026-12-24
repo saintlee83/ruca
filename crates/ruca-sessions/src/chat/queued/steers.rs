@@ -74,8 +74,12 @@ fn immediate(db: &Connection) -> io::Result<Transaction<'_>> {
 }
 
 impl Chats {
-    /// The turn a message can go into now. Only a Claude turn sent from the desktop has one.
+    /// The turn a message can go into now. Only a Claude turn sent from the desktop has one, and
+    /// only while the chat's messages are not held back.
     pub fn steerable(&self, chat: Uuid) -> io::Result<Option<Steerable>> {
+        if self.queue_delivery_paused(chat)? {
+            return Ok(None);
+        }
         self.db
             .query_row(
                 "SELECT s.session,s.plan FROM turns t JOIN chat_steer_turns s ON s.session=t.session
@@ -232,22 +236,23 @@ impl Chats {
     }
 
     /// Keeps what Claude reports of a message: read here, `after` that much of the answer, or
-    /// taken back unread. The step takes its place among the turn's `steps`.
+    /// taken back unread. The step takes its place among the turn's `steps`. True when Claude
+    /// began to read it, and so owes it a reply.
     pub(in crate::chat) fn steer_reported(
         &self,
         session: Uuid,
         event: &Value,
         steps: &mut Vec<Step>,
         after: usize,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let Some(id) = event["command_uuid"].as_str() else {
-            return Ok(());
+            return Ok(false);
         };
         if event["state"] == "cancelled" {
-            return self.return_steer(session, id);
+            self.return_steer(session, id)?;
         }
         if event["state"] != "started" {
-            return Ok(());
+            return Ok(false);
         }
         let tx = immediate(&self.db)?;
         let read = tx
@@ -260,7 +265,7 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some(read) = read else {
-            return Ok(());
+            return Ok(false);
         };
         steps.push(Step {
             action: STEERED.to_owned(),
@@ -282,7 +287,8 @@ impl Chats {
             params![serde_json::to_string(steps)?, session.to_string()],
         )
         .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        Ok(true)
     }
 }
 

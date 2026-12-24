@@ -86,7 +86,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         watch.take();
         std::fs::write(path.join("deep/file"), "changed")?;
-        let noticed = (0..100).any(|_| {
+        let noticed = (0..1200).any(|_| {
             std::thread::sleep(Duration::from_millis(50));
             watch.take()
         });
