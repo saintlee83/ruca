@@ -81,6 +81,7 @@ mod workbench;
 
 use eframe::egui;
 use explorer::Explorer;
+use job::Job;
 use navigation::Navigation;
 use ruca_terminal::agents::{Agent, installed};
 use ruca_workspace::agent_preferences::Preferences;
@@ -402,6 +403,15 @@ enum Form {
         /// a value that arrives opens it, so none is created unseen.
         more: (bool, bool),
     },
+}
+
+fn read_username() -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["config", "--get", "user.name"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 /// The branch a new worktree goes on: the one typed, a name that is only the prefix counting
@@ -901,6 +911,9 @@ struct Desktop {
     cleanup: sidebar::cleanup::Cleanup,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
+    reading_stats: Option<Job<ruca_workspace::activity_stats::Summary>>,
+    /// Terminal themes of another program that are being imported.
+    importing_themes: Option<Job<Vec<terminal_themes::CustomTheme>>>,
     /// The command whose new keys the settings page is waiting for.
     rebinding: Option<(shortcuts::Command, Option<usize>)>,
     keybindings: shortcuts::Keybindings,
@@ -1017,6 +1030,8 @@ struct Desktop {
     graphs: HashMap<PathBuf, history::Graph>,
     /// The project whose settings page is open, as it is being edited.
     settings_project: Option<sidebar::ProjectPage>,
+    /// The pages that were left with something that could not be saved, for when they reopen.
+    unsaved_projects: Vec<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1049,6 +1064,7 @@ struct Desktop {
     agent_fork: Option<workbench::AgentFork>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
+    reading_username: Option<Job<Option<String>>>,
     /// The group Delete group waits to be confirmed for, by id and name.
     deleting_group: Option<(String, String)>,
     /// Orca's nested repository import while its dialog is open.
@@ -1236,6 +1252,8 @@ impl Desktop {
             storage_notice: Default::default(),
             cleanup: Default::default(),
             stats: None,
+            reading_stats: None,
+            importing_themes: None,
             rebinding: None,
             shortcut_search: String::new(),
             shortcut_filter: "all",
@@ -1312,6 +1330,7 @@ impl Desktop {
             link_asking: None,
             settings_target: None,
             settings_project: None,
+            unsaved_projects: vec![],
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -1319,6 +1338,7 @@ impl Desktop {
             themes_applied: None,
             settings_sub: None,
             git_username: None,
+            reading_username: None,
             agent_launch: None,
             agent_fork: None,
             renaming_entry: None,
@@ -1867,18 +1887,23 @@ impl Desktop {
         }
     }
 
-    /// `git config user.name`, read once; none when Git has no name set.
+    /// `git config user.name`, read once; none when Git has no name set. A form that needs it
+    /// before [`Self::poll_username`] has it reads it itself, or its branch had no prefix.
     pub(crate) fn git_username(&mut self) -> Option<String> {
-        self.git_username
-            .get_or_insert_with(|| {
-                let out = std::process::Command::new("git")
-                    .args(["config", "--get", "user.name"])
-                    .output()
-                    .ok()?;
-                let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-                (!name.is_empty()).then_some(name)
-            })
-            .clone()
+        self.git_username.get_or_insert_with(read_username).clone()
+    }
+
+    /// Reads the name off the UI thread. Whether it is known.
+    pub(crate) fn poll_username(&mut self, ctx: &egui::Context) -> bool {
+        if self.git_username.is_none() {
+            let job = self
+                .reading_username
+                .get_or_insert_with(|| Job::start(ctx, || Ok(read_username())));
+            if let Some(name) = job.poll() {
+                self.git_username = Some(name.ok().flatten());
+            }
+        }
+        self.git_username.is_some()
     }
 
     /// The palette terminals draw with: the dark or light theme the settings choose for the
@@ -2465,8 +2490,13 @@ impl Desktop {
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
-        // Worked out before the form is borrowed: it reads Git's configuration once.
-        let prefix = self.branch_prefix();
+        self.poll_username(ctx);
+        self.take_imported_themes(ctx, std::time::Duration::ZERO);
+        // Worked out before the form is borrowed.
+        let prefix = match self.form {
+            Some(Form::Worktree { .. }) => self.branch_prefix(),
+            _ => String::new(),
+        };
         let mut add = None;
         if let Some(id) = self.project_picker
             && let Some(mut folders) = picker::take(ctx, id)
@@ -3785,6 +3815,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.leave_project_page();
         self.finish_look_focus();
         self.finish_tidy_ups();
         self.chat_text.finish();
@@ -6102,6 +6133,7 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,
             });
@@ -6185,6 +6217,17 @@ mod tests {
             refused.as_deref(),
             Some("Those keys are for \"Toggle right sidebar\".")
         );
+
+        // So are keys that always do one thing.
+        click(&mut harness, &sidebar);
+        harness.key_press_modifiers(command, Key::S);
+        harness.run_steps(2);
+        let refused = harness.state_mut().error.take();
+        assert_eq!(
+            refused.as_deref(),
+            Some("Those keys are for \"Save file\".")
+        );
+        assert!(harness.state().settings.shortcuts.is_empty());
 
         // Escape leaves the keys as they were.
         click(&mut harness, &sidebar);
@@ -8402,6 +8445,7 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,
             });
@@ -9513,6 +9557,11 @@ mod tests {
         harness.run_steps(2);
         assert!((harness.ctx.zoom_factor() - 1.1).abs() < 0.01);
         harness.get_by_label("Zoom 110%");
+        // With Alt they are other keys, which a command can have.
+        let other = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        harness.key_press_modifiers(other, egui::Key::Minus);
+        harness.run_steps(2);
+        assert!((harness.ctx.zoom_factor() - 1.1).abs() < 0.01);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
         harness.run_steps(2);
         assert!((harness.ctx.zoom_factor() - 1.0).abs() < 0.01);

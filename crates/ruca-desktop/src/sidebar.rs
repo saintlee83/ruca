@@ -68,6 +68,8 @@ pub(crate) struct ProjectPage {
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
     pub shared: Vec<String>,
     pub adding: String,
+    /// The fields as they were read or last saved.
+    pub saved: Option<crate::settings::project::Fields>,
     /// Orca's Agent folder trust, saved as it is chosen.
     #[cfg(unix)]
     pub agents_ask_trust: bool,
@@ -97,7 +99,7 @@ impl FormatterFields {
 
     /// The formatter the fields ask for, with the program as it is on disk now.
     // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
-    fn chosen(&self) -> io::Result<Option<Formatter>> {
+    pub(crate) fn chosen(&self) -> io::Result<Option<Formatter>> {
         let words = |text: &str| {
             text.split_whitespace()
                 .map(str::to_owned)
@@ -3504,7 +3506,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.settings_project = Some(self.project_page(project));
+                self.open_project_page(project);
             }
             None => {}
         }
@@ -4579,7 +4581,7 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
-        ProjectPage {
+        let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
             setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
             mcp: Default::default(),
@@ -4599,21 +4601,24 @@ impl Desktop {
                 .agents_ask_trust(&project.path)
                 .unwrap_or_default(),
             project,
-        }
+            saved: None,
+        };
+        page.saved = Some(page.fields());
+        page
     }
 
+    /// Without a `formatter`, the one chosen before stays.
     pub(crate) fn save_project(
         &mut self,
         project: &Project,
         name: &str,
         base: &str,
-        formatter: &FormatterFields,
+        formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
     ) -> io::Result<()> {
-        // Checked before anything is written: a refused program changes nothing.
-        let formatter = formatter.chosen()?;
         if project.kind == ProjectKind::Git {
-            let stored = self.store.repo_settings(&project.path)?.sparse_presets;
+            let settings = self.store.repo_settings(&project.path)?;
+            let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
                 .filter(|(name, _)| !name.trim().is_empty())
@@ -4627,6 +4632,18 @@ impl Desktop {
                     (name.trim().to_owned(), dirs)
                 })
                 .collect();
+            let typed = |(name, dirs): &&(String, String)| {
+                !name.trim().is_empty() || !dirs.trim().is_empty()
+            };
+            if wanted.len() < presets.iter().filter(typed).count() {
+                return Err(io::Error::other(
+                    "Give each sparse checkout preset a name of its own.",
+                ));
+            }
+            let base = (!base.is_empty()).then_some(base);
+            if settings.base_ref.as_deref() != base {
+                self.store.set_base(&project.path, base)?;
+            }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
                 self.store.sparse_preset(&project.path, name, None)?;
             }
@@ -4637,17 +4654,20 @@ impl Desktop {
                 self.store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
-        if self.store.formatter(&project.path)? != formatter {
+        if let Some(formatter) = formatter
+            && self.store.formatter(&project.path)? != formatter
+        {
             self.store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
             self.store.rename_project(&project.path, name)?;
+            // Not a refresh, which opens the workspace again and asks about unsaved files.
+            let open = self.project.iter_mut().chain(&mut self.projects);
+            for known in open.filter(|p| p.path == project.path) {
+                known.name = name.trim().to_owned();
+            }
         }
-        if project.kind == ProjectKind::Git {
-            self.store
-                .set_base(&project.path, (!base.is_empty()).then_some(base))?;
-        }
-        self.next = Some(Navigation::Refresh);
+        self.listings_stale = true;
         Ok(())
     }
 
