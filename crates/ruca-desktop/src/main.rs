@@ -1671,7 +1671,7 @@ impl Desktop {
                         let mut terminal = match attached {
                             Ok(terminal) => terminal,
                             Err(e) => {
-                                unread = Some(e);
+                                unread = Some((id, e));
                                 return None;
                             }
                         };
@@ -1757,18 +1757,27 @@ impl Desktop {
                 pinned = list.len();
             }
         }
-        if let Some(e) = unread.filter(|_| !visit) {
-            return Err(e);
-        }
         for id in running {
-            let session = self.sessions.open(id)?;
-            // A pane that was just closed does not come back while its program ends.
-            if session.stop_requested()? {
-                continue;
+            let rows = self.settings.scrollback_rows;
+            let attached = self.sessions.open(id).and_then(|session| {
+                // A pane that was just closed does not come back while its program ends.
+                (!session.stop_requested()?)
+                    .then(|| Terminal::attach_with_scrollback(session, rows))
+                    .transpose()
+            });
+            match attached {
+                Ok(pane) => list.extend(pane.map(|t| Tab::Terminal(split::Split::Leaf(t)))),
+                Err(e) => unread = Some((id, e)),
             }
-            list.push(Tab::Terminal(split::Split::Leaf(
-                Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)?,
-            )));
+        }
+        if let Some((id, e)) = unread {
+            if !visit {
+                return Err(e);
+            }
+            // The other panes come back without it.
+            self.error = Some(format!(
+                "Terminal session {id} could not be reopened: {e}. Nothing of it was changed. If it still runs, attach it from Session history in the + menu."
+            ));
         }
         // A pane comes back under the name it was given.
         for tab in &mut list {
@@ -5581,12 +5590,12 @@ mod tests {
         let app = harness.state_mut();
         app.skills.home = Some(home);
         app.page = Page::Skills;
-        wait_for(&mut harness, "1 skills");
+        wait_for(&mut harness, "1 skill");
         harness.get_by_label("Global skills");
         harness.get_by_label("Read PDFs").click();
         harness.run_steps(3);
         harness.get_by_label("About this skill");
-        harness.get_by_label("Reading PDFs");
+        wait_for(&mut harness, "Reading PDFs");
         Ok(())
     }
 

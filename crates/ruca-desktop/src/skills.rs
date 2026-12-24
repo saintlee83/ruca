@@ -11,8 +11,12 @@ use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use std::collections::BTreeSet;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// How old the list may get before the folders are looked at again.
+const FRESH: Duration = Duration::from_secs(10);
 
 /// Where agents keep skills, under the home folder and under a workspace, and whose they are.
 const ROOTS: [(&str, &str); 3] = [
@@ -20,6 +24,17 @@ const ROOTS: [(&str, &str); 3] = [
     (".codex/skills", "codex"),
     (".agents/skills", "agents"),
 ];
+
+/// How much of a SKILL.md is read, as in Orca.
+const MAX_SKILL: u64 = 256 * 1024;
+
+/// The home folder skills are looked for under. A test names its own: the user's is not its
+/// business.
+pub(crate) fn home() -> Option<PathBuf> {
+    (!cfg!(test))
+        .then(|| std::env::var_os("HOME").map(PathBuf::from))
+        .flatten()
+}
 
 /// One skill: its name and description as its SKILL.md gives them, the agent it is for,
 /// whether it is global rather than the workspace's, and its SKILL.md.
@@ -41,25 +56,101 @@ fn front(text: &str) -> (Option<String>, Option<String>) {
         return (None, None);
     };
     let field = |key: &str| {
-        front.lines().find_map(|line| {
-            let value = line.strip_prefix(key)?.strip_prefix(':')?.trim();
-            let value = value.trim_matches(|c| c == '"' || c == '\'');
-            (!value.is_empty()).then(|| value.to_owned())
-        })
+        let mut lines = front.lines();
+        let first = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
+        // `>-` and its like only say how the lines after it are joined.
+        let header = first.trim().strip_prefix(['|', '>']);
+        let first = match header {
+            Some(rest) if rest.chars().all(|c| "+-0123456789".contains(c)) => "",
+            _ => first,
+        };
+        // A value goes on over the indented lines after it.
+        let more = lines.take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']));
+        let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let value = joined(
+            &std::iter::once(first)
+                .chain(more)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let inner = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
+        let value = if let Some(inner) = inner('"') {
+            joined(&serde_json::from_str::<String>(&value).unwrap_or_else(|_| inner.to_owned()))
+        } else if let Some(inner) = inner('\'') {
+            inner.replace("''", "'")
+        } else {
+            value
+        };
+        (!value.is_empty()).then_some(value)
     };
     (field("name"), field("description"))
 }
 
+/// The skills found, and what could not be read, with the reason.
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub skills: Vec<Skill>,
+    unread: Vec<String>,
+}
+
+impl Listing {
+    /// Notes a file or folder that is there but cannot be read.
+    fn missed(&mut self, path: &Path, e: &io::Error) {
+        if !absent(e) {
+            self.unread.push(format!("{}: {e}", path.display()));
+        }
+    }
+}
+
+fn absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// The start of a SKILL.md, and whether it goes on; `None` when there is none.
+fn start_of(file: &Path) -> io::Result<Option<(String, bool)>> {
+    match file.metadata() {
+        // Reading a pipe would wait for its writer.
+        Ok(meta) if !meta.is_file() => return Ok(None),
+        Err(e) if absent(&e) => return Ok(None),
+        other => other?,
+    };
+    let mut data = vec![];
+    std::fs::File::open(file)?
+        .take(MAX_SKILL + 1)
+        .read_to_end(&mut data)?;
+    let more = data.len() as u64 > MAX_SKILL;
+    data.truncate(MAX_SKILL as usize);
+    let text = match std::str::from_utf8(&data) {
+        Ok(text) => text,
+        // Cut inside its last character.
+        Err(e) if more && e.error_len().is_none() => {
+            std::str::from_utf8(&data[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it is not UTF-8 text",
+            ));
+        }
+    };
+    Ok(Some((text.to_owned(), more)))
+}
+
 /// The skills under the home folder and the workspace, sorted by name.
-pub(crate) fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
-    let mut found = vec![];
+pub(crate) fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
+    let mut found = Listing::default();
+    // The home folder opened as a workspace has only its global skills.
+    let workspace = workspace.filter(|w| Some(*w) != home);
     for (base, global) in [(home, true), (workspace, false)] {
         let Some(base) = base else { continue };
         for (root, agent) in ROOTS {
             collect(&base.join(root), agent, global, None, &mut found);
         }
     }
-    sort(&mut found);
+    sort(&mut found.skills);
     found
 }
 
@@ -67,10 +158,23 @@ fn sort(found: &mut [Skill]) {
     found.sort_by(|a, b| (a.name.to_lowercase(), a.agent).cmp(&(b.name.to_lowercase(), b.agent)));
 }
 
-/// The skill that `folder` is.
-fn read(folder: &Path, agent: &'static str, global: bool, plugin: Option<&str>) -> Option<Skill> {
+/// Adds the skill that `folder` is, and whether it is one.
+fn read(
+    folder: &Path,
+    agent: &'static str,
+    global: bool,
+    plugin: Option<&str>,
+    found: &mut Listing,
+) -> bool {
     let file = folder.join("SKILL.md");
-    let text = std::fs::read_to_string(&file).ok()?;
+    let text = match start_of(&file) {
+        Ok(Some((text, _))) => text,
+        Ok(None) => return false,
+        Err(e) => {
+            found.missed(&file, &e);
+            return false;
+        }
+    };
     let (name, description) = front(&text);
     let updated = file
         .metadata()
@@ -78,7 +182,7 @@ fn read(folder: &Path, agent: &'static str, global: bool, plugin: Option<&str>) 
         .ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|at| at.as_millis() as u64);
-    Some(Skill {
+    found.skills.push(Skill {
         name: name.unwrap_or_else(|| workspace_name(folder)),
         description,
         agent,
@@ -86,7 +190,8 @@ fn read(folder: &Path, agent: &'static str, global: bool, plugin: Option<&str>) 
         file,
         plugin: plugin.map(str::to_owned),
         updated,
-    })
+    });
+    true
 }
 
 /// Adds the skills in `folder`.
@@ -95,18 +200,20 @@ fn collect(
     agent: &'static str,
     global: bool,
     plugin: Option<&str>,
-    found: &mut Vec<Skill>,
+    found: &mut Listing,
 ) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        found.extend(read(&entry.path(), agent, global, plugin));
+    match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                read(&entry.path(), agent, global, plugin, found);
+            }
+        }
+        Err(e) => found.missed(folder, &e),
     }
 }
 
 /// What the page lists: the skills of the folders, and those of the enabled plugins.
-fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
+fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Listing {
     let mut found = discover(home, workspace);
     let claude = home.map_or_else(Vec::new, |home| plugin_sources::folders(home, workspace));
     let codex = home.map_or_else(Vec::new, |home| {
@@ -116,20 +223,18 @@ fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
     let claude = claude.into_iter().map(|found| ("claude", found));
     let codex = codex.into_iter().map(|found| ("codex", found));
     for (agent, (plugin, folder)) in claude.chain(codex) {
-        let mut brought = vec![];
+        let mut brought = Listing::default();
         // A Claude plugin can name a folder of skills or that of a single one. For Codex each
         // folder is a skill already.
-        match read(&folder, agent, true, Some(&plugin)) {
-            Some(skill) => brought.push(skill),
-            None if agent == "claude" => {
-                collect(&folder, agent, true, Some(&plugin), &mut brought);
-            }
-            None => {}
+        if !read(&folder, agent, true, Some(&plugin), &mut brought) && agent == "claude" {
+            collect(&folder, agent, true, Some(&plugin), &mut brought);
         }
-        brought.retain(|skill| !found.iter().any(|known| known.file == skill.file));
-        found.append(&mut brought);
+        let known = |skill: &Skill| found.skills.iter().any(|known| known.file == skill.file);
+        brought.skills.retain(|skill| !known(skill));
+        found.skills.append(&mut brought.skills);
+        found.unread.append(&mut brought.unread);
     }
-    sort(&mut found);
+    sort(&mut found.skills);
     found
 }
 
@@ -137,31 +242,76 @@ fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
 pub(crate) struct Skills {
     /// The home folder skills are looked for under.
     pub home: Option<PathBuf>,
-    listed: Option<(Instant, Option<PathBuf>, Vec<Skill>)>,
+    listed: Option<(Instant, Option<PathBuf>, Listing)>,
     /// The scan that runs, and for which workspace.
-    scan: Option<(Option<PathBuf>, Job<Vec<Skill>>)>,
+    scan: Option<(Option<PathBuf>, Job<Listing>)>,
     search: String,
     agent: Option<&'static str>,
     /// The skill whose details are open, by its SKILL.md.
     open: Option<PathBuf>,
+    /// What those details show of it.
+    body: Option<Body>,
     /// The skills selected, by their SKILL.md, while in selection mode.
     picked: Option<BTreeSet<PathBuf>>,
     installs: Option<installs::Installs>,
     markdown: egui_commonmark::CommonMarkCache,
 }
 
+/// The text of an open skill, read off the UI thread, and again once its file changed.
+struct Body {
+    file: PathBuf,
+    updated: Option<u64>,
+    job: Option<Job<Option<(String, bool)>>>,
+    /// As `start_of` gives it, or why it could not be read.
+    read: Option<Result<(String, bool), String>>,
+}
+
+impl Body {
+    fn of<'a>(
+        held: &'a mut Option<Self>,
+        ctx: &egui::Context,
+        skill: &Skill,
+    ) -> Option<&'a Result<(String, bool), String>> {
+        let same = |body: &Self| body.file == skill.file;
+        if !held
+            .as_ref()
+            .is_some_and(|body| same(body) && body.updated == skill.updated)
+        {
+            let file = skill.file.clone();
+            *held = Some(Self {
+                // The text before the change stays until the new one is in.
+                read: held.take().filter(same).and_then(|body| body.read),
+                updated: skill.updated,
+                job: Some(Job::start(ctx, {
+                    let file = file.clone();
+                    move || start_of(&file)
+                })),
+                file,
+            });
+        }
+        let body = held.as_mut()?;
+        if let Some(done) = body.job.as_ref().and_then(Job::poll) {
+            body.job = None;
+            body.read = Some(match done {
+                Ok(Some(read)) => Ok(read),
+                Ok(None) => Err("The file is no longer there.".to_owned()),
+                Err(e) => Err(e.to_string()),
+            });
+        }
+        body.read.as_ref()
+    }
+}
+
 impl Default for Skills {
     fn default() -> Self {
         Self {
-            // A test names its own home folder: the user's is not its business.
-            home: (!cfg!(test))
-                .then(|| std::env::var_os("HOME").map(PathBuf::from))
-                .flatten(),
+            home: home(),
             listed: None,
             scan: None,
             search: String::new(),
             agent: None,
             open: None,
+            body: None,
             picked: None,
             installs: None,
             markdown: Default::default(),
@@ -219,12 +369,18 @@ impl Skills {
 
     /// Takes a finished scan, and starts one when the list is stale.
     fn refresh(&mut self, ctx: &egui::Context, workspace: Option<&Path>, now: bool) {
+        // Skills come and go on disk while nothing else wakes the window.
+        ctx.request_repaint_after(FRESH);
         if let Some((place, job)) = &self.scan
             && let Some(found) = job.poll()
         {
             // One for a workspace left meanwhile is not shown.
             if place.as_deref() == workspace {
-                self.listed = Some((Instant::now(), place.clone(), found.unwrap_or_default()));
+                let found = found.unwrap_or_else(|e| Listing {
+                    unread: vec![format!("the skill folders: {e}")],
+                    ..Default::default()
+                });
+                self.listed = Some((Instant::now(), place.clone(), found));
             }
             self.scan = None;
         }
@@ -238,7 +394,7 @@ impl Skills {
         let stale = self
             .listed
             .as_ref()
-            .is_none_or(|(at, ..)| at.elapsed() >= Duration::from_secs(10));
+            .is_none_or(|(at, ..)| at.elapsed() >= FRESH);
         let running = self
             .scan
             .as_ref()
@@ -262,7 +418,9 @@ impl Desktop {
         let page = &mut self.skills;
         page.refresh(ui.ctx(), workspace.as_deref(), false);
         let mut refresh = false;
-        let skills = page.listed.as_ref().map_or(&[][..], |(.., s)| &s[..]);
+        let listed = page.listed.as_ref().map(|(.., listing)| listing);
+        let skills = listed.map_or(&[][..], |l| &l.skills[..]);
+        let unread = listed.map_or(&[][..], |l| &l.unread[..]);
         let wanted = page.search.trim().to_lowercase();
         let shown: Vec<&Skill> = skills
             .iter()
@@ -284,9 +442,12 @@ impl Desktop {
             let Some(picked) = &mut page.picked else {
                 ui.label(RichText::new("Skills").size(14.0).color(p.foreground));
                 ui.label(
-                    RichText::new(format!("{} skills", skills.len()))
-                        .size(12.0)
-                        .color(p.muted_foreground),
+                    RichText::new(match skills.len() {
+                        1 => "1 skill".to_owned(),
+                        n => format!("{n} skills"),
+                    })
+                    .size(12.0)
+                    .color(p.muted_foreground),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     refresh = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
@@ -364,6 +525,16 @@ impl Desktop {
                     .show(ui, |ui| {
                         if page.listed.is_none() {
                             controls::empty_state(ui, "Looking for skills…");
+                            return;
+                        }
+                        for why in unread {
+                            ui.colored_label(p.destructive, format!("Could not read {why}"));
+                        }
+                        if shown.is_empty() && !skills.is_empty() {
+                            controls::empty_state(
+                                ui,
+                                "No skill matches the current search and filters.",
+                            );
                             return;
                         }
                         if shown.is_empty() {
@@ -463,9 +634,11 @@ impl Desktop {
                                             .truncate(),
                                         );
                                     })
-                                    .response
-                                    .interact(egui::Sense::click());
-                                if row.hovered() {
+                                    .response;
+                                // Under an ID of its own: a frame's response gives up the focus.
+                                let id = ui.id().with(&skill.file);
+                                let row = ui.interact(row.rect, id, egui::Sense::click());
+                                if row.hovered() || row.has_focus() {
                                     ui.painter().rect_filled(row.rect, 6, p.wash(0.04));
                                 }
                                 let hint = if page.picked.is_some() {
@@ -473,6 +646,14 @@ impl Desktop {
                                 } else {
                                     "Inspect skill"
                                 };
+                                let label = format!("{hint}: {}", skill.name);
+                                row.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        &label,
+                                    )
+                                });
                                 let row = row.on_hover_text(hint);
                                 controls::name_button(&row, &skill.name, hint);
                                 let mut menu = |ui: &mut Ui| {
@@ -526,7 +707,8 @@ impl Desktop {
             .as_ref()
             .and_then(|file| skills.iter().find(|s| s.file == *file));
         if let Some(skill) = open {
-            let (close, manage) = details(ui.ctx(), skill, &mut page.markdown);
+            let body = Body::of(&mut page.body, ui.ctx(), skill);
+            let (close, manage) = details(ui.ctx(), skill, body, &mut page.markdown);
             if manage {
                 page.installs = Some(installs::Installs::new(
                     ui.ctx(),
@@ -540,6 +722,7 @@ impl Desktop {
             }
         } else if page.listed.is_some() {
             page.open = None;
+            page.body = None;
         }
         match page.installs.as_mut().map(|dialog| dialog.show(ui.ctx())) {
             Some(installs::Outcome::Added) => refresh = true,
@@ -566,12 +749,11 @@ fn source(skill: &Skill) -> String {
 fn details(
     ctx: &egui::Context,
     skill: &Skill,
+    read: Option<&Result<(String, bool), String>>,
     markdown: &mut egui_commonmark::CommonMarkCache,
 ) -> (bool, bool) {
     let p = theme::palette(ctx);
     let file = &skill.file;
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let (_, body) = crate::markdown::split_front_matter(&text);
     let (mut close, mut manage) = (false, false);
     let modal = egui::Modal::new(egui::Id::new("skill-details")).show(ctx, |ui| {
         ui.set_width(620.0);
@@ -595,9 +777,6 @@ fn details(
             }
         }
         ui.label(RichText::new(facts).size(12.0).color(p.muted_foreground));
-        if let Some(description) = &skill.description {
-            ui.label(RichText::new(description).size(13.0));
-        }
         ui.label(
             RichText::new(file.display().to_string())
                 .monospace()
@@ -607,8 +786,31 @@ fn details(
         ui.add_space(6.0);
         egui::ScrollArea::vertical()
             .max_height(420.0)
+            // The dialog opens small and must grow once the text is read.
+            .min_scrolled_height(420.0)
             .show(ui, |ui| {
-                egui_commonmark::CommonMarkViewer::new().show(ui, markdown, body);
+                if let Some(description) = &skill.description {
+                    ui.label(RichText::new(description).size(13.0));
+                    ui.add_space(6.0);
+                }
+                match read {
+                    None => {
+                        ui.weak("Loading…");
+                    }
+                    Some(Err(why)) => {
+                        ui.colored_label(
+                            p.destructive,
+                            format!("Could not read this skill. {why}"),
+                        );
+                    }
+                    Some(Ok((text, more))) => {
+                        let (_, body) = crate::markdown::split_front_matter(text);
+                        egui_commonmark::CommonMarkViewer::new().show(ui, markdown, body);
+                        if *more {
+                            ui.weak("Only the start is shown. Reveal the file to read the rest.");
+                        }
+                    }
+                }
             });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -662,6 +864,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".claude/skills/empty"))?;
         let found = discover(Some(home.path()), Some(workspace.path()));
         let seen: Vec<_> = found
+            .skills
             .iter()
             .map(|s| (s.name.as_str(), s.description.as_deref(), s.agent, s.global))
             .collect();
@@ -673,6 +876,81 @@ mod tests {
                 ("plain", None, "codex", true),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn front_matter_is_read_as_agents_write_it() {
+        let about = |text: &str| front(&format!("---\nname: pdf\n{text}\nlicense: MIT\n---\n")).1;
+        for (text, wanted) in [
+            (
+                "description: >-\n  Read PDFs\n\n  and fill forms",
+                "Read PDFs and fill forms",
+            ),
+            ("description: |2\n  Read\n  PDFs", "Read PDFs"),
+            ("description:\n  Read PDFs", "Read PDFs"),
+            ("description: Read PDFs\n  and forms", "Read PDFs and forms"),
+            (
+                r#"description: "Say \"read\" \u2014 now""#,
+                "Say \"read\" \u{2014} now",
+            ),
+            ("description: 'Don''t guess'", "Don't guess"),
+            ("description: Use for \"PDFs\"", "Use for \"PDFs\""),
+            ("description: Use when: asked", "Use when: asked"),
+        ] {
+            assert_eq!(about(text).as_deref(), Some(wanted), "{text}");
+        }
+        assert_eq!(about("description: >-"), None);
+    }
+
+    #[test]
+    fn the_home_folder_as_the_workspace_lists_its_skills_once() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join(".claude/skills/pdf");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("SKILL.md"), "# PDF\n")?;
+        let found = discover(Some(home.path()), Some(home.path()));
+        assert_eq!(found.skills.len(), 1);
+        assert!(found.skills[0].global);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_bad_entry_neither_stops_the_scan_nor_goes_unsaid() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let skills = home.path().join(".claude/skills");
+        for name in ["good", "pipe", "loop", "folder/SKILL.md", "huge", "latin"] {
+            std::fs::create_dir_all(skills.join(name))?;
+        }
+        let front = "---\nname: ok\n---\n";
+        std::fs::write(skills.join("good/SKILL.md"), front)?;
+        let made = std::process::Command::new("mkfifo")
+            .arg(skills.join("pipe/SKILL.md"))
+            .status()?;
+        assert!(made.success());
+        std::os::unix::fs::symlink("SKILL.md", skills.join("loop/SKILL.md"))?;
+        std::os::unix::fs::symlink("gone", skills.join("dangling"))?;
+        std::fs::write(skills.join("huge/SKILL.md"), front)?;
+        std::fs::File::options()
+            .write(true)
+            .open(skills.join("huge/SKILL.md"))?
+            .set_len(1 << 20)?;
+        std::fs::write(skills.join("latin/SKILL.md"), b"---\nname: caf\xe9\n---\n")?;
+        std::fs::write(skills.join("notes.txt"), "not a skill")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = home.path().to_owned();
+        std::thread::spawn(move || tx.send(discover(Some(&at), None)));
+        let found = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the scan waits for something");
+        let names: Vec<_> = found.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["ok", "ok"]);
+        assert_eq!(found.unread.len(), 2);
+        for named in ["loop", "latin"] {
+            let said = found.unread.iter().any(|why| why.contains(named));
+            assert!(said, "{:?}", found.unread);
+        }
         Ok(())
     }
 }
