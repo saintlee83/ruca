@@ -217,6 +217,8 @@ Under **Setup script**, choose the repository script or a local override. **Find
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
 
+On macOS and Linux, Ruca marks a workspace as trusted just before Claude Code or Codex starts in a terminal there, so the agent does not ask and loads the project's own settings and hooks. To be asked instead, choose **Let agents ask** under **Agent folder trust** in the project settings. This covers the project's worktrees too. **Settings → Agents → Automatically trust folders for agents** turns it off for all projects. Neither takes back trust the agent already has. Ruca never marks a folder outside your projects, your home folder or a folder above it.
+
 ### Pull requests, archives, and imports
 
 With the [CLI installed](../BUILD.md#installers), run these commands from a registered repository. Substitute your own PR number, worktree path, and profile export.
