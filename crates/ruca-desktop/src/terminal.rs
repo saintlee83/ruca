@@ -599,6 +599,7 @@ impl Terminal {
             (s.size(), s.alternate_screen(), top)
         };
         let before = self.session.with_screen(place);
+        let text = self.selected_text();
         let status = self.session.status();
         let after = self.session.with_screen(place);
         if before != after
@@ -609,9 +610,19 @@ impl Terminal {
                 .zip(before.2)
                 .and_then(|(now, was)| now.checked_sub(was))
             && let Ok(up) = u16::try_from(up)
-            && let Some(from) = from.checked_sub(up)
         {
-            self.selection = Some(((from, a), (to - up, b)));
+            // Rows below a part of the screen that scrolls stand still.
+            let moved = [up, 0].into_iter().filter_map(|up| {
+                let from = from.checked_sub(up)?;
+                Some(((from, a), (to - up, b)))
+            });
+            for selection in moved {
+                self.selection = Some(selection);
+                if self.selected_text() == text {
+                    return status;
+                }
+            }
+            self.selection = None;
         }
         status
     }
