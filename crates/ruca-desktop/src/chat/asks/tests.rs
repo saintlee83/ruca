@@ -24,9 +24,13 @@ pub(super) struct Fixture {
 impl Fixture {
     /// A chat whose turn runs in a worker that is still to start.
     pub fn new(root: &Path) -> io::Result<Self> {
+        Self::of(root, Provider::Claude)
+    }
+
+    fn of(root: &Path, agent: Provider) -> io::Result<Self> {
         let path = root.join("profile");
         let sessions = Store::at(&path)?;
-        let id = sessions.chats()?.create(root, Provider::Claude)?;
+        let id = sessions.chats()?.create(root, agent)?;
         let db = rusqlite::Connection::open(path.join("sessions/chats.sqlite3")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
         let session = Uuid::new_v4();
@@ -360,5 +364,42 @@ fn a_copilot_card_shows_the_command_and_offers_one_time_only() -> io::Result<()>
     press(&mut h, "Allow");
     until(&mut h, "the row", |h| says(h, "You allowed this command"));
     assert_eq!(f.answer(&item), Some(json!("once")));
+    Ok(())
+}
+
+#[test]
+fn an_opencode_card_takes_words_and_only_the_answers_a_question_allows() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::of(root.path(), Provider::OpenCode)?;
+    let command = f.codex(json!({"method":"permission.asked","params":{
+        "id":"per_1","permission":"bash","metadata":{"command":"rm -r build"}}}));
+    let choices =
+        json!([{"label":"One","description":"The first"},{"label":"Two","description":""}]);
+    let question = f.codex(
+        json!({"method":"question.asked","params":{"id":"que_1","questions":[
+        {"question":"Which?","header":"W","options":choices,"custom":false},
+        {"question":"What else?","header":"E","options":choices,"multiple":true}]}}),
+    );
+    let mut h = f.window(root.path());
+    until(&mut h, "the card", |h| says(h, "Allow this command?"));
+    let hint = "Or tell OpenCode what to do instead…";
+    write(&mut h, hint, "Keep the logs");
+    press(&mut h, "Deny and send");
+    until(&mut h, "the question", |h| says(h, "Which?"));
+    assert_eq!(f.answer(&command), Some(json!({"deny":"Keep the logs"})));
+    assert!(says(&h, "The first"));
+    for absent in ["Type your answer", "Other"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent}");
+    }
+    press(&mut h, "Two");
+    press(&mut h, "Next");
+    press(&mut h, "One");
+    write(&mut h, "Type your answer", "A demo");
+    press(&mut h, "Submit");
+    until(&mut h, "the answer", |_| f.answer(&question).is_some());
+    assert_eq!(
+        f.answer(&question).unwrap()["picked"],
+        json!([{"options":[1],"other":""},{"options":[0],"other":"A demo"}])
+    );
     Ok(())
 }

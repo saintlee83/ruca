@@ -44,6 +44,12 @@ pub(super) fn command(
     }
     cmd.args(["--format", "json"]);
     if let Some(id) = previous {
+        if first {
+            // A turn over the server let the session ask questions. Here nobody would see one, and
+            // the run would wait on: without a client name it knows, OpenCode leaves the tool out.
+            cmd.env("OPENCODE_CLIENT", "ruca")
+                .env("OPENCODE_ENABLE_QUESTION_TOOL", "0");
+        }
         cmd.args(["--session", id]);
     }
     Ok(())
