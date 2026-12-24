@@ -486,7 +486,14 @@ pub(super) fn query(
                 .transpose()?
                 .unwrap_or(50);
             let (hits, truncated) = store
-                .find_references(query, project.as_deref(), ws.as_deref(), archived, limit)
+                .find_references(
+                    query,
+                    project.as_deref(),
+                    ws.as_deref(),
+                    archived,
+                    limit,
+                    |_, error| error.map_or(Ok(()), Err),
+                )
                 .map_err(|e| match e.kind() {
                     std::io::ErrorKind::InvalidInput => INVALID,
                     std::io::ErrorKind::FileTooLarge => (

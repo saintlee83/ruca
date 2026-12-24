@@ -862,6 +862,43 @@ fn nothing_is_kept_where_the_profile_lets_another_account_in() {
 }
 
 #[test]
+fn an_object_that_an_agent_replaced_is_not_put_back() {
+    let f = Fixture::new();
+    f.write("file", "bad");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "Bad"]);
+    f.write("file", "one");
+    f.git(&["commit", "-qam", "One"]);
+    let object = |of: &str| {
+        let id = f.git(&["rev-parse", of]);
+        let id = git::git_line(&id).unwrap().to_owned();
+        f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let name = f.take();
+    f.write("file", "two");
+    // The file itself, and the folder that names it.
+    for (part, planned) in [("HEAD:file", true), ("HEAD^{tree}", false)] {
+        let (good, bad) = (object(part), object(&part.replace("HEAD", "HEAD~")));
+        let kept = fs::read(&good).unwrap();
+        fs::remove_file(&good).unwrap();
+        fs::copy(&bad, &good).unwrap();
+        let snapshots = f.open().unwrap();
+        let plan = snapshots.plan(name);
+        assert_eq!(plan.is_ok(), planned, "{part}");
+        let refused = match &plan {
+            Ok(plan) => snapshots.restore(name, plan).err(),
+            Err(e) => Some(invalid(e.to_string())),
+        };
+        assert_eq!(refused.unwrap().to_string(), GONE, "{part}");
+        assert_eq!(fs::read(f.at("file")).unwrap(), b"two");
+        fs::remove_file(&good).unwrap();
+        fs::write(&good, kept).unwrap();
+    }
+    f.restore(name);
+    assert_eq!(fs::read(f.at("file")).unwrap(), b"one");
+}
+
+#[test]
 fn an_object_that_another_account_could_replace_is_not_borrowed() {
     let f = Fixture::new();
     f.write("file", "one");
