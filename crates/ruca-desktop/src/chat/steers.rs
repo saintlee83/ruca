@@ -119,7 +119,7 @@ impl Bubble<'_> {
             let authored = super::documents::authored(&shown);
             self.pictures
                 .references(ui, self.assets, self.turn.session, false, authored);
-            find = reply::menu(ui, &message, body, false, None, None).1;
+            find = reply::menu(ui, &message, body, false, None, None, None).1;
             if long {
                 let label = if whole { "Show less" } else { "Show more" };
                 if ui.link(label).clicked() && !self.unfolded.remove(&key) {

@@ -94,7 +94,7 @@ impl Chat {
         );
         let context = open && self.thread.is_some();
         add(
-            idle && context && self.queued.is_empty(),
+            idle && (context || open && self.rewind.fork) && self.queued.is_empty(),
             "clear",
             "Clear conversation context",
         );
@@ -157,7 +157,7 @@ impl Chat {
                 "Send or delete the queued messages, then send /clear again.".to_owned()
             } else if busy {
                 format!("Wait for the agent to finish or stop it, then send /{name} again.")
-            } else if action == Action::Clear && self.thread.is_none() {
+            } else if action == Action::Clear && self.thread.is_none() && !self.rewind.fork {
                 "This chat has no context to clear.".to_owned()
             } else {
                 format!("/{name} isn't available in this chat.")

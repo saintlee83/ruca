@@ -5,13 +5,14 @@ use super::{
     params, protocol, thread,
 };
 use crate::chat::{
-    Conversation, RESULT_LIMIT, context_usage, limits, mcp_servers, steps, stopped, usage,
+    Conversation, RESULT_LIMIT, context_usage, limits, mcp_servers, rewind, steps, stopped, usage,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
     process::{ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
 };
@@ -34,6 +35,7 @@ struct Turn<'a> {
     native: Option<String>,
     /// The chat already has this session.
     saved: bool,
+    home: Option<PathBuf>,
     input: ChildStdin,
     frames: Receiver<io::Result<Value>>,
     requests: BTreeSet<String>,
@@ -293,6 +295,8 @@ impl Turn<'_> {
             }
             context.observe(Provider::Claude, &frame);
             limit.observe(Provider::Claude, &frame);
+            self.chats
+                .turn_reached(self.sid, &frame, self.home.as_deref())?;
             match kind {
                 "control_request" => self.request(&frame)?,
                 "control_cancel_request"
@@ -383,9 +387,8 @@ impl Chats {
         if let Some(model) = self.stored_options(chat.id)?.model {
             cmd.arg("--model").arg(model);
         }
-        if let Some(session) = previous {
-            cmd.arg("--resume").arg(session);
-        }
+        cmd.args(self.claude_resume(chat.id, previous)?);
+        let home = rewind::claude_home(&cmd, &chat.cwd);
         let mut child = cmd.stderr(Stdio::null()).spawn()?;
         let outcome = (|| {
             let input = child.stdin.take().ok_or_else(disconnected)?;
@@ -408,6 +411,7 @@ impl Chats {
                 sid,
                 native: None,
                 saved: previous.is_some(),
+                home,
                 input,
                 frames,
                 requests: BTreeSet::new(),

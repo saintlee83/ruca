@@ -44,6 +44,7 @@ pub mod queued;
 pub mod quick;
 mod references;
 pub mod reply;
+pub mod rewind;
 pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
@@ -60,7 +61,7 @@ pub mod vault;
 pub mod vault_titles;
 use super::*;
 use ruca_terminal::agents::installed;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 
 const TURN_WORKER: &str = "__orca_chat_turn_v1";
 
@@ -1130,12 +1131,11 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
-        let exe = provider.executable()?;
-        let mut cmd = Command::new(&exe);
-        shell_env::apply(&mut cmd);
-        if handoff {
-            delegation::provider_environment(&mut cmd);
-        }
+        let agent = delegation::Agent {
+            exe: provider.executable()?,
+            handoff,
+        };
+        let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
@@ -1165,16 +1165,18 @@ impl Chats {
             &self.store.root.join(sid.to_string()),
         )?;
         let mut copilot = None;
+        let mut open_code_1 = false;
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
+            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                open_code_1 =
+                    opencode::command(&agent, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
-                context.open_code(&exe);
+                context.open_code(&agent, open_code_1);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }
@@ -1233,16 +1235,14 @@ impl Chats {
                     options::permission_args(provider, options.permission.as_deref())
                 });
                 if !look.is_empty() {
-                    schedule::look_around::check_claude(&exe)?;
+                    schedule::look_around::check_claude(&agent.exe)?;
                     cmd.args(look);
                 }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
                 cmd.args(extra.iter().flat_map(|arg| &arg.argv));
-                if let Some(id) = &previous {
-                    cmd.args(["--resume", id]);
-                }
+                cmd.args(self.claude_resume(info.id, previous.as_deref())?);
             }
             Provider::Gemini => {
                 cmd.env("NO_BROWSER", "true");
@@ -1290,6 +1290,10 @@ impl Chats {
             }
             None => (cmd.spawn()?, None, None),
         };
+        // An account's folder is only set as its Claude starts.
+        let claude = (provider == Provider::Claude)
+            .then(|| rewind::claude_home(&cmd, &info.cwd))
+            .flatten();
         let (mut input, mut events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
@@ -1465,6 +1469,9 @@ impl Chats {
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
                     self.store_steps(sid, &taken)?;
                 }
+                if provider == Provider::Claude {
+                    self.turn_reached(sid, &e, claude.as_deref())?;
+                }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
                     (Provider::OpenCode, _) => {
@@ -1498,7 +1505,9 @@ impl Chats {
                     (Provider::Claude, "assistant") => (e["session_id"].as_str(), None),
                     (Provider::Claude, "result") => {
                         if e["is_error"] != false || e["subtype"] != "success" {
-                            let error = e["result"].as_str().unwrap_or("Claude turn failed");
+                            // A session it can't go on with is only told in the second.
+                            let error = e["result"].as_str().or(e["errors"][0].as_str());
+                            let error = error.unwrap_or("Claude turn failed");
                             if asker.is_none() || !self.has_unread_steers(sid)? {
                                 return Err(io::Error::other(error));
                             }
@@ -1597,6 +1606,12 @@ impl Chats {
             return Err(stopped::died());
         }
         parsed?;
+        if open_code_1
+            && !(status.success() && completed)
+            && let Some(error) = opencode::ended(&stderr)
+        {
+            return Err(error);
+        }
         if !status.success() && !over {
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",

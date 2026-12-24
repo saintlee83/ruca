@@ -72,7 +72,8 @@ fn an_open_picker_shows_what_the_agent_answers_outside_the_workspace() -> io::Re
     fs::create_dir(&project)?;
     let stand_in = agent(
         &root.join("opencode"),
-        "echo asked >> asked; until [ -f go ]; do sleep 0.05; done; echo local/next; echo Local/Other",
+        "[ \"$1\" = models ] || exit 1
+         echo asked >> asked; until [ -f go ]; do sleep 0.05; done; echo local/next; echo Local/Other",
     )?;
     let mut h = window(&sessions, &project, Provider::OpenCode, stand_in);
     assert!(!root.join("asked").exists());
