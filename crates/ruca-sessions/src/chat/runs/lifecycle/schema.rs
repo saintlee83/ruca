@@ -2,20 +2,40 @@
 //! on first use of Runs, without requiring every chat client to migrate at startup.
 use super::*;
 
+// A worker's chat is bound by its own ID. It keeps its agent when its bot gets another one.
+const SOURCES: &str = "CREATE VIEW run_dispatch_sources AS
+                SELECT w.task,k.run,k.bot,r.workspace,w.chat,w.turn,t.session,t.state AS turn_state,
+                    t.finished,r.state AS run_state,t.answer!='' OR t.error IS NOT NULL AS has_output,c.provider
+                FROM run_workers w
+                JOIN run_tasks k ON k.id=w.task
+                JOIN local_runs r ON r.id=k.run
+                JOIN bots b ON b.id=k.bot AND b.cwd=r.workspace
+                JOIN chats c ON c.id=w.chat AND c.cwd=r.workspace
+                JOIN bot_work a ON a.chat=w.chat AND a.bot=k.bot
+                JOIN turns t ON t.chat=w.chat AND t.number=w.turn AND t.prompt=k.prompt;";
+
 pub(super) fn ensure(db: &Connection) -> io::Result<()> {
-    let ready = |db: &Connection| {
+    // None without the extension, and whether an earlier Ruca made its view.
+    let earlier = |db: &Connection| {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='run_bound_workers')",
+            "SELECT instr(sql,'c.provider=b.provider')>0 FROM sqlite_schema
+             WHERE type='view' AND name='run_dispatch_sources'",
             [],
             |r| r.get::<_, bool>(0),
         )
+        .optional()
         .map_err(db_err)
     };
-    if ready(db)? {
+    if earlier(db)? == Some(false) {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
-    if !ready(&tx)? {
+    let found = earlier(&tx)?;
+    if found == Some(true) {
+        tx.execute_batch(&format!("DROP VIEW run_dispatch_sources; {SOURCES}"))
+            .map_err(db_err)?;
+    }
+    if found.is_none() {
         tx.execute_batch(&format!(
             "CREATE TABLE run_worker_lifecycle(
                 task TEXT PRIMARY KEY, run TEXT NOT NULL, bot TEXT NOT NULL, workspace BLOB NOT NULL,
@@ -25,16 +45,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
                 kept INTEGER NOT NULL DEFAULT 0 CHECK(kept IN (0,1)),
                 deadline INTEGER, released_ms INTEGER, abandoned_ms INTEGER);
             CREATE INDEX run_worker_due ON run_worker_lifecycle(workspace,deadline) WHERE deadline IS NOT NULL;
-            CREATE VIEW run_dispatch_sources AS
-                SELECT w.task,k.run,k.bot,r.workspace,w.chat,w.turn,t.session,t.state AS turn_state,
-                    t.finished,r.state AS run_state,t.answer!='' OR t.error IS NOT NULL AS has_output,c.provider
-                FROM run_workers w
-                JOIN run_tasks k ON k.id=w.task
-                JOIN local_runs r ON r.id=k.run
-                JOIN bots b ON b.id=k.bot AND b.cwd=r.workspace
-                JOIN chats c ON c.id=w.chat AND c.cwd=r.workspace AND c.provider=b.provider
-                JOIN bot_work a ON a.chat=w.chat AND a.bot=k.bot
-                JOIN turns t ON t.chat=w.chat AND t.number=w.turn AND t.prompt=k.prompt;
+            {SOURCES}
             CREATE VIEW run_bound_workers AS
                 SELECT s.*,l.state,l.kept,l.deadline FROM run_worker_lifecycle l
                 JOIN run_dispatch_sources s USING(task,run,bot,workspace,chat,turn,session);

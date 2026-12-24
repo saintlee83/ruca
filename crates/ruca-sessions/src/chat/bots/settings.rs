@@ -103,13 +103,19 @@ impl Chats {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         settings.validate(self.bot(id)?.provider)?;
-        tx.execute(
+        self.store_settings(id, settings)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Caller holds the transaction and has validated the settings.
+    pub(super) fn store_settings(&self, id: Uuid, settings: &Settings) -> io::Result<()> {
+        self.db.execute(
             "INSERT INTO bot_settings(bot,model,effort,permission) VALUES(?,?,?,?) ON CONFLICT(bot)
              DO UPDATE SET model=excluded.model,effort=excluded.effort,permission=excluded.permission",
             params![id.to_string(), settings.model, settings.effort, settings.permission],
         )
-        .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        .map(|_| ())
+        .map_err(db_err)
     }
 
     /// Caller holds the transaction that creates the chat.

@@ -65,9 +65,10 @@ fn deliver(
     if !chats.history(chat, None, 1)?.is_empty() {
         return Ok(chat);
     }
-    if bot.provider != Provider::OpenCode
+    let provider = chats.info(chat)?.provider;
+    if provider != Provider::OpenCode
         && let Some(mode) = current.settings.permission.as_deref().or(permission)
-        && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
+        && ruca_sessions::chat::options::permissions(provider).contains(&mode)
     {
         chats.set_permission(chat, Some(mode))?;
     }

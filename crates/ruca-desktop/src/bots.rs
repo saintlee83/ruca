@@ -140,14 +140,19 @@ impl Desktop {
         else {
             return;
         };
-        let key = crate::tabs::Tab::Conversation(chat.session_id, String::new()).key();
+        let chat = chat.session_id;
+        self.retitle_home(chat, prior, &format!("{next} · {HOME_TITLE}"));
+    }
+
+    /// Gives the tab of a bot's Home Chat another title, unless the owner gave it one.
+    fn retitle_home(&mut self, chat: Uuid, prior: &Bot, title: &str) {
+        let key = crate::tabs::Tab::Conversation(chat, String::new()).key();
         let old = format!("{} · {HOME_TITLE}", prior.role.name);
-        let title = format!("{next} · {HOME_TITLE}");
         for tabs in self.benches.values_mut() {
             if let Some(stored) = tabs.titles.get_mut(&key)
                 && *stored == old
             {
-                stored.clone_from(&title);
+                title.clone_into(stored);
             }
         }
     }

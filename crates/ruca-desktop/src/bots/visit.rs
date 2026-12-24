@@ -194,7 +194,7 @@ impl Desktop {
             } => (session, title, home, false, Some(version)),
         };
         let chat = chats.info(session)?;
-        if chat.cwd != bot.cwd || chat.provider != bot.provider {
+        if chat.cwd != bot.cwd {
             return Err(io::Error::other(
                 "The original conversation is no longer available in this folder.",
             ));

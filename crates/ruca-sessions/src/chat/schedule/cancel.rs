@@ -166,7 +166,6 @@ impl Chats {
             bot.cwd
         };
         if info.cwd != cwd
-            || info.provider != bot.provider
             || info.account.is_some()
             || info.imported.is_some()
             || cwd.canonicalize().map_err(|_| denied())? != cwd
@@ -271,7 +270,7 @@ impl Chats {
                 chat_created: info.created_ms,
                 cwd,
                 directory,
-                provider: bot.provider,
+                provider: info.provider,
                 turn,
             },
             state,

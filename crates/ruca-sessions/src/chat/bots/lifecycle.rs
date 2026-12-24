@@ -85,7 +85,6 @@ impl Chats {
             let session_id = id.parse().map_err(io::Error::other)?;
             let info = self.info(session_id)?;
             if info.cwd != profile.cwd
-                || info.provider != profile.provider
                 || !tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM bot_threads WHERE bot=? AND chat=?)",
