@@ -14,11 +14,13 @@ use std::{
 mod tests;
 mod window_title;
 
+/// What was read, and the chats that could not be.
+type Read = (Vec<(Uuid, PathBuf, Snapshot)>, Vec<Uuid>);
+
 #[derive(Default)]
 pub(super) struct Feed {
     rows: HashMap<Uuid, Cached>,
-    /// What was read, and the chats that could not be.
-    job: Option<Job<(Vec<(Uuid, PathBuf, Snapshot)>, Vec<Uuid>)>>,
+    job: Option<Job<Read>>,
     requested: BTreeMap<Uuid, PathBuf>,
     last: Option<Instant>,
     started: Started,
