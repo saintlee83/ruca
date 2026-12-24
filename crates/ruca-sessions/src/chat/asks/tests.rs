@@ -11,16 +11,22 @@ fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> 
     assert!(may(&chats, own, Admission::Manual)?);
     assert!(may(&chats, own, Admission::Queued(Uuid::new_v4(), 1))?);
     assert!(!may(&store.chats()?, own, Admission::Manual)?);
-    let codex = chats.create(temp.path(), Provider::Codex)?;
-    for (mode, asks) in [
-        (None, false),
-        (Some("ask"), true),
-        (Some("accept-edits"), true),
-        (Some("full-access"), false),
+    for (provider, mode, asks) in [
+        (Provider::Codex, None, false),
+        (Provider::Codex, Some("ask"), true),
+        (Provider::Codex, Some("accept-edits"), true),
+        (Provider::Codex, Some("full-access"), false),
+        (Provider::Copilot, None, true),
+        (Provider::Copilot, Some("ask"), true),
+        (Provider::Copilot, Some("full-access"), false),
+        (Provider::Gemini, Some("accept-edits"), true),
+        (Provider::Gemini, Some("full-access"), false),
+        (Provider::OpenCode, Some("ask"), false),
     ] {
-        chats.set_permission(codex, mode)?;
-        let may = chats.may_ask(codex, Provider::Codex, &Admission::Manual)?;
-        assert_eq!(may, asks, "{mode:?}");
+        let chat = chats.create(temp.path(), provider)?;
+        chats.set_permission(chat, mode)?;
+        let may = chats.may_ask(chat, provider, &Admission::Manual)?;
+        assert_eq!(may, asks, "{provider:?} {mode:?}");
     }
     let run = Admission::Schedule {
         schedule: Uuid::new_v4(),

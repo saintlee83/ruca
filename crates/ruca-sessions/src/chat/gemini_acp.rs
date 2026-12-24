@@ -1,6 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
 use super::{
-    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, context_usage, db_err, invalid,
+    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker, context_usage,
+    db_err, invalid,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -34,7 +35,9 @@ struct Pending {
 }
 
 struct Peer<'a> {
-    input: BufWriter<ChildStdin>,
+    input: Box<dyn Write + Send>,
+    /// Once somebody at the desktop can answer. It has the input then.
+    asker: Option<Asker>,
     frames: Receiver<io::Result<Value>>,
     priority_frames: Arc<AtomicUsize>,
     chats: &'a Chats,
@@ -83,6 +86,10 @@ impl Drop for Peer<'_> {
 
 impl Peer<'_> {
     fn send(&mut self, value: &Value) -> io::Result<()> {
+        if let Some(asker) = &self.asker {
+            asker.send(value);
+            return Ok(());
+        }
         serde_json::to_writer(&mut self.input, value)?;
         self.input.write_all(b"\n")?;
         self.input.flush()
@@ -229,6 +236,9 @@ impl Peer<'_> {
             if priority(&frame) {
                 self.priority_frames.fetch_sub(1, Ordering::AcqRel);
             }
+            if self.asker.as_mut().is_some_and(|asker| asker.takes(&frame)) {
+                continue;
+            }
             if let Some(method) = frame["method"].as_str() {
                 if let Some(server_id) = frame.get("id") {
                     if method == "session/request_permission" {
@@ -291,7 +301,8 @@ impl Chats {
                 }
             })?;
         let mut peer = Peer {
-            input: BufWriter::new(input),
+            input: Box::new(BufWriter::new(input)),
+            asker: None,
             frames,
             priority_frames,
             chats: self,
@@ -362,6 +373,11 @@ impl Chats {
         prompt["prompt"] = Value::Array(blocks);
         if self.turn_approvals_enabled(sid)? {
             peer.native = Some(thread.clone());
+        } else if self.asks_enabled(sid)? {
+            let input = std::mem::replace(&mut peer.input, Box::new(io::sink()));
+            let turn = (chat.id, sid);
+            let store = self.store.clone();
+            peer.asker = Some(Asker::start(store, turn, Provider::Gemini, &thread, input));
         }
         let outcome = peer.request(3, "session/prompt", prompt, |event| {
             check_session(event, &thread)?;
