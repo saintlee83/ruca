@@ -159,6 +159,10 @@ fn all() -> io::Result<Vec<u32>> {
 #[cfg(target_os = "linux")]
 fn start_of_argv(pid: u32) -> io::Result<[Vec<u8>; 2]> {
     let argv = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+    // For a moment while a process turns into another program, and once it has ended.
+    if argv.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut argv = argv.split(|b| *b == 0).map(<[u8]>::to_vec);
     Ok([(); 2].map(|()| argv.next().unwrap_or_default()))
 }
@@ -250,7 +254,13 @@ mod tests {
     struct Running(Child);
     impl Running {
         fn new(command: &mut Command) -> Self {
-            Self(command.spawn().unwrap())
+            let running = Self(command.spawn().unwrap());
+            let end = Instant::now() + Duration::from_secs(30);
+            while start_of_argv(running.0.id()).is_err() {
+                assert!(Instant::now() < end, "it has no arguments yet");
+                thread::yield_now();
+            }
+            running
         }
     }
     impl Drop for Running {
