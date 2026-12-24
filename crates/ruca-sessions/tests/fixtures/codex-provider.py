@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline Codex 0.180, as `exec --json` and as `app-server`. It runs nothing; it records the replies."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -146,6 +147,30 @@ def picture():
     tell("item/completed", HELPER, item={**done, "id": "call_3"})
 
 
+def compact():
+    """A compaction as the app-server and the session file tell of it, and a helper's own."""
+    item = {"type": "contextCompaction", "id": "c1"}
+    for method in ("item/started", "item/completed"):
+        tell(method, HELPER, item={**item, "id": "c0"})
+    tell("item/started", item=item)
+    while not Path("summed").exists():
+        time.sleep(0.01)
+    # The thread's id says when it began.
+    began = datetime.fromtimestamp(int(THREAD.replace("-", "")[:12], 16) / 1000)
+    day = Path(os.environ["CODEX_HOME"], "sessions", f"{began:%Y/%m/%d}")
+    day.mkdir(parents=True)
+    with open(day / f"rollout-{began:%Y-%m-%dT%H-%M-%S}-{THREAD}.jsonl", "w", encoding="utf-8") as f:
+        for used, spent in ((230000, 230000), (231000, 461000), (9800, 461000)):
+            f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": spent}, "last_token_usage": {"total_tokens": used},
+                "model_context_window": 258400}}}) + "\n")
+        f.write(json.dumps({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "ContextCompaction", "id": "c1"}}}) + "\n")
+    tell("item/completed", item=item)
+    while not Path("go").exists():
+        time.sleep(0.01)
+
+
 def spawn(id, prompt, status, helper=None, thread=THREAD):
     tell("item/completed" if helper else "item/started", thread, item={
         "type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": status, "prompt": prompt,
@@ -281,6 +306,8 @@ elif mode == "refused":
         reply()
 elif mode == "agents":
     agents()
+elif mode == "compact":
+    compact()
 elif mode == "picture":
     picture()
 elif mode in ("stop", "crash", "withdrawn"):
