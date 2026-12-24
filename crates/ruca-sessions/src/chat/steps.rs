@@ -95,6 +95,9 @@ pub(super) fn output(text: &str) -> Option<String> {
 
 /// Keeps what an event read at `now` adds to a turn's steps. Reports whether anything changed.
 pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value, now: u64) -> bool {
+    if event["type"] == subagents::INSIDE {
+        return subagents::inside(steps, provider, event, now);
+    }
     let mut found = of(provider, event);
     timing::date(&mut found, provider, event, now);
     let mut changed = match event["parent_tool_use_id"].as_str() {

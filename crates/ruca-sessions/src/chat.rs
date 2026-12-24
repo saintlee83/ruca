@@ -1472,6 +1472,7 @@ impl Chats {
         let mut limit = limits::Detector::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
+        let mut reader = subagents::Reader::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
         // Whether the agent said all it had to say of the messages it was sent.
@@ -1536,7 +1537,7 @@ impl Chats {
                 context.observe(provider, &e);
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
-                if steps::observe(&mut taken, provider, &e, crate::now()) {
+                if reader.observe(&mut taken, provider, &e, crate::now()) {
                     self.store_steps(sid, &taken)?;
                 }
                 if provider == Provider::Claude {
@@ -1544,6 +1545,7 @@ impl Chats {
                 }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
+                    (_, subagents::INSIDE) => (None, None),
                     (Provider::OpenCode, _) => {
                         let session = e["sessionID"].as_str().filter(|id| !id.is_empty());
                         if ty != "error" && session.is_none() {
