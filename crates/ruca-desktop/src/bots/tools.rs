@@ -150,7 +150,7 @@ fn secrets(ui: &mut Ui, rows: &mut Vec<Secret>, what: &str, hint: &str) {
         let n = at + 1;
         ui.push_id((what, at), |ui| {
             ui.horizontal(|ui| {
-                let width = (ui.available_width() - 90.) / 2.;
+                let width = (ui.available_width() - 110.) / 2.;
                 field(ui, &mut row.key, &format!("{what} {n} name"), hint, width);
                 let from = format!("{what} {n} environment variable");
                 field(ui, &mut row.variable, &from, "NAME_OF_VARIABLE", width);
@@ -244,7 +244,7 @@ impl Form {
                         // An argument can have several lines, which a one-line field would join.
                         let edit = egui::TextEdit::multiline(arg)
                             .desired_rows(1)
-                            .desired_width(ui.available_width() - 80.);
+                            .desired_width(ui.available_width() - 100.);
                         let shown = ui.add(edit);
                         shown
                             .widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, &name));
