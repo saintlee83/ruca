@@ -104,12 +104,19 @@ class Server(BaseHTTPRequestHandler):
                 os.killpg(shell, signal.SIGKILL)
             error = {"name": "MessageAbortedError", "data": {"message": "Aborted"}}
             tell("session.error", error=error)
+            tell("session.idle")
             self.answer(200, True)
         else:
             keep("replies", [id, body])
             if id not in self.waiting:
                 return self.answer(404)
-            settle(id, body.get("reply", "reject"), body.get("message"))
+            if kind == "question":
+                answers = body["answers"] if what[0] == "reply" else None
+                if what[0] == "reply" and not all(isinstance(a, list) for a in answers):
+                    return self.answer(400)
+                settle_question(id, answers)
+            else:
+                settle(id, body["reply"], body.get("message"))
             self.answer(200, True)
 
 
@@ -141,6 +148,21 @@ def settle(id, reply, message=None):
         # The session's other requests, but not its questions.
         for other in [k for k, v in Server.waiting.items() if v[0] == session and k[:3] == "per"]:
             settle(other, reply)
+
+
+def question(id, questions, session=native, **more):
+    Server.waiting[id] = (session, queue.Queue())
+    tell("question.asked", session, id=id, questions=questions, **more)
+    return Server.waiting[id][1]
+
+
+def settle_question(id, answers):
+    session, answer = Server.waiting.pop(id)
+    if answers is None:
+        tell("question.rejected", session, requestID=id)
+    else:
+        tell("question.replied", session, requestID=id, answers=answers)
+    answer.put("end" if answers is None else answers)
 
 
 def await_file(name):
@@ -200,12 +222,29 @@ def turn(prompt):
             ask("per_1", "odd", ["*"], {}),
             ask("per_2", "bash", ["ls"], {"command": "ls"}, "ses_stranger"),
         ]
-        Server.waiting["que_1"] = (native, queue.Queue())
-        answers.append(Server.waiting["que_1"][1])
-        tell("question.asked", id="que_1", questions=[])
+        answers.append(question("que_1", []))
         for answer in answers:
             answer.get()
-        finish()
+        finish("tool-calls")
+    elif prompt in ("question", "both"):
+        if os.environ.get("OPENCODE_ENABLE_QUESTION_TOOL") != "1":
+            return finish()
+        if prompt == "both":
+            denied = ask("per_1", "bash", ["ls"], {"command": "ls"})
+        choices = [{"label": "One", "description": "The first"}, {"label": "Two", "description": ""}]
+        questions = [
+            {"question": "Which?", "header": "W", "options": choices},
+            {"question": "What else?", "header": "E", "options": choices, "multiple": True},
+            {"question": "Why?", "header": "Y", "options": []},
+        ]
+        call("c1", "question", "pending")
+        answer = question("que_1", questions, **of)
+        call("c1", "question", "running", input={"questions": questions})
+        if prompt == "both":
+            denied.get()
+        answer = answer.get()
+        call("c1", "question", "error" if answer == "end" else "completed", output="", error="no")
+        finish("tool-calls" if answer == "end" else "stop")
     elif prompt == "unanswerable":
         tell("other.asked", id="oth_1")
     else:
@@ -215,7 +254,9 @@ def turn(prompt):
             Server.shells.append(shell.pid)
             (here / "shell").write_text(str(shell.pid))
         (here / "pid").write_text(str(os.getpid()))
-        answer = ask("per_1", "read", [".env"], {"path": "/w/.env"})
+        ask("per_1", "read", [".env"], {"path": "/w/.env"})
+        if prompt in ("final", "stop"):
+            question("que_1", [{"question": "Which?", "header": "W", "options": []}])
         if prompt == "stranger":
             await_file("go")
             settle("per_1", "once")
@@ -264,6 +305,9 @@ rest = args[3:]
 if rest[:1] == ["--session"]:
     if rest[1] != native or (here / "missing").exists():
         refuse("\x1b[91m\x1b[1mError: \x1b[0mSession not found\n")
+    # The real one waits for an answer without end if the agent asks.
+    if os.environ.get("OPENCODE_CLIENT", "cli") in ("app", "cli", "desktop"):
+        refuse("the agent could ask, and nobody would see it")
     rest = rest[2:]
 elif "First question." not in prompt:
     refuse("not the first message")

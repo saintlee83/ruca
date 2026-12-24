@@ -76,7 +76,21 @@ pub struct Question {
     pub text: String,
     /// Several choices can be picked.
     pub many: bool,
+    /// The user's own words are taken too.
+    pub other: bool,
     pub options: Vec<Choice>,
+}
+
+impl Question {
+    /// The labels the user picked, and their own words.
+    fn said<'a>(&'a self, picked: &'a Picked) -> Vec<&'a str> {
+        let options = picked.options.iter();
+        let mut said: Vec<_> = options
+            .filter_map(|&option| Some(self.options.get(option)?.label.as_str()))
+            .collect();
+        said.extend(Some(picked.other.trim()).filter(|other| !other.is_empty()));
+        said
+    }
 }
 
 /// A tool call as it would run, in the provider's own words. None of it is cleaned for display.
@@ -318,7 +332,9 @@ fn questions(input: &Value) -> Option<Vec<Question>> {
             };
             Some(Question {
                 text: text(&question["question"])?,
-                many: question["multiSelect"] == true,
+                // OpenCode names it the second way.
+                many: question["multiSelect"] == true || question["multiple"] == true,
+                other: question["custom"] != false,
                 options,
             })
         })
@@ -348,6 +364,9 @@ fn answers(asked: &[Question], picked: &[Picked]) -> Option<Map<String, Value>> 
             .collect::<Option<Vec<_>>>()?;
         let other = picked.other.trim();
         if !other.is_empty() {
+            if !question.other {
+                return None;
+            }
             said.push(other.to_owned());
         }
         if other.len() > PROMPT_LIMIT || (!question.many && said.len() > 1) {
