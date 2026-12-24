@@ -109,7 +109,8 @@ pub(crate) struct Workspace<'a> {
 
 struct Pending {
     conversation: Option<Uuid>,
-    typed: bool,
+    /// The draft that is sent, unless it is a message from the queue.
+    typed: Option<String>,
     reply: Option<Uuid>,
     request: Job<Uuid>,
 }
@@ -840,7 +841,7 @@ impl Chat {
                 Ok(id) => {
                     self.sent = Some(id);
                     self.replies.sent(sent.reply);
-                    if sent.typed {
+                    if sent.typed.is_some() {
                         self.pictures
                             .sent(sent.conversation, self.current == sent.conversation);
                         self.documents
@@ -855,20 +856,25 @@ impl Chat {
                             self.plan.new_chat = false;
                         }
                         self.restarts = false;
-                        if sent.typed {
+                        if let Some(typed) = &sent.typed {
                             self.goal_mode = false;
-                            self.prompt.clear();
+                            // Other panes can add to the draft while it is sent.
+                            let added = self.prompt.strip_prefix(typed.as_str());
+                            self.prompt = added.unwrap_or_default().trim_start().to_owned();
                             self.recovery = Default::default();
+                            if !self.prompt.is_empty() {
+                                self.recovery.injected();
+                            }
                         }
                         self.error = None;
                         if self.before.is_some()
-                            || (sent.typed
+                            || (sent.typed.is_some()
                                 && self.behavior.scroll_on_send
                                 && !self.transcript.follows())
                         {
                             self.go_latest();
                         }
-                    } else if sent.typed {
+                    } else if sent.typed.is_some() {
                         self.drafts.remove(&sent.conversation);
                     }
                 }
@@ -2730,7 +2736,7 @@ impl Chat {
             let sessions = sessions.clone();
             self.pending = Some(Pending {
                 conversation: Some(chat),
-                typed: false,
+                typed: None,
                 reply: None,
                 request: Job::start(ui.ctx(), move || {
                     let worker = std::env::current_exe()?;
@@ -2789,7 +2795,7 @@ impl Chat {
             let receipt = self.recovery.ticket();
             self.pending = Some(Pending {
                 conversation: current,
-                typed: true,
+                typed: Some(self.prompt.clone()),
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();

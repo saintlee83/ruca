@@ -353,7 +353,7 @@ impl Chat {
                 self.stalled = false;
                 self.pending = Some(Pending {
                     conversation: Some(chat),
-                    typed: false,
+                    typed: None,
                     reply: None,
                     request: Job::start(ctx, move || {
                         store
