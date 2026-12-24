@@ -131,10 +131,28 @@ cat > /dev/null; echo done > ended"#,
     Ok(())
 }
 
+/// It would go there and run the plugins of the project it finds.
+#[test]
+fn opencode_1_is_not_told_of_the_folder_ruca_was_started_in() -> io::Result<()> {
+    let f = Fixture::new()?;
+    // A shell would set the variable by itself.
+    let mut agent = f.agent("opencode", "")?;
+    let script = r#"#!/usr/bin/env python3
+import os, sys
+told = os.environ.get("PWD", "nothing")
+print("1.19.6" if sys.argv[1] == "--version" and told == "nothing" else "local/" + told)"#;
+    fs::write(&agent.executable, script)?;
+    agent.env.push(("PWD".into(), "project".into()));
+    let models = f.ask(Provider::OpenCode, &agent)?;
+    assert_eq!(models, listed(&[("local/nothing", "local/nothing")]));
+    Ok(())
+}
+
 #[test]
 fn each_opencode_is_asked_its_own_way() -> io::Result<()> {
     let f = Fixture::new()?;
     let script = r#"case "$*" in
+--version) [ ! -f version ] || cat version ;;
 models) echo 'Loading'; echo 'openai/gpt-5.5'; echo 'router/a/b:free'; [ ! -f broken ] ;;
 'api --standalone model.list') cat list ;;
 *) exit 9 ;;
@@ -145,10 +163,13 @@ esac"#;
     let names = ["openai/gpt-5.5", "router/a/b:free"].map(|name| (name, name));
     assert_eq!(f.ask(Provider::OpenCode, &first)?, listed(&names));
     let second = f.agent("opencode2", script)?;
-    assert_eq!(
-        f.ask(Provider::OpenCode, &second)?,
-        listed(&[("b/m", "b/m")])
-    );
+    let models = listed(&[("b/m", "b/m")]);
+    assert_eq!(f.ask(Provider::OpenCode, &second)?, models);
+    // The version a program tells counts more than its name.
+    fs::write(f.dir().join("version"), "2.2.7\n")?;
+    assert_eq!(f.ask(Provider::OpenCode, &first)?, models);
+    fs::write(f.dir().join("version"), "1.19.6\n")?;
+    assert_eq!(f.ask(Provider::OpenCode, &second)?, listed(&names));
     fs::write(f.dir().join("broken"), "")?;
     assert!(f.ask(Provider::OpenCode, &first).is_err());
     Ok(())
