@@ -1651,3 +1651,84 @@ fn visibility_filters_lists_without_unregistering_the_project() {
     );
     assert_eq!(ok(r, &list)["repos"].as_array().unwrap().len(), 2);
 }
+
+/// A session record of a worker that lives while the returned lock is held.
+fn running_session(root: &Path, id: &str, cwd: &Path) -> (fs::File, rusqlite::Connection) {
+    let sessions = root.join("profile/sessions");
+    ruca_sessions::owner_directory(&sessions).unwrap();
+    let dir = ruca_sessions::owner_directory(&sessions.join(id)).unwrap();
+    let db = rusqlite::Connection::open(dir.join("session.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session(id INTEGER PRIMARY KEY, cwd BLOB NOT NULL, title TEXT NOT NULL,
+         created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT,
+         stop INTEGER NOT NULL DEFAULT 0)",
+    )
+    .unwrap();
+    let cwd = serde_json::to_vec(fs::canonicalize(cwd).unwrap().as_os_str()).unwrap();
+    db.execute(
+        "INSERT INTO session(id,cwd,title,created,state) VALUES(1,?,'shell',1,'running')",
+        [cwd],
+    )
+    .unwrap();
+    let lock = fs::File::create(dir.join("owner.lock")).unwrap();
+    lock.lock().unwrap();
+    (lock, db)
+}
+
+#[test]
+fn removing_a_worktree_stops_only_the_sessions_that_ran_in_it() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    ok(root, &["repo", "create", "--path", "main"]);
+    let create = |name: &str| {
+        ok(
+            root,
+            &[
+                "worktree", "create", "--repo", "main", "--name", name, "--path", name,
+            ],
+        )["worktree"]["head"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let head = create("alpha");
+    create("alpha-two");
+    let inside = running_session(
+        root,
+        "00000000-0000-4000-8000-000000000001",
+        &root.join("alpha"),
+    );
+    let beside = running_session(
+        root,
+        "00000000-0000-4000-8000-000000000002",
+        &root.join("alpha-two"),
+    );
+    let stopped = |(_, db): &(fs::File, rusqlite::Connection)| {
+        db.query_row("SELECT stop FROM session", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    };
+    let remove = |head: &str| {
+        run(
+            root,
+            &[
+                "worktree",
+                "remove",
+                "--worktree",
+                "alpha",
+                "--expect-head",
+                head,
+            ],
+        )
+    };
+    assert!(!remove("abcdef").status.success());
+    assert!(!stopped(&inside));
+    let out = remove(&head);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join("alpha").exists());
+    assert!(stopped(&inside));
+    assert!(!stopped(&beside));
+}

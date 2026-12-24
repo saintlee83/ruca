@@ -732,6 +732,20 @@ fn catalog(
     Ok(entries)
 }
 
+/// As in the desktop: only after the checkout is gone, so a refused removal leaves them running.
+fn stop_sessions(store: &Store, checkout: &Path) -> io::Result<()> {
+    if !store.profile_dir().join("sessions").try_exists()? {
+        return Ok(());
+    }
+    let sessions = ruca_sessions::Store::at(store.profile_dir())?;
+    for info in sessions.list()? {
+        if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
+            sessions.open(info.id)?.stop()?;
+        }
+    }
+    Ok(())
+}
+
 fn resolve_workspace(store: &Store, selector: &Path) -> io::Result<(Project, Workspace)> {
     if selector == Path::new("selected") {
         return store.selected_workspace();
@@ -1638,6 +1652,12 @@ fn run(cli: Cli) -> io::Result<i32> {
         }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
             let plan = store.remove_linked_worktree(&p, &w.path, &expect_head)?;
+            stop_sessions(&store, &w.path).map_err(|e| {
+                io::Error::other(format!(
+                    "Removed {}, but its terminals and agents may still run: {e}",
+                    w.path.display()
+                ))
+            })?;
             print(cli.json, "removed", &plan.workspace, [w.path.display()])?;
         }
         Command::Worktree(Worktree::Activate { worktree }) => {
