@@ -2166,6 +2166,7 @@ impl Desktop {
                 .filter(|(_, notes)| !notes.is_empty())
                 .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
                 .collect(),
+            newer: self.saved.newer.clone(),
         }
     }
 

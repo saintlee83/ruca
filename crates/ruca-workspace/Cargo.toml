@@ -19,6 +19,7 @@ git2 = { version = "0.21", optional = true, default-features = false, features =
 which = "8"
 base64 = "0.22"
 sha2 = "0.10"
+ring = "0.17"
 ryu-js = "1"
 ignore = "0.4"
 globset = "0.4"
