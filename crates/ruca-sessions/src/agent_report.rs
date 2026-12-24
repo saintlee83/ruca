@@ -1,9 +1,12 @@
 //! What the hooks Ruca puts into a terminal agent's own config say the agent is doing. A hook
 //! writes one short line into the folder of the session it runs in, over the line before it,
-//! and the window looks at that file. So nothing listens, and nothing piles up.
+//! and the window looks at that file. So nothing listens, and nothing piles up. A second file
+//! names the conversation Claude Code has open.
 //!
 //! OpenCode writes the same line from a plugin, which it is told of in the session's
-//! environment. Codex says it to its terminal: see [`from_terminal`].
+//! environment. Codex says it to its terminal: see [`from_terminal`]. Neither names its
+//! conversation: Codex 0.180.0 says only its state there, and OpenCode's plugin hears nothing
+//! when the user goes to another one.
 
 use crate::{Session, owner_directory, private, resources};
 use std::{
@@ -14,6 +17,7 @@ use std::{
     process::Command,
     time::{Duration, SystemTime},
 };
+use uuid::Uuid;
 
 /// The agents whose hooks report.
 pub const AGENTS: &[&str] = &["claude", "opencode"];
@@ -21,6 +25,9 @@ pub const AGENTS: &[&str] = &["claude", "opencode"];
 const SCRIPTS: &str = "agent-hooks";
 const SCRIPT: &str = "status.sh";
 const REPORT: &str = "agent-report";
+/// Apart from the report, whose line older workers read, and because `sh` on macOS writes two
+/// lines in two steps, between which another hook can write.
+const CONVERSATION: &str = "agent-conversation";
 const PLUGIN: &str = "opencode.js";
 const PLUGIN_CONFIG: &str = "opencode-tui.json";
 /// Names a config OpenCode reads besides the user's own, whose settings stay in force.
@@ -32,13 +39,15 @@ const LIMIT: u64 = 128;
 /// looks whether the event is a subagent's: those say nothing about the agent itself, except
 /// that the user has to answer one, and that the user did. And whether a subagent still runs
 /// when the turn ends: its end starts the next turn, so that the agent is not done. Quotes in
-/// a text are escaped there, so that no text looks like either.
+/// a text are escaped there, so that no text looks like either. And the ID of the conversation,
+/// which a subagent's event shares: the first one, as a tool's input after it can hold another.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
-# for you or is done. It keeps nothing else, prints nothing and always succeeds.
+# for you or is done, and in which conversation. It keeps nothing else, prints nothing and
+# always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"agent_id":|"type":"subagent","status":"running"')
+found=$(LC_ALL=C command -p grep -oE '"session_id":"[0-9a-fA-F-]{36}"|"agent_id":|"type":"subagent","status":"running"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
@@ -53,8 +62,11 @@ case $found in
       [ "$before" = child-waiting ] || exit 0
     fi
     ;;
-  ?*) [ "$state" = done ] && state=working ;;
+  *'"type":"subagent"'*) [ "$state" = done ] && state=working ;;
 esac
+# First, so that whoever reads the report finds the conversation it is of.
+id=${found#*'"session_id":"'}
+printf '%s %s\n' "$3" "${id%%'"'*}" >"${file%report}conversation"
 printf '%s %s %s\n' "$state" "$3" "$1" >"$file"
 exit 0
 "#;
@@ -192,6 +204,8 @@ pub fn from_terminal(body: &[u8]) -> Option<Option<State>> {
 pub struct Report {
     pub agent: &'static str,
     pub state: State,
+    /// The user's conversation it has open, where it says so.
+    pub conversation: Option<Uuid>,
     pid: u32,
 }
 
@@ -208,10 +222,21 @@ fn parse(text: &str) -> Option<Report> {
     let pid = words.next()?.parse().ok()?;
     let name = words.next()?;
     let agent = AGENTS.iter().find(|agent| **agent == name)?;
-    words
-        .next()
-        .is_none()
-        .then_some(Report { agent, state, pid })
+    words.next().is_none().then_some(Report {
+        agent,
+        state,
+        conversation: None,
+        pid,
+    })
+}
+
+/// The conversation the agent with this process has open.
+fn conversation(session: &Session, pid: u32) -> Option<Uuid> {
+    let file = private::ownership_file(&session.directory.join(CONVERSATION), false).ok()?;
+    let mut text = String::new();
+    file.take(LIMIT).read_to_string(&mut text).ok()?;
+    let (named, id) = text.split_once('\n')?.0.split_once(' ')?;
+    (named.parse() == Ok(pid)).then(|| id.parse().ok())?
 }
 
 /// Follows the reports of one session.
@@ -271,7 +296,7 @@ impl Reports {
         let mut text = String::new();
         file.take(LIMIT).read_to_string(&mut text).ok()?;
         // Read between the two steps of a write: whole at the next look.
-        let report = parse(&text)?;
+        let mut report = parse(&text)?;
         if self.root.is_none() {
             self.root = resources::program(session).ok().flatten();
         }
@@ -285,6 +310,10 @@ impl Reports {
         }) {
             return None;
         }
+        // Another agent, or the next hook, can be writing there right now.
+        let known = self.current.filter(|c| c.pid == report.pid);
+        report.conversation =
+            conversation(session, report.pid).or(known.and_then(|c| c.conversation));
         self.current = Some(report);
         Some(at >= self.opened)
     }
