@@ -902,7 +902,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             reuse_seconds,
         }) => {
             let policy = if cadence.is_some() || reuse_seconds.is_some() {
-                store.set_github_check_policy(cadence, reuse_seconds)?
+                store.set_github_check_policy(cadence.map(Some), reuse_seconds)?
             } else {
                 store.github_check_policy()?
             };
