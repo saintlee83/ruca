@@ -275,7 +275,7 @@ pub fn run(store: &ruca_workspace::Store, options: Options, as_json: bool) -> io
         Action::Issue { key, stream } => {
             let issue = api.issue(key.value())?;
             if stream {
-                return write_payload(&issue, &mut io::stdout().lock());
+                return write_payload(&issue, &mut super::stdout());
             }
             ("issue", issue)
         }
@@ -343,7 +343,7 @@ pub fn run(store: &ruca_workspace::Store, options: Options, as_json: bool) -> io
         Action::Comment(Comment::List { key, page, stream }) => {
             let comments = api.comments(key.value(), page.start, page.limit)?;
             if stream {
-                return write_payload(&comments, &mut io::stdout().lock());
+                return write_payload(&comments, &mut super::stdout());
             }
             ("comments", comments)
         }
