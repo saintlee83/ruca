@@ -339,7 +339,7 @@ fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     assert_eq!(fs::read(&file)?, b"one");
     assert!(!f.root.path().join("new").exists());
     assert!(crate::toast::showing(&h.ctx, super::FILES_BACK));
-    let kept = h.state().rewind.replaced.clone().unwrap();
+    let kept = super::replaced(&h.ctx).unwrap();
     assert_eq!(fs::read(kept.join("a"))?, b"three");
     Ok(())
 }

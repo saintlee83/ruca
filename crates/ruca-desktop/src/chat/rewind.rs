@@ -37,8 +37,6 @@ pub(super) struct State {
     pub fork: bool,
     /// Whether the open chat is of a kind that can go back.
     pub offered: bool,
-    /// Where the files are that the last rewind replaced or deleted.
-    replaced: Option<PathBuf>,
 }
 
 impl State {
@@ -50,6 +48,20 @@ impl State {
     pub fn returns_to(&self, chat: Option<Uuid>) -> bool {
         self.going.as_ref().is_some_and(|(to, _)| Some(*to) == chat)
     }
+}
+
+/// Opens the folder of the notice that is up, also when its chat is not on screen.
+pub(crate) fn show_files_back(ctx: &egui::Context) {
+    if toast::acted(ctx, FILES_BACK)
+        && let Some(folder) = replaced(ctx)
+    {
+        crate::sidebar::reveal(&folder);
+    }
+}
+
+/// Where the files are that the last rewind replaced or deleted.
+fn replaced(ctx: &egui::Context) -> Option<PathBuf> {
+    ctx.data(|data| data.get_temp(egui::Id::new(FILES_BACK)))
 }
 
 fn count(n: u64, one: &str) -> String {
@@ -155,12 +167,6 @@ impl Chat {
 
     pub(super) fn show_rewind(&mut self, ctx: &egui::Context, sessions: &Store) {
         self.poll_rewind(ctx);
-        if self.rewind.replaced.is_some()
-            && toast::acted(ctx, FILES_BACK)
-            && let Some(folder) = self.rewind.replaced.take()
-        {
-            crate::sidebar::reveal(&folder);
-        }
         let room = pictures::MAX.saturating_sub(self.pictures.count());
         let id = self.composer_scope.with("rewind");
         let Some(question) = &mut self.rewind.question else {
@@ -289,18 +295,22 @@ impl Chat {
             }) => {
                 if let Some(replaced) = files {
                     let title = "The workspace files went back to before that message.";
-                    match &replaced {
-                        Some(_) => toast::action(
-                            ctx,
-                            title,
-                            "The files that were replaced or deleted stay in Ruca's folder for 30 days. Copy from there what you still need.",
-                            "Show those files",
-                            FILES_BACK,
-                            f64::INFINITY,
-                        ),
+                    match replaced {
+                        Some(folder) => {
+                            toast::action(
+                                ctx,
+                                title,
+                                "The files that were replaced or deleted stay in Ruca's folder for 30 days. Copy from there what you still need.",
+                                "Show those files",
+                                FILES_BACK,
+                                f64::INFINITY,
+                            );
+                            ctx.data_mut(|data| {
+                                data.insert_temp(egui::Id::new(FILES_BACK), folder);
+                            });
+                        }
                         None => toast::info(ctx, title),
                     }
-                    self.rewind.replaced = replaced;
                 }
                 self.replies.forget(shown.chat, shown.turn);
                 self.pictures.give_back(chat, here, pictures);

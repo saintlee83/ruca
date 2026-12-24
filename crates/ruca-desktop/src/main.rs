@@ -3719,6 +3719,7 @@ impl Desktop {
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
+        chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
