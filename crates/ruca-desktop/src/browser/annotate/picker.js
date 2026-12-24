@@ -13,12 +13,22 @@ const after = read(Element, 'nextElementSibling');
 const first = read(Element, 'firstElementChild');
 const within = read(DocumentFragment, 'firstElementChild');
 const visible = read(HTMLElement, 'innerText');
+const rootOf = read(Document, 'documentElement');
 // Half a surrogate pair, from the cut or from the page, would make the whole answer unreadable.
 const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udfff]/gu, '');
 const attribute = (el, name) => cut(Element.prototype.getAttribute.call(el, name) ?? '', 300);
 const bounds = (el) => {
   const r = Element.prototype.getBoundingClientRect.call(el);
-  return [r.x, r.y, r.width, r.height];
+  // WebKit takes the root's CSS zoom, which Fit to Width sets, out of the place in the document
+  // but not out of how far that is scrolled.
+  const zoom = Number.parseFloat(getComputedStyle(rootOf.call(document)).zoom) || 1;
+  const { scrollX, scrollY } = globalThis;
+  return [
+    (r.x + scrollX) * zoom - scrollX,
+    (r.y + scrollY) * zoom - scrollY,
+    r.width * zoom,
+    r.height * zoom
+  ];
 };
 if (!Object.hasOwn(globalThis, 'rucaPicker')) {
   Object.defineProperty(globalThis, 'rucaPicker', {

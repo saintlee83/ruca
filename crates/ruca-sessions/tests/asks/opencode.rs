@@ -77,6 +77,17 @@ fn a_turn_over_the_server_reads_like_any_other() -> io::Result<()> {
         let programs = f.lines("asked");
         let count = |first: &str| programs.iter().filter(|args| args[0] == first).count();
         assert_eq!((count("serve"), count("run")), (4, 1));
+
+        // An older server speaks another way.
+        fs::remove_file(f.dir.join("missing"))?;
+        fs::write(f.dir.join("version"), "1.3.17")?;
+        f.send("continue")?;
+        assert_eq!(read(f)?, served);
+        let programs = f.lines("asked");
+        let served_last = programs
+            .iter()
+            .rfind(|args| args[0] == "serve" || args[0] == "run");
+        assert_eq!(served_last.unwrap()[0], "run");
         Ok(())
     })
 }

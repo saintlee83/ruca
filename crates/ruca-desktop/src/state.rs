@@ -186,6 +186,8 @@ pub struct Settings {
     pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
+    /// Orca's Default zoom, in percent, for the embedded macOS pages.
+    pub browser_default_zoom: u16,
     /// Optional idle interval for releasing untouched, hidden macOS pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_idle_hours: Option<u16>,
@@ -517,6 +519,7 @@ impl Default for Settings {
             onboarded: false,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
+            browser_default_zoom: 100,
             browser_idle_hours: None,
             bots_folded: false,
             bots: Default::default(),
