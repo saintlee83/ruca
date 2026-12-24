@@ -169,7 +169,8 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
                 Ok(found.into_iter().map(|s| (s.name, s.status)).collect())
             };
             let reported = [
-                ("docs".to_owned(), Status::Connected),
+                ("early".to_owned(), Status::Connected),
+                ("docs".into(), Status::Connected),
                 ("locked".into(), Status::NeedsSignIn),
                 ("slow".into(), Status::Connecting),
             ];
