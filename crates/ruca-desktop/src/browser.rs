@@ -24,13 +24,19 @@ mod find;
 #[cfg(target_os = "macos")]
 pub(crate) mod idle;
 #[cfg(target_os = "macos")]
+mod links;
+#[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
 mod page_menu;
 #[cfg(target_os = "macos")]
+mod printing;
+#[cfg(target_os = "macos")]
 mod recovery;
 #[cfg(target_os = "macos")]
 mod upload;
+#[cfg(target_os = "macos")]
+mod window_menu;
 #[cfg(target_os = "macos")]
 pub(crate) mod zoom;
 #[cfg(target_os = "macos")]
@@ -257,8 +263,8 @@ fn may_visit(target: &str, local: bool) -> bool {
 }
 
 /// Whether `target` is a document a web page made itself, as the frames it writes are.
-// shortcut: a frame's `data:` address stays refused, as wry does not say whether a frame asks and
-// a page that goes there would keep the address of the one that sent it.
+// A page that goes to a `data:` address would keep the address of the one that sent it. On macOS
+// `links` lets a frame go there, elsewhere wry does not say whether a frame asks.
 fn inline(target: &str) -> bool {
     matches!(target, "about:blank" | "about:srcdoc") || target.starts_with("blob:")
 }
@@ -449,6 +455,8 @@ pub(crate) struct Page {
     pub(crate) place: Option<egui::Rect>,
     /// Where the page was last put; none while it is hidden.
     shown: Option<egui::Rect>,
+    /// What covers the page took its keys.
+    keys: bool,
     /// The appearance the view was last given.
     dark: Option<bool>,
     /// The zoom the view was last given.
@@ -605,12 +613,29 @@ impl Page {
         if place.is_some() != self.shown.is_some() {
             view.set_visible(place.is_some())?;
             if place.is_none() {
+                self.keys = self.native.as_ref().is_some_and(native::Native::had_keys);
                 // The keys go back to the window, or what covers the page could not be typed in.
                 view.focus_parent()?;
             }
         }
         self.shown = place;
         Ok(())
+    }
+
+    /// Whether the page gets its keys back: what covered it is gone, the tab stayed in view, and
+    /// nothing in the window has the keyboard by the frame after, when what the user chose in a
+    /// menu has taken it.
+    fn gets_keys(&mut self, ctx: &egui::Context, in_view: bool, was_shown: bool) -> bool {
+        self.keys &= in_view;
+        if !self.keys || self.shown.is_none() {
+            return false;
+        }
+        if !was_shown {
+            ctx.request_repaint();
+            return false;
+        }
+        self.keys = false;
+        ctx.memory(|m| m.focused().is_none())
     }
 }
 
@@ -957,6 +982,7 @@ impl Browser {
             self.page.hover.clear();
         }
         self.release_if_idle(ctx, drawn.is_some(), hours);
+        let was_shown = self.page.shown.is_some();
         if let Err(e) = self.page.settle(
             ctx,
             window,
@@ -967,6 +993,11 @@ impl Browser {
             self.page = Page::default();
             self.failed_load(self.committed.clone(), e.to_string(), None, true);
             ctx.request_repaint();
+        }
+        if self.page.gets_keys(ctx, drawn.is_some(), was_shown)
+            && let Some(view) = &self.page.view
+        {
+            let _ = view.focus();
         }
         self.page.dress(self.dark(ctx));
         self.apply_zoom(ctx);
@@ -1008,6 +1039,7 @@ impl Browser {
         landing: &mut landing::Landing,
     ) {
         use crate::controls;
+        use wry::WebViewExtMacOS;
         if self.page.owner.as_deref() != Some(workspace)
             || self.loading
             || self.failure.is_some()
@@ -1155,6 +1187,14 @@ impl Browser {
                             }
                         });
                         appearance::menu(ui, site.as_deref());
+                        if ui
+                            .add_enabled(view.is_some(), egui::Button::new("Print…"))
+                            .clicked()
+                            && let Some(view) = view
+                        {
+                            printing::print(&view.webview(), None, || ());
+                            ui.close();
+                        }
                         if ui
                             .add_enabled(view.is_some(), egui::Button::new("DevTools"))
                             .clicked()
@@ -1506,12 +1546,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         without_peers(&webview);
     }
     #[cfg(target_os = "macos")]
-    let asked = dialogs::native::RucaBrowserDialogs::install(&webview, move |view, asked| {
-        asking.ask(view, asked);
-    });
+    let asked = {
+        let host = std::rc::Rc::new(links::Host {
+            tell: Box::new(move |view, asked| asking.ask(view, asked)),
+            clicked: Box::new(native::clicks(&webview)),
+            local,
+            alone: true,
+        });
+        (
+            links::RucaBrowserLinks::install(&webview, host.clone()),
+            dialogs::native::RucaBrowserDialogs::install(&webview, host),
+            window_menu::install(&webview),
+        )
+    };
     events.run(move |event, _, flow| {
         let _ = &webview;
-        // WebKit holds its delegate weakly.
+        // WebKit holds its delegates weakly, and so does the menu.
         #[cfg(target_os = "macos")]
         let _ = &asked;
         *flow = ControlFlow::Wait;

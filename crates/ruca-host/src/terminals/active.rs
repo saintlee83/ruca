@@ -174,7 +174,12 @@ impl Grants {
         }
         let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
         let mut selected = None;
-        for info in sessions.list().map_err(|_| UNAVAILABLE)? {
+        let rows = if p.require_unambiguous {
+            sessions.placed()
+        } else {
+            sessions.list()
+        };
+        for info in rows.map_err(|_| UNAVAILABLE)? {
             if info.state != State::Running {
                 continue;
             }
