@@ -20,6 +20,8 @@ pub(super) const ENTRIES: &[&str] = &[
     REVIEW,
     "Default search engine",
     #[cfg(target_os = "macos")]
+    crate::browser::zoom::LABEL,
+    #[cfg(target_os = "macos")]
     crate::browser::idle::LABEL,
     "Open in apps",
     "Confirmations",
@@ -39,6 +41,8 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         "Folder per project" => "per project folders project subfolder",
         REVIEW => "cleanup clean up delete worktrees manual",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
+        #[cfg(target_os = "macos")]
+        crate::browser::zoom::LABEL => "browser page zoom scale default new tab site percentage",
         #[cfg(target_os = "macos")]
         crate::browser::idle::LABEL => "browser memory saver sleep release idle inactive tabs",
         "Open in apps" => "custom editor application add app terminal command",
@@ -118,7 +122,10 @@ impl Desktop {
                 self.settings.search_engine = engine.to_owned();
             }
             #[cfg(target_os = "macos")]
-            crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
+            {
+                crate::browser::zoom::settings(ui, &mut self.settings.browser_default_zoom);
+                crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
+            }
         });
         group(ui, "Open in apps", |ui| {
             for (name, _) in crate::sidebar::editors() {
