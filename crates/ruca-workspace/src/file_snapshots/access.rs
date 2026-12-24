@@ -58,13 +58,59 @@ pub(super) fn open(dir: &Dir, name: &Path) -> io::Result<File> {
     Ok(dir.open_with(name, &options)?.into_std())
 }
 
-/// Whether another account could change a file, or what is in a folder, with this owner, group
-/// and mode.
-fn shared(owner: u32, group: u32, mode: u32, me: u32) -> bool {
-    // Most Linux systems give each account a group of its own, with the same number.
-    let own_group = cfg!(target_os = "linux") && group == me;
-    let others = if own_group { 0o002 } else { 0o022 };
-    (owner != me && owner != 0) || mode & others != 0
+/// Whether another account could change a file, or what is in a folder, with this owner and mode.
+/// `own_group` says whether its group has nobody else in it, and is only asked if that matters.
+fn shared(owner: u32, mode: u32, me: u32, own_group: impl FnOnce() -> bool) -> bool {
+    (owner != me && owner != 0) || mode & 0o002 != 0 || mode & 0o020 != 0 && !own_group()
+}
+
+/// Most Linux systems give each account a group of its own, with the same name and number, and
+/// let it write to what the account makes. Whether this is such a group, with nobody else in it.
+#[cfg(target_os = "linux")]
+fn has_own_group(me: u32) -> bool {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+    // Kept for a moment, as each file asks. Somebody can join the group later.
+    static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, own)) = *known
+        && at.elapsed() < Duration::from_secs(10)
+    {
+        return own;
+    }
+    let ask = |args: &[&str]| {
+        let answer = Command::new("/usr/bin/getent").args(args).output().ok()?;
+        let told = answer.status.success().then_some(answer.stdout)?;
+        String::from_utf8(told).ok()
+    };
+    let own = ask(&["group", &me.to_string()])
+        .zip(ask(&["passwd"]))
+        .is_some_and(|(group, accounts)| only_member(me, &group, &accounts));
+    *known = Some((Instant::now(), own));
+    own
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_own_group(_: u32) -> bool {
+    false
+}
+
+/// Whether the line of a group and those of all accounts say that only account `me` is in it.
+#[cfg(any(target_os = "linux", test))]
+fn only_member(me: u32, group: &str, accounts: &str) -> bool {
+    let number = |text: Option<&&str>| text.and_then(|text| text.parse::<u32>().ok());
+    let accounts: Vec<Vec<&str>> = accounts.lines().map(|l| l.split(':').collect()).collect();
+    let mine = accounts.iter().find(|a| number(a.get(2)) == Some(me));
+    let group: Vec<&str> = group.trim_end().split(':').collect();
+    let (Some(mine), [name, _, id, members]) = (mine, &group[..]) else {
+        return false;
+    };
+    id.parse() == Ok(me)
+        && *name == mine[0]
+        && members.split(',').all(|m| m.is_empty() || m == mine[0])
+        && accounts
+            .iter()
+            .all(|a| number(a.get(3)) != Some(me) || number(a.get(2)) == Some(me))
 }
 
 /// Whether this file or folder has access rules, or another account can change it. Also if
@@ -76,7 +122,8 @@ pub(super) fn open_to_others(file: &File) -> bool {
     };
     // SAFETY: only asks for a number.
     let me = unsafe { libc::geteuid() };
-    shared(meta.uid(), meta.gid(), meta.mode(), me) || ruled(file)
+    let own_group = || meta.gid() == me && has_own_group(me);
+    shared(meta.uid(), meta.mode(), me, own_group) || ruled(file)
 }
 
 /// Whether this file or folder has rules of its own. Also if nobody can say.
@@ -159,18 +206,36 @@ pub(super) mod tests {
 
     #[test]
     fn a_folder_that_only_its_owner_and_root_can_change_is_not_shared() {
-        let mine = |mode| shared(501, 20, mode, 501);
+        let no = || false;
+        let mine = |mode| shared(501, mode, 501, no);
         assert_eq!([0o700, 0o755, 0o500].map(mine), [false; 3]);
         // Also with the bit that keeps others from deleting there.
         assert_eq!([0o775, 0o757, 0o777, 0o1777].map(mine), [true; 4]);
-        assert!(!shared(0, 0, 0o755, 501));
-        assert!(shared(502, 20, 0o755, 501));
-        assert_eq!(
-            shared(1000, 1000, 0o775, 1000),
-            !cfg!(target_os = "linux"),
-            "an account's own group"
-        );
-        assert!(shared(1000, 1000, 0o777, 1000));
+        assert!(!shared(0, 0o755, 501, no));
+        assert!(shared(502, 0o755, 501, no));
+        // In a group of its own only the last bits let others in.
+        assert!(!shared(501, 0o775, 501, || true));
+        assert!(shared(501, 0o777, 501, || true));
+    }
+
+    #[test]
+    fn a_group_is_an_account_s_own_only_with_nobody_else_in_it() {
+        let accounts = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\nbob:x:1001:100::/home/bob:/bin/sh\n";
+        let own = |group: &str| only_member(1000, group, accounts);
+        assert!(own("ann:x:1000:\n") && own("ann:x:1000:ann\n"));
+        // Shared, or another group that only has the same number.
+        for group in [
+            "ann:x:1000:bob\n",
+            "ann:x:1000:ann,bob\n",
+            "users:x:1000:\n",
+        ] {
+            assert!(!own(group), "{group}");
+        }
+        assert!(!own("ann:x:1002:\n") && !own("") && !own("ann"));
+        // Somebody's first group is not written with the group.
+        let accounts = accounts.replace(":1001:100:", ":1001:1000:");
+        assert!(!only_member(1000, "ann:x:1000:\n", &accounts));
+        assert!(!only_member(1000, "ann:x:1000:\n", ""));
     }
 
     #[test]
