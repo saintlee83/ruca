@@ -1202,6 +1202,7 @@ impl Chat {
         let queues = active && self.current.is_some();
         let editable = !viewing
             && self.pending.is_none()
+            && !self.rewind.returns_to(self.current)
             && (!active || queues)
             && (self.before.is_none() || (replying_on_older_page && self.older_active.is_some()));
         // An older page cannot replace the identity of a failed attempt.

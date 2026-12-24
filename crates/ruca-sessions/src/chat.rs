@@ -61,7 +61,7 @@ pub mod vault;
 pub mod vault_titles;
 use super::*;
 use ruca_terminal::agents::installed;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 
 const TURN_WORKER: &str = "__orca_chat_turn_v1";
 
@@ -1131,12 +1131,11 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
-        let exe = provider.executable()?;
-        let mut cmd = Command::new(&exe);
-        shell_env::apply(&mut cmd);
-        if handoff {
-            delegation::provider_environment(&mut cmd);
-        }
+        let agent = delegation::Agent {
+            exe: provider.executable()?,
+            handoff,
+        };
+        let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
@@ -1166,16 +1165,18 @@ impl Chats {
             &self.store.root.join(sid.to_string()),
         )?;
         let mut copilot = None;
+        let mut open_code_1 = false;
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
+            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                open_code_1 =
+                    opencode::command(&agent, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
-                context.open_code(&exe);
+                context.open_code(&agent, open_code_1);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }
@@ -1234,7 +1235,7 @@ impl Chats {
                     options::permission_args(provider, options.permission.as_deref())
                 });
                 if !look.is_empty() {
-                    schedule::look_around::check_claude(&exe)?;
+                    schedule::look_around::check_claude(&agent.exe)?;
                     cmd.args(look);
                 }
                 if let Some(model) = &options.model {
@@ -1279,7 +1280,10 @@ impl Chats {
             None
         };
         let (mut child, pipes, served) = match served {
-            Some(opened) => (opened.child, Some(opened.pipes), Some(opened.thread)),
+            Some(opened) => {
+                let served = (opened.thread, opened.early);
+                (opened.child, Some(opened.pipes), Some(served))
+            }
             None if info.account.is_some() => {
                 let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
                 (child, None, None)
@@ -1358,8 +1362,8 @@ impl Chats {
             }
         };
         let mut server = None;
-        let (asker, writing) = if let Some(thread) = served {
-            let (started, writing) = codex_server::Server::start(
+        let (asker, writing) = if let Some((thread, early)) = served {
+            let (mut started, writing) = codex_server::Server::start(
                 self.store.clone(),
                 (info.id, sid),
                 thread,
@@ -1368,6 +1372,11 @@ impl Chats {
                 files.as_ref().map_or(&[], |files| files.paths()),
                 options.reasoning_effort.as_deref(),
             );
+            for frame in early {
+                if let Ok(Some(e)) = started.event(&frame) {
+                    mcp.observe(provider, &e);
+                }
+            }
             server = Some(started);
             (None, writing)
         } else if asks && provider == Provider::Claude {
@@ -1601,6 +1610,12 @@ impl Chats {
             return Err(stopped::died());
         }
         parsed?;
+        if open_code_1
+            && !(status.success() && completed)
+            && let Some(error) = opencode::ended(&stderr)
+        {
+            return Err(error);
+        }
         if !status.success() && !over {
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",

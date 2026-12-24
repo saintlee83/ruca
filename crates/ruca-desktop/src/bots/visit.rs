@@ -103,9 +103,11 @@ pub(super) fn set_start_permission(
     chat: Uuid,
     default: Option<&str>,
 ) -> io::Result<()> {
-    if bot.provider != Provider::OpenCode
+    // The bot's own agent may have been changed since the chat was made.
+    let provider = chats.info(chat)?.provider;
+    if provider != Provider::OpenCode
         && let Some(mode) = bot.settings.permission.as_deref().or(default)
-        && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
+        && ruca_sessions::chat::options::permissions(provider).contains(&mode)
     {
         chats.set_permission(chat, Some(mode))?;
     }
@@ -213,7 +215,7 @@ impl Desktop {
             } => (session, title, home, false, Some(version)),
         };
         let chat = chats.info(session)?;
-        if chat.cwd != bot.cwd || chat.provider != bot.provider {
+        if chat.cwd != bot.cwd {
             return Err(io::Error::other(
                 "The original conversation is no longer available in this folder.",
             ));

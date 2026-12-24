@@ -184,8 +184,16 @@ fn a_chat_left_meanwhile_gets_its_message_as_a_draft() -> io::Result<()> {
     ask(&mut h, "Third question");
     // The reply can only come once this is over.
     f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let attach = |h: &Window| {
+        h.get_by_label("Attach images")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!attach(&h));
     click(&mut h, "Rewind");
     assert!(h.state().rewind.waiting());
+    // More pictures now could leave no room for those of the message.
+    assert!(attach(&h));
     let other = Uuid::new_v4();
     let previous = h.state_mut().current.replace(other);
     h.state_mut().switch_draft(previous);
