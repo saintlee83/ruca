@@ -757,7 +757,7 @@ fn saved_capacity_serializes_concurrent_start_and_releases_after_exit() {
 fn nothing_starts_in_a_folder_that_is_being_deleted() {
     use ruca_sessions::Store;
     use ruca_workspace::index::activity;
-    use std::{path::Path, thread, time::Duration};
+    use std::path::Path;
     let temp = tempfile::tempdir().unwrap();
     let (profile, gone) = (temp.path().join("profile"), temp.path().join("gone"));
     let (inside, beside) = (gone.join("inside"), temp.path().join("gone-too"));
@@ -773,10 +773,5 @@ fn nothing_starts_in_a_folder_that_is_being_deleted() {
     }
     assert!(!activity::closed(&profile, &beside).unwrap());
     drop(closed);
-    // A child that another test spawns holds this process's files open for a moment.
-    let open = |_| !activity::closed(&profile, &inside).unwrap();
-    assert!((0..200).any(|n| open(n) || {
-        thread::sleep(Duration::from_millis(25));
-        false
-    }));
+    assert!(!activity::closed(&profile, &inside).unwrap());
 }

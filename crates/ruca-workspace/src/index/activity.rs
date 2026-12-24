@@ -113,15 +113,26 @@ pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Keeps sessions from starting in `folder`, which goes for good, while the returned file lives.
-pub fn close(profile: &Path, folder: &Path) -> io::Result<File> {
+/// A folder closed by `close`, until this is dropped.
+#[derive(Debug)]
+pub struct Closed(File);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child being spawned may share the lock for a moment.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Keeps sessions from starting in `folder`, which goes for good, while the result lives.
+pub fn close(profile: &Path, folder: &Path) -> io::Result<Closed> {
     let file = marker(
         &records(profile, true)?,
         &format!("{}.closed", name(folder)?),
         true,
     )?;
     crate::try_lock_settled(&file)?;
-    Ok(file)
+    Ok(Closed(file))
 }
 
 /// Whether `folder`, or one that it is in, is closed.
@@ -200,6 +211,19 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
     use std::sync::Barrier;
+
+    #[test]
+    fn a_folder_opens_at_once_even_while_a_child_holds_the_lock_file() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let profile = folder.path().join("profile");
+        let closed_folder = close(&profile, folder.path())?;
+        // As a child has it between its fork and its exec.
+        let _shared = closed_folder.0.try_clone()?;
+        assert!(closed(&profile, folder.path())?);
+        drop(closed_folder);
+        assert!(!closed(&profile, folder.path())?);
+        Ok(())
+    }
 
     #[test]
     fn first_writers_share_one_activity_record() -> io::Result<()> {

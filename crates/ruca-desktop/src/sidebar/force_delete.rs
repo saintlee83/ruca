@@ -71,7 +71,7 @@ pub(super) fn close(
     sessions: &ruca_sessions::Store,
     path: &Path,
     shown: &[Uuid],
-) -> io::Result<std::fs::File> {
+) -> io::Result<ruca_workspace::index::activity::Closed> {
     let closed = ruca_workspace::index::activity::close(store.profile_dir(), path)?;
     // One that starts first is seen here, and a later one finds the folder closed. Starts
     // elsewhere wait for this look only, not for the deletion.
