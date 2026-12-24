@@ -126,9 +126,10 @@ fn exercise() -> io::Result<()> {
     assert!(!last.prompt.contains("never replay me"));
     assert_eq!(fs::read_to_string(dir.join("received"))?, last.prompt);
     let args = fs::read_to_string(dir.join("arguments"))?;
-    assert!(args.starts_with("exec\nresume\n"), "{args}");
+    // Codex refuses `--sandbox` after `resume`.
+    let start = "exec\n--sandbox\nread-only\nresume\n";
+    assert!(args.starts_with(start), "{args}");
     assert!(args.lines().any(|arg| arg == thread_id));
-    assert!(args.contains("--sandbox\nread-only\n"), "{args}");
     assert_eq!(chats.continue_interrupted(&cut, worker)?, None);
     assert_eq!(chats.history(id, None, 10)?.len(), 2);
     Ok(())

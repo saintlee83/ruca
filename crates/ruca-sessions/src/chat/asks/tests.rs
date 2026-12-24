@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn only_the_users_own_messages_to_an_unmanaged_claude_chat_may_ask() -> io::Result<()> {
+fn only_the_users_own_messages_to_an_unmanaged_chat_may_ask() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::at(&temp.path().join("profile"))?;
     let chats = store.chats()?.attended();
@@ -11,7 +11,17 @@ fn only_the_users_own_messages_to_an_unmanaged_claude_chat_may_ask() -> io::Resu
     assert!(may(&chats, own, Admission::Manual)?);
     assert!(may(&chats, own, Admission::Queued(Uuid::new_v4(), 1))?);
     assert!(!may(&store.chats()?, own, Admission::Manual)?);
-    assert!(!chats.may_ask(own, Provider::Codex, &Admission::Manual)?);
+    let codex = chats.create(temp.path(), Provider::Codex)?;
+    for (mode, asks) in [
+        (None, false),
+        (Some("ask"), true),
+        (Some("accept-edits"), true),
+        (Some("full-access"), false),
+    ] {
+        chats.set_permission(codex, mode)?;
+        let may = chats.may_ask(codex, Provider::Codex, &Admission::Manual)?;
+        assert_eq!(may, asks, "{mode:?}");
+    }
     let run = Admission::Schedule {
         schedule: Uuid::new_v4(),
         run: Uuid::new_v4(),

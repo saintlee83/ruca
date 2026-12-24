@@ -1,4 +1,4 @@
-//! Orca's cards for what Claude asks in a running turn: leave to use a tool, and its questions.
+//! Orca's cards for what an agent asks in a running turn: leave to use a tool, and its questions.
 //! The oldest one waits over the composer; what became of the others stands under their turn.
 use super::{Uuid, appearance, controls, egui, hidden, plan::Text};
 use crate::{
@@ -84,6 +84,8 @@ fn shown(wants: &Wants) -> Shown {
                 .map(|(key, value)| (clean(key), clean(value)))
                 .collect(),
             turn: tool.turn.iter().map(clean).collect(),
+            once: tool.once,
+            words: tool.words,
         }),
         Wants::Questions(asked) => {
             let mut asked = asked.clone();
@@ -298,14 +300,26 @@ fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> O
     const TURN: &str = "Allow for the rest of this turn";
     if !tool.turn.is_empty() {
         scroll(ui, "covers", 72.0, |ui| {
-            ui.weak(format!(
-                "{TURN} covers this and {}. It is not saved to Claude's settings.",
-                tool.turn.join(", ")
-            ));
+            let covers = tool.turn.join(", ");
+            ui.weak(if tool.once {
+                format!("{TURN} covers this and {covers}. It is not saved to Claude's settings.")
+            } else {
+                format!("{TURN} covers {covers}, for everything the agent does in it.")
+            });
         });
     }
     let turn = (!tool.turn.is_empty()).then_some(TURN);
     let hint = "Or tell Claude what to do instead…";
+    let instead = tool.words.then_some(instead);
+    if !tool.once {
+        let words = [TURN, "Deny", hint, "Deny and send"];
+        let answer = choice(ui, words, None, instead, ready)?;
+        return Some(if answer == Answer::Once {
+            Answer::Turn
+        } else {
+            answer
+        });
+    }
     let words = ["Allow", "Deny", hint, "Deny and send"];
     choice(ui, words, turn, instead, ready)
 }
@@ -332,16 +346,16 @@ fn plan_answer(ui: &mut Ui, change: &mut String, ready: bool) -> Option<Answer> 
         hint,
         "Send and keep planning",
     ];
-    choice(ui, words, None, change, ready)
+    choice(ui, words, None, Some(change), ready)
 }
 
 /// The buttons of a yes or no, in `words`: yes, no, the hint for what to say with a no, and the
-/// button that sends it. `turn` is the button that also allows more.
+/// button that sends it, which `instead` has room for. `turn` is the button that also allows more.
 fn choice(
     ui: &mut Ui,
     [yes, no, hint, send]: [&str; 4],
     turn: Option<&str>,
-    instead: &mut String,
+    instead: Option<&mut String>,
     ready: bool,
 ) -> Option<Answer> {
     let mut answer = None;
@@ -359,6 +373,9 @@ fn choice(
             answer = Some(Answer::Deny(None));
         }
     });
+    let Some(instead) = instead else {
+        return answer;
+    };
     ui.horizontal(|ui| {
         let room = (ui.available_width() - 180.0).max(80.0);
         let field = TextEdit::singleline(instead)

@@ -1,0 +1,344 @@
+//! A Codex turn that can ask the user, over `codex app-server`, as Orca runs its Codex chats. One
+//! process runs one turn. What it reports is put in the words of `codex exec --json`, so that all
+//! that reads a turn stays the same, and both go on with the same threads and session files.
+use super::{
+    BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid, asks::codex::Asker,
+    copilot::read_version, invalid,
+};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::{self, BufRead, Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout},
+    sync::mpsc,
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+/// The oldest version tried. One before it could leave out of a request what a yes would grant.
+const OLDEST: super::copilot::Version = (0, 180, 0);
+/// A diff or an image comes in one line.
+pub(super) const FRAME_LIMIT: usize = 32 * 1024 * 1024;
+const OPENING: Duration = Duration::from_secs(60);
+const CLOSING: Duration = Duration::from_secs(10);
+/// The id of the request that starts the turn.
+const TURN: u64 = 3;
+/// Not read here, and long or many.
+const UNREAD: [&str; 6] = [
+    "turn/diff/updated",
+    "item/agentMessage/delta",
+    "item/commandExecution/outputDelta",
+    "item/reasoning/textDelta",
+    "item/reasoning/summaryTextDelta",
+    "command/exec/outputDelta",
+];
+
+/// The sandbox of a permission mode in which Codex asks for what goes past it.
+pub(super) fn sandbox(permission: Option<&str>) -> Option<&'static str> {
+    match permission {
+        Some("ask") => Some("read-only"),
+        Some("accept-edits") => Some("workspace-write"),
+        _ => None,
+    }
+}
+
+type Pipes = (ChildStdin, BufReader<ChildStdout>);
+
+pub(super) struct Opened {
+    pub child: Child,
+    pub pipes: Pipes,
+    pub thread: String,
+}
+
+/// Opens the chat's thread in an app-server with the program and environment of `exec`. None
+/// where this Codex cannot run the turn so; nothing was sent to the model then.
+pub(super) fn open(
+    chats: &Chats,
+    chat: &Conversation,
+    exec: &Command,
+    previous: Option<&str>,
+    permission: Option<&str>,
+    model: Option<&str>,
+) -> io::Result<Option<Opened>> {
+    let Some(sandbox) = sandbox(permission) else {
+        return Ok(None);
+    };
+    let mut cmd = Command::new(exec.get_program());
+    for (name, value) in exec.get_envs() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd.arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = if chat.account.is_some() {
+        chats.spawn_with_account(chat.id, Provider::Codex, &mut cmd)?
+    } else {
+        cmd.spawn()?
+    };
+    let mut pipes = (
+        child.stdin.take().unwrap(),
+        BufReader::new(child.stdout.take().unwrap()),
+    );
+    let mut params = json!({"model":model,"sandbox":sandbox,
+        "approvalPolicy":"on-request","approvalsReviewer":"user",
+        "cwd":env::current_dir()?.to_str()});
+    let method = match previous {
+        Some(id) => {
+            params["threadId"] = id.into();
+            params["excludeTurns"] = true.into();
+            "thread/resume"
+        }
+        None => "thread/start",
+    };
+    let (send, opened) = mpsc::channel();
+    thread::spawn(move || {
+        let thread = handshake(&mut pipes, method, params);
+        let _ = send.send(thread.map(|thread| (thread, pipes)));
+    });
+    let opened = opened.recv_timeout(OPENING);
+    let checked = match opened {
+        Ok(Ok((thread, pipes))) => check(&thread, sandbox).map(|id| Some((id, pipes))),
+        _ => Ok(None),
+    };
+    match checked {
+        Ok(Some((thread, pipes))) => Ok(Some(Opened {
+            child,
+            pipes,
+            thread,
+        })),
+        refused => {
+            let _ = child.kill();
+            let _ = child.wait();
+            refused.map(|_| None)
+        }
+    }
+}
+
+fn handshake(pipes: &mut Pipes, method: &str, params: Value) -> io::Result<Value> {
+    let client = json!({"name":"ruca","title":"Ruca","version":env!("CARGO_PKG_VERSION")});
+    // Without the experimental fields, a command's request does not say what else it would get.
+    let about = json!({"clientInfo":client,"capabilities":{"experimentalApi":true,
+        "requestAttestation":false,"optOutNotificationMethods":UNREAD}});
+    let server = call(pipes, 1, "initialize", about)?;
+    let version = server["userAgent"]
+        .as_str()
+        .and_then(|agent| read_version(agent.split_once('/')?.1));
+    if version.is_none_or(|version| version < OLDEST) {
+        return Err(invalid("This Codex cannot ask the user"));
+    }
+    writeln!(pipes.0, "{}", json!({"method":"initialized"}))?;
+    call(pipes, 2, method, params)
+}
+
+fn call((input, output): &mut Pipes, id: u64, method: &str, params: Value) -> io::Result<Value> {
+    let request = json!({"id":id,"method":method,"params":params});
+    writeln!(input, "{request}")?;
+    loop {
+        let mut line = Vec::new();
+        output
+            .take((FRAME_LIMIT + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() || line.len() > FRAME_LIMIT {
+            return Err(invalid("Codex ended before it answered"));
+        }
+        // Something it started can print to its output too.
+        let Ok(mut frame) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if frame["id"] == id && frame["method"].is_null() {
+            return match frame["result"].take() {
+                Value::Null => Err(invalid("Codex refused the request")),
+                result => Ok(result),
+            };
+        }
+    }
+}
+
+const REVIEWED: &str = "Codex would let its own reviewer answer for you in this chat, so Ruca did not go on. Set approvals_reviewer to user in Codex's settings, or ask who manages them, then send the message again.";
+
+/// The id of the opened thread, if it asks the user and holds to the chat's permission mode.
+fn check(opened: &Value, sandbox: &str) -> io::Result<String> {
+    if opened["approvalsReviewer"] != "user" {
+        return Err(invalid(REVIEWED));
+    }
+    let kind = opened["sandbox"]["type"].as_str();
+    let held = kind == Some("readOnly")
+        || (kind == Some("workspaceWrite") && sandbox == "workspace-write");
+    if opened["approvalPolicy"] != "on-request" || !held {
+        return Err(invalid(
+            "Codex did not take this chat's permission mode, so the message was not sent. Choose another mode, or check Codex's settings.",
+        ));
+    }
+    opened["thread"]["id"]
+        .as_str()
+        .filter(|id| Provider::Codex.valid_session(id))
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("invalid provider session ID"))
+}
+
+/// The running turn. Dropping it ends the server's input, and with it the server.
+pub(super) struct Server {
+    thread: String,
+    asker: Asker,
+    /// The tokens of the whole thread, which `exec` reports too.
+    spent: Value,
+    pub over: bool,
+}
+
+impl Server {
+    /// Sends the prompt. The thread gives back whether it was sent.
+    pub fn start(
+        store: Store,
+        turn: (Uuid, Uuid),
+        thread: String,
+        input: ChildStdin,
+        prompt: &str,
+        images: &[PathBuf],
+        effort: Option<&str>,
+    ) -> (Self, JoinHandle<io::Result<()>>) {
+        let images = images
+            .iter()
+            .map(|path| json!({"type":"localImage","path":path.to_string_lossy()}));
+        let said = images.chain([json!({"type":"text","text":prompt})]);
+        let params = json!({"threadId":thread,"input":said.collect::<Vec<_>>(),"effort":effort});
+        let start = json!({"id":TURN,"method":"turn/start","params":params});
+        let (asker, writing) = Asker::start(store, turn, thread.clone(), input, start);
+        let server = Self {
+            thread,
+            asker,
+            spent: Value::Null,
+            over: false,
+        };
+        (server, writing)
+    }
+
+    /// The event with which `codex exec --json` says the same, if it does.
+    pub fn event(&mut self, frame: &Value) -> io::Result<Option<Value>> {
+        if self.asker.takes(frame) {
+            return Ok(None);
+        }
+        let (method, params) = (frame["method"].as_str(), &frame["params"]);
+        let Some(method) = method else {
+            return match frame["error"]["message"].as_str() {
+                Some(said) if frame["id"] == TURN => Err(io::Error::other(said)),
+                _ => Ok(None),
+            };
+        };
+        let reviewer = &params["threadSettings"]["approvalsReviewer"];
+        if method == "item/autoApprovalReview/started"
+            || (method == "thread/settings/updated" && *reviewer != "user")
+        {
+            return Err(invalid(REVIEWED));
+        }
+        // A subagent's thread reports here too.
+        if params["threadId"] != self.thread {
+            return Ok(None);
+        }
+        Ok(match method {
+            "turn/started" => Some(json!({"type":"thread.started","thread_id":self.thread})),
+            "thread/tokenUsage/updated" => {
+                self.spent = params["tokenUsage"]["total"].clone();
+                None
+            }
+            "turn/plan/updated" => Some(json!({"type":"item.updated","item":plan(params)})),
+            "item/started" => {
+                item(&params["item"]).map(|item| json!({"type":"item.started","item":item}))
+            }
+            "item/completed" => {
+                item(&params["item"]).map(|item| json!({"type":"item.completed","item":item}))
+            }
+            "turn/completed" if params["turn"]["status"] == "completed" => {
+                self.over = true;
+                let spent = &self.spent;
+                Some(json!({"type":"turn.completed","usage":{
+                    "input_tokens":spent["inputTokens"],
+                    "cached_input_tokens":spent["cachedInputTokens"],
+                    "output_tokens":spent["outputTokens"],
+                    "reasoning_output_tokens":spent["reasoningOutputTokens"]}}))
+            }
+            "turn/completed" => {
+                let said = params["turn"]["error"]["message"].as_str();
+                let said = said.unwrap_or("Codex stopped before the turn was done");
+                Some(json!({"type":"turn.failed","error":{"message":said}}))
+            }
+            _ => None,
+        })
+    }
+}
+
+fn plan(params: &Value) -> Value {
+    let tasks = params["plan"].as_array().into_iter().flatten();
+    let tasks: Vec<_> = tasks
+        .map(|task| json!({"text":task["step"],"completed":task["status"] == "completed"}))
+        .collect();
+    json!({"type":"todo_list","id":"plan","items":tasks})
+}
+
+/// An item as `exec` writes it, of the kinds a turn's steps are made of.
+fn item(item: &Value) -> Option<Value> {
+    let id = &item["id"];
+    let status = match item["status"].as_str() {
+        Some("inProgress") => "in_progress",
+        Some("completed") => "completed",
+        // Also what the user denied.
+        _ => "failed",
+    };
+    Some(match item["type"].as_str()? {
+        "agentMessage" => json!({"type":"agent_message","id":id,"text":item["text"]}),
+        "commandExecution" => json!({"type":"command_execution","id":id,"status":status,
+            "command":item["command"],"exit_code":item["exitCode"],
+            "aggregated_output":item["aggregatedOutput"]}),
+        "fileChange" => {
+            let changes = item["changes"].as_array().into_iter().flatten();
+            let changes: Vec<_> = changes
+                .map(|change| json!({"path":change["path"],"kind":change["kind"]["type"]}))
+                .collect();
+            json!({"type":"file_change","id":id,"status":status,"changes":changes})
+        }
+        "mcpToolCall" => {
+            json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"]})
+        }
+        "webSearch" => json!({"type":"web_search","id":id,"query":item["query"]}),
+        "reasoning" => {
+            let summary = item["summary"].as_array().into_iter().flatten();
+            let summary: Vec<_> = summary.filter_map(Value::as_str).collect();
+            json!({"type":"reasoning","id":id,"text":summary.join("\n")})
+        }
+        "collabAgentToolCall" => {
+            let tool = match item["tool"].as_str() {
+                Some("spawnAgent") => "spawn_agent",
+                other => other?,
+            };
+            let mut agents = item["agentsStates"].clone();
+            for (_, agent) in agents.as_object_mut().into_iter().flatten() {
+                if agent["status"] == "pendingInit" {
+                    agent["status"] = "pending_init".into();
+                }
+            }
+            json!({"type":"collab_tool_call","id":id,"status":status,"tool":tool,
+                "prompt":item["prompt"],"agents_states":agents,
+                "receiver_thread_ids":item["receiverThreadIds"]})
+        }
+        _ => return None,
+    })
+}
+
+/// Lets the server end by itself after its turn, for the last of its session file.
+pub(super) fn end(child: &mut Child) {
+    let until = Instant::now() + CLOSING;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+mod tests;

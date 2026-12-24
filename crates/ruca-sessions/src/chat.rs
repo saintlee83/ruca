@@ -8,6 +8,7 @@ pub mod attachments;
 pub mod bots;
 pub mod codex;
 mod codex_rollout;
+mod codex_server;
 mod completion;
 pub use completion::CompletionReader;
 pub mod config;
@@ -1181,6 +1182,11 @@ impl Chats {
                     .into_iter()
                     .partition(|arg| arg.kind == schedule::extra_args::Kind::Effort);
                 cmd.args(config.iter().flat_map(|arg| &arg.argv));
+                // `resume` knows no `--sandbox` of its own.
+                cmd.args(options::permission_args(
+                    provider,
+                    options.permission.as_deref(),
+                ));
                 if previous.is_some() {
                     cmd.arg("resume");
                 }
@@ -1188,10 +1194,6 @@ impl Chats {
                     files.add_args(&mut cmd, "--image");
                 }
                 cmd.args(["--json", "--skip-git-repo-check"]);
-                cmd.args(options::permission_args(
-                    provider,
-                    options.permission.as_deref(),
-                ));
                 cmd.args(look);
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
@@ -1263,12 +1265,26 @@ impl Chats {
             }
         }
         let mut rollout = codex_rollout::Rollout::of(self, &info, previous.as_deref());
-        let mut child = if info.account.is_some() {
-            self.spawn_with_account(info.id, provider, &mut cmd)?
+        let (permission, model) = (options.permission.as_deref(), options.model.as_deref());
+        let served = if asks && provider == Provider::Codex {
+            codex_server::open(self, &info, &cmd, previous.as_deref(), permission, model)?
         } else {
-            cmd.spawn()?
+            None
         };
-        let mut input = child.stdin.take().unwrap();
+        let (mut child, pipes, served) = match served {
+            Some(opened) => (opened.child, Some(opened.pipes), Some(opened.thread)),
+            None if info.account.is_some() => {
+                let child = self.spawn_with_account(info.id, provider, &mut cmd)?;
+                (child, None, None)
+            }
+            None => (cmd.spawn()?, None, None),
+        };
+        let (mut input, mut events) = pipes.unwrap_or_else(|| {
+            (
+                child.stdin.take().unwrap(),
+                BufReader::new(child.stdout.take().unwrap()),
+            )
+        });
         let mut stderr = child.stderr.take().unwrap();
         let diagnostics = thread::spawn(move || {
             let mut tail = Vec::new();
@@ -1288,7 +1304,6 @@ impl Chats {
             }
             plain_transcript(&tail)
         });
-        let mut events = BufReader::new(child.stdout.take().unwrap());
         if let Some(version) = copilot {
             let full_access = options.permission.as_deref() == Some("full-access");
             let turn = self.copilot_turn(
@@ -1331,7 +1346,20 @@ impl Chats {
                 };
             }
         };
-        let (asker, writing) = if asks {
+        let mut server = None;
+        let (asker, writing) = if let Some(thread) = served {
+            let (started, writing) = codex_server::Server::start(
+                self.store.clone(),
+                (info.id, sid),
+                thread,
+                input,
+                &prompt,
+                files.as_ref().map_or(&[], |files| files.paths()),
+                options.reasoning_effort.as_deref(),
+            );
+            server = Some(started);
+            (None, writing)
+        } else if asks && provider == Provider::Claude {
             let prompt = if image_ids.is_empty() {
                 images::user_message(serde_json::json!([{"type":"text","text":prompt}]))
             } else {
@@ -1365,22 +1393,40 @@ impl Chats {
         };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
-            loop {
+            // An app-server stays once its turn is over.
+            while !server.as_ref().is_some_and(|server| server.over) {
                 line.clear();
+                let most = match &server {
+                    Some(_) => codex_server::FRAME_LIMIT,
+                    None => 4 * RESULT_LIMIT,
+                };
                 events
                     .by_ref()
-                    .take((4 * RESULT_LIMIT + 1) as u64)
+                    .take((most + 1) as u64)
                     .read_until(b'\n', &mut line)?;
                 if line.is_empty() {
                     break;
                 }
-                if line.len() > 4 * RESULT_LIMIT {
-                    return Err(invalid("provider event exceeds 4 MiB"));
+                if line.len() > most {
+                    let most = most / (1024 * 1024);
+                    return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
                 if line.iter().all(|b| b.is_ascii_whitespace()) {
                     continue;
                 }
-                let e: serde_json::Value = serde_json::from_slice(&line)?;
+                let e: serde_json::Value = match serde_json::from_slice(&line) {
+                    Ok(e) => e,
+                    // Something the app-server started can print to its output too.
+                    Err(_) if server.is_some() && !line.starts_with(b"{") => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                let e = match &mut server {
+                    Some(server) => match server.event(&e)? {
+                        Some(e) => e,
+                        None => continue,
+                    },
+                    None => e,
+                };
                 if let Some(asker) = &asker
                     && asker.takes(&e)?
                 {
@@ -1499,6 +1545,10 @@ impl Chats {
         }
         // Claude waits for its input to end.
         drop(asker);
+        let over = server.is_some_and(|server| server.over);
+        if over {
+            codex_server::end(&mut child);
+        }
         let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();
         let wrote = writing
@@ -1507,11 +1557,11 @@ impl Chats {
         if answer_dirty {
             store_answer(&answer)?;
         }
-        if cut {
+        if cut && !over {
             return Err(stopped::died());
         }
         parsed?;
-        if !status.success() {
+        if !status.success() && !over {
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",
                 provider.name(),

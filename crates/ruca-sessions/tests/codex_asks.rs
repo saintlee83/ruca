@@ -1,0 +1,369 @@
+//! Codex turns that ask, through the detached worker and the database, with an offline stand-in
+//! for Codex.
+#![cfg(unix)]
+use ruca_sessions::{
+    Store, Uuid,
+    chat::{
+        Chats, Provider, Turn,
+        asks::{Answer, Ask, Picked, Wants},
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    env, fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+const THREAD: &str = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e";
+
+/// Runs `name` again as a process of its own, whose environment the worker inherits.
+fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
+    if env::var_os("RUCA_ASKS_FIXTURE").is_some() {
+        return test(&Chat::new()?);
+    }
+    let root = tempfile::tempdir()?;
+    let dir = root.path().canonicalize()?;
+    let codex = dir.join("codex");
+    fs::write(&codex, include_bytes!("fixtures/codex-provider.py"))?;
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700))?;
+    let path = env::join_paths(
+        std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(env::current_exe()?)
+        .env("RUCA_ASKS_FIXTURE", "1")
+        .env("HOME", &dir)
+        .env("CODEX_HOME", dir.join("codex-home"))
+        .env("RUCA_HOME", dir.join("profile"))
+        .env("PATH", path)
+        .current_dir(&dir)
+        .args(["--exact", name, "--nocapture"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+struct Chat {
+    dir: PathBuf,
+    id: Uuid,
+}
+
+impl Chat {
+    fn new() -> io::Result<Self> {
+        let dir = env::current_dir()?;
+        let chats = Store::at(&dir.join("profile"))?.chats()?;
+        let id = chats.create(&dir, Provider::Codex)?;
+        chats.set_permission(id, Some("ask"))?;
+        Ok(Self { dir, id })
+    }
+
+    fn chats(&self) -> io::Result<Chats> {
+        Ok(Store::at(&self.dir.join("profile"))?.chats()?.attended())
+    }
+
+    fn send(&self, mode: &str) -> io::Result<()> {
+        let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        self.chats()?.send(self.id, mode, worker).map(drop)
+    }
+
+    fn until<T>(&self, mut ready: impl FnMut(&Chats) -> io::Result<Option<T>>) -> io::Result<T> {
+        let end = Instant::now() + Duration::from_secs(90);
+        let chats = self.chats()?;
+        loop {
+            if let Some(found) = ready(&chats)? {
+                return Ok(found);
+            }
+            let turn = chats.history(self.id, None, 1)?;
+            assert!(Instant::now() < end, "still waiting: {turn:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn waiting(&self) -> io::Result<Ask> {
+        self.until(|chats| {
+            let turn = chats.history(self.id, None, 1)?.pop().unwrap();
+            assert!(["queued", "running"].contains(&&*turn.state), "{turn:?}");
+            Ok(chats.asks(self.id, None)?.pop())
+        })
+    }
+
+    fn answer(&self, answer: &Answer) -> io::Result<()> {
+        assert!(
+            self.chats()?
+                .answer_ask(self.id, self.waiting()?.item, answer)?
+        );
+        Ok(())
+    }
+
+    fn settled(&self) -> io::Result<Turn> {
+        self.until(|chats| {
+            let turn = chats.history(self.id, None, 1)?.pop().unwrap();
+            Ok((!["queued", "running"].contains(&&*turn.state)).then_some(turn))
+        })
+    }
+
+    fn lines(&self, name: &str) -> Vec<Value> {
+        let text = fs::read_to_string(self.dir.join(name)).unwrap_or_default();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn said(&self) -> io::Result<Vec<String>> {
+        let asks = self.chats()?.asks(self.id, Some(1..=u64::MAX >> 1))?;
+        assert!(asks.iter().all(|ask| ask.waiting.is_none()));
+        Ok(asks.into_iter().map(|ask| ask.said).collect())
+    }
+}
+
+fn rows(ask: &Ask) -> Vec<(&str, &str)> {
+    let Some(Wants::Tool(tool)) = &ask.waiting else {
+        panic!("{ask:?}")
+    };
+    let rows = tool.input.iter();
+    rows.map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::Result<()> {
+    alone(
+        "a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways",
+        |f| {
+            f.send("command")?;
+            let ask = f.waiting()?;
+            assert_eq!(
+                rows(&ask),
+                [
+                    ("command", "/bin/zsh -lc 'echo \u{202e}hi'"),
+                    ("also allows", "write /etc\nnetwork access"),
+                    ("directory", "/work"),
+                ]
+            );
+            assert!(!ask.subagent);
+            thread::sleep(Duration::from_millis(500));
+            assert!(f.lines("replies").is_empty());
+            let chats = f.chats()?;
+            // Codex takes no words with a no, and offers this once only.
+            for bad in [
+                Answer::Turn,
+                Answer::Deny(Some("No".into())),
+                Answer::Dismiss,
+            ] {
+                assert!(chats.answer_ask(f.id, ask.item, &bad).is_err());
+            }
+            f.answer(&Answer::Once)?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+            assert_eq!(turn.steps.len(), 1);
+            assert_eq!((turn.steps[0].exit, turn.steps[0].failed), (Some(0), false));
+            assert_eq!(
+                f.lines("replies"),
+                [json!({"id":0,"result":{"decision":"accept"}})]
+            );
+            assert_eq!(f.said()?, ["You allowed this command"]);
+            let usage: (u64, u64) =
+                rusqlite::Connection::open(f.dir.join("profile/sessions/chats.sqlite3"))
+                    .and_then(|db| {
+                        db.query_row("SELECT input,output FROM chat_token_usage", [], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })
+                    })
+                    .unwrap();
+            assert_eq!(usage, (30, 7));
+
+            f.send("command")?;
+            f.answer(&Answer::Deny(None))?;
+            let turn = f.settled()?;
+            assert!(turn.state == "completed" && turn.steps[0].failed);
+            assert_eq!(
+                f.lines("replies")[1]["result"],
+                json!({"decision":"decline"})
+            );
+
+            let opened = f.lines("opened");
+            assert_eq!(opened[0]["method"], "thread/start");
+            assert_eq!(opened[1]["method"], "thread/resume");
+            assert_eq!(opened[1]["params"]["threadId"], THREAD);
+            for params in opened.iter().map(|opened| &opened["params"]) {
+                assert_eq!(params["approvalsReviewer"], "user");
+                assert_eq!(params["approvalPolicy"], "on-request");
+                assert_eq!(params["sandbox"], "read-only");
+            }
+
+            // With nobody at the desktop, full access or no mode, `exec` goes on with the thread.
+            let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+            let away = Store::at(&f.dir.join("profile"))?.chats()?;
+            away.send(f.id, "command", worker)?;
+            assert_eq!(f.settled()?.answer, "nobody to ask");
+            for mode in [Some("full-access"), None] {
+                f.chats()?.set_permission(f.id, mode)?;
+                f.send("command")?;
+                assert_eq!(f.settled()?.answer, "nobody to ask");
+            }
+            let ran = f.lines("ran");
+            assert_eq!(ran.len(), 5);
+            for run in &ran[2..] {
+                let args: Vec<_> = run[2].as_array().unwrap().iter().collect();
+                assert!(args.contains(&&json!("resume")) && args.contains(&&json!(THREAD)));
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn files_permissions_and_questions_say_all_and_get_what_was_chosen() -> io::Result<()> {
+    alone(
+        "files_permissions_and_questions_say_all_and_get_what_was_chosen",
+        |f| {
+            f.chats()?.set_permission(f.id, Some("accept-edits"))?;
+            f.send("files")?;
+            let ask = f.waiting()?;
+            assert!(ask.subagent);
+            assert_eq!(
+                rows(&ask),
+                [
+                    ("files", "add /work/a\nupdate /work/b → /work/c"),
+                    ("add /work/a", "one\n"),
+                    ("update /work/b → /work/c", "@@\n-x\n+y\n"),
+                ]
+            );
+            f.answer(&Answer::Once)?;
+            assert_eq!(f.settled()?.state, "completed");
+            assert_eq!(f.lines("opened")[0]["params"]["sandbox"], "workspace-write");
+
+            f.send("more")?;
+            let ask = f.waiting()?;
+            assert_eq!(
+                rows(&ask),
+                [("permissions", "network access"), ("directory", "/work")]
+            );
+            let chats = f.chats()?;
+            assert!(chats.answer_ask(f.id, ask.item, &Answer::Once).is_err());
+            f.answer(&Answer::Turn)?;
+            f.until(|chats| {
+                let next = chats.asks(f.id, None)?.pop();
+                Ok(next.filter(|next| next.item != ask.item))
+            })?;
+            let pick = |options: &[usize], other: &str| Picked {
+                options: options.to_vec(),
+                other: other.into(),
+            };
+            f.answer(&Answer::Picked(vec![pick(&[0], ""), pick(&[], " so ")]))?;
+            assert_eq!(f.settled()?.state, "completed");
+            assert_eq!(
+                f.lines("replies")[1..],
+                [
+                    json!({"id":"p","result":{"permissions":{"network":{"enabled":true}},"scope":"turn"}}),
+                    json!({"id":"q","result":{"answers":{"one":{"answers":["A"]},"two":{"answers":["so"]}}}}),
+                ]
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn what_cannot_be_shown_is_refused_and_the_user_reads_why() -> io::Result<()> {
+    alone(
+        "what_cannot_be_shown_is_refused_and_the_user_reads_why",
+        |f| {
+            f.send("refused")?;
+            assert_eq!(f.settled()?.state, "completed");
+            let replies = f.lines("replies");
+            assert_eq!(replies[0]["result"], json!({"decision":"decline"}));
+            assert_eq!(replies[1]["result"], json!({"answers":{}}));
+            assert_eq!(replies[2]["result"]["action"], "decline");
+            assert_eq!(replies[3]["error"]["code"], -32601);
+            let said = f.said()?;
+            assert_eq!(said.len(), 4);
+            assert!(
+                said.iter()
+                    .all(|s| s.starts_with("Ruca refused a request from Codex: "))
+            );
+            assert!(said[1].contains("secret"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_turn_ends_with_its_requests_however_it_ends() -> io::Result<()> {
+    alone("a_turn_ends_with_its_requests_however_it_ends", |f| {
+        f.send("withdrawn")?;
+        let ask = f.waiting()?;
+        fs::write(f.dir.join("withdraw"), "")?;
+        assert_eq!(f.settled()?.state, "completed");
+        assert!(!f.chats()?.answer_ask(f.id, ask.item, &Answer::Once)?);
+
+        f.send("stop")?;
+        let ask = f.waiting()?;
+        f.chats()?.cancel(f.id)?;
+        assert_eq!(f.settled()?.state, "interrupted");
+        assert!(!f.chats()?.answer_ask(f.id, ask.item, &Answer::Once)?);
+
+        for mode in ["crash", "worker"] {
+            let _ = fs::remove_file(f.dir.join("asked"));
+            f.send(mode)?;
+            let ask = f.waiting()?;
+            fs::write(f.dir.join("asked"), "")?;
+            assert_eq!(f.settled()?.state, "interrupted", "{mode}");
+            assert!(!f.chats()?.answer_ask(f.id, ask.item, &Answer::Once)?);
+        }
+        assert_eq!(f.said()?, ["Ended without an answer: this command"; 4]);
+
+        for (mode, why) in [
+            ("reviewed", "its own reviewer"),
+            ("refused start", "The model is gone"),
+            ("broken", "EOF"),
+            ("limit", "usage limit"),
+        ] {
+            f.send(mode)?;
+            let turn = f.settled()?;
+            assert_eq!(turn.state, "failed", "{mode}");
+            assert!(turn.error.as_ref().unwrap().contains(why), "{turn:?}");
+        }
+        assert!(f.chats()?.usage_limit(f.id)?.is_some());
+        assert!(f.lines("replies").is_empty() && f.lines("late").is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn only_a_codex_that_asks_the_user_gets_the_message_and_once() -> io::Result<()> {
+    alone(
+        "only_a_codex_that_asks_the_user_gets_the_message_and_once",
+        |f| {
+            // An older one, and one that ends before the turn began, leave it to `exec`.
+            fs::write(f.dir.join("version"), "0.179.9")?;
+            f.send("command")?;
+            assert_eq!(f.settled()?.answer, "nobody to ask");
+            assert!(f.lines("opened").is_empty());
+            fs::remove_file(f.dir.join("version"))?;
+            fs::write(f.dir.join("silent"), "")?;
+            f.send("command")?;
+            assert_eq!(f.settled()?.answer, "nobody to ask");
+            fs::remove_file(f.dir.join("silent"))?;
+            assert_eq!(f.lines("ran").len(), 2);
+
+            fs::write(f.dir.join("reviewer"), "auto_review")?;
+            f.send("command")?;
+            let turn = f.settled()?;
+            assert_eq!(turn.state, "failed");
+            assert!(turn.error.unwrap().contains("its own reviewer"));
+            assert_eq!(f.lines("ran").len(), 2);
+            assert!(f.said()?.is_empty());
+            Ok(())
+        },
+    )
+}
