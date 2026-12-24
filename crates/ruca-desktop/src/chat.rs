@@ -139,6 +139,7 @@ pub(super) struct Chat {
     prompt: String,
     pending: Option<Pending>,
     made: creation::Made,
+    stopping: Option<(Uuid, Job<()>)>,
     /// The conversation whose message was just sent, for the window to name.
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
@@ -521,6 +522,7 @@ impl Default for Chat {
             prompt: String::new(),
             pending: None,
             made: Default::default(),
+            stopping: None,
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
@@ -994,6 +996,7 @@ impl Chat {
         }
         self.behavior = workspace.behavior;
         self.poll_send(ui.ctx());
+        self.poll_stop();
         if self.current.is_none() && self.default_permission {
             self.permission = Some(self.behavior.permission.mode().to_owned());
         }
@@ -2699,11 +2702,8 @@ impl Chat {
         if exit_goal {
             self.exit_goal(sessions);
         }
-        if stop
-            && let Some(id) = self.current
-            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
-        {
-            self.error = Some(e.to_string());
+        if stop {
+            self.stop_turn(ui.ctx(), sessions);
         }
         if let Some(id) = self.current {
             self.subagents.stop_workers(ui.ctx(), sessions, id);

@@ -1,6 +1,6 @@
 //! What becomes of a message on its way to the agent when it cannot go.
-use super::{Chat, Uuid, egui};
-use ruca_sessions::chat::Chats;
+use super::{Chat, Job, Uuid, egui};
+use ruca_sessions::{Store, chat::Chats};
 use std::io;
 
 /// Two agents that write to one session would lose each other's turns.
@@ -33,6 +33,29 @@ impl Chat {
             );
         }
         self.failed.insert(conversation, error);
+    }
+
+    /// A turn that just started may take a moment until it can be told to stop.
+    pub(super) fn stop_turn(&mut self, ctx: &egui::Context, sessions: &Store) {
+        if let Some(id) = self.current {
+            let sessions = sessions.clone();
+            let job = Job::start(ctx, move || sessions.chats()?.cancel(id));
+            self.stopping = Some((id, job));
+        }
+    }
+
+    pub(super) fn poll_stop(&mut self) {
+        if let Some((id, job)) = &self.stopping
+            && let Some(result) = job.poll()
+        {
+            if let Err(e) = result
+                && self.current == Some(*id)
+            {
+                self.error = Some(e.to_string());
+            }
+            self.stopping = None;
+            self.updated = None;
+        }
     }
 }
 

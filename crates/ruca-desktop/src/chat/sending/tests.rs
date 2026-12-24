@@ -161,3 +161,24 @@ fn a_send_that_failed_says_so_in_its_own_chat() -> io::Result<()> {
     assert_eq!(h.state().error, None);
     Ok(())
 }
+
+#[test]
+fn stopping_a_turn_that_is_still_starting_does_not_hold_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (sessions, db) = open(root.path())?;
+    let id = sessions.chats()?.create(root.path(), Provider::Codex)?;
+    db.execute(
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','Do it',?)",
+        rusqlite::params![id.to_string(), Uuid::new_v4().to_string(), FAR],
+    )
+    .unwrap();
+    let mut h = window(&sessions, root.path(), Chat::of(id));
+    let clicked = Instant::now();
+    h.get_by_label("Stop the agent").click();
+    h.run_steps(2);
+    // The turn's folder never comes, which the stop waits 2 seconds for.
+    assert!(clicked.elapsed() < Duration::from_secs(2));
+    assert_eq!(h.state().error, None);
+    until(&mut h, "the refusal", |h| h.state().error.is_some());
+    Ok(())
+}
