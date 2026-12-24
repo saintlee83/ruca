@@ -174,7 +174,7 @@ pub(super) fn run(
                 &data,
                 [format!("Serving artifacts at {}", origin.as_str())],
             )?;
-            io::stdout().flush()?;
+            super::super::stdout().flush()?;
             let server = Arc::new(Server {
                 scope,
                 origin,

@@ -209,10 +209,8 @@ impl Cleanup {
         item.is_some_and(|item| item.path == path)
     }
 
-    pub(crate) fn finish(&self) {
-        if let Some(run) = &self.run {
-            run.finish();
-        }
+    pub(super) fn finish(&self) -> Option<PathBuf> {
+        self.run.as_ref()?.finish()
     }
 
     /// The titles chosen in the list and how many it has, once all was read.
@@ -607,8 +605,8 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         .collect();
     match pick.order {
         Order::Oldest => (),
-        Order::Newest => shown.reverse(),
         // What is not known goes last.
+        Order::Newest => shown.sort_by_key(|at| std::cmp::Reverse(pick.rows[*at].at)),
         Order::Largest => shown.sort_by_key(|at| {
             let size = pick.rows[*at].size.as_ref().and_then(|s| s.as_ref().ok());
             std::cmp::Reverse(size.map(|size| size.bytes))

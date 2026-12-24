@@ -218,11 +218,15 @@ impl Run {
             .find(|item| matches!(item.state, State::Deleting(..)))
     }
 
-    /// Lets the deletion that has begun end, when no frame will come any more.
-    pub fn finish(&self) {
-        if let Some(State::Deleting(job, _)) = self.deleting().map(|item| &item.state) {
-            job.settle(std::time::Duration::MAX);
-        }
+    /// Lets the deletion that has begun end, when no frame will come any more. The worktree,
+    /// when it is gone.
+    pub fn finish(&self) -> Option<PathBuf> {
+        let item = self.deleting()?;
+        let State::Deleting(job, _) = &item.state else {
+            return None;
+        };
+        let ended = job.settle(std::time::Duration::MAX);
+        matches!(ended, Some(Ok(Outcome::Deleted(_)))).then(|| item.path.clone())
     }
 
     pub fn finished(&self) -> bool {

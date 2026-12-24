@@ -212,3 +212,54 @@ fn a_page_out_of_view_waits_and_its_tab_says_so() -> io::Result<()> {
     h.get_by_label("Words of the page");
     Ok(())
 }
+
+#[test]
+fn a_long_message_leaves_a_sheet_its_buttons() {
+    use super::native::brief;
+    assert_eq!(
+        brief("Leave this page?\r\nReally?\n"),
+        "Leave this page?\nReally?"
+    );
+    assert_eq!(brief(&"한".repeat(1000)), "한".repeat(1000));
+    assert_eq!(brief(&"한".repeat(1001)), format!("{}…", "한".repeat(1000)));
+    let tall = brief(&"line\n".repeat(5000));
+    assert_eq!(tall.lines().count(), 20);
+    assert!(tall.ends_with("line…"));
+}
+
+#[test]
+fn a_link_leaves_for_another_app_only_after_the_user_read_where_to() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let (_, _, told) = loaded(&mut h);
+    let site = Url::parse("https://frame.example:8443/a?b").unwrap();
+    let link = Url::parse("mailto:a@b.example?subject=Hi").unwrap();
+    let opened = Rc::new(std::cell::Cell::new(0));
+    let ask = |app| {
+        let opened = opened.clone();
+        let open = move || opened.set(opened.get() + 1);
+        told.send(Told::Dialog(Asked::app(Some(&site), &link, app, open)))
+            .unwrap();
+    };
+    ask(Some("Mail"));
+    h.run_steps(6);
+    h.get_by_label("Open Mail?");
+    h.get_by_label(
+        "https://frame.example:8443 wants to open another application.\n\nmailto:a@b.example?subject=Hi",
+    );
+    click(&mut h, "Cancel");
+    assert_eq!(opened.get(), 0);
+    ask(Some("Mail"));
+    h.run_steps(6);
+    click(&mut h, "Open Mail");
+    assert_eq!(opened.get(), 1);
+    // Without an app for it, the page's link says so and has nothing to agree to.
+    ask(None);
+    h.run_steps(6);
+    h.get_by_label("No app for this link");
+    h.get_by_label_contains("No app on this Mac opens mailto links.");
+    assert!(h.query_by_label("Cancel").is_none());
+    click(&mut h, "OK");
+    assert_eq!(opened.get(), 1);
+    Ok(())
+}

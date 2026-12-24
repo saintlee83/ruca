@@ -294,7 +294,7 @@ impl Git {
                 super::print(
                     json_output,
                     "git",
-                    &json!({"resolved": path}),
+                    &json!({"resolved": path.to_string_lossy()}),
                     [path.display()],
                 )
             }
@@ -303,7 +303,7 @@ impl Git {
                 super::print(
                     json_output,
                     "discarded",
-                    &paths,
+                    &lossy(&paths),
                     paths.iter().map(|p| p.display()),
                 )
             }
@@ -532,7 +532,7 @@ impl Git {
                 super::print(
                     json_output,
                     if stage { "staged" } else { "unstaged" },
-                    &paths,
+                    &lossy(paths),
                     paths.iter().map(|p| p.display()),
                 )
             }
@@ -546,6 +546,11 @@ impl Git {
             }
         }
     }
+}
+
+/// The work is done by now, so a name that JSON cannot carry must not turn it into a failure.
+fn lossy(paths: &[PathBuf]) -> Vec<std::borrow::Cow<'_, str>> {
+    paths.iter().map(|path| path.to_string_lossy()).collect()
 }
 
 fn print_target(json_output: bool, target: ws::index::remote::Target) -> io::Result<()> {
