@@ -286,6 +286,11 @@ impl Grid {
         self.scrollback.as_ref().map_or(0, |s| s.rows.len())
     }
 
+    /// Every row that left the top of the screen, including discarded ones.
+    pub fn scrolled_rows(&self) -> usize {
+        self.scrollback.as_ref().map_or(0, |s| s.unbounded_len)
+    }
+
     pub fn scrollback(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
     }
@@ -590,6 +595,41 @@ impl Grid {
                 .write_buf(contents);
         } else {
             crate::term::MoveTo::new(self.pos).write_buf(contents);
+        }
+    }
+
+    /// The scroll region and origin mode, with the cursor put back after them.
+    pub fn write_region_formatted(
+        &self,
+        contents: &mut String,
+        attrs: crate::attrs::Attrs,
+    ) {
+        use core::fmt::Write as _;
+        let full = self.scroll_top == 0
+            && self.scroll_bottom == self.size.rows() - 1;
+        if full && !self.origin_mode {
+            return;
+        }
+        let _ = write!(
+            contents,
+            "\x1b[{};{}r",
+            self.scroll_top + 1,
+            self.scroll_bottom + 1
+        );
+        if self.origin_mode {
+            contents.push_str("\x1b[?6h");
+            crate::term::MoveTo::new(Pos {
+                row: self.pos.row.saturating_sub(self.scroll_top),
+                col: self.pos.col.min(self.size.cols() - 1),
+            })
+            .write_buf(contents);
+        } else {
+            crate::term::ClearAttrs.write_buf(contents);
+            self.write_cursor_position_formatted(contents, None, None);
+            attrs.write_escape_code_diff(
+                contents,
+                &crate::attrs::Attrs::default(),
+            );
         }
     }
 

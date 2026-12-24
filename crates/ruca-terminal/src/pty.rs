@@ -46,7 +46,7 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
     parser.process(b"\x1b7\x1b[?1049l\x1b[?9;1000;1002;1003;1005;1006l");
     // Reset only the emulator. The shell still expects the paste framing
     // it last requested. Keep that state until the child changes mode 2004.
-    parser.process(b"\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
+    parser.process(b"\x1b(B\x1b)B\x0f\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
 }
 
 #[derive(Clone)]
@@ -215,10 +215,17 @@ impl PtySession {
             .name("ruca-pty-input".into())
             .spawn(move || {
                 for bytes in rx {
-                    if let Err(err) = writer.write_all(&bytes) {
-                        *write_error.lock().unwrap() = Some(err.to_string());
-                        writer_updated();
-                        break;
+                    match writer.write_all(&bytes) {
+                        Ok(()) => {}
+                        // The program is ending or closed its terminal: what was typed is
+                        // lost, but the session ends with the program's own exit code.
+                        #[cfg(unix)]
+                        Err(err) if err.raw_os_error() == Some(libc::EIO) => {}
+                        Err(err) => {
+                            *write_error.lock().unwrap() = Some(err.to_string());
+                            writer_updated();
+                            break;
+                        }
                     }
                 }
             })?;

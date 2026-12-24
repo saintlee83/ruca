@@ -289,6 +289,56 @@ done"#
     sees(shell, "agent got <again>")?;
     says(shell, Agent::Done);
 
+    // On a full disk no input can be removed from the queue. A trigger stands in for that.
+    let db = rusqlite::Connection::open(
+        profile
+            .join("sessions")
+            .join(shell.id().to_string())
+            .join("session.sqlite3"),
+    )
+    .map_err(io::Error::other)?;
+    db.busy_timeout(Duration::from_secs(20))
+        .map_err(io::Error::other)?;
+    let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
+    let full = "CREATE TRIGGER full BEFORE DELETE ON input
+        BEGIN SELECT RAISE(ABORT,'database or disk is full'); END";
+    line_is(shell, TypedLine::Empty)?;
+    change(full)?;
+    tell(shell, &agent, b"once")?;
+    sees(shell, "agent got <once>")?;
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(shell.typed_line()?, Some(TypedLine::Sending));
+    change("DROP TRIGGER full")?;
+    line_is(shell, TypedLine::Empty)?;
+    // A message that was held back stays so when the agent reads the terminal again.
+    let agent = says(shell, Agent::Done);
+    let stops = text(shell)?.matches("topped").count();
+    shell.send(b"\x1a")?;
+    while text(shell)?.matches("topped").count() == stops {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    line_is(shell, TypedLine::Empty)?;
+    change(full)?;
+    tell(shell, &agent, b"too late")?;
+    thread::sleep(Duration::from_millis(1500));
+    shell.send(b"fg\r")?;
+    while !text(shell)?.contains("agent got <after>") {
+        assert!(Instant::now() < until, "{:?}", text(shell)?);
+        // The shell gets it until it gave the terminal back.
+        shell.send(b"after\r")?;
+        thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(shell.typed_line()?, Some(TypedLine::Sending));
+    change("DROP TRIGGER full")?;
+    line_is(shell, TypedLine::Refused)?;
+    let all = text(shell)?;
+    assert_eq!(all.matches("agent got <once>").count(), 1, "{all}");
+    assert!(
+        !all.contains("too late") && !all.contains("got <>"),
+        "{all}"
+    );
+
     // It is gone.
     tell(shell, &agent, b"bye")?;
     sees(shell, "agent got <bye>")?;

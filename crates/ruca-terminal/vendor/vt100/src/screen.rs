@@ -77,6 +77,20 @@ pub enum CursorStyle {
     SteadyVerticalBar,
 }
 
+/// Which of the G0 and G1 sets draws lines, and whether G1 is in use.
+#[derive(Copy, Clone, Debug, Default)]
+struct Charsets {
+    line_drawing: [bool; 2],
+    shifted: bool,
+}
+
+/// DEC Special Graphics from the backtick to the tilde.
+const LINE_DRAWING: [char; 31] = [
+    '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└',
+    '┼', '⎺', '⎻', '─', '⎼', '⎽', '├', '┤', '┴', '┬', '│', '≤', '≥', 'π',
+    '≠', '£', '·',
+];
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -85,6 +99,8 @@ pub struct Screen {
 
     attrs: crate::attrs::Attrs,
     saved_attrs: crate::attrs::Attrs,
+    charsets: Charsets,
+    saved_charsets: Charsets,
 
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
@@ -115,6 +131,8 @@ impl Screen {
 
             attrs: crate::attrs::Attrs::default(),
             saved_attrs: crate::attrs::Attrs::default(),
+            charsets: Charsets::default(),
+            saved_charsets: Charsets::default(),
 
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
@@ -348,12 +366,26 @@ impl Screen {
     /// Return escape codes sufficient to reproduce the entire contents of the
     /// current terminal state. This is a convenience wrapper around
     /// [`contents_formatted`](Self::contents_formatted) and
-    /// [`input_mode_formatted`](Self::input_mode_formatted).
+    /// [`input_mode_formatted`](Self::input_mode_formatted), and names the
+    /// active grid, its scroll region and the character sets.
     #[must_use]
     pub fn state_formatted(&self) -> String {
         let mut contents = String::new();
+        contents.push_str(if self.alternate_screen() {
+            "\x1b[?47h"
+        } else {
+            "\x1b[?47l"
+        });
+        // The reader may still have a region or line drawing of its own.
+        contents.push_str("\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f");
         self.write_contents_formatted(&mut contents);
+        self.grid()
+            .write_region_formatted(&mut contents, self.attrs);
         self.write_input_mode_formatted(&mut contents);
+        let [g0, g1] = self.charsets.line_drawing;
+        contents.push_str(if g0 { "\x1b(0" } else { "" });
+        contents.push_str(if g1 { "\x1b)0" } else { "" });
+        contents.push_str(if self.charsets.shifted { "\x0e" } else { "" });
         contents
     }
 
@@ -834,6 +866,13 @@ impl Screen {
         self.attrs.inverse()
     }
 
+    /// How many rows left the top of the normal screen since it was last
+    /// cleared, however few of them are kept.
+    #[must_use]
+    pub fn scrolled_rows(&self) -> usize {
+        self.grid.scrolled_rows()
+    }
+
     pub(crate) fn grid(&self) -> &crate::grid::Grid {
         if self.mode(MODE_ALTERNATE_SCREEN) {
             &self.alternate_grid
@@ -863,11 +902,13 @@ impl Screen {
     fn save_cursor(&mut self) {
         self.grid_mut().save_cursor();
         self.saved_attrs = self.attrs;
+        self.saved_charsets = self.charsets;
     }
 
     fn restore_cursor(&mut self) {
         self.grid_mut().restore_cursor();
         self.attrs = self.saved_attrs;
+        self.charsets = self.saved_charsets;
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -1124,6 +1165,15 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     pub fn text(&mut self, c: char) {
         let screen = &mut self.screen;
+        let sets = screen.charsets;
+        let c = match u32::from(c).checked_sub(0x60) {
+            Some(i @ 0..=30)
+                if sets.line_drawing[usize::from(sets.shifted)] =>
+            {
+                LINE_DRAWING[i as usize]
+            }
+            _ => c,
+        };
         let pos = screen.grid().pos();
         let attrs = screen.attrs;
 
@@ -1230,6 +1280,16 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     // ESC 7
     pub fn decsc(&mut self) {
         self.screen.save_cursor();
+    }
+
+    // ESC ( and ESC ), then the set
+    pub fn designate(&mut self, g1: bool, set: u8) {
+        self.screen.charsets.line_drawing[usize::from(g1)] = set == b'0';
+    }
+
+    // SO and SI
+    pub fn shift(&mut self, g1: bool) {
+        self.screen.charsets.shifted = g1;
     }
 
     // ESC 8

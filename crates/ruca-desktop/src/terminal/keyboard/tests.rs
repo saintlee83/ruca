@@ -95,6 +95,56 @@ fn navigation_and_function_keys_use_letter_tilde_or_unicode_forms() {
 }
 
 #[test]
+fn editing_keys_keep_their_modifiers_without_the_kitty_protocol() {
+    let mac = Modifiers::MAC_CMD;
+    for (key, modifiers, expected) in [
+        (Key::Backspace, NONE, "\x7f"),
+        (Key::Backspace, SHIFT, "\x7f"),
+        (Key::Backspace, ALT, "\x1b\x7f"),
+        (Key::Backspace, CTRL, "\x17"),
+        (Key::Enter, ALT, "\x1b\r"),
+        (Key::Enter, NONE, "\r"),
+        (Key::Escape, ALT, "\x1b\x1b"),
+        (Key::Delete, NONE, "\x1b[3~"),
+        (Key::Delete, CTRL, "\x1b[3;5~"),
+        (Key::PageUp, CTRL, "\x1b[5;5~"),
+        (Key::PageUp, SHIFT, "\x1b[5~"),
+        (Key::Tab, SHIFT, "\x1b[Z"),
+        (Key::F1, NONE, "\x1bOP"),
+        (Key::F3, SHIFT, "\x1b[1;2R"),
+        (Key::F5, CTRL | SHIFT, "\x1b[15;6~"),
+        (Key::ArrowLeft, SHIFT, "\x1b[1;2D"),
+        (Key::ArrowUp, ALT, "\x1b[1;3A"),
+        (Key::Backspace, mac, "\x15"),
+        (Key::Delete, mac, "\x0b"),
+        (Key::ArrowLeft, mac, "\x01"),
+        (Key::ArrowRight, mac, "\x05"),
+        (Key::ArrowLeft, mac | ALT, ""),
+        (Key::K, mac, ""),
+    ] {
+        assert_eq!(
+            press(key, modifiers, 0),
+            expected.as_bytes(),
+            "{key:?} {modifiers:?}"
+        );
+    }
+    let word = |key, modifiers| press(key, modifiers, 0);
+    if cfg!(windows) {
+        assert_eq!(word(Key::ArrowLeft, ALT), b"\x1b[1;3D");
+    } else {
+        assert_eq!(word(Key::ArrowLeft, ALT), b"\x1bb");
+        assert_eq!(word(Key::ArrowRight, ALT), b"\x1bf");
+    }
+    let expected: &[u8] = if cfg!(target_os = "linux") {
+        b"\x1bb"
+    } else {
+        b"\x1b[1;5D"
+    };
+    assert_eq!(word(Key::ArrowLeft, CTRL), expected);
+    assert_eq!(press(Key::ArrowLeft, mac, Flags::DISAMBIGUATE), b"\x1b[H");
+}
+
+#[test]
 fn event_types_alone_distinguish_modified_presses_repeats_and_releases() {
     let mut keyboard = Keyboard::default();
     let no_text = &mut std::iter::empty().peekable();

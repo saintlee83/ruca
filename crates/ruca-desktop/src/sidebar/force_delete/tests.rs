@@ -249,3 +249,24 @@ fn a_run_outside_the_worktree_s_own_tabs_stops_a_forced_deletion() -> io::Result
     check_runs(&sessions, &path, &[id])?;
     check_runs(&sessions, &path.join("elsewhere"), &[])
 }
+
+#[test]
+fn a_session_that_runs_nobody_knows_where_keeps_every_worktree() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().canonicalize()?;
+    let sessions = ruca_sessions::Store::at(&path.join("profile"))?;
+    assert!(sessions.start(&path, &[], &path).is_err());
+    let id = sessions.list()?[0].id;
+    let folder = path.join("profile/sessions").join(id.to_string());
+    fs::write(
+        folder.join("session.sqlite3"),
+        "not a database, and long enough to say so",
+    )?;
+    let topic = path.join("topic");
+    check_runs(&sessions, &topic, &[])?;
+    let owner = fs::File::open(folder.join("owner.lock"))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    let error = check_runs(&sessions, &topic, &[]).unwrap_err();
+    assert!(error.to_string().contains(&id.to_string()), "{error}");
+    Ok(())
+}
