@@ -584,7 +584,7 @@ impl Chat {
             return;
         };
         let text = if agent.is_some() {
-            turn.answer.clone()
+            steers::last_reply(turn).to_owned()
         } else {
             turn.prompt.clone()
         };
@@ -2285,7 +2285,6 @@ impl Chat {
                                             find::Body::Reply(piece.answer, &message),
                                             |ui| message.show(ui, &mut self.markdown, piece.answer),
                                         );
-                                        self.replies.reveal(ui, t.number, true, answer.rect);
                                         let files = assets.and_then(|scope| scope.files);
                                         let (_, find) = reply::menu(
                                             ui,
@@ -2355,11 +2354,11 @@ impl Chat {
                                             .references(ui, assets, t.session, true, &t.answer);
                                     }
                                     let can_reply =
-                                        replyable && !running && !t.answer.trim().is_empty();
+                                        replyable && !running && !rest.trim().is_empty();
                                     let (reply, find) = reply::menu(
                                         ui,
                                         &answer,
-                                        &t.answer,
+                                        rest,
                                         can_reply,
                                         Some(&message),
                                         assets.and_then(|scope| scope.files),
@@ -2398,7 +2397,7 @@ impl Chat {
                                             {
                                                 crate::toast::copy(
                                                     ui.ctx(),
-                                                    t.answer.clone(),
+                                                    rest.to_owned(),
                                                     "message",
                                                 );
                                             }

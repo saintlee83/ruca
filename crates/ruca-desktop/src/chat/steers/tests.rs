@@ -316,3 +316,27 @@ fn a_steered_message_is_seen_found_and_copied_after_the_turn() -> io::Result<()>
     until(&mut h, "the matches", |h| says(h, "1/3"));
     Ok(())
 }
+
+#[test]
+fn the_reply_after_a_steered_message_is_copied_and_quoted_alone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path(), Provider::Claude)?;
+    f.turn("completed", &[steered("one more", 5)], "first\n\ndone");
+    let mut h = f.window(root.path(), Provider::Claude, Behavior::default());
+    until(&mut h, "the turn", |h| says(h, "done"));
+    h.get_by_label("Copy message").click();
+    h.step();
+    let copied = &h.output().platform_output.commands;
+    assert!(
+        copied.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "done")
+        ),
+        "{copied:?}"
+    );
+    h.get_by_label("Reply to Claude").click();
+    h.run_steps(3);
+    let chat = h.state();
+    let sent = chat.replies.compose(chat.current, "Why?", false).0;
+    assert!(sent.contains("> done") && !sent.contains("first"), "{sent}");
+    Ok(())
+}
