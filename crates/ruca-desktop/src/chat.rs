@@ -995,7 +995,7 @@ impl Chat {
                 self.pictures.paste_scope(cwd, self.current, agent, account)
             });
         self.pictures.keep_pastes(paste_owner);
-        self.recovery.attach(
+        let attached = self.recovery.attach(
             workspace
                 .drafts
                 .filter(|_| paste_owner.is_some() && self.bot.is_none()),
@@ -1006,6 +1006,17 @@ impl Chat {
                 .map(|a| a.name.as_str()),
             &self.prompt,
         );
+        // A command and another account start a new draft, which keeps the mode shown.
+        if attached
+            && self.current.is_none()
+            && self.plan.new_chat
+            && let Some(draft) = self.recovery.scope()
+            && let Err(e) = sessions
+                .chats()
+                .and_then(|c| c.set_draft_plan_mode(&draft, true))
+        {
+            self.error = Some(e.to_string());
+        }
         let documents =
             paste_owner
                 .filter(|_| self.bot.is_none())
