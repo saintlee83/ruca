@@ -3766,7 +3766,8 @@ mod tests {
 
     /// Git runs off the UI thread: keeps drawing until the window shows `label`.
     fn wait_for(harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str) {
-        for _ in 0..200 {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             harness.run_steps(2);
             if harness.query_by_label(label).is_some() {
                 return;
