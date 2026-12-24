@@ -3765,7 +3765,7 @@ impl Desktop {
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
-        focus::finish(ctx);
+        focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());

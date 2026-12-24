@@ -193,8 +193,9 @@ fn dialog(ctx: &Context, layer: LayerId) -> Id {
     id
 }
 
-/// Follows the focus. Called once everything is drawn.
-pub fn finish(ctx: &Context) {
+/// Follows the focus. Called once everything is drawn. `walked` is for an open menu that has
+/// arrow keys of its own.
+pub fn finish(ctx: &Context, walked: bool) {
     let mut state = ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(state_id()).clone());
     ctx.input(|i| {
         for event in &i.events {
@@ -290,7 +291,7 @@ pub fn finish(ctx: &Context) {
             };
         }
     }
-    if let Some(held) = held.filter(|h| menu && !typing && Some(h.layer) == layer) {
+    if let Some(held) = held.filter(|h| menu && !walked && !typing && Some(h.layer) == layer) {
         let stops = stops(ctx, held.layer);
         if let Some(at) = stops.iter().position(|(id, _)| *id == held.id) {
             // Else egui moves to the nearest widget, which may lie behind the menu.

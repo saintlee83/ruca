@@ -60,7 +60,7 @@ fn harness(rows: Vec<&'static str>) -> Harness<'static, Window> {
                     });
                     w.dialog = !dialog.should_close();
                 }
-                finish(ctx);
+                finish(ctx, false);
             },
             window,
         )
@@ -192,7 +192,7 @@ fn a_confirmation_starts_on_cancel() {
                     "Delete",
                 ));
             }
-            finish(ctx);
+            finish(ctx, false);
         },
         vec![],
     );
