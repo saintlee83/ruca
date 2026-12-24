@@ -58,7 +58,7 @@ enum Ask {
 
 /// Orca's word for what an agent's terminal is doing.
 pub(crate) fn status(terminal: &crate::terminal::Terminal) -> &'static str {
-    if terminal.rung {
+    if terminal.needs_you() {
         "Needs attention"
     } else if terminal.working && !terminal.ended {
         "Working"
@@ -78,7 +78,7 @@ impl Desktop {
                     continue;
                 };
                 for terminal in split.leaves() {
-                    let Some(agent) = terminal.agent() else {
+                    let Some(agent) = terminal.running_agent() else {
                         continue;
                     };
                     found.push(Thread {

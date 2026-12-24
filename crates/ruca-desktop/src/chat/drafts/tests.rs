@@ -617,3 +617,27 @@ fn a_restored_draft_is_still_in_plan_mode() -> io::Result<()> {
     assert_eq!(current(&h).plan_mode(Provider::Claude), Some(true));
     Ok(())
 }
+
+#[test]
+fn a_draft_written_after_the_plan_command_is_restored_in_plan_mode() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    toggle(&mut h);
+    let cwd = path(&h);
+    h.state_mut()
+        .open_chat_draft(cwd)
+        .start_with(Provider::Claude, None, None, String::new());
+    flush(&mut h);
+    type_text(&mut h, "/plan");
+    h.key_press(Button::Enter);
+    flush(&mut h);
+    assert_eq!(current(&h).composer(), "");
+    assert_eq!(current(&h).plan_mode(Provider::Claude), Some(true));
+    type_text(&mut h, "Move the parser");
+    flush(&mut h);
+    let mut h = restart(h)?;
+    flush(&mut h);
+    assert_eq!(current(&h).composer(), "Move the parser");
+    assert_eq!(current(&h).plan_mode(Provider::Claude), Some(true));
+    Ok(())
+}
