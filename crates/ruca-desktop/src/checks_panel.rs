@@ -99,6 +99,8 @@ pub struct Checks {
     branch: Option<Branch>,
     job: Option<Job<View>>,
     observed: Option<(Instant, View)>,
+    /// Why the shown checks could not be read again, and when they were read.
+    unread: Option<(Instant, io::Error)>,
     help: Option<crate::pulls::actions::Request>,
     /// The pull request's actions and comments, once the panel has shown it.
     pane: Option<(Shown, Box<Pulls>)>,
@@ -477,7 +479,25 @@ impl Checks {
         }
     }
 
-    fn accept(&mut self, mut view: View) {
+    fn accept(&mut self, view: View) {
+        // A read that failed takes nothing off the screen.
+        let since = self.unread.take().map(|(at, _)| at);
+        let mut view = match (self.observed.take(), view) {
+            (Some((at, View::Pull(old, Ok(report)))), View::Failed(error)) => {
+                self.unread = Some((since.unwrap_or(at), error));
+                View::Pull(old, Ok(report))
+            }
+            (Some((at, View::Pull(old, Ok(report)))), View::Pull(pull, Err(error)))
+                if (old.number, &old.sha) == (pull.number, &pull.sha) =>
+            {
+                self.unread = Some((since.unwrap_or(at), error));
+                View::Pull(pull, Ok(report))
+            }
+            (observed, view) => {
+                self.observed = observed;
+                view
+            }
+        };
         // Expanded rows survive a refresh only on the same review and head.
         // Steps can change while an entire run still says "in progress".
         if let Some((_, View::Pull(old, Ok(previous)))) = &mut self.observed
@@ -775,6 +795,9 @@ impl Checks {
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),
                                     Ok(report) => {
+                                        if let Some((at, error)) = &self.unread {
+                                            refresh |= outdated(ui, *at, error, loading);
+                                        }
                                         if let Some(url) = pull.url.as_deref()
                                             && matches!(pull.state, "Open" | "Draft")
                                             && report.rows.iter().any(|row| matches!(row.status, "failure" | "timed_out"))
@@ -845,6 +868,17 @@ fn error_state(ui: &mut Ui, error: &io::Error, loading: bool) -> bool {
     if error.kind() == io::ErrorKind::PermissionDenied {
         ui.small("Check the selected GitHub account and its repository access.");
     }
+    controls::ghost_button(ui, !loading, "Retry").clicked()
+}
+
+/// Above checks that could not be read again. True to try once more.
+pub(crate) fn outdated(ui: &mut Ui, at: Instant, error: &io::Error, loading: bool) -> bool {
+    let read = crate::blame::ago(at.elapsed().as_secs() as i64);
+    ui.colored_label(
+        theme::palette(ui.ctx()).destructive,
+        format!("Could not refresh the checks. They were read {read}."),
+    );
+    ui.weak(error.to_string());
     controls::ghost_button(ui, !loading, "Retry").clicked()
 }
 

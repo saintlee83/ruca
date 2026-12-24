@@ -294,3 +294,28 @@ fn an_expired_a_refused_and_an_unreadable_log_say_different_things() {
         assert!(ui.query_by_label("Open job on GitHub").is_none());
     }
 }
+
+#[test]
+fn checks_that_could_not_be_read_again_stay_on_the_page() {
+    let (mut ui, _sent, _reply) = window(failed());
+    // Coming back to the page reads them again, which fails because there is no project.
+    ui.state_mut().runs = std::mem::take(&mut ui.state_mut().runs).again();
+    let runs = &mut ui.state_mut().runs;
+    runs.read_at = Some(Instant::now() - Duration::from_secs(300));
+    let note = "Could not refresh the checks. They were read 5 minutes ago.";
+    wait(&mut ui, |ui| ui.query_by_label(note).is_some());
+    ui.get_by_label("job 1");
+    assert!(ui.state().runs.settled() && ui.state().runs.fresh.is_none());
+    ui.get_by_label("Retry").click();
+    ui.run_steps(2);
+    wait(&mut ui, |ui| ui.state().runs.fresh.is_none());
+    ui.get_by_label(note);
+    let page = ui.state_mut();
+    let rev = page.header.revision.clone();
+    let done = Ok(report("a", failed()));
+    page.runs
+        .accept(&egui::Context::default(), Path::new(PATH), &rev, done);
+    ui.run_steps(2);
+    assert!(ui.query_by_label(note).is_none());
+    ui.get_by_label("job 1");
+}

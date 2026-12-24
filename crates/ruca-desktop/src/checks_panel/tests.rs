@@ -425,7 +425,9 @@ fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
         std::thread::sleep(Duration::from_millis(5));
         panel.update(&ctx, Some(branch()), false);
     }
-    assert!(matches!(panel.observed, Some((_, View::Failed(_)))));
+    // The new read failed, which leaves the checks on show.
+    assert!(panel.unread.is_some());
+    assert_eq!(current(&panel).name, "Build");
 }
 
 #[test]
@@ -783,4 +785,42 @@ fn a_merge_under_way_still_shows_its_failure_after_a_commit_and_a_visit_elsewher
         h.run_steps(1);
     }
     assert!(h.state().checks.parked.is_empty());
+}
+
+#[test]
+fn checks_that_could_not_be_refreshed_stay_and_say_when_they_were_read() {
+    let mut h = fixture();
+    let checks = &mut h.state_mut().checks;
+    checks.accept(failed_view(failure()));
+    let Some((at, _)) = &mut checks.observed else {
+        panic!("missing report")
+    };
+    *at -= Duration::from_secs(300);
+    for view in [
+        View::Failed(io::Error::other("offline")),
+        View::Pull(pull(), Err(io::Error::other("offline"))),
+    ] {
+        h.state_mut().checks.accept(view);
+        h.run_steps(2);
+        h.get_by_label("Build, failure");
+        h.get_by_label("1 check failing");
+        // A second failure does not make the checks any newer.
+        h.get_by_label("Could not refresh the checks. They were read 5 minutes ago.");
+        h.get_by_label("offline");
+    }
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(2);
+    let note = |h: &Harness<'_, Fixture>| {
+        h.query_by_label_contains("Could not refresh the checks.")
+            .is_some()
+    };
+    assert!(!note(&h));
+    // The checks of an older commit say nothing about a newer one.
+    let mut next = pull();
+    next.sha = "f".repeat(40);
+    let gone = View::Pull(next, Err(io::Error::other("offline")));
+    h.state_mut().checks.accept(gone);
+    h.run_steps(2);
+    assert!(!note(&h) && h.query_by_label("Build, failure").is_none());
+    h.get_by_label("Could not load checks");
 }
