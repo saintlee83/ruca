@@ -78,11 +78,10 @@ impl TerminalChat {
         db.execute_batch(
             "CREATE TABLE terminal_chat(terminal TEXT PRIMARY KEY, chat TEXT NOT NULL,
                 provider TEXT NOT NULL, thread TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0,
-                line_pending INTEGER NOT NULL DEFAULT 0);
-             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0",
+                line_pending INTEGER NOT NULL DEFAULT 0);",
         )
         .map_err(db_err)?;
+        order_prompts(db)?;
         db.execute(
             "INSERT INTO terminal_chat(terminal, chat, provider, thread) VALUES(?,?,?,?)",
             params![
@@ -95,6 +94,15 @@ impl TerminalChat {
         .map_err(db_err)?;
         Ok(())
     }
+}
+
+/// Lets the queue of a new session tell a prompt and its Enter from what is typed.
+pub(super) fn order_prompts(db: &Connection) -> io::Result<()> {
+    db.execute_batch(
+        "ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0;",
+    )
+    .map_err(db_err)
 }
 
 impl Store {
@@ -224,19 +232,25 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
-        Self::queue_input(&tx, body)?;
-        tx.execute(
+        Self::queue_prompt(&tx, body)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Caller holds the transaction, so that the Enter never goes without its text.
+    pub(super) fn queue_prompt(db: &Connection, body: &[u8]) -> io::Result<()> {
+        Self::queue_input(db, body)?;
+        db.execute(
             "UPDATE input SET chat_body=1 WHERE id=last_insert_rowid()",
             [],
         )
         .map_err(db_err)?;
-        Self::queue_input(&tx, b"\r")?;
-        tx.execute(
+        Self::queue_input(db, b"\r")?;
+        db.execute(
             "UPDATE input SET chat_enter=1 WHERE id=last_insert_rowid()",
             [],
         )
         .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        Ok(())
     }
 
     /// Legacy and unlinked terminals have no association. The title and

@@ -71,7 +71,7 @@ pub enum State {
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Working => "working",
@@ -280,6 +280,11 @@ impl Reports {
     /// The last report of an agent that still runs in this session.
     pub fn current(&self) -> Option<Report> {
         self.current
+    }
+
+    /// When the last report was written.
+    pub(crate) fn written(&self) -> Option<SystemTime> {
+        self.seen
     }
 
     /// How long ago the last report was written, which can be well before it was looked at.

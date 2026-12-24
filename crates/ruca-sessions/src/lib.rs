@@ -156,7 +156,7 @@ enum Purpose<'a> {
     Continue(TerminalChat),
     Desktop(&'a Path),
     /// A terminal run of an automation in this workspace, whose worker follows the agent.
-    Automation(&'a Path),
+    Automation(&'a Path, Uuid),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -412,7 +412,7 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            Some(Purpose::Desktop(_) | Purpose::Automation(_)) | None => None,
+            Some(Purpose::Desktop(_) | Purpose::Automation(..)) | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -484,7 +484,7 @@ impl Store {
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             let workspace = match purpose {
-                Some(Purpose::Desktop(root) | Purpose::Automation(root)) => {
+                Some(Purpose::Desktop(root) | Purpose::Automation(root, _)) => {
                     Some(serde_json::to_vec(root.as_os_str())?)
                 }
                 _ => None,
@@ -496,6 +496,9 @@ impl Store {
             .map_err(db_err)?;
             if let Some(Purpose::Continue(source)) = purpose {
                 source.record(&db, id)?;
+            }
+            if let Some(Purpose::Automation(_, run)) = purpose {
+                agent_run::record(&db, run)?;
             }
             if let Some(claim) = &claim {
                 db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL, recovered INTEGER NOT NULL)")
@@ -522,7 +525,7 @@ impl Store {
             id,
             argv: argv.to_vec(),
             interactive_workspace,
-            automation: matches!(purpose, Some(Purpose::Automation(_))),
+            automation: matches!(purpose, Some(Purpose::Automation(..))),
             approval: approval.cloned(),
         };
         let started = (|| {
