@@ -1,6 +1,6 @@
 use super::*;
 use crate::Store;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 /// macOS can take many seconds to check a script before its first run.
 const PATIENT: Duration = Duration::from_secs(90);
@@ -38,7 +38,7 @@ impl Fixture {
 
     fn ask(&self, provider: Provider, agent: &Program) -> io::Result<Vec<Listed>> {
         self.chats
-            .models_within(provider, Some(agent), None, PATIENT)
+            .models_within(provider, Some(agent), None, None, PATIENT)
     }
 
     fn read(&self, name: &str) -> String {
@@ -190,7 +190,7 @@ fn an_agent_that_does_not_answer_is_stopped_with_what_it_started() -> io::Result
     let limit = Duration::from_secs(5);
     let error = f
         .chats
-        .models_within(Provider::Codex, Some(&agent), None, limit)
+        .models_within(Provider::Codex, Some(&agent), None, None, limit)
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     let pids = f.read("pids");
@@ -233,7 +233,7 @@ printf '{"id":2,"result":{"data":[{"model":"%s"}],"nextCursor":null}}\n' "$(base
     )?;
     let ask = || {
         f.chats
-            .models_within(Provider::Codex, Some(&agent), Some(chat), PATIENT)
+            .models_within(Provider::Codex, Some(&agent), Some(chat), None, PATIENT)
     };
     let home = account.home.file_name().unwrap().to_str().unwrap();
     assert_eq!(ask()?, listed(&[(home, home)]));
@@ -243,13 +243,90 @@ printf '{"id":2,"result":{"data":[{"model":"%s"}],"nextCursor":null}}\n' "$(base
 }
 
 #[test]
-fn agents_that_need_a_conversation_to_list_are_never_started() -> io::Result<()> {
+fn an_agent_that_needs_a_conversation_to_list_is_never_started() -> io::Result<()> {
     let f = Fixture::new()?;
-    for provider in [Provider::Gemini, Provider::Copilot] {
-        let agent = f.agent(provider.name(), "exit 0")?;
-        assert!(!lists_models(provider));
-        assert!(f.ask(provider, &agent).is_err());
-    }
+    let agent = f.agent("gemini", "exit 0")?;
+    assert!(!lists_models(Provider::Gemini));
+    assert!(f.ask(Provider::Gemini, &agent).is_err());
     assert_eq!(f.read("asked"), "");
+    Ok(())
+}
+
+#[test]
+fn copilot_lists_in_a_session_that_is_removed_again() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut agent = f.agent("copilot", "")?;
+    fs::write(
+        &agent.executable,
+        include_bytes!("../../../tests/fixtures/copilot.py"),
+    )?;
+    let home = f.dir().join("home");
+    let own = home.join("session-state/own");
+    fs::create_dir_all(&own)?;
+    fs::write(own.join("workspace.yaml"), "cwd: /somewhere/else\n")?;
+    agent.env = vec![
+        ("COPILOT_HOME".into(), home.to_str().unwrap().into()),
+        ("KEEPS_SESSIONS".into(), "1".into()),
+        // Either would end the stand-in.
+        ("COPILOT_ALLOW_ALL".into(), "1".into()),
+        ("COPILOT_ASSISTED_APPROVAL".into(), "1".into()),
+    ];
+    let left = || fs::read_dir(home.join("session-state")).unwrap().count();
+    let settled = |opened: &str| {
+        let deadline = Instant::now() + PATIENT;
+        while left() > 1 {
+            assert!(Instant::now() < deadline, "the session is still there");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // It was there, in a folder of its own that is gone too.
+        let folder = fs::read_to_string(home.join("opened")).unwrap();
+        assert_eq!(folder.lines().count().to_string(), opened);
+        while Path::new(folder.lines().last().unwrap()).exists() {
+            assert!(Instant::now() < deadline, "the folder is still there");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let models = listed(&[
+        ("swift", "Swift"),
+        ("deep", "Deep"),
+        ("gone", "Gone"),
+        ("swap", "Swap"),
+    ]);
+    assert_eq!(f.ask(Provider::Copilot, &agent)?, models);
+    settled("1");
+    let efforts = |model| {
+        f.chats
+            .models_within(Provider::Copilot, Some(&agent), None, Some(model), PATIENT)
+    };
+    assert_eq!(
+        efforts("deep")?,
+        listed(&[("low", "Low"), ("high", "High")])
+    );
+    settled("2");
+    assert!(efforts("swift")?.is_empty());
+    settled("3");
+    // Another model's levels would be shown for this one.
+    assert!(efforts("swap").is_err());
+    settled("4");
+    assert!(own.exists());
+    Ok(())
+}
+
+#[test]
+fn a_session_that_is_not_proven_to_be_the_listing_s_stays() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let id = Uuid::new_v4().to_string();
+    let dir = home.path().join("session-state").join(&id);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("workspace.yaml"), "cwd: /project\n")?;
+    let mut cmd = Command::new("copilot");
+    cmd.env("COPILOT_HOME", home.path());
+    for opened in [id.as_str(), "..", "not-an-id"] {
+        let mut session = Session::new()?;
+        session.prepare(&mut cmd);
+        session.id = Some(opened.to_owned());
+        drop(session);
+        assert!(dir.join("workspace.yaml").exists(), "{opened}");
+    }
     Ok(())
 }

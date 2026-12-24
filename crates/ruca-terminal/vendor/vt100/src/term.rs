@@ -80,19 +80,6 @@ impl BufWrite for SaveCursor {
 
 #[derive(Default, Debug)]
 #[must_use = "this struct does nothing unless you call write_buf"]
-pub struct RestoreCursor;
-
-impl BufWrite for RestoreCursor {
-    fn write_fmt(
-        &self,
-        writer: &mut impl alloc::fmt::Write,
-    ) -> alloc::fmt::Result {
-        writer.write_str("\x1b8")
-    }
-}
-
-#[derive(Default, Debug)]
-#[must_use = "this struct does nothing unless you call write_buf"]
 pub struct MoveTo {
     row: u16,
     col: u16,

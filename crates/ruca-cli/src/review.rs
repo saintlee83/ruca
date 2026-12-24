@@ -179,7 +179,7 @@ impl Options {
                 )?;
                 if json && !result.complete {
                     use std::io::Write;
-                    let mut output = io::stdout().lock();
+                    let mut output = super::stdout();
                     let response = serde_json::json!({"ok":false,"error":{"message":"Review stack stopped before completion"},"result":{"stack":result}});
                     serde_json::to_writer(&mut output, &response)?;
                     writeln!(output)?;

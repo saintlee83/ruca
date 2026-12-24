@@ -55,6 +55,30 @@ impl Dialog {
             || self.draft.values.values().flatten().any(|s| !s.is_empty())
     }
 
+    /// Keeps the draft, a create that has not reported and the duplicate warning.
+    pub(super) fn park(mut self) -> Option<Self> {
+        self.visible = self.posting.is_some();
+        self.discarding = false;
+        self.loading = None;
+        (self.dirty() || self.visible).then_some(self)
+    }
+
+    #[cfg(test)]
+    pub(super) fn drafting(summary: &str) -> Self {
+        let mut dialog = Self {
+            visible: true,
+            uncertain: Some("No reply".into()),
+            ..Default::default()
+        };
+        dialog.draft.summary = summary.into();
+        dialog
+    }
+
+    #[cfg(test)]
+    pub(super) fn draft_title(&self) -> &str {
+        &self.draft.summary
+    }
+
     fn busy(&self) -> bool {
         self.loading.is_some() || self.posting.is_some()
     }

@@ -75,18 +75,12 @@ fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
 /// Repeats a write while the disk is full or another process holds the database: neither may end
-/// a running program or lose what it said.
-fn outlast<T>(
-    given_up: impl Fn() -> bool,
-    mut write: impl FnMut() -> rusqlite::Result<T>,
-) -> io::Result<T> {
+/// a running turn or lose what its agent said.
+fn outlast<T>(mut write: impl FnMut() -> rusqlite::Result<T>) -> io::Result<T> {
     use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
     loop {
         match write() {
-            Err(e)
-                if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy))
-                    && !given_up() =>
-            {
+            Err(e) if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy)) => {
                 thread::sleep(Duration::from_millis(250));
             }
             done => return done.map_err(db_err),
@@ -136,6 +130,40 @@ pub struct Info {
     pub exit_code: Option<u32>,
     pub created_ms: u64,
     pub error: Option<String>,
+}
+impl Info {
+    /// Whether it may run, but its record cannot be read to tell where.
+    pub fn unplaced(&self) -> bool {
+        self.cwd.as_os_str().is_empty()
+            && matches!(self.state, State::Starting | State::Running | State::Lost)
+    }
+
+    /// Stands in for a session whose record cannot be read, so that it neither hides the
+    /// others nor goes missing.
+    fn unreadable(id: Uuid, directory: &Path, error: &io::Error) -> Self {
+        // Its owner holds this for as long as it runs.
+        let owner = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(directory.join("owner.lock"));
+        let state = match owner.map(|lock| lock.try_lock()) {
+            Ok(Ok(())) => State::Failed,
+            Ok(Err(fs::TryLockError::WouldBlock)) => State::Running,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::Failed,
+            _ => State::Lost,
+        };
+        Self {
+            id,
+            cwd: PathBuf::new(),
+            title: "Unreadable session".into(),
+            state,
+            exit_code: None,
+            created_ms: 0,
+            error: Some(format!(
+                "The record of this session cannot be read: {error}"
+            )),
+        }
+    }
 }
 pub struct Snapshot {
     pub revision: u64,
@@ -310,6 +338,16 @@ impl Store {
         let db = connect(&directory.join("session.sqlite3"), false)?;
         Session::from_db(id, directory, db)
     }
+    /// Every session, for who has to know all that run in a folder. It fails when one may run
+    /// and cannot tell where.
+    pub fn placed(&self) -> io::Result<Vec<Info>> {
+        let mut rows = self.list()?;
+        match rows.iter_mut().find(|row| row.unplaced()) {
+            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+            None => Ok(rows),
+        }
+    }
+    /// Every session, newest first. One whose record cannot be read is listed without a folder.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         let rows = self.list_for_desktop(|_| true)?;
         Ok(rows.into_iter().map(|(info, _)| info).collect())
@@ -340,20 +378,14 @@ impl Store {
                 result.push(row);
                 continue;
             }
-            let row = self
+            let read = self
                 .open(id)
                 .and_then(|session| Ok((session.info()?, session.desktop_workspace()?)));
-            match row {
-                Ok(row) => {
-                    if matches!(row.0.state, State::Exited | State::Stopped) {
-                        self.ended().insert(id, row.clone());
-                    }
-                    result.push(row);
-                }
-                // One damaged record must not hide every other terminal.
-                Err(e) if self.damaged(id, &e) => {}
-                Err(e) => return Err(e),
+            let row = read.unwrap_or_else(|e| (Info::unreadable(id, &entry.path(), &e), None));
+            if matches!(row.0.state, State::Exited | State::Stopped) {
+                self.ended().insert(id, row.clone());
             }
+            result.push(row);
         }
         result.sort_by_key(|(i, _)| std::cmp::Reverse((i.created_ms, i.id)));
         Ok(result)
@@ -390,29 +422,6 @@ impl Store {
             }
         }
         Ok(())
-    }
-
-    /// Whether a session's own files are why it cannot be read, and no worker holds it.
-    fn damaged(&self, id: Uuid, error: &io::Error) -> bool {
-        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
-        let directory = self.root.join(id.to_string());
-        let missing = |name: &str| {
-            let meta = fs::metadata(directory.join(name));
-            meta.map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |m| !m.is_file())
-        };
-        let code = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<rusqlite::Error>())
-            .and_then(rusqlite::Error::sqlite_error_code);
-        if missing("owner.lock") {
-            return true;
-        }
-        let database = directory.join("session.sqlite3");
-        (matches!(code, Some(DatabaseCorrupt | NotADatabase))
-            || missing("session.sqlite3")
-            || fs::metadata(database).is_ok_and(|m| m.len() == 0))
-            && fs::File::open(directory.join("owner.lock"))
-                .is_ok_and(|lock| lock.try_lock().is_ok())
     }
 
     pub fn start(&self, cwd: &Path, argv: &[OsString], worker_exe: &Path) -> io::Result<Session> {

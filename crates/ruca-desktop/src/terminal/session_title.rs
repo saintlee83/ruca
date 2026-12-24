@@ -1,6 +1,6 @@
 //! The name Claude Code or Codex gave the conversation this pane runs, read from the agent's own
-//! history. Only a session ID from the launch command or a verified Continue in CLI link selects
-//! the history: a folder's newest file could belong to another pane.
+//! history. Only a session ID from the launch command, a verified Continue in CLI link or the
+//! agent's own hooks selects the history: a folder's newest file could belong to another pane.
 use super::{Terminal, claude_panel, egui, prompt_title};
 use crate::{chat::hidden, job::Job};
 use ruca_sessions::{
@@ -79,8 +79,8 @@ const PLAIN: &[(&str, bool)] = &[
 
 /// The command with a session ID of Ruca's choice, for an agent that takes one and is started
 /// on a new conversation. A command with any other argument stays as the user wrote it.
-// shortcut: Codex has no option for a new session's ID, so its thread names are followed only
-// when a thread is resumed; add it here when it has one.
+// shortcut: Codex has no option for a new session's ID and names none in its terminal, so its
+// thread names are followed only when a thread is resumed; add it here when it has one.
 pub(super) fn with_id(argv: &[OsString]) -> Option<Vec<OsString>> {
     let program = ruca_terminal::agents::program(argv)?;
     if ruca_terminal::agents::agent_id(program) != Some("claude") {
@@ -358,6 +358,7 @@ fn reported(report: &str) -> Option<String> {
 }
 
 pub(super) struct Follow {
+    id: Uuid,
     /// Away while a job reads it.
     history: Option<History>,
     job: Option<Job<History>>,
@@ -400,6 +401,7 @@ impl Follow {
 
     pub(super) fn at(provider: Provider, id: Uuid, root: PathBuf) -> Box<Self> {
         Box::new(Self {
+            id,
             history: Some(History::new(provider, id, root)),
             job: None,
             checked: None,
@@ -436,8 +438,8 @@ const EDITED: char = '\t';
 impl Typed {
     /// Follows what this window sends: the lines submitted, and whether each is sure to be what
     /// the agent received.
-    // shortcut: a command recalled with the arrow keys or typed in another client is not seen;
-    // read the session ID from an agent status hook once Ruca has one.
+    // shortcut: a command recalled with the arrow keys or typed in another client is not seen
+    // where the agent does not say which conversation it has open; only Claude Code does.
     fn submitted(&mut self, bytes: &[u8]) -> Vec<(String, bool)> {
         let sent = String::from_utf8_lossy(bytes);
         let mut chars = sent.chars();
@@ -499,10 +501,37 @@ impl Typed {
 impl Terminal {
     /// Looks for a new title now and then, off the UI thread, while the agent runs.
     pub(crate) fn follow_title(&mut self, ctx: &egui::Context) {
+        self.go_to_told(history_root(Provider::Claude));
         if !self.ended
             && let Some(follow) = &mut self.session_title
         {
             follow.poll(ctx);
+        }
+    }
+
+    /// Goes over to the conversation the agent says it has open now, whatever was typed. Its
+    /// folder is not compared: the user can have gone to another one in the shell, and the
+    /// title is the conversation's all the same.
+    pub(super) fn go_to_told(&mut self, root: Option<PathBuf>) {
+        let told = self.told_conversation();
+        if told == self.told {
+            return;
+        }
+        let followed = self.session_title.as_ref().map(|follow| follow.id);
+        let before = std::mem::replace(&mut self.told, told).or(followed);
+        let Some(id) = told else {
+            // It ended, and its shell goes on without a conversation.
+            if self.agent().is_none() {
+                self.session_title = None;
+            }
+            return;
+        };
+        if before.is_some_and(|before| before != id) {
+            self.conversation = false;
+            self.prompt = None;
+        }
+        if followed != Some(id) {
+            self.session_title = root.map(|root| Follow::at(Provider::Claude, id, root));
         }
     }
 
@@ -514,12 +543,16 @@ impl Terminal {
     pub(crate) fn note_input(&mut self, bytes: &[u8]) {
         let agent = self.agent().is_some();
         // A shell's lines are not followed: they can hold a password.
-        if !agent && !self.conversation && self.session_title.is_none() {
+        let titled = self.session_title.is_some() && self.told.is_none();
+        if !agent && !self.conversation && !titled {
             return;
         }
         for (line, sure) in self.typed.submitted(bytes) {
             if switches(&line) {
-                self.session_title = None;
+                // One that says where it went is still there until then.
+                if self.told.is_none() {
+                    self.session_title = None;
+                }
                 self.conversation = false;
                 self.prompt = None;
             } else if agent && sure && self.prompt.is_none() {

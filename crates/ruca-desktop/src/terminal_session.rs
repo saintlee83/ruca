@@ -25,6 +25,8 @@ pub(super) struct Attachment {
     revision: u64,
     reset_at: Option<u64>,
     owner_keyboard: Option<u8>,
+    /// What a running session says about output it cannot save now.
+    pub unsaved: Option<String>,
     requested_size: Option<(u16, u16)>,
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
@@ -163,6 +165,16 @@ impl Attachment {
         Some((*state, std::mem::take(new)))
     }
 
+    /// Whether [`Self::take_said`] has something to tell.
+    pub fn has_said(&self) -> bool {
+        self.parser.callbacks().7.is_some()
+    }
+
+    /// Whoever said it is gone, or was not that agent.
+    pub fn forget_said(&mut self) {
+        self.parser.callbacks_mut().7 = None;
+    }
+
     /// Prefer the owner's current state over the limited replay horizon.
     pub fn kitty_flags(&self) -> u8 {
         self.owner_keyboard.unwrap_or_else(|| {
@@ -210,6 +222,7 @@ impl Attachment {
             revision: u64::MAX,
             reset_at: None,
             owner_keyboard: None,
+            unsaved: None,
             requested_size: None,
             output_at: None,
             input_at: None,
@@ -235,21 +248,24 @@ impl Attachment {
             NonZeroU16::new(s.cols).ok_or_else(|| io::Error::other("invalid saved columns"))?,
         );
         let changed = self.parser.screen().size() != size;
-        let scroll = self.parser.screen().scrollback();
-        self.parser.screen_mut().set_scrollback(0);
         if changed {
+            let scroll = self.parser.screen().scrollback();
             self.parser.set_size(size.0, size.1);
+            self.parser.screen_mut().set_scrollback(scroll);
         }
         if first != self.position {
             // Output is missing, and with it perhaps the answer.
             self.parser.callbacks_mut().7 = None;
         }
         replay(&mut self.parser, first, &bytes, &resets);
-        if self.revision == u64::MAX
-            && let Some((_, new)) = &mut self.parser.callbacks_mut().7
-        {
-            // Said before this window followed the session.
-            *new = false;
+        if self.revision == u64::MAX {
+            // Said, rung and copied before this window followed the session.
+            let past = self.parser.callbacks_mut();
+            if let Some((_, new)) = &mut past.7 {
+                *new = false;
+            }
+            past.1 = 0;
+            past.3 = None;
         }
         self.reset_at = s.reset_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
@@ -257,10 +273,11 @@ impl Attachment {
             || changed
             || first != self.position
             || first + bytes.len() as u64 != s.position
+            // The screen goes on while its output cannot be saved.
+            || self.session.info()?.error.is_some()
         {
             self.parser.process(&s.bytes);
         }
-        self.parser.screen_mut().set_scrollback(scroll);
         self.owner_keyboard = s.keyboard_flags;
         // Live owners answer in the PTY reader. Never type a historical query
         // answer on attach, and never duplicate a worker's reply.
@@ -285,8 +302,12 @@ impl Attachment {
     pub(super) fn status(&mut self) -> io::Result<Option<String>> {
         self.update()?;
         let info = self.session.info()?;
+        self.unsaved = None;
         Ok(match info.state {
-            State::Running | State::Starting => None,
+            State::Running | State::Starting => {
+                self.unsaved = info.error;
+                None
+            }
             _ => Some(info.error.unwrap_or_else(|| match info.exit_code {
                 Some(c) => format!("exit {c}"),
                 None => format!("{:?}", info.state),
@@ -509,6 +530,43 @@ mod tests {
             });
         });
         assert!(reads >= 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_follows_a_session_that_cannot_save_its_output() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let sessions = Store::at(&cwd.join("profile"))?;
+        assert!(sessions.start(&cwd, &[], &cwd).is_err());
+        let id = sessions.list()?[0].id;
+        let folder = cwd.join("profile/sessions").join(id.to_string());
+        let db =
+            rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
+        let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
+        let owner = std::fs::File::open(folder.join("owner.lock"))?;
+        owner.try_lock().map_err(io::Error::other)?;
+        change("UPDATE session SET state='running',stop=0,error=NULL")?;
+        let mut pane = crate::Terminal::attach(sessions.open(id)?)?;
+        // As the worker does it: the screen goes on while the journal stays where it is.
+        change(
+            "UPDATE session SET screen=CAST('goes on' AS BLOB),revision=revision+1,error='disk full'",
+        )?;
+        assert!(!pane.poll() && !pane.ended);
+        pane.select_all();
+        assert_eq!(pane.selected_text().unwrap().trim(), "goes on");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 400.0))
+            .build_ui(move |ui| {
+                pane.show(ui);
+            });
+        let notice = "disk full. The program goes on. Free some disk space.";
+        h.run_steps(2);
+        h.get_by_label(notice);
+        change("UPDATE session SET revision=revision+1,error=NULL")?;
+        h.run_steps(2);
+        assert!(h.query_by_label(notice).is_none());
         Ok(())
     }
 
@@ -903,6 +961,118 @@ mod tests {
         );
         attached.process(live.screen().state_formatted().as_bytes());
         assert_eq!(all_lines(attached.screen()), all_lines(live.screen()));
+    }
+
+    #[test]
+    fn a_snapshot_alone_continues_a_full_screen_program_with_a_status_line() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(5), n(16), 24, Titles::default());
+        // A program that keeps its first and last rows, and draws them before it scrolls the rest.
+        let start = b"$ tui\r\n\x1b[?1049h\x1b[H\x1b[31mtop\x1b[5;1Hstatus\x1b[2;4r\x1b[2;1Hone\r\ntwo\r\nthree";
+        let after = b"\r\nfour\r\nfive";
+        for origin in [&b""[..], b"\x1b[?6h\x1b[3;2H"] {
+            let mut worker = make();
+            worker.process(start);
+            worker.process(origin);
+            // The window missed the bytes that set all this, and holds the region of another time.
+            let mut attached = make();
+            attached.process(b"\x1b[1;2r\x1b(0\x1b[2;1H");
+            attached.process(worker.screen().state_formatted().as_bytes());
+            assert!(attached.screen().alternate_screen());
+            for _ in 0..2 {
+                assert_eq!(attached.screen().contents(), worker.screen().contents());
+                assert_eq!(
+                    attached.screen().cursor_position(),
+                    worker.screen().cursor_position()
+                );
+                assert_eq!(attached.screen().fgcolor(), worker.screen().fgcolor());
+                worker.process(after);
+                attached.process(after);
+            }
+            assert!(worker.screen().contents().starts_with("top\n"));
+            assert!(worker.screen().contents().ends_with("\nstatus"));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_just_full_wraps_after_a_snapshot_too() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(4), n(5), 24, Titles::default());
+        // Whole screen or a region, then a letter, a wide one or nothing in the last column.
+        // The last one has a full line in the region too, and the cursor below it.
+        for (region, line) in [
+            "\x1b[?6h",
+            "\x1b[2;3r\x1b[?6h",
+            "\x1b[2;3r\x1b[2H",
+            "\x1b[2;3r\x1b[2Habcde\x1b[4H",
+        ]
+        .into_iter()
+        .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
+        {
+            let (mut worker, mut attached) = (make(), make());
+            // The program's own saved cursor stays what it was.
+            worker.process(format!("\x1b[1;2H\x1b7{region}{line}").as_bytes());
+            attached.process(worker.screen().state_formatted().as_bytes());
+            for after in ["", "X", "X", "\x1b8Y"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
+                assert_eq!(
+                    attached.screen().contents_formatted(),
+                    worker.screen().contents_formatted(),
+                    "{region:?} {line:?} {after:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_what_a_program_saved_with_the_cursor() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(4), n(12), 24, Titles::default());
+        let start = "\x1b(0q\x1b(Bq\x1b[2;3r";
+        for saved in [
+            "",
+            "\x1b[2;4H\x1b[31m\x1b(0\x1b7",
+            "\x1b)0\x0e\x1b[?6h\x1b[2;2H\x1b7",
+            "\x1b[2;1Habcdefghijkl\x1b7",
+        ] {
+            let (mut worker, mut attached) = (make(), make());
+            worker.process(format!("{start}{saved}\x1b[m\x1b(B\x0f\x1b[?6l\x1b[4;5Hq").as_bytes());
+            attached.process(b"\x1b[3;3H\x1b)0\x0e\x1b[32m\x1b7");
+            attached.process(worker.screen().state_formatted().as_bytes());
+            for after in ["q", "\x1b8q", "\x1b[2;1Hx"] {
+                worker.process(after.as_bytes());
+                attached.process(after.as_bytes());
+                assert_eq!(
+                    attached.screen().contents_formatted(),
+                    worker.screen().contents_formatted(),
+                    "{saved:?} {after:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn line_drawing_programs_get_lines_and_ordinary_text_stays() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(3), n(24), 24, Titles::default());
+        let mut parser = make();
+        // What terminfo's smacs and rmacs send for xterm-256color, then screen's SO and SI.
+        parser.process(b"\x1b(0lqk\x1b(Blqk\r\n\x1b)0\x0ex\x0fx\x0e");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x");
+        let mut attached = make();
+        attached.process(parser.screen().state_formatted().as_bytes());
+        attached.process(b"q\x1bcq");
+        assert_eq!(attached.screen().contents(), "q");
+        parser.process(b"q");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x─");
+        // A program that died in this mode must not leave the shell unreadable.
+        reset_modes(&mut parser);
+        parser.process(b"q");
+        assert_eq!(parser.screen().contents(), "┌─┐lqk\n│x─q");
+        // CSI s and u save and restore the cursor.
+        parser.process(b"\x1b[H\x1b[s\x1b[3;5H\x1b[uX");
+        assert!(parser.screen().contents().starts_with("X─┐"));
     }
 
     #[test]
