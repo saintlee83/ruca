@@ -31,6 +31,7 @@ pub mod items;
 pub mod limits;
 pub mod mailbox;
 pub mod marks;
+pub mod mcp_servers;
 pub mod memory;
 pub mod model_list;
 mod opencode;
@@ -1150,6 +1151,7 @@ impl Chats {
         }
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
         let mut context = context_usage::Tracker::new(&self.db, info.id);
+        let mut mcp = mcp_servers::Tracker::new(&self.db, info.id, sid);
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
@@ -1453,6 +1455,7 @@ impl Chats {
                 }
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
+                mcp.observe(provider, &e);
                 limit.observe(provider, &e);
                 if steps::observe(&mut taken, provider, &e, crate::now()) {
                     self.store_steps(sid, &taken)?;

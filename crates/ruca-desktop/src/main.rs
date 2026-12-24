@@ -6007,6 +6007,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                mcp: Default::default(),
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
@@ -8308,6 +8309,7 @@ mod tests {
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
                 icon: Default::default(),
                 setup: Default::default(),
+                mcp: Default::default(),
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),

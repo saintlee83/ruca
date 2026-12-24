@@ -6,6 +6,7 @@ mod integrations;
 #[cfg(test)]
 mod jira_case;
 mod layout;
+pub(crate) mod mcp;
 mod panes;
 mod scrollback;
 pub(crate) mod setup;
@@ -669,6 +670,10 @@ impl Desktop {
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
         let mut visibility = None;
+        // Orca reads the configs of the open workspace if it is one of the project's.
+        let open_here = self.project.as_ref().map(|p| &p.path) == Some(&page.project.path);
+        let workspace = self.workspace.as_ref().filter(|_| open_here);
+        let mcp_root = workspace.unwrap_or(&page.project.path).clone();
         let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
             let label = ui.label(RichText::new(label).size(14.0));
             ui.add(
@@ -849,6 +854,7 @@ impl Desktop {
                 page.setup.show(ui, &self.store, &page.project);
             });
         }
+        let config = page.mcp.show(ui, &mcp_root);
         group(ui, "Danger Zone", |ui| {
             quiet(
                 ui,
@@ -869,6 +875,9 @@ impl Desktop {
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
+        }
+        if let Some(config) = config {
+            self.open_file(ui.ctx(), config);
         }
         if let Some(project) = visibility {
             self.worktree_visibility(project);

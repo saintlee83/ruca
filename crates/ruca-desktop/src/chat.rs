@@ -38,6 +38,7 @@ mod edit_cards;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
+mod mcp_tray;
 mod message;
 pub(crate) use message::{FileAction, links::external as web_link, links::resolve as file_link};
 pub(crate) mod model_choice;
@@ -207,6 +208,7 @@ pub(super) struct Chat {
     goal: Option<String>,
     goal_mode: bool,
     plan: plan::Plan,
+    mcp: mcp_tray::Tray,
     /// The @ picker: whether a mention is being written, the file chosen in its list, and
     /// the workspace's files as Git lists them.
     mentioning: bool,
@@ -523,6 +525,7 @@ impl Default for Chat {
             goal: None,
             goal_mode: false,
             plan: Default::default(),
+            mcp: Default::default(),
             mentioning: false,
             dismissed_picker: None,
             mention_at: 0,
@@ -580,6 +583,7 @@ impl Chat {
         self.asks = Default::default();
         self.owner = None;
         self.plan.chat = None;
+        self.mcp = Default::default();
     }
 
     fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
@@ -677,6 +681,9 @@ impl Chat {
             self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
+            if self.mcp.open {
+                self.mcp.servers = chats.mcp_servers(id)?;
+            }
         } else {
             // A conversation not made yet has no goal, and no thread for its CLI to resume.
             (self.goal, self.thread) = (None, None);
@@ -1369,6 +1376,7 @@ impl Chat {
                             );
                         },
                     );
+                    self.mcp.show(ui, agent, !self.turns.is_empty(), self.older_active.unwrap_or(active));
                     // Orca's goal banner: what the conversation works toward, until left.
                     if let Some(goal) = &self.goal {
                         Frame::new()

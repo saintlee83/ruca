@@ -56,6 +56,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_usage_limits", "session", TURNS),
     ("stopped_turns", "session", TURNS),
     ("chat_turn_ends", "session", TURNS),
+    ("chat_mcp_servers", "turn", TURNS),
     ("turns", "session", TURNS),
 ];
 /// The pictures of those turns that no earlier one has too.

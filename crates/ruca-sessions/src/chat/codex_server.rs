@@ -246,6 +246,11 @@ impl Server {
                 None
             }
             "turn/plan/updated" => Some(json!({"type":"item.updated","item":plan(params)})),
+            "mcpServer/startupStatus/updated" => {
+                let mut told = params.clone();
+                told["type"] = super::mcp_servers::REPORT.into();
+                Some(told)
+            }
             "item/started" => {
                 item(&params["item"]).map(|item| json!({"type":"item.started","item":item}))
             }

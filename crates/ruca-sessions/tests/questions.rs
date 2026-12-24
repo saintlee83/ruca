@@ -113,6 +113,7 @@ fn questions_require_a_current_offered_choice_and_one_matching_provider_result()
     let q = f.offer("single")?;
     let list = f.cli(&["questions", &f.chat.to_string()])?;
     assert!(list.contains("한국어"));
+    assert_eq!(f.chats.mcp_servers(f.chat)?.unwrap()[0].tools, Some(1));
     assert!(!list.contains("provider-private-sentinel") && !list.contains("toolu_123"));
     assert!(f.chats.pending_approvals(f.chat)?.is_empty());
     let request = Uuid::new_v4();

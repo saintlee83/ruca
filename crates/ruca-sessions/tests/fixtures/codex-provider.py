@@ -29,6 +29,8 @@ if "app-server" not in sys.argv:
         sys.exit("error: unexpected argument '--sandbox' found")
     note("ran", ["exec", prompt, sys.argv[1:]])
     emit({"type": "thread.started", "thread_id": THREAD})
+    emit({"type": "item.completed", "item": {"id": "item_1", "type": "mcp_tool_call", "server": "docs",
+          "tool": "search", "status": "completed"}})
     emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "nobody to ask"}})
     emit({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 2}})
     sys.exit(0)
@@ -85,6 +87,17 @@ def reply():
     note("replies", said)
     tell("serverRequest/resolved", requestId=said["id"])
     return said.get("result")
+
+
+def server(name, status, error=None, thread=THREAD):
+    tell("mcpServer/startupStatus/updated", thread, name=name, status=status, error=error, failureReason=None)
+
+
+for name in ("docs", "locked", "slow"):
+    server(name, "starting")
+server("docs", "ready")
+server("locked", "failed", "The locked MCP server is not logged in. Run `codex mcp login locked`.")
+server("helper's", "ready", thread=HELPER)
 
 
 def finish(status="completed", error=None):

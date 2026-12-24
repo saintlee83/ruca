@@ -75,6 +75,7 @@ fn only_what_the_chat_can_run_is_offered() {
             "context",
             "goal",
             "plan",
+            "mcp",
             "resume"
         ]
     );
@@ -82,7 +83,7 @@ fn only_what_the_chat_can_run_is_offered() {
     assert_eq!(
         names(&chat, Provider::Claude, true),
         [
-            "new", "compact", "init", "review", "context", "plan", "resume"
+            "new", "compact", "init", "review", "context", "plan", "mcp", "resume"
         ]
     );
     chat.model = Some("gpt-5.6-sol".into());
@@ -96,6 +97,7 @@ fn only_what_the_chat_can_run_is_offered() {
             "permissions",
             "clear",
             "goal",
+            "mcp",
             "resume"
         ]
     );
