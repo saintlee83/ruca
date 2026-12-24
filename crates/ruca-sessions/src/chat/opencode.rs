@@ -23,10 +23,7 @@ pub(super) fn command(
     previous: Option<&str>,
 ) -> io::Result<bool> {
     let first = is_first(agent)?;
-    if first {
-        // It takes PWD for its folder, which here is the one Ruca was started in.
-        cmd.env_remove("PWD");
-    } else if let Some(id) = previous {
+    if !first && let Some(id) = previous {
         // OpenCode 2 creates a session when --session names an unknown ID. Check the local
         // session metadata before handing the CLI a prompt meant for an existing conversation.
         let param = format!("sessionID={id}");
@@ -67,7 +64,6 @@ fn printed(agent: &Agent, args: &[&str], limit: u64) -> io::Result<Option<String
     let mut file = tempfile::tempfile()?;
     let status = agent
         .command()
-        .env_remove("PWD")
         .args(args)
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
