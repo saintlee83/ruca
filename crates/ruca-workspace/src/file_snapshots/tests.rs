@@ -399,3 +399,281 @@ fn snapshots_and_copies_that_nobody_needs_go() {
     assert!(!copies.exists());
     assert_eq!(places(), 1);
 }
+
+#[test]
+fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    // The mode then, the mode now if it is still there, and the restored one, with and without
+    // what the snapshot says about modes.
+    let files = [
+        ("secret", 0o600, None, 0o600, 0o600),
+        ("tool", 0o700, None, 0o700, 0o700),
+        ("plain", 0o644, None, 0o644, 0o600),
+        ("script", 0o755, None, 0o755, 0o700),
+        ("shared", 0o664, None, 0o664, 0o600),
+        ("owner-runs", 0o744, None, 0o744, 0o700),
+        ("special", 0o6755, None, 0o755, 0o700),
+        ("narrowed", 0o644, Some(0o600), 0o600, 0o600),
+        ("widened", 0o600, Some(0o644), 0o600, 0o600),
+        ("same", 0o644, Some(0o644), 0o644, 0o600),
+        ("special-now", 0o755, Some(0o6755), 0o755, 0o700),
+    ];
+    let change = || {
+        for (path, _, now, ..) in files {
+            fs::remove_file(f.at(path)).unwrap();
+            if let Some(now) = now {
+                f.write(path, "two");
+                set(path, now);
+            }
+        }
+    };
+    for (path, then, ..) in files {
+        f.write(path, "one");
+        set(path, then);
+    }
+    let name = f.take();
+    let snapshots = f.open().unwrap();
+    let reference = format!("{REFS}{name}");
+    let old = snapshots.ask(&["ls-tree", &reference], &[]).unwrap();
+    let old = String::from_utf8(old).unwrap();
+    let old: String = old
+        .split_inclusive('\n')
+        .filter(|line| !line.ends_with("\tmodes\n"))
+        .collect();
+    assert_eq!(old.lines().count(), 2);
+
+    change();
+    let plan = snapshots.plan(name).unwrap();
+    let restored = snapshots.restore(name, &plan).unwrap();
+    for (path, .., expected, _) in files {
+        assert_eq!(mode(&f.at(path)), expected, "{path}");
+        assert_eq!(fs::read(f.at(path)).unwrap(), b"one");
+    }
+    let copies = snapshots.plan(name).unwrap().unfinished.unwrap();
+    assert_eq!(mode(&copies.join("special-now")), 0o755);
+    restored.undo().unwrap();
+    for (path, _, now, ..) in files {
+        match now {
+            Some(now) => assert_eq!(mode(&f.at(path)), now & 0o777, "{path}"),
+            None => assert!(!f.at(path).exists()),
+        }
+    }
+
+    let old = snapshots.line(&["mktree"], old.as_bytes()).unwrap();
+    snapshots
+        .ask(&["update-ref", &reference, &old], &[])
+        .unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    for (path, .., expected) in files {
+        assert_eq!(mode(&f.at(path)), expected, "{path}");
+    }
+
+    // Before it has its content, too.
+    restore::create(&snapshots.dir, Path::new("fresh")).unwrap();
+    assert_eq!(mode(&f.at("fresh")), 0o600);
+}
+
+#[test]
+fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &str| fs::metadata(f.at(path)).unwrap().permissions().mode() & 0o7777;
+    let folders = [
+        ("private", 0o700),
+        ("private/open", 0o755),
+        ("group", 0o750),
+        ("shared", 0o775),
+        ("plain", 0o755),
+        ("swapped", 0o700),
+        ("half", 0o750),
+        ("fixed", 0o555),
+    ];
+    for (path, _) in folders {
+        f.write(&format!("{path}/file"), "one");
+        set(&format!("{path}/file"), 0o644);
+    }
+    for (path, mode) in folders {
+        set(path, mode);
+    }
+    let name = f.take();
+
+    set("fixed", 0o755);
+    for path in [
+        "private", "group", "shared", "plain", "swapped", "half", "fixed",
+    ] {
+        fs::remove_dir_all(f.at(path)).unwrap();
+    }
+    // Someone else made these again, open to all.
+    for path in ["swapped", "half"] {
+        fs::create_dir(f.at(path)).unwrap();
+        set(path, 0o755);
+    }
+    f.write("new/file", "two");
+    set("new", 0o710);
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    let restored = snapshots.restore(name, &plan).unwrap();
+    for (path, folder, file) in [
+        ("private", 0o700, 0o644),
+        ("private/open", 0o755, 0o644),
+        ("group", 0o750, 0o644),
+        ("shared", 0o775, 0o644),
+        ("plain", 0o755, 0o644),
+        ("swapped", 0o755, 0o600),
+        ("half", 0o755, 0o640),
+        ("fixed", 0o755, 0o644),
+    ] {
+        assert_eq!(mode(path), folder, "{path}");
+        assert_eq!(mode(&format!("{path}/file")), file, "{path}");
+    }
+    assert!(!f.at("new").exists());
+    restored.undo().unwrap();
+    assert_eq!(mode("new"), 0o710);
+    assert!(!f.at("private").exists());
+
+    // An older snapshot doesn't say how it was.
+    let reference = format!("{REFS}{name}");
+    let old = snapshots.ask(&["ls-tree", &reference], &[]).unwrap();
+    let old = String::from_utf8(old).unwrap();
+    let old = old.split_inclusive('\n');
+    let old: String = old.filter(|line| !line.ends_with("\tmodes\n")).collect();
+    let old = snapshots.line(&["mktree"], old.as_bytes()).unwrap();
+    snapshots
+        .ask(&["update-ref", &reference, &old], &[])
+        .unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!((mode("plain"), mode("plain/file")), (0o700, 0o600));
+}
+
+#[test]
+fn a_workspace_that_was_private_keeps_what_was_in_it_private() {
+    let f = Fixture::new();
+    let set = |mode| fs::set_permissions(f.at(""), fs::Permissions::from_mode(mode)).unwrap();
+    for path in ["gone", "folder/gone"] {
+        f.write(path, "one");
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    set(0o700);
+    let name = f.take();
+    fs::remove_file(f.at("gone")).unwrap();
+    fs::remove_file(f.at("folder/gone")).unwrap();
+    set(0o755);
+    f.restore(name);
+    let mode = |path: &str| fs::metadata(f.at(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(["gone", "folder/gone", ""].map(mode), [0o600, 0o600, 0o755]);
+}
+
+#[test]
+fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
+    let f = Fixture::new();
+    f.write("notes", "one");
+    let name = f.take();
+    f.write("notes", "two");
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    // Another account puts a link to a folder of the user in the workspace's place.
+    let (moved, other) = (f.root.path().join("moved"), f.root.path().join("other"));
+    fs::rename(f.at(""), &moved).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes"), "mine").unwrap();
+    symlink(&other, f.root.path().join("work")).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    assert!(pin(&f.at("")).is_err());
+
+    // Nor does the snapshot take the permissions of what is there.
+    let notes = moved.join("notes");
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o600)).unwrap();
+    let name = Uuid::new_v4();
+    snapshots.take(name).unwrap();
+    fs::remove_file(&notes).unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(
+        notes.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn another_folder_at_the_same_path_has_no_snapshots() {
+    let f = Fixture::new();
+    f.write("notes", "one");
+    let name = f.take();
+    let store = |f: &Fixture| f.open().unwrap().place.clone();
+    let first = store(&f);
+    fs::rename(f.at(""), f.root.path().join("moved")).unwrap();
+    fs::create_dir(f.at("")).unwrap();
+    f.git(&["init", "-q"]);
+    let error = f.open().unwrap().plan(name).unwrap_err().to_string();
+    assert_eq!(error, GONE);
+    f.open().unwrap().tidy(&BTreeSet::new()).unwrap();
+    assert!(!first.exists());
+    assert!(store(&f).exists());
+}
+
+#[test]
+fn what_has_access_rules_is_left_alone() {
+    use super::access::tests::admit;
+    let f = Fixture::new();
+    for path in ["file", "ruled", "later", "folder/file", "gone"] {
+        f.write(path, "one");
+    }
+    admit(&f.at("ruled"));
+    admit(&f.at("folder"));
+    let name = f.take();
+    for path in ["file", "ruled", "later", "folder/file"] {
+        f.write(path, "two");
+    }
+    fs::remove_file(f.at("gone")).unwrap();
+    admit(&f.at("later"));
+    assert_eq!((f.plan(name).put_back(), f.plan(name).left), (2, 1));
+    f.restore(name);
+    let read = |path: &str| fs::read_to_string(f.at(path)).unwrap();
+    let now = ["file", "gone", "ruled", "later", "folder/file"].map(read);
+    assert_eq!(now, ["one", "one", "two", "two", "two"]);
+
+    // Nor is anything, when the workspace has some.
+    f.write("file", "three");
+    fs::remove_file(f.at("gone")).unwrap();
+    f.write("new", "three");
+    let plan = f.plan(name);
+    admit(&f.at(""));
+    let before = f.files();
+    let snapshots = f.open().unwrap();
+    for error in [
+        snapshots.plan(name).err().unwrap(),
+        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.take(Uuid::new_v4()).err().unwrap(),
+    ] {
+        assert!(error.to_string().contains("access rules"), "{error}");
+    }
+    assert_eq!(f.files(), before);
+}
+
+#[test]
+fn a_profile_in_the_workspace_has_to_be_ignored() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    let open = || Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
+    let error = open().err().unwrap();
+    assert!(error.to_string().contains("does not ignore"), "{error}");
+    f.write(".gitignore", "/own/");
+    let name = Uuid::new_v4();
+    open().unwrap().take(name).unwrap();
+    f.write("file", "two");
+    let snapshots = open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
+}
