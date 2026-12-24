@@ -92,6 +92,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tabs::Tab;
 use terminal::Terminal;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--workspace-browser")) {
@@ -414,8 +415,16 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
         return typed.to_owned();
     }
     let mut slug = String::new();
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '_' {
+    // Orca keeps the letters and digits of every language, an accent or a vowel sign with its
+    // letter, composed as Git stores them.
+    for c in name.trim().chars().flat_map(char::to_lowercase).nfc() {
+        let kept = if is_combining_mark(c) {
+            !is_invisible_mark(c)
+                && slug.ends_with(|c: char| c.is_alphanumeric() || is_combining_mark(c))
+        } else {
+            c.is_alphanumeric() || matches!(c, '/' | '.' | '_')
+        };
+        if kept {
             slug.push(c);
         } else if !slug.is_empty() && !slug.ends_with('-') {
             slug.push('-');
@@ -443,6 +452,11 @@ fn branch_for(name: &str, typed: &str, prefix: &str, stamp: u64) -> String {
     } else {
         format!("{prefix}{slug}")
     }
+}
+
+/// Selects how the character before it looks, and shows nothing itself, as in an emoji.
+fn is_invisible_mark(c: char) -> bool {
+    matches!(c, '\u{34f}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Orca's New sparse preset and Edit sparse preset, under the dialog's Sparse checkout: a
@@ -10048,6 +10062,11 @@ mod tests {
             ("/tmp//files/", "tmp/files"),
             ("docs/.github", "docs/github"),
             ("...", "workspace-abc"),
+            ("로그인 수정", "로그인-수정"),
+            ("修复登录", "修复登录"),
+            ("Ünïcode E\u{301}té", "ünïcode-été"),
+            ("हिन्दी", "हिन्दी"),
+            ("1\u{fe0f}\u{20e3} Fix ❤\u{fe0f}", "1-fix"),
         ] {
             assert_eq!(branch_for(name, "", "", 0xabc), branch);
         }
