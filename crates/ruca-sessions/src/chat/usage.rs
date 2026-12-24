@@ -170,7 +170,22 @@ impl Chats {
             "SELECT NULL AS session,NULL AS input,NULL AS output,NULL AS cached,NULL AS written,NULL AS reasoning WHERE 0"
         };
         let sql = format!(
-            "WITH usage AS ({usage})
+            "WITH saved AS ({usage}),
+            -- Codex reports what the whole thread has spent, so a turn is what that grew by.
+            -- A smaller total is a count that began again.
+            grown AS (SELECT s.session,s.input,s.output,s.cached,s.written,s.reasoning,
+                lag(s.session) OVER thread AS before,lag(s.input) OVER thread AS input0,
+                lag(s.output) OVER thread AS output0,lag(s.cached) OVER thread AS cached0,
+                lag(s.reasoning) OVER thread AS reasoning0
+              FROM saved s JOIN turns t ON t.session=s.session JOIN chats c ON c.id=t.chat
+              WHERE c.cwd=?1 AND c.provider='codex' WINDOW thread AS (PARTITION BY t.chat ORDER BY t.number)),
+            usage AS (
+              SELECT s.* FROM saved s WHERE s.session NOT IN (SELECT session FROM grown WHERE before IS NOT NULL)
+              UNION ALL
+              SELECT session,input-iif(same,input0,0),output-iif(same,output0,0),
+                cached-iif(same,coalesce(cached0,0),0),written,reasoning-iif(same,coalesce(reasoning0,0),0)
+              FROM (SELECT *,input>=input0 AND output>=output0 AND coalesce(cached>=cached0,1)
+                  AND coalesce(reasoning>=reasoning0,1) AS same FROM grown WHERE before IS NOT NULL))
             SELECT CASE WHEN c.provider='opencode2' THEN 'opencode' ELSE c.provider END,
               CASE WHEN ?4 THEN (t.created/{DAY})*{DAY} END,
               count(*),count(u.session),sum(u.input),sum(u.output),
@@ -264,6 +279,59 @@ mod tests {
             invalid.observe(Provider::Gemini, &json!({"type":"result","stats":v}));
             assert!(invalid.finish().is_none());
         }
+    }
+
+    #[test]
+    fn a_codex_turn_counts_what_its_thread_grew_by() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = Store::at(&temp.path().join("profile"))?.chats()?;
+        let root = temp.path().canonicalize()?;
+        let (one, two) = (
+            chats.create(&root, Provider::Codex)?,
+            chats.create(&root, Provider::Codex)?,
+        );
+        // The first turn lies before the window that is asked for.
+        for (chat, at, state, usage) in [
+            (one, DAY - 1, "completed", Some((100, 80, 10))),
+            (two, DAY, "completed", Some((7, 0, 1))),
+            (one, DAY, "completed", Some((250, 200, 25))),
+            // Its tokens are in the next total.
+            (one, DAY, "failed", None),
+            (one, DAY, "completed", Some((400, 300, 40))),
+            (one, DAY, "completed", Some((30, 5, 2))),
+        ] {
+            let sid = Uuid::new_v4();
+            chats
+                .db
+                .execute(
+                    "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'',?)",
+                    params![chat.to_string(), sid.to_string(), state, at],
+                )
+                .map_err(db_err)?;
+            if let Some((input, cached, output)) = usage {
+                let mut capture = Capture::default();
+                capture.observe(
+                    Provider::Codex,
+                    &json!({"type":"turn.completed","usage":{
+                        "input_tokens":input,"cached_input_tokens":cached,"output_tokens":output}}),
+                );
+                capture.save(&chats.db, sid)?;
+            }
+        }
+        let report = |days| -> io::Result<_> {
+            let report = chats.workspace_usage(&root, days, Some(DAY + 1), false)?;
+            let all = &report.buckets[0];
+            assert_eq!(all.reasoning_tokens, None);
+            Ok((
+                all.measured_turns,
+                all.input_tokens,
+                all.cached_input_tokens,
+                all.output_tokens,
+            ))
+        };
+        assert_eq!(report(1)?, (4, Some(337), Some(225), Some(33)));
+        assert_eq!(report(2)?, (5, Some(437), Some(305), Some(43)));
+        Ok(())
     }
 
     #[test]
