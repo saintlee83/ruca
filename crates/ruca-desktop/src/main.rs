@@ -913,6 +913,7 @@ struct Desktop {
     mission_control_read: shortcuts::Probe,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
+    diagnosing: Option<(Option<PathBuf>, job::Job<Vec<settings::Check>>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
     visited: Vec<(Project, PathBuf)>,
     visited_at: usize,
@@ -1090,7 +1091,7 @@ struct Desktop {
     jump_to_top: bool,
     revealed_at: Option<std::time::Instant>,
     /// The card the keyboard is on while the workspace list has it, by its place.
-    list_cursor: Option<usize>,
+    list_cursor: Option<(Project, PathBuf)>,
     /// The cards selected with a modifier, to be deleted together.
     picked: sidebar::picked::Picked,
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
@@ -1239,6 +1240,7 @@ impl Desktop {
             mission_control: None,
             mission_control_read: Default::default(),
             diagnostics: None,
+            diagnosing: None,
             visited: vec![],
             visited_at: 0,
             polled_at: std::time::Instant::now(),
@@ -3644,6 +3646,7 @@ impl Desktop {
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above
         // it, and the tab strip belongs to the workbench column between them.
+        self.hold_awake(self.wants_awake());
         if self.settings.status_bar {
             self.status_bar(ctx);
         } else {
@@ -9391,10 +9394,10 @@ mod tests {
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         harness.key_press_modifiers(shift, egui::Key::Num0);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(0));
+        assert_eq!(harness.state().list_position(), Some(0));
         harness.key_press(egui::Key::ArrowDown);
         harness.run_steps(2);
-        assert_eq!(harness.state().list_cursor, Some(1));
+        assert_eq!(harness.state().list_position(), Some(1));
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
