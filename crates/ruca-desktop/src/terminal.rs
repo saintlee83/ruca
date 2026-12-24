@@ -63,6 +63,8 @@ pub struct Terminal {
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
+    /// The conversation the agent last said it has open.
+    told: Option<ruca_sessions::Uuid>,
     /// Set while the program still has the conversation its command named.
     conversation: bool,
     typed: session_title::Typed,
@@ -289,6 +291,7 @@ impl Terminal {
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            told: None,
             conversation: false,
             typed: Default::default(),
             prompt: None,
@@ -581,6 +584,20 @@ impl Terminal {
         self.working = working;
         self.unseen |= finished;
         news
+    }
+
+    /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
+    /// that from what is printed while the window watches. Not knowing counts as working.
+    pub(crate) fn examine(&mut self) -> io::Result<()> {
+        self.poll();
+        if let Some(e) = self.error.take() {
+            return Err(io::Error::other(e));
+        }
+        if !self.ended && self.reported().is_none() {
+            let quiet = self.session.session.quiet_for()?;
+            self.working = quiet.is_none_or(|quiet| quiet < WORKING);
+        }
+        Ok(())
     }
 
     /// The progress the pane's program reports with OSC 9;4, while it is not over.

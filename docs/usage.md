@@ -68,7 +68,7 @@ ruca terminal set-pane-title --title "Tests"
 ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
 ```
 
-`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned.
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first.
 
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
@@ -94,6 +94,13 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 - **Card display** controls title style, project badges, activity summaries, notes, ports, links and agent density. **PR focused** leads with a matching PR title. Open a compact card’s **+N** row for its remaining agents. A folded parent summarizes its descendants.
 - **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
 - Other filters can hide primary or detached checkouts, CLI-created worktrees and worktrees created by paired clients. In the project menu, **Worktree visibility…** lets you choose which unrecorded worktrees stay visible. Older registrations can lack source information. Hiding a worktree keeps its files and sessions.
+
+#### Deleting several workspaces
+
+**Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
+
+- After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
+- In the sidebar, Command-click (Ctrl-click on Linux and Windows) selects cards without opening them, and Shift-click selects a range. Right-click one of them and choose **Delete N Workspaces** to review just these. Primary checkouts cannot be selected. A card that is hidden, filtered out, or switched to another branch leaves the selection.
 
 #### Creating a workspace
 
@@ -159,16 +166,16 @@ Choose **Open in a window** to use a separate native WebView. Linux and Windows 
 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
-Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. OpenCode chats have none of these: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. OpenCode chats have none of these: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask, or to answer its questions. You can write what it should do instead and choose **Deny and send**. OpenCode ends its turn when you dismiss a question, or deny one of several requests that wait. It reads what you wrote with your next message. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
-In **Ask for approval** and **Accept edits**, an MCP server that Codex uses can ask you for something. A card over the composer names the server and waits for you, also when you close the window and come back.
+An MCP server that Claude or Codex uses can ask you for something while the agent works on a message from the desktop. With Codex this needs **Ask for approval** or **Accept edits**; with Claude any mode does. A card over the composer names the server and waits for you, also when you close the window and come back.
 
 - **A form** shows the server's fields with their limits. **Submit** sends it once every field fits. Ruca does not keep what you entered in the chat, but the server gets it, so do not enter passwords or keys.
-- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer.
+- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer. If a server tells Claude that the page is done before you opened it, the card says so and offers **Continue** instead.
 
-**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends or the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call.
+**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends, when the server takes the request back from Claude, or when the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call. Nobody can answer in a turn that was started another way, such as by a bot or an automation, so Claude tells the server there that the request was cancelled.
 
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
 
@@ -178,7 +185,9 @@ A subagent, command, monitor or workflow that failed stays in the list with its 
 
 In a bot's chat, **Other chats** at the end of the list shows the tasks this chat handed to other bots, while they run. Choose one to open its chat; it is stopped there.
 
-While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
+While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
+
+While Ruca runs, the queue of a chat also goes on when you look at something else. In a chat that is not on screen the next message is sent after a turn that completed. If the turn failed, reached a usage limit or was stopped, if a message could not be sent, or if you left a message in the middle of an edit, the queue waits until you open the chat. Messages left over when Ruca was closed wait too, until you open the chat or a new turn starts in it.
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
@@ -197,7 +206,7 @@ Only text you type or paste is eligible. Attachments, reply selections, unfinish
 
 To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. The chat has to be idle, and its agent must still have its own record of the conversation.
 
-Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories and files over 10 MB. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
+Files on disk stay as they are unless you tick **Also rewind workspace files**. The dialog then says how many files get back the content they had before that message, and how many newer ones are deleted. This undoes your own edits since then too. Commits, branches, staged changes, stashes and unsaved text in open tabs stay, as do files that Git ignores, submodules, nested repositories, files over 10 MB, and files or folders with access rules for single accounts (ACLs). Where the workspace folder itself has such rules, no files go back. Files that are replaced or deleted are first copied to `rewind-files` in Ruca's profile, where they stay for 30 days. The notice after the rewind opens that folder.
 
 Ruca takes a snapshot of the chat's folder before each message of a Claude or Codex chat, and keeps those of a chat's last 30 messages in its profile. Your repository is only read. There is no snapshot for a folder without Git or with more than 100,000 files, for messages from an earlier Ruca, or when taking it would hold up the message for more than 5 seconds. After two such messages in a row, Ruca tries again five minutes later. The dialog says why, and the chat can still go back alone. Files can't go back while another chat or agent works in the same folder.
 
@@ -215,6 +224,8 @@ Choose **Project icon** in project settings to use initials, an emoji, a color o
 Under **Setup script**, choose the repository script or a local override. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup** to start a separate setup terminal alongside an agent.
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
+
+On macOS and Linux, Ruca marks a workspace as trusted just before Claude Code or Codex starts in a terminal there, so the agent does not ask and loads the project's own settings and hooks. To be asked instead, choose **Let agents ask** under **Agent folder trust** in the project settings. This covers the project's worktrees too. **Settings → Agents → Automatically trust folders for agents** turns it off for all projects. Neither takes back trust the agent already has. Ruca never marks a folder outside your projects, your home folder or a folder above it.
 
 ### Pull requests, archives, and imports
 
@@ -255,7 +266,7 @@ Use **Move Tab to Split** to place a second group on the left, right, top or bot
 
 Press Escape to cancel the menu. Focus returns to the same <kbd>+</kbd> button and both groups keep their selected tabs. Press Enter to reopen the menu, then press Enter again with an empty search to start a terminal.
 
-Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
+Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. A terminal where Claude Code runs is then named after the conversation it has open, also when you started it by hand in a shell, once you go to another conversation in it, and after Ruca was restarted. On macOS and Linux, **Agent status hooks** in Settings tell Ruca which conversation that is. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
 
@@ -367,11 +378,11 @@ Drag a conversation onto a workbench group to resume it without sending text to 
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
 
-From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
+From an eligible local Claude, Codex, Gemini or Copilot conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. If you opened another conversation in Claude Code there, go back with `/resume` before you use the chat again. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
 
 ### Sessions and bots
 
-Terminals run as background PTYs for each workspace. Reopen the desktop app or attach from another CLI to reconnect to the same session. Recent output and the last screen remain in a local, user-private SQLite store. **Chat** submits turns to an installed Codex, Claude, Gemini, OpenCode or Copilot CLI and stores the response and provider session ID. A message written while a turn runs is queued, listed above the composer until it is sent or removed, and sent when its turn comes while the chat is on screen. Bots support manual runs, fixed intervals, time zone-aware schedules, and event triggers. The `ruca-session scheduler` command claims and runs saved jobs. [Session, chat, and bot commands and retention](../crates/ruca-sessions/README.md)
+Terminals run as background PTYs for each workspace. Reopen the desktop app or attach from another CLI to reconnect to the same session. Recent output and the last screen remain in a local, user-private SQLite store. **Chat** submits turns to an installed Codex, Claude, Gemini, OpenCode or Copilot CLI and stores the response and provider session ID. A message written while a turn runs is queued, listed above the composer until it is sent or removed, and sent when its turn comes, whether or not the chat is on screen. Bots support manual runs, fixed intervals, time zone-aware schedules, and event triggers. The `ruca-session scheduler` command claims and runs saved jobs. [Session, chat, and bot commands and retention](../crates/ruca-sessions/README.md)
 
 Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 

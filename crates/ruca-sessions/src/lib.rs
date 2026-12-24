@@ -952,7 +952,7 @@ impl Session {
             .map_err(db_err)
     }
 
-    fn stop_requested(&self) -> io::Result<bool> {
+    pub fn stop_requested(&self) -> io::Result<bool> {
         self.db
             .query_row("SELECT stop FROM session WHERE id=1", [], |row| row.get(0))
             .map_err(db_err)

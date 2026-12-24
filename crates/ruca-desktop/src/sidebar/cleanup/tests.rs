@@ -164,6 +164,34 @@ fn every_worktree_says_what_holds_it_and_select_all_takes_only_the_clean_ones() 
 }
 
 #[test]
+fn a_worktree_that_changes_its_branch_during_the_checks_is_not_chosen_any_more() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["one", "two"])?;
+    let app = h.state();
+    let only = app.workspaces.iter().filter(|w| !w.is_main);
+    let only = only.map(|w| (w.path.clone(), w.branch.clone())).collect();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_cleanup_of(&ctx, only);
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(chosen(&h), ["one", "topic", "two"]);
+    // Git is asked again, as if the list had been read before the switch.
+    git(&at["one"], &["checkout", "-q", "-b", "elsewhere"])?;
+    let project = h.state().project.clone().unwrap();
+    let paths = [at["one"].clone(), at["two"].clone()];
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    pick.scan = Some(scan::Reads::start(&ctx, move |out| {
+        out.each(&paths, |path| {
+            let evidence = ruca_workspace::lineage::cleanup::read(&project, path, None, &out.stop);
+            Found::Evidence(path.clone(), evidence, None)
+        });
+    }));
+    until(&mut h, |h| h.state().cleanup.reviewed().is_some());
+    assert_eq!(row(&h, "one").branch.as_deref(), Some("elsewhere"));
+    assert_eq!(chosen(&h), ["topic", "two"]);
+    Ok(())
+}
+
+#[test]
 fn the_confirmation_names_the_losses_and_only_a_click_on_it_deletes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, at) = worktrees(root.path(), &["dirty", "late", "loose", "gone"])?;
@@ -422,6 +450,7 @@ fn a_long_list_draws_only_the_rows_in_sight() -> io::Result<()> {
             running: Some(false),
             blocked: None,
             evidence: None,
+            size: None,
             facts: "facts".into(),
             chosen: false,
         })
@@ -492,5 +521,58 @@ fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> i
     end.send(()).unwrap();
     app.cleanup.finish();
     assert!(over.load(std::sync::atomic::Ordering::Relaxed));
+    Ok(())
+}
+
+#[test]
+fn sizes_come_after_the_checks_and_sort_the_list() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["large", "gone"])?;
+    // Incompressible enough for a file system that packs what it stores.
+    let noise: Vec<u8> = (0..3u32 << 20)
+        .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    fs::write(at["large"].join("blob"), noise)?;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_cleanup(&ctx);
+    let read = |h: &Window| {
+        h.state()
+            .cleanup
+            .pick
+            .as_ref()
+            .is_some_and(|p| p.scan.is_none())
+    };
+    until(&mut h, read);
+    let size = |h: &Window, title: &str| row(h, title).size.clone().unwrap().unwrap().bytes;
+    assert!(size(&h, "large") >= 3 << 20 && size(&h, "topic") < 1 << 20);
+    let shown = |h: &Window, text: &str| h.query_all_by_label_contains(text).count();
+    assert_eq!((shown(&h, "4 MB ·"), shown(&h, "1 MB ·")), (1, 2));
+
+    let top = |h: &Window, title: &str| {
+        let node = h.get_by_role_and_label(Role::CheckBox, title);
+        node.rect().top()
+    };
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    pick.order = Order::Largest;
+    let unread = pick.rows.iter_mut().find(|row| row.title == "gone");
+    unread.unwrap().size = Some(Err("no".into()));
+    h.run_steps(2);
+    assert!(top(&h, "large") < top(&h, "topic") && top(&h, "topic") < top(&h, "gone"));
+    choose(&mut h, &["large", "topic"]);
+    assert!(says(
+        &h,
+        "2 selected · 1 with changes · up to 4 MB reclaimable"
+    ));
+    choose(&mut h, &["large", "gone"]);
+    assert!(says(&h, "4 MB reclaimable, not all could be measured"));
+
+    // The rows are there before their sizes.
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    for row in pick.rows.iter_mut().filter(|row| row.title != "large") {
+        row.size = None;
+    }
+    choose(&mut h, &["large", "topic"]);
+    assert_eq!(shown(&h, "Size pending ·"), 2);
+    assert!(says(&h, "4 MB reclaimable so far"));
     Ok(())
 }

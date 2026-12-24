@@ -1668,7 +1668,12 @@ impl Chats {
         }
         if let Some(server) = open_code_server {
             over = server.end(&mut child);
-            completed |= over && server.denied();
+            if over && server.denied() {
+                completed = true;
+                if parsed.is_ok() {
+                    let _ = self.note((info.id, sid), opencode_server::DENIED);
+                }
+            }
         }
         let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();

@@ -283,7 +283,7 @@ pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
     if request["method"] == acp::METHOD {
         return acp::decision(request, answer);
     }
-    if request["method"] == opencode::METHOD {
+    if request["method"] == opencode::METHOD || request["method"] == opencode::QUESTION {
         return opencode::decision(request, answer);
     }
     let wants = read(request).ok();
@@ -306,11 +306,7 @@ pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
         (Wants::Questions(asked), Answer::Picked(picked)) => {
             let mut answers = Map::new();
             for (index, (question, picked)) in asked.iter().zip(picked).enumerate() {
-                let options = picked.options.iter();
-                let mut said: Vec<_> = options
-                    .filter_map(|&option| Some(question.options.get(option)?.label.as_str()))
-                    .collect();
-                said.extend(Some(picked.other.trim()).filter(|other| !other.is_empty()));
+                let said = question.said(picked);
                 if let Some(id) = request["params"]["questions"][index]["id"].as_str()
                     && !said.is_empty()
                 {
@@ -641,13 +637,24 @@ impl Desk {
 }
 
 impl Chats {
-    fn note_refused(&self, turn: (Uuid, Uuid), provider: Provider, why: &str) -> io::Result<()> {
+    pub(super) fn note_refused(
+        &self,
+        turn: (Uuid, Uuid),
+        provider: Provider,
+        why: &str,
+    ) -> io::Result<()> {
         let agent = match provider {
+            Provider::Claude => "Claude",
             Provider::Copilot => "Copilot",
             Provider::Gemini => "Gemini",
             Provider::OpenCode => "OpenCode",
             _ => "Codex",
         };
+        self.note(turn, &format!("Ruca refused a request from {agent}: {why}"))
+    }
+
+    /// A row under the turn, beside what became of its requests.
+    pub(in crate::chat) fn note(&self, turn: (Uuid, Uuid), said: &str) -> io::Result<()> {
         self.db
             .execute(
                 "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
@@ -657,7 +664,7 @@ impl Chats {
                     turn.0.to_string(),
                     turn.1.to_string(),
                     now(),
-                    format!("Ruca refused a request from {agent}: {why}")
+                    said
                 ],
             )
             .map_err(db_err)?;
