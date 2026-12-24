@@ -21,13 +21,13 @@ use std::{io, path::PathBuf};
 pub(crate) struct NewBot {
     /// The bot as it was when its editor opened, and the revision of its role.
     edit: Option<(Bot, String)>,
-    name: String,
-    purpose: String,
+    pub(super) name: String,
+    pub(super) purpose: String,
     watches: String,
     does: String,
     reports: String,
     provider: Provider,
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     settings: Settings,
     notifications: Notifications,
     import: Option<import::Taken>,
@@ -492,7 +492,9 @@ impl Desktop {
                 if let Some(visit) = visit {
                     self.settings.bots_folded = false;
                     self.clear_bot_filters();
-                    self.request_bot(visit);
+                    if !self.made_for_hand_over(visit.bot) {
+                        self.request_bot(visit);
+                    }
                 }
                 ctx.request_repaint();
             }

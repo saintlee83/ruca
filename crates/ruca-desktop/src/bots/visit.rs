@@ -4,7 +4,10 @@ use super::{AUTOMATIONS, HOME, HOME_TITLE};
 use crate::{Desktop, Page, chat::Chat, navigation::Navigation, tabs::Tab};
 use ruca_sessions::{
     Uuid,
-    chat::{Provider, bots::inbox::Entry},
+    chat::{
+        Chats, Provider,
+        bots::{Bot, inbox::Entry},
+    },
 };
 use ruca_workspace::{Project, simplified_path};
 use std::{
@@ -13,7 +16,7 @@ use std::{
 };
 
 pub(crate) struct Visit {
-    bot: Uuid,
+    pub(super) bot: Uuid,
     folder: PathBuf,
     target: Target,
     /// Asked for by a `ruca://` link, which any web page can hold.
@@ -91,6 +94,24 @@ impl Visit {
             linked: false,
         }
     }
+}
+
+/// Gives a bot's new chat the bot's permission, or else the owner's `default` for bots.
+pub(super) fn set_start_permission(
+    chats: &Chats,
+    bot: &Bot,
+    chat: Uuid,
+    default: Option<&str>,
+) -> io::Result<()> {
+    // The bot's own agent may have been changed since the chat was made.
+    let provider = chats.info(chat)?.provider;
+    if provider != Provider::OpenCode
+        && let Some(mode) = bot.settings.permission.as_deref().or(default)
+        && ruca_sessions::chat::options::permissions(provider).contains(&mode)
+    {
+        chats.set_permission(chat, Some(mode))?;
+    }
+    Ok(())
 }
 
 impl Desktop {
@@ -199,13 +220,8 @@ impl Desktop {
                 "The original conversation is no longer available in this folder.",
             ));
         }
-        if fresh
-            && bot.provider != Provider::OpenCode
-            && let Some(mode) =
-                (bot.settings.permission.as_deref()).or(self.settings.bots.permission.mode())
-            && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
-        {
-            chats.set_permission(session, Some(mode))?;
+        if fresh {
+            set_start_permission(&chats, &bot, session, self.settings.bots.permission.mode())?;
         }
         // Restoring the target first preserves pins, split membership and
         // unsent content. A same-workspace jump never reloads its editor.
