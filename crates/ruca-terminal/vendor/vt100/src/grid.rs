@@ -616,47 +616,40 @@ impl Grid {
             self.scroll_top + 1,
             self.scroll_bottom + 1
         );
+        let mut pos = Pos {
+            row: self.pos.row,
+            col: self.pos.col.min(self.size.cols() - 1),
+        };
+        // Only drawing takes the cursor past the last column, where the next
+        // character wraps. Lines fed from an earlier row, as without a
+        // region, would scroll this one.
+        let past = (self.pos.col > pos.col
+            && (!self.origin_mode || self.in_scroll_region()))
+        .then(|| {
+            if self.drawing_cell(pos)?.is_wide_continuation() {
+                pos.col -= 1;
+            }
+            self.drawing_cell(pos)
+        })
+        .flatten();
+        let mut from_top = pos;
         if self.origin_mode {
             contents.push_str("\x1b[?6h");
-            let mut pos = Pos {
-                row: self.pos.row,
-                col: self.pos.col.min(self.size.cols() - 1),
-            };
-            // Only drawing takes the cursor past the last column, where the
-            // next character wraps.
-            let past = (self.pos.col > pos.col && self.in_scroll_region())
-                .then(|| {
-                    if self.drawing_cell(pos)?.is_wide_continuation() {
-                        pos.col -= 1;
-                    }
-                    self.drawing_cell(pos)
-                })
-                .flatten();
-            crate::term::MoveTo::new(Pos {
-                row: pos.row.saturating_sub(self.scroll_top),
-                ..pos
-            })
-            .write_buf(contents);
-            if let Some(cell) = past {
-                cell.attrs().write_escape_code_diff(contents, &attrs);
-                if cell.has_contents() {
-                    contents.push_str(cell.contents());
-                } else {
-                    contents.push(' ');
-                    crate::term::SaveCursor.write_buf(contents);
-                    crate::term::Backspace.write_buf(contents);
-                    crate::term::EraseChar::new(1).write_buf(contents);
-                    crate::term::RestoreCursor.write_buf(contents);
-                }
-                attrs.write_escape_code_diff(contents, cell.attrs());
+            from_top.row = pos.row.saturating_sub(self.scroll_top);
+        }
+        crate::term::MoveTo::new(from_top).write_buf(contents);
+        if let Some(cell) = past {
+            cell.attrs().write_escape_code_diff(contents, &attrs);
+            if cell.has_contents() {
+                contents.push_str(cell.contents());
+            } else {
+                contents.push(' ');
+                crate::term::SaveCursor.write_buf(contents);
+                crate::term::Backspace.write_buf(contents);
+                crate::term::EraseChar::new(1).write_buf(contents);
+                crate::term::RestoreCursor.write_buf(contents);
             }
-        } else {
-            crate::term::ClearAttrs.write_buf(contents);
-            self.write_cursor_position_formatted(contents, None, None);
-            attrs.write_escape_code_diff(
-                contents,
-                &crate::attrs::Attrs::default(),
-            );
+            attrs.write_escape_code_diff(contents, cell.attrs());
         }
     }
 

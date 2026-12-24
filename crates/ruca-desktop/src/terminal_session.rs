@@ -907,9 +907,15 @@ mod tests {
         let n = |size| NonZeroU16::new(size).unwrap();
         let make = || Parser::new_with_callbacks(n(4), n(5), 24, Titles::default());
         // Whole screen or a region, then a letter, a wide one or nothing in the last column.
-        for (region, line) in ["\x1b[?6h", "\x1b[2;3r\x1b[?6h", "\x1b[2;3r\x1b[2H"]
-            .into_iter()
-            .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
+        // The last one has a full line in the region too, and the cursor below it.
+        for (region, line) in [
+            "\x1b[?6h",
+            "\x1b[2;3r\x1b[?6h",
+            "\x1b[2;3r\x1b[2H",
+            "\x1b[2;3r\x1b[2Habcde\x1b[4H",
+        ]
+        .into_iter()
+        .flat_map(|r| ["ab\x1b[31mcde\x1b[32m", "abc한", "abcde\x1b[1K"].map(|l| (r, l)))
         {
             let (mut worker, mut attached) = (make(), make());
             worker.process(format!("{region}{line}").as_bytes());
