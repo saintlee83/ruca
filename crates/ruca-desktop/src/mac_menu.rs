@@ -7,7 +7,7 @@ use objc2::{
     runtime::Sel, sel,
 };
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu, NSMenuItem};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use std::cell::{Cell, OnceCell};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
@@ -197,7 +197,7 @@ impl State {
     }
 }
 
-fn submenu(mtm: MainThreadMarker, parent: &NSMenu, label: &str) -> Retained<NSMenu> {
+pub(crate) fn submenu(mtm: MainThreadMarker, parent: &NSMenu, label: &str) -> Retained<NSMenu> {
     let title = NSString::from_str(label);
     let child = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
     let item = NSMenuItem::new(mtm);
@@ -207,17 +207,25 @@ fn submenu(mtm: MainThreadMarker, parent: &NSMenu, label: &str) -> Retained<NSMe
     child
 }
 
-fn native(mtm: MainThreadMarker, menu: &NSMenu, label: &str, action: Sel) {
+/// An item of a standard action, with the key that Command makes a shortcut for it.
+pub(crate) fn native(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    label: &str,
+    action: Sel,
+    key: &str,
+) -> Retained<NSMenuItem> {
     // SAFETY: All callers pass standard single-sender AppKit actions.
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str(label),
             Some(action),
-            ns_string!(""),
+            &NSString::from_str(key),
         )
     };
     menu.addItem(&item);
+    item
 }
 
 impl Bar {
@@ -288,12 +296,24 @@ impl Bar {
             view.addItem(&bar.item(label, Action::Zoom(step)));
         }
         sep(&view);
-        native(mtm, &view, "Toggle Full Screen", sel!(toggleFullScreen:));
+        native(
+            mtm,
+            &view,
+            "Toggle Full Screen",
+            sel!(toggleFullScreen:),
+            "",
+        );
         let windows = submenu(mtm, &root, "Window");
-        native(mtm, &windows, "Minimize", sel!(performMiniaturize:));
-        native(mtm, &windows, "Zoom", sel!(performZoom:));
+        native(mtm, &windows, "Minimize", sel!(performMiniaturize:), "");
+        native(mtm, &windows, "Zoom", sel!(performZoom:), "");
         sep(&windows);
-        native(mtm, &windows, "Bring All to Front", sel!(arrangeInFront:));
+        native(
+            mtm,
+            &windows,
+            "Bring All to Front",
+            sel!(arrangeInFront:),
+            "",
+        );
         app.setWindowsMenu(Some(&windows));
         let help = submenu(mtm, &root, "Help");
         for (label, action) in [
