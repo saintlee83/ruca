@@ -15,7 +15,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime},
 };
@@ -330,6 +330,40 @@ fn store(dir: &Dir, folder: &Path) -> io::Result<String> {
     Ok(activity::hashed(&folder.join(id.to_string())))
 }
 
+/// Whether the way to `path`, with its links followed, goes through `folder`. Who may write there
+/// can lead it anywhere, so where it ends now says nothing.
+fn passes(path: &Path, folder: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let folder = folder.metadata()?;
+    let (mut at, mut links) = (PathBuf::new(), 0);
+    let mut ways = vec![std::path::absolute(path)?];
+    while let Some(way) = ways.pop() {
+        let mut parts = way.components();
+        let Some(part) = parts.next() else { continue };
+        ways.push(parts.as_path().to_owned());
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            _ => at.push(part),
+        }
+        let meta = at.symlink_metadata()?;
+        if meta.is_symlink() {
+            links += 1;
+            if links > 40 {
+                return Err(invalid("Too many links lead to Ruca's own data."));
+            }
+            ways.push(at.read_link()?);
+            at.pop();
+        } else if (meta.dev(), meta.ino()) == (folder.dev(), folder.ino()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Looks at one path after the other, in their order, from the folder that was opened.
 struct Walk<'a> {
     dir: &'a Dir,
@@ -441,10 +475,9 @@ impl Snapshots {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
-        let profile = crate::canonical_path(profile)?;
         // An agent that may only write here could make Git run a command of its own, by the
         // configuration of the snapshots.
-        if profile.starts_with(&folder) {
+        if passes(profile, &folder)? {
             return Err(invalid(
                 "Ruca keeps its own data in this folder, where an agent can change it.",
             ));
@@ -485,6 +518,7 @@ impl Snapshots {
         }
         let index_lock = folder.join(format!("{index}.lock"));
 
+        let profile = crate::canonical_path(profile)?;
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
         // It can have got access rules from the profile's folder.

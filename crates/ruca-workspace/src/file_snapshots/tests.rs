@@ -663,9 +663,29 @@ fn what_has_access_rules_is_left_alone() {
 fn a_profile_in_the_workspace_keeps_no_snapshots() {
     let f = Fixture::new();
     f.write(".gitignore", "/own/");
-    let snapshots = Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
-    let error = snapshots.err().unwrap();
-    assert!(error.to_string().contains("own data"), "{error}");
+    // An agent can also put a link in its place, which leads out of the folder.
+    let outside = f.root.path().join("outside");
+    fs::create_dir_all(outside.join("profile")).unwrap();
+    fs::create_dir(f.at("own")).unwrap();
+    symlink(&outside, f.at("own/moved")).unwrap();
+    symlink(f.at("own/moved"), f.root.path().join("link")).unwrap();
+    for profile in [
+        f.at("own/profile"),
+        f.at("own/moved/profile"),
+        f.at("own/../../outside/profile"),
+        f.root.path().join("link/profile"),
+    ] {
+        let snapshots = Snapshots::open(&profile, &f.at(""), soon());
+        let error = snapshots.err().unwrap();
+        assert!(error.to_string().contains("own data"), "{error}");
+    }
+    // Another link leads there without the folder.
+    let link = f.root.path().join("beside");
+    symlink("work/../outside", &link).unwrap();
+    assert!(Snapshots::open(&link.join("profile"), &f.at(""), soon()).is_err());
+    fs::remove_file(&link).unwrap();
+    symlink("./outside", &link).unwrap();
+    drop(Snapshots::open(&link.join("profile"), &f.at(""), soon()).unwrap());
 }
 
 #[test]
