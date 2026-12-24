@@ -72,6 +72,19 @@ fn serialize_path<S: serde::Serializer>(path: &Path, out: S) -> Result<S::Ok, S:
 fn db_err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e)
 }
+/// Repeats a write while the disk is full or another process holds the database: neither may end
+/// a running turn or lose what its agent said.
+fn outlast<T>(mut write: impl FnMut() -> rusqlite::Result<T>) -> io::Result<T> {
+    use rusqlite::ErrorCode::{DatabaseBusy, DiskFull};
+    loop {
+        match write() {
+            Err(e) if matches!(e.sqlite_error_code(), Some(DiskFull | DatabaseBusy)) => {
+                thread::sleep(Duration::from_millis(250));
+            }
+            done => return done.map_err(db_err),
+        }
+    }
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -110,6 +123,40 @@ pub struct Info {
     pub exit_code: Option<u32>,
     pub created_ms: u64,
     pub error: Option<String>,
+}
+impl Info {
+    /// Whether it may run, but its record cannot be read to tell where.
+    pub fn unplaced(&self) -> bool {
+        self.cwd.as_os_str().is_empty()
+            && matches!(self.state, State::Starting | State::Running | State::Lost)
+    }
+
+    /// Stands in for a session whose record cannot be read, so that it neither hides the
+    /// others nor goes missing.
+    fn unreadable(id: Uuid, directory: &Path, error: &io::Error) -> Self {
+        // Its owner holds this for as long as it runs.
+        let owner = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(directory.join("owner.lock"));
+        let state = match owner.map(|lock| lock.try_lock()) {
+            Ok(Ok(())) => State::Failed,
+            Ok(Err(fs::TryLockError::WouldBlock)) => State::Running,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::Failed,
+            _ => State::Lost,
+        };
+        Self {
+            id,
+            cwd: PathBuf::new(),
+            title: "Unreadable session".into(),
+            state,
+            exit_code: None,
+            created_ms: 0,
+            error: Some(format!(
+                "The record of this session cannot be read: {error}"
+            )),
+        }
+    }
 }
 pub struct Snapshot {
     pub revision: u64,
@@ -277,6 +324,16 @@ impl Store {
         let db = connect(&directory.join("session.sqlite3"), false)?;
         Session::from_db(id, directory, db)
     }
+    /// Every session, for who has to know all that run in a folder. It fails when one may run
+    /// and cannot tell where.
+    pub fn placed(&self) -> io::Result<Vec<Info>> {
+        let mut rows = self.list()?;
+        match rows.iter_mut().find(|row| row.unplaced()) {
+            Some(row) => Err(io::Error::other(row.error.take().unwrap_or_default())),
+            None => Ok(rows),
+        }
+    }
+    /// Every session, newest first. One whose record cannot be read is listed without a folder.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         Ok(self
             .list_with(|_| Ok(()))?
@@ -310,7 +367,7 @@ impl Store {
         })
     }
 
-    fn list_with<T>(
+    fn list_with<T: Default>(
         &self,
         extra: impl Fn(&Session) -> io::Result<T>,
     ) -> io::Result<Vec<(Info, T)>> {
@@ -325,8 +382,13 @@ impl Store {
                 continue;
             };
             // Published directories always have a complete schema.
-            let session = self.open(id)?;
-            result.push((session.info()?, extra(&session)?));
+            let read = self
+                .open(id)
+                .and_then(|session| Ok((session.info()?, extra(&session)?)));
+            result.push(read.unwrap_or_else(|e| {
+                let info = Info::unreadable(id, &entry.path(), &e);
+                (info, T::default())
+            }));
         }
         result.sort_by_key(|(i, _)| std::cmp::Reverse((i.created_ms, i.id)));
         Ok(result)

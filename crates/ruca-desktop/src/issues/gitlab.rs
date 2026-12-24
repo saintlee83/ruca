@@ -78,6 +78,8 @@ struct Item {
     reference: String,
     iid: Option<u64>,
     head: Option<String>,
+    /// The commits may come from another project.
+    fork: bool,
     updated: Option<jiff::Timestamp>,
     meta: String,
     url: Option<String>,
@@ -158,6 +160,8 @@ fn parse(kind: Kind, item: &Value) -> io::Result<Item> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        fork: item["source_project_id"].as_u64().is_none()
+            || item["source_project_id"] != item["target_project_id"],
         updated: string(&item["updated_at"]).parse().ok(),
         meta: meta.join("  ·  "),
         url,
@@ -627,10 +631,25 @@ impl Item {
         if kind == Kind::MergeRequests {
             branch = branch.replacen("issue-", "mr-", 1);
         }
+        let mut task = super::workspaces::Task::linked(self.url.as_deref());
+        if kind == Kind::MergeRequests
+            && let Some(task) = &mut task
+        {
+            // The list only holds merge requests of the project at the origin.
+            let page = url::Url::parse(&task.url).ok();
+            let repo = page.as_ref().and_then(|url| url.path().split("/-/").next());
+            task.review = Some(super::workspaces::Review {
+                repo: repo.unwrap_or_default().trim_matches('/').to_owned(),
+                number,
+                head: self.head.clone(),
+                fork: self.fork,
+                remote: Some("origin"),
+            });
+        }
         Start {
             branch,
             prompt,
-            task: super::workspaces::Task::linked(self.url.as_deref()),
+            task,
         }
     }
 }
@@ -654,6 +673,7 @@ mod tests {
             1,
             &json!({
                 "items":[{"id":3210,"iid":42,"title":"Merge 버그 fix","state":"opened","labels":["ux"],
+                    "sha":"a".repeat(40),"source_project_id":5,"target_project_id":5,
                     "author":{"username":"lin"},"description":"한".repeat(7000),
                     "web_url":"https://gitlab.example.org/team/project/-/merge_requests/42"}],
                 "nextPage":2, "totalCount":39
@@ -669,6 +689,20 @@ mod tests {
         assert_eq!(start.branch, "mr-42-merge-fix");
         assert!(start.prompt.len() <= super::super::PROMPT_LIMIT);
         assert!(start.prompt.starts_with("Work on GitLab merge request !42"));
+        let task = start.task.unwrap();
+        assert!(task.is_gitlab());
+        let review = task.review.unwrap();
+        assert_eq!(review.repo, "team/project");
+        assert_eq!(review.head, Some("a".repeat(40)));
+        assert_eq!((review.number, review.remote), (42, Some("origin")));
+        assert!(!review.fork);
+        for (source, fork) in [(json!(6), true), (Value::Null, true), (json!(5), false)] {
+            let raw = json!({"iid":1,"source_project_id":source,"target_project_id":5});
+            assert_eq!(parse(Kind::MergeRequests, &raw)?.fork, fork);
+        }
+        let issue = json!({"iid":3,"web_url":"https://gitlab.example.org/team/project/-/issues/3"});
+        let issue = parse(Kind::Issues, &issue)?.start(Kind::Issues, 3);
+        assert!(issue.task.unwrap().review.is_none());
         let todo = parse(
             Kind::Todos,
             &json!({"project":{"path_with_namespace":"other/app"},

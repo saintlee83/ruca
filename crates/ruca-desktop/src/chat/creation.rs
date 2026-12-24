@@ -16,7 +16,7 @@ impl Made {
         cwd: &Path,
         provider: Provider,
         model: Option<String>,
-        codex: Option<&Selection>,
+        reasoning: Option<&Selection>,
         permission: Option<&str>,
     ) -> io::Result<Uuid> {
         let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -30,8 +30,11 @@ impl Made {
             // The composer may have been set otherwise since the first try.
             if provider != Provider::Codex {
                 chats.options(id, Some(model), Some(None))?;
+                if let Some(pick) = reasoning.filter(|_| provider == Provider::Copilot) {
+                    chats.pick_effort(id, pick)?;
+                }
             } else {
-                if let Some(pick) = codex {
+                if let Some(pick) = reasoning {
                     chats.pick_codex(Some(id), pick)?;
                 }
                 chats.options(id, None, Some(None))?;
@@ -40,7 +43,7 @@ impl Made {
             return Ok(id);
         }
         if provider == Provider::Codex {
-            let id = chats.create_interactive_codex(cwd, codex, permission)?;
+            let id = chats.create_interactive_codex(cwd, reasoning, permission)?;
             *made = Some(id);
             return Ok(id);
         }
@@ -48,6 +51,9 @@ impl Made {
         *made = Some(id);
         if model.is_some() {
             chats.options(id, Some(model), None)?;
+        }
+        if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
+            chats.pick_effort(id, pick)?;
         }
         if permission.is_some() {
             chats.set_permission(id, permission)?;
@@ -101,13 +107,13 @@ mod tests {
         let root = tempfile::tempdir()?;
         let sessions = Store::at(&root.path().join("profile"))?;
         let chats = sessions.chats()?;
-        for provider in [Provider::Claude, Provider::Codex] {
+        for provider in [Provider::Claude, Provider::Codex, Provider::Copilot] {
             let made = Made::default();
-            let open = |provider, model: &str, permission| {
+            let open = |provider, model: &str, effort: Option<&str>, permission| {
                 let model = Some(model.to_owned());
                 let pick = Selection {
                     model: model.clone(),
-                    effort: None,
+                    effort: effort.map(str::to_owned),
                 };
                 made.clone().chat(
                     &chats,
@@ -118,18 +124,21 @@ mod tests {
                     permission,
                 )
             };
-            let first = open(provider, "one", None)?;
+            // Only Copilot takes any level for any model.
+            let level = |effort| Some(effort).filter(|_| provider == Provider::Copilot);
+            let first = open(provider, "one", level("high"), None)?;
             chats.options(first, None, Some(Some("Old goal".into())))?;
             let before = chats.list()?.len();
             // What the composer shows by then counts, and nothing is left of the first try.
-            assert_eq!(open(provider, "two", Some("ask"))?, first);
+            assert_eq!(open(provider, "two", level("low"), Some("ask"))?, first);
             assert_eq!(chats.list()?.len(), before);
             let options = chats.options(first, None, None)?;
             assert_eq!(options.model.as_deref(), Some("two"));
             assert_eq!(options.permission.as_deref(), Some("ask"));
             assert_eq!(options.goal, None);
+            assert_eq!(options.reasoning_effort.as_deref(), level("low"));
             // Another agent cannot go on in it.
-            assert_ne!(open(Provider::Gemini, "two", None)?, first);
+            assert_ne!(open(Provider::Gemini, "two", None, None)?, first);
         }
         Ok(())
     }

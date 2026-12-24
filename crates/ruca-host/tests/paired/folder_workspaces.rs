@@ -303,7 +303,9 @@ async fn folder_update_is_scoped_atomic_and_preserves_effective_metadata_across_
     assert!(selected[0].selected);
     assert_eq!(
         store
-            .find_references(url, None, Some(&edit.path), true, 1)?
+            .find_references(url, None, Some(&edit.path), true, 1, |_, error| {
+                error.map_or(Ok(()), Err)
+            })?
             .0
             .len(),
         1

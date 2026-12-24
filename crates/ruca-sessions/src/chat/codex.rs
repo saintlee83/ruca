@@ -126,22 +126,31 @@ pub(super) fn read_effort(
     chat: Uuid,
     model: Option<&str>,
 ) -> io::Result<Option<String>> {
-    if efforts(model).is_empty() || !has_table(db, "chat_codex_effort")? {
+    if !has_table(db, "chat_codex_effort")? {
         return Ok(None);
     }
     let value = db
         .query_row(
-            "SELECT effort FROM chat_codex_effort WHERE chat=? AND model=?",
+            "SELECT effort,(SELECT provider FROM chats WHERE id=chat) FROM chat_codex_effort
+             WHERE chat=? AND model=?",
             params![chat.to_string(), model],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(db_err)?;
-    Ok(value.filter(|e| supports(model, e)))
+    // Only Copilot knows its levels. It checks the one chosen before each turn.
+    Ok(value
+        .filter(|(e, provider)| provider.as_deref() == Some("copilot") || supports(model, e))
+        .map(|(effort, _)| effort))
 }
 
 pub(super) fn write_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io::Result<()> {
     pick.validate()?;
+    store_effort(db, chat, pick)
+}
+
+/// Keeps a level that is checked already, or is Copilot's.
+pub(super) fn store_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io::Result<()> {
     if let Some(effort) = &pick.effort {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS chat_codex_effort(
@@ -212,7 +221,7 @@ impl Chats {
 
     /// An effort-only edit must not revert a model selected by another
     /// client while the picker was open.
-    pub fn pick_codex_effort(&self, chat: Uuid, pick: &Selection) -> io::Result<()> {
+    pub fn pick_effort(&self, chat: Uuid, pick: &Selection) -> io::Result<()> {
         self.change_options(chat, None, None, Some(pick)).map(drop)
     }
 
@@ -442,7 +451,7 @@ mod tests {
         let updated = chats.options(id, None, Some(Some("ongoing".into())))?;
         assert_eq!(updated.reasoning_effort.as_deref(), Some("ultra"));
         chats.options(id, Some(Some("gpt-5.5".into())), None)?;
-        assert!(chats.pick_codex_effort(id, &first).is_err());
+        assert!(chats.pick_effort(id, &first).is_err());
         assert_eq!(
             chats.options(id, None, None)?.model.as_deref(),
             Some("gpt-5.5")

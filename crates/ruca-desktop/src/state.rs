@@ -63,6 +63,9 @@ pub struct Saved {
     /// Local branch comparison choices for each reviewed workspace.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub review_comparisons: BTreeMap<String, crate::review::Selection>,
+    /// What a newer Ruca wrote here, kept for it.
+    #[serde(flatten)]
+    pub newer: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What the settings tab edits.
@@ -338,6 +341,9 @@ pub struct Settings {
     pub terminal_application: String,
     /// Orca's Terminal shell: a program in place of the default shell, and its arguments.
     pub terminal_shell: String,
+    /// The program typed before Default shell was chosen, for a change back.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unused_shell: String,
     pub shell_arguments: String,
     /// Orca's terminal interaction: OSC 52 clipboard writes, Right-click to paste, and the
     /// characters that end a word.
@@ -363,6 +369,9 @@ pub struct Settings {
     pub terminal_light_theme: String,
     pub custom_terminal_themes: Vec<crate::terminal_themes::CustomTheme>,
     pub terminal_overrides: Vec<(String, String)>,
+    /// What a newer Ruca wrote here, kept for it.
+    #[serde(flatten)]
+    pub newer: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -604,6 +613,7 @@ impl Default for Settings {
             middle_click: "open".to_owned(),
             terminal_application: String::new(),
             terminal_shell: String::new(),
+            unused_shell: String::new(),
             shell_arguments: String::new(),
             osc52_clipboard: true,
             right_click_paste: false,
@@ -620,6 +630,7 @@ impl Default for Settings {
             terminal_light_theme: String::new(),
             custom_terminal_themes: vec![],
             terminal_overrides: vec![],
+            newer: Default::default(),
         }
     }
 }

@@ -157,27 +157,13 @@ fn a_created_workspace_is_told_to_plugins_once() -> io::Result<()> {
             panic!("{:?}", app.creation_error)
         };
         expected.push(serde_json::json!(made.workspace.path));
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let read = ruca_plugins::Action::Run {
-                plugin: "acme.log".into(),
-                command: "read".into(),
-                args: "null".into(),
-            };
-            let seen = ruca_plugins::run(&app.store, read)?["value"].clone();
-            if seen
-                .as_array()
-                .is_some_and(|seen| seen.len() >= expected.len())
-            {
-                assert_eq!(seen, serde_json::json!(expected));
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the plugin was never told: {seen}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let read = ruca_plugins::Action::Run {
+            plugin: "acme.log".into(),
+            command: "read".into(),
+            args: "null".into(),
+        };
+        let seen = ruca_plugins::run(&app.store, read)?["value"].clone();
+        assert_eq!(seen, serde_json::json!(expected));
     }
     Ok(())
 }
@@ -426,6 +412,62 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
     assert!(app.workspaces.iter().any(|w| w.path == path));
     assert_eq!(fs::read_to_string(path.join("notes"))?, "local content");
     assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_window_asked_to_close_lets_git_finish_a_checkout_but_not_a_fetch() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let request = asked(&app, "kept");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let made = app.store.create_worktree(&request.project, "kept", None)?;
+    let progress = Progress::default();
+    progress.begin(Phase::Fetching, &ctx)?;
+    app.creation = Some(Creation {
+        project: request.project,
+        branch: "kept".into(),
+        progress: progress.clone(),
+        opening: request.opening,
+        argv: vec![],
+        title: None,
+        result: job::Job::start(&ctx, move || {
+            rx.recv().unwrap();
+            Ok((made, None))
+        }),
+    });
+    app.next = Some(Navigation::Close);
+    assert!(!app.finishes_checkout(&ctx, false) && !progress.cancelled());
+    progress.begin(Phase::CheckingOut, &ctx)?;
+    app.finish_navigation(&ctx);
+    assert!(app.creation.is_some() && progress.cancelled());
+    assert!(matches!(app.next, Some(Navigation::Close)));
+    // A second request does not wait for a hook that never ends.
+    assert!(!app.finishes_checkout(&ctx, true));
+    tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.finishes_checkout(&ctx, false) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.creation.is_none() && app.session_starts.is_empty());
+    assert!(matches!(app.next, Some(Navigation::Close)));
+    Ok(())
+}
+
+#[test]
+fn a_workspace_goes_into_a_directory_that_is_not_there_yet() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    app.settings.workspace_directory = temp.path().join("workspaces").display().to_string();
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "topic");
+    request.path = crate::workspace_destination(&app.settings, &request.project, "topic");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(temp.path().join("workspaces/repo/topic/notes").exists());
     Ok(())
 }
 
@@ -715,5 +757,31 @@ fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<
     h.input_mut().events.push(egui::Event::PointerMoved(below));
     h.run_steps(1);
     assert_eq!(drop(&mut h), "Read @notes @notes ");
+    Ok(())
+}
+
+#[test]
+fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::Result<()> {
+    use crate::state::{SavedTab, SavedTabs};
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let request = asked(&app, "issue-7");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    let path = made.workspace.path.clone();
+    let strip = SavedTabs {
+        tabs: vec![SavedTab::File("notes".into())],
+        ..Default::default()
+    };
+    let key = path.to_str().unwrap().to_owned();
+    app.saved.workspaces.insert(key, strip);
+    app.open_created(&ctx, *made);
+    assert_eq!(app.workspace.as_ref(), Some(&path));
+    let old = |tab: &Tab| matches!(tab, Tab::File(_));
+    assert!(!app.benches[&path].list.iter().any(old));
     Ok(())
 }
