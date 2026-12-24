@@ -1,7 +1,7 @@
 //! Orca's cards for what an agent asks in a running turn: leave to use a tool, its questions, and
 //! what its MCP servers ask for.
 //! The oldest one waits over the composer; what became of the others stands under their turn.
-use super::{Uuid, appearance, controls, egui, hidden, plan::Text};
+use super::{Provider, Uuid, appearance, controls, egui, hidden, plan::Text};
 use crate::{
     icons::{self, Icon},
     job::Job,
@@ -161,6 +161,7 @@ impl Asks {
         ui: &mut Ui,
         sessions: &Store,
         chat: Option<Uuid>,
+        agent: Provider,
         text: &mut Text<'_>,
     ) -> bool {
         let mut sent = false;
@@ -205,7 +206,7 @@ impl Asks {
                 answer = match &mut card.shown {
                     Shown::Tool(tool) => {
                         about_tool(ui, tool, card.subagent);
-                        tool_answer(ui, tool, &mut card.instead, ready)
+                        tool_answer(ui, tool, agent, &mut card.instead, ready)
                     }
                     Shown::Plan(plan) => {
                         about_plan(ui, plan, card.item, card.subagent, text);
@@ -323,7 +324,13 @@ fn about_tool(ui: &mut Ui, tool: &Tool, subagent: bool) {
     });
 }
 
-fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> Option<Answer> {
+fn tool_answer(
+    ui: &mut Ui,
+    tool: &Tool,
+    agent: Provider,
+    instead: &mut String,
+    ready: bool,
+) -> Option<Answer> {
     const TURN: &str = "Allow for the rest of this turn";
     if !tool.turn.is_empty() {
         scroll(ui, "covers", 72.0, |ui| {
@@ -336,10 +343,10 @@ fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> O
         });
     }
     let turn = (!tool.turn.is_empty()).then_some(TURN);
-    let hint = "Or tell Claude what to do instead…";
+    let hint = format!("Or tell {agent:?} what to do instead…");
     let instead = tool.words.then_some(instead);
     if !tool.once {
-        let words = [TURN, "Deny", hint, "Deny and send"];
+        let words = [TURN, "Deny", &hint, "Deny and send"];
         let answer = choice(ui, words, None, instead, ready)?;
         return Some(if answer == Answer::Once {
             Answer::Turn
@@ -347,7 +354,7 @@ fn tool_answer(ui: &mut Ui, tool: &Tool, instead: &mut String, ready: bool) -> O
             answer
         });
     }
-    let words = ["Allow", "Deny", hint, "Deny and send"];
+    let words = ["Allow", "Deny", &hint, "Deny and send"];
     choice(ui, words, turn, instead, ready)
 }
 
@@ -462,7 +469,7 @@ fn questions(
         }
     });
     const TYPED: &str = "Type your answer";
-    ui.horizontal(|ui| {
+    let typed = |ui: &mut Ui| {
         if !question.many
             && !question.options.is_empty()
             && ui.radio(draft.typed, "Other").clicked()
@@ -479,7 +486,10 @@ fn questions(
                 draft.options.clear();
             }
         }
-    });
+    };
+    if question.other {
+        ui.horizontal(typed);
+    }
     ui.add_space(4.0);
     let answered = draft.answered();
     let mut answer = None;

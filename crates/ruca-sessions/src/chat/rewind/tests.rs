@@ -19,6 +19,7 @@ impl Fixture {
         let chat = chats.create(root.path(), Provider::Claude)?;
         chats.db.execute_batch(
             "CREATE TABLE stopped_turns(session TEXT PRIMARY KEY);
+             CREATE TABLE chat_send_now(session TEXT PRIMARY KEY, asked INTEGER NOT NULL);
              CREATE TABLE chat_usage_limits(session TEXT PRIMARY KEY, resets INTEGER, auto INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE chat_question_turns(session TEXT PRIMARY KEY);
              CREATE TABLE chat_questions(item TEXT PRIMARY KEY,session TEXT NOT NULL);
@@ -179,6 +180,7 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
         }
         f.sql("INSERT INTO stopped_turns VALUES(?)", [&session]);
         f.sql("INSERT INTO chat_dock_cleared VALUES(?,'call')", [&session]);
+        f.sql("INSERT INTO chat_send_now VALUES(?,1)", [&session]);
         f.sql(
             "INSERT INTO chat_usage_limits(session) VALUES(?)",
             [&session],
