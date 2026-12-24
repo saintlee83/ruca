@@ -1,0 +1,142 @@
+use super::*;
+use crate::{settings::Pane, tests::window};
+use egui_kittest::{Harness, kittest::Queryable};
+
+fn open(h: &mut Harness<'_, Desktop>, project: &Project) {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_settings(&ctx, None);
+    h.state_mut().open_project_page(project.clone());
+    h.run_steps(3);
+}
+
+fn page<'a>(h: &'a mut Harness<'_, Desktop>) -> &'a mut ProjectPage {
+    h.state_mut().settings_project.as_mut().unwrap()
+}
+
+#[test]
+fn leaving_a_project_page_by_any_way_saves_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let name = |h: &Harness<'_, Desktop>| h.state().store.get(&project.path).unwrap().name;
+    open(&mut h, &project);
+    page(&mut h).name = "First".into();
+    h.get_by_label(Pane::Appearance.title()).click();
+    h.run_steps(3);
+    assert!(h.state().settings_project.is_none());
+    assert_eq!(name(&h), "First");
+    assert_eq!(h.state().projects[0].name, "First");
+
+    open(&mut h, &project);
+    page(&mut h).name = "Second".into();
+    h.state_mut().page = Page::Tasks;
+    h.run_steps(3);
+    assert_eq!(name(&h), "Second");
+
+    // A page left as it was writes nothing, whatever changed since.
+    let now = h.state().projects[0].clone();
+    open(&mut h, &now);
+    h.state().store.rename_project(&project.path, "Elsewhere")?;
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(name(&h), "Elsewhere");
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
+fn what_is_refused_on_leaving_comes_back_with_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    open(&mut h, &project);
+    let missing = root.path().join("no-such-program").display().to_string();
+    page(&mut h).formatter.program.clone_from(&missing);
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert!(h.state().page != Page::Settings);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("correct this: Name the files"), "{said}");
+    open(&mut h, &project);
+    assert_eq!(page(&mut h).formatter.program, missing);
+    // Put right, it goes without a word.
+    page(&mut h).formatter.program.clear();
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(h.state().error, None);
+    assert!(h.state().unsaved_projects.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
+    use ruca_workspace::formatter::Formatter;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = h.state().projects[0].clone();
+    let program = root.path().join("upper");
+    std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    let chosen = Formatter::selected(&program, vec![], vec!["*.txt".into()])?;
+    let store = h.state().store.clone();
+    store.set_formatter(&project.path, Some(chosen.clone()))?;
+    std::fs::write(&program, "#!/bin/sh\ncat\n")?;
+
+    open(&mut h, &project);
+    assert!(page(&mut h).formatter.changed);
+    page(&mut h).name = "Renamed".into();
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    assert_eq!(store.get(&project.path)?.name, "Renamed");
+    assert!(store.formatter(&project.path)? == Some(chosen.clone()));
+
+    // Nor does another word beside it.
+    open(&mut h, &project);
+    page(&mut h).formatter.arguments = "--check".into();
+    h.get_by_label("Close settings").click();
+    h.run_steps(3);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("not the one that was chosen"), "{said}");
+    assert!(store.formatter(&project.path)? == Some(chosen.clone()));
+
+    open(&mut h, &project);
+    assert_eq!(page(&mut h).formatter.arguments, "--check");
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    assert_eq!(h.state().error, None);
+    assert!(store.formatter(&project.path)? != Some(chosen));
+    assert!(!page(&mut h).formatter.changed);
+    Ok(())
+}
+
+#[test]
+fn a_preset_without_a_name_is_not_dropped() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let folder = root.path().join("repo");
+    std::fs::create_dir(&folder)?;
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&folder)
+        .status()?;
+    assert!(made.success());
+    let project = h.state().store.add(&folder)?;
+    h.state_mut().projects.push(project.clone());
+    open(&mut h, &project);
+    let typed = [("app", "src"), ("", "docs")];
+    page(&mut h).presets = typed.map(|(n, d)| (n.to_owned(), d.to_owned())).into();
+    h.state_mut().leave_project_page();
+    let said = h.state().error.clone().unwrap_or_default();
+    assert!(said.contains("a name of its own"), "{said}");
+    let store = h.state().store.clone();
+    assert!(
+        store
+            .repo_settings(&project.path)?
+            .sparse_presets
+            .is_empty()
+    );
+    assert_eq!(h.state().unsaved_projects[0].presets.len(), 2);
+    Ok(())
+}
