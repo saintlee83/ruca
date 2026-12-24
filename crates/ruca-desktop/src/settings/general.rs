@@ -1,8 +1,8 @@
 //! General settings, in the same order as the search results. A nested
 //! result can land inside Workspace folder without switching workspaces.
 use super::{
-    Desktop, Pane, RichText, Ui, WORKSPACE_FOLDER, controls, egui, group, nav_row, quiet, row,
-    theme,
+    Desktop, Pane, RichText, Ui, WORKSPACE_FOLDER, controls, egui, group, named, nav_row, quiet,
+    row, theme,
 };
 use crate::updates::Updates;
 
@@ -164,17 +164,23 @@ impl Desktop {
             let width = ui.available_width();
             controls::rule(ui);
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut name)
-                        .id_salt("app-name")
-                        .hint_text("App name")
-                        .desired_width((width - 10.).min(140.0)),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .id_salt("app-name")
+                            .hint_text("App name")
+                            .desired_width((width - 10.).min(140.0)),
+                    ),
+                    "App name",
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut command)
-                        .id_salt("app-command")
-                        .hint_text("Terminal command")
-                        .desired_width((width - 10.).min(220.0)),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut command)
+                            .id_salt("app-command")
+                            .hint_text("Terminal command")
+                            .desired_width((width - 10.).min(220.0)),
+                    ),
+                    "Terminal command",
                 );
                 let ready = !name.trim().is_empty() && !command.trim().is_empty();
                 if ui
@@ -224,10 +230,13 @@ impl Desktop {
             let width = ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Workspace directory").size(14.0));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.workspace_directory)
-                        .hint_text("Ruca's data directory")
-                        .desired_width((width - 12.).clamp(60., 320.)),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.workspace_directory)
+                            .hint_text("Ruca's data directory")
+                            .desired_width((width - 12.).clamp(60., 320.)),
+                    ),
+                    "Workspace directory",
                 );
                 if let Some(folder) =
                     crate::picker::folder(&ui.button("Browse"), "workspace-directory", None)

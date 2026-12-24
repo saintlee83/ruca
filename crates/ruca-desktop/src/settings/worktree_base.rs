@@ -1,6 +1,6 @@
 //! Project settings keep their own search. A choice only updates the base
 //! of this repository, never an unrelated pending settings edit.
-use crate::{controls, job::Job};
+use crate::{controls, job::Job, settings::named};
 use eframe::egui;
 use ruca_workspace::{Project, Store};
 use std::{io, time::Duration};
@@ -136,11 +136,14 @@ impl Picker {
             ui.memory(|m| m.has_focus(id) || (m.had_focus_last_frame(id) && m.focused().is_none()));
         let ime = controls::ime_navigation(ui, &mut self.composing, owns);
         let hint = "Search branches by name...";
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .id(id)
-                .hint_text(hint)
-                .desired_width(f32::INFINITY),
+        let field = named(
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .id(id)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            ),
+            hint,
         );
         controls::keep_ime_focus(&field, self.composing);
         if !field.has_focus() {

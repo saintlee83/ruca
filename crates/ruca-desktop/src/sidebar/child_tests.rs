@@ -269,10 +269,10 @@ fn child_nested_folds_preserve_selection_order_and_reveal_only_the_active_branch
     assert_eq!(h.state().visible_workspace_position(), Some(1));
     let ctx = h.ctx.clone();
     h.state_mut().run_command(&ctx, Command::FocusWorkspaces);
-    assert_eq!(h.state().list_cursor, Some(1));
+    assert_eq!(h.state().list_position(), Some(1));
     h.key_press(Key::ArrowDown);
     h.run_steps(2);
-    assert_eq!(h.state().list_cursor, Some(2));
+    assert_eq!(h.state().list_position(), Some(2));
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(h.state().list_cursor.is_none());
@@ -461,4 +461,157 @@ fn child_disclosure_drag_cannot_reparent_the_card_behind_it() -> io::Result<()> 
     );
     assert!(h.state().ordering.is_none() && h.state().error.is_none());
     Ok(())
+}
+
+#[test]
+fn the_list_s_keyboard_stays_on_its_workspace_when_the_list_changes() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (app, root) = tree(temp.path())?;
+    let mut h = paint(app);
+    let other = root.join("other");
+    let at = |h: &Window| h.state().list_position();
+    let row = h
+        .state()
+        .card_order
+        .iter()
+        .find(|(_, path)| *path == other)
+        .cloned();
+    h.state_mut().list_cursor = row.clone();
+    let before = at(&h).unwrap();
+    // A workspace made meanwhile lands above it.
+    let new = root.join("new");
+    fs::create_dir(&new)?;
+    h.state_mut().workspaces.insert(
+        0,
+        Workspace {
+            path: new,
+            branch: Some("New".into()),
+            head: None,
+            is_main: false,
+        },
+    );
+    h.run_steps(2);
+    assert_eq!(at(&h), Some(before + 1));
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    assert!(
+        matches!(h.state_mut().next.take(), Some(Navigation::Workspace(path)) if path == other)
+    );
+    // One that left the list ends it instead of handing the keys to a neighbor.
+    h.state_mut().list_cursor = row;
+    h.state_mut().workspaces.retain(|w| w.path != other);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().list_cursor.is_none() && h.state().next.is_none());
+    Ok(())
+}
+
+/// Two projects, the open one above, and where the second one's header is.
+fn two_projects(root: &Path) -> io::Result<(Window, PathBuf)> {
+    let (mut app, first) = tree(root)?;
+    let second = root.join("second");
+    fs::create_dir(&second)?;
+    let second = app.store.add(&second)?;
+    app.projects = vec![app.project.clone().unwrap(), second.clone()];
+    app.collapsed.insert(second.path.clone());
+    app.collapsed.remove(&first);
+    let h = paint(app);
+    Ok((h, second.path))
+}
+
+#[test]
+fn an_open_project_menu_keeps_to_its_project_when_rows_appear_above() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, second) = two_projects(temp.path())?;
+    h.get_by_label("second").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Hide from Sidebar");
+    let new = h.state().workspace.as_ref().unwrap().join("new");
+    h.state_mut().workspaces.push(Workspace {
+        path: new,
+        branch: Some("New".into()),
+        head: None,
+        is_main: false,
+    });
+    h.run_steps(3);
+    h.get_by_label("Hide from Sidebar").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().settings.hidden_projects,
+        [second.to_string_lossy()]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_project_actions_menu_stays_open_under_the_pointer() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, second) = two_projects(temp.path())?;
+    let header = h.get_by_label("second").rect().center();
+    let go = |h: &mut Window, pos, click: bool| {
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false].into_iter().filter(|_| click) {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(2);
+        }
+    };
+    go(&mut h, header, false);
+    let button = h.get_by_label("Project actions").rect().center();
+    go(&mut h, button, true);
+    let hide = h.get_by_label("Hide from Sidebar").rect().center();
+    go(&mut h, hide, true);
+    assert_eq!(
+        h.state().settings.hidden_projects,
+        [second.to_string_lossy()]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_removed_project_leaves_no_filter_and_shows_when_it_is_added_again() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, second) = two_projects(temp.path())?;
+    let mut app = std::mem::replace(
+        h.state_mut(),
+        Desktop::new(Store::new(temp.path().join("spare")))?,
+    );
+    let key = second.to_string_lossy().into_owned();
+    app.settings.hidden_projects = vec![key.clone()];
+    app.settings.project_filter = vec![key];
+    let project = app.projects[1].clone();
+    app.prompt = Some(Prompt::RemoveProject(project));
+    let mut h =
+        Harness::builder().build_state(|ctx, app: &mut Desktop| app.prompt_dialog(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(2);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.error, None);
+    assert!(app.settings.hidden_projects.is_empty() && app.settings.project_filter.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_that_cannot_open_a_location_says_so() {
+    let mut h = Harness::new(|ctx| crate::toast::show(ctx, &mut None, false));
+    configure_style(&h.ctx);
+    launch_command(&h.ctx, "exit 3; echo", Path::new("/nowhere/notes"));
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while h
+        .query_by_label_contains("Could not open notes. The command ended with")
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the failure was not shown");
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
 }

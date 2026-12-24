@@ -239,7 +239,7 @@ fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path) -> Option<Action> {
     }
     ui.separator();
     if controls::menu_item(ui, Icon::ExternalLink, crate::sidebar::REVEAL).clicked() {
-        crate::sidebar::reveal(&absolute);
+        crate::sidebar::reveal(ui.ctx(), &absolute);
         ui.close();
     }
     submenu(ui, Icon::FolderOpen, "Open in", |ui| {

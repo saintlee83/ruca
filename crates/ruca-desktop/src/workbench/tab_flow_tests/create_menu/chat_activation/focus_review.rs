@@ -83,12 +83,14 @@ fn explorer_search_takes_priority_over_a_held_switcher() -> io::Result<()> {
         );
         h.step();
         h.get_by_label("Switch Tab");
-        // Windows/Linux report physical Ctrl as both ctrl and command.
-        handoff(
-            &mut h,
-            Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT,
-            Key::F,
-        );
+        // Windows/Linux report physical Ctrl as both ctrl and command. On macOS those are two
+        // keys, so there the test gives the search both.
+        let held = Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT;
+        let search = crate::shortcuts::Command::Search;
+        let chord = crate::shortcuts::Chord::of(search, held, Key::F).unwrap();
+        let name = crate::shortcuts::name(search);
+        h.state_mut().settings.shortcuts.insert(name, chord.into());
+        handoff(&mut h, held, Key::F);
         h.step();
         h.input_mut().modifiers = Modifiers::CTRL;
         h.run_steps(4);
