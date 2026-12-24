@@ -138,7 +138,8 @@ def settle(id, reply, message=None):
     tell("permission.replied", session, requestID=id, reply=reply)
     answer.put(reply if reply == "once" or message else "end")
     if reply == "reject":
-        for other in [k for k, v in Server.waiting.items() if v[0] == session]:
+        # The session's other requests, but not its questions.
+        for other in [k for k, v in Server.waiting.items() if v[0] == session and k[:3] == "per"]:
             settle(other, reply)
 
 
