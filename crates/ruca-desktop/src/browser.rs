@@ -32,7 +32,7 @@ mod recovery;
 #[cfg(target_os = "macos")]
 mod upload;
 #[cfg(target_os = "macos")]
-mod zoom;
+pub(crate) mod zoom;
 #[cfg(target_os = "macos")]
 use commands::Action;
 
@@ -437,6 +437,7 @@ pub(crate) struct Page {
     dark: Option<bool>,
     /// The zoom the view was last given.
     zoom: Option<f64>,
+    fit: zoom::Fit,
 }
 
 /// What the page reports: a link that asked for a window, or an address starting or done
@@ -517,6 +518,7 @@ impl Page {
                 self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
                 (self.dark, self.zoom) = (None, None);
+                self.fit = Default::default();
                 self.uploads = Default::default();
                 self.dialogs = Default::default();
             }
@@ -995,7 +997,8 @@ impl Browser {
         let (mut go, mut window) = (false, false);
         let p = crate::theme::palette(ui.ctx());
         use crate::icons::Icon;
-        let zoom = self.zoom(ui.ctx());
+        let (zoom, fits) = (self.own_zoom(ui.ctx()), self.fits(ui.ctx()));
+        let mut fit = fits;
         let site = self.site().map(str::to_owned);
         let mut action = None;
         let (back, forward) = view.map(native::history).unwrap_or_default();
@@ -1096,6 +1099,10 @@ impl Browser {
                                 action = Some(command);
                             }
                         }
+                        let label = egui::Checkbox::new(&mut fit, "Fit to Width");
+                        if ui.add_enabled(site.is_some(), label).changed() {
+                            ui.close();
+                        }
                         // Orca's Viewport Size presets.
                         ui.menu_button("Viewport Size", |ui| {
                             for (label, size) in VIEWPORTS {
@@ -1149,8 +1156,16 @@ impl Browser {
                         }
                     });
                 self.annotate.button(ui, &self.page, has_page && !retry);
-                // Orca's zoom chip: the site's zoom, reset on a click.
-                if (zoom - 1.0).abs() > 0.01
+                // Orca's chips, from the right: Fit to Width and the site's own zoom, each undone
+                // on a click.
+                if fit
+                    && controls::ghost_button(ui, true, "Fit to Width")
+                        .on_hover_text("Stop fitting to width")
+                        .clicked()
+                {
+                    fit = false;
+                }
+                if let Some(zoom) = zoom
                     && controls::ghost_button(ui, true, &format!("{:.0}%", zoom * 100.0))
                         .on_hover_text("Reset zoom")
                         .clicked()
@@ -1207,6 +1222,10 @@ impl Browser {
                 }
             });
         });
+        if fit != fits {
+            self.fit_site(ui.ctx(), fit);
+            ui.ctx().request_repaint();
+        }
         if let Some(action) = action {
             self.apply(ui.ctx(), action);
         }
