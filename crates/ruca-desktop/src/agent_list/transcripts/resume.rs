@@ -52,7 +52,7 @@ pub(crate) fn menu(ui: &mut Ui, row: &Row) -> bool {
     if let Some(log) = &row.log
         && ui.button("Reveal Log").clicked()
     {
-        sidebar::reveal(log);
+        sidebar::reveal(ui.ctx(), log);
         ui.close();
     }
     if ui.button("Copy Session ID").clicked() {

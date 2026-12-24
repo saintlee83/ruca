@@ -69,6 +69,7 @@ impl Visit {
 impl Desktop {
     /// Remember text/terminal focus before a click on the rail or a popup takes it.
     pub(crate) fn settings_frame(&mut self, ctx: &egui::Context) {
+        self.close_left_project();
         // A batch can pause at several dirty files. Keep the original
         // owner and any pending restoration until the entire plan settles.
         if self.page == Page::Settings
@@ -147,7 +148,7 @@ impl Desktop {
         // section and the original return destination, including a task draft.
         if entering || target.is_some() {
             self.settings_pane = target.unwrap_or_default();
-            self.settings_project = None;
+            self.leave_project_page();
             self.settings_sub = None;
             self.plugins.close_page();
             self.settings_target = None;
@@ -233,6 +234,7 @@ impl Desktop {
             .hint_text("Search settings")
             .desired_width(width)
             .show(ui);
+        out.response = super::named(out.response, "Search settings");
         crate::controls::keep_ime_focus(&out.response, self.settings_visit.composing);
         if std::mem::take(&mut self.settings_visit.search) {
             use egui::text::{CCursor, CCursorRange};

@@ -142,3 +142,83 @@ fn a_failed_replacement_cleans_just_its_own_temporary_file() -> io::Result<()> {
     assert!(dir.join(FILE).is_dir());
     Ok(())
 }
+
+#[test]
+fn what_a_newer_ruca_wrote_survives_a_visit_of_this_one() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    h.state_mut().save_state(&ctx);
+    let read = || {
+        io::Result::Ok(serde_json::from_slice::<serde_json::Value>(&fs::read(
+            profile.join(FILE),
+        )?)?)
+    };
+    let mut state = read()?;
+    state["from_tomorrow"] = serde_json::json!({"kept": [1, 2.5]});
+    state["settings"]["choice_of_tomorrow"] = "blue".into();
+    fs::write(profile.join(FILE), serde_json::to_vec(&state)?)?;
+    let mut older = Desktop::new(Store::new(profile.clone()))?;
+    older.settings.show_whitespace = !older.settings.show_whitespace;
+    older.save_state(&ctx);
+    assert!(older.window_writes.stopped.is_none());
+    let written = read()?;
+    assert_ne!(
+        written["settings"]["show_whitespace"],
+        state["settings"]["show_whitespace"]
+    );
+    assert_eq!(written["from_tomorrow"], state["from_tomorrow"]);
+    assert_eq!(written["settings"]["choice_of_tomorrow"], "blue");
+    // A name this version knows is never kept a second time.
+    assert_eq!(older.settings.newer.len() + older.saved.newer.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_printing_terminal_does_not_write_the_state_every_second() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    let path = h.state().workspace.clone().unwrap();
+    let app = h.state_mut();
+    app.window_writes.remember_context(&ctx);
+    let active = |app: &mut Desktop, at: u64| {
+        app.benches.get_mut(&path).unwrap().last_activity_at = Some(at);
+        app.save_state(&ctx);
+        Saved::load(&profile)
+            .0
+            .workspace_tabs(&path)
+            .unwrap()
+            .last_activity_at
+    };
+    app.window_writes.ahead = true;
+    assert_eq!(active(app, 1), Some(1));
+    assert_eq!(active(app, 2), Some(1));
+    // It goes with the next change that counts, and with the last write of the window.
+    app.page = Page::Tasks;
+    assert_eq!(active(app, 3), Some(3));
+    assert_eq!(active(app, 4), Some(3));
+    app.finish_window_writes();
+    assert_eq!(active(app, 4), Some(4));
+    Ok(())
+}
+
+#[test]
+fn quitting_saves_what_a_passing_failure_held_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    let app = h.state_mut();
+    app.window_writes.remember_context(&ctx);
+    let other = lock(&profile)?;
+    app.page = Page::Tasks;
+    app.save_state(&ctx);
+    assert!(app.window_writes.stopped.is_some());
+    drop(other);
+    app.finish_window_writes();
+    assert_eq!(Saved::load(&profile).0.page, Page::Tasks);
+    Ok(())
+}

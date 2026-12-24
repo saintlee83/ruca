@@ -178,6 +178,8 @@ pub(super) struct Pulls {
     on_return: crate::github_refresh::OnReturn,
     pub path: PathBuf,
     rows: Vec<Row>,
+    /// Changes shows only the first page of the open pull requests.
+    more: bool,
     order: table::Order,
     quiet: bool,
     badges: badges::Page,
@@ -210,7 +212,7 @@ enum Read {
 }
 
 enum Reply {
-    List(String, Vec<PullRequest>),
+    List(pull_details::Open),
     Tasks(Page),
     Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
@@ -258,9 +260,79 @@ impl Pulls {
             ..Default::default()
         }
     }
+    /// A new pull request being written, or a write that still has to report.
+    pub(crate) fn holds_work(&self) -> bool {
+        self.draft.is_some() || self.submitting() || self.pending.is_some() && self.read.is_none()
+    }
+    /// Keeps only a page with unfinished work while another workspace is shown.
+    pub(crate) fn park(mut self) -> Option<Self> {
+        self.list_stale = true;
+        self.holds_work().then_some(self)
+    }
+    /// What is left of the page of a removed project: a write that still has to report, then
+    /// its failure. True once there is nothing more to say.
+    pub(crate) fn detached(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.read.is_some() {
+            return true;
+        }
+        if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
+            self.pending = None;
+            match reply {
+                Ok(Reply::Merge(Err(error))) | Err(error) => self.error = Some(error),
+                Ok(_) => self.error = None,
+            }
+        }
+        let waiting = self.pending.is_some();
+        if !waiting && self.error.is_none() {
+            return true;
+        }
+        let mut close = false;
+        egui::Frame::new().inner_margin(12).show(ui, |ui| {
+            ui.heading("Project removed");
+            if let Some(detail) = &self.detail {
+                let rev = detail.revision();
+                ui.label(format!("{} #{}", rev.repo, rev.number));
+            }
+            if let Some(error) = self.error.as_ref().filter(|_| !waiting) {
+                ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
+                close = controls::ghost_button(ui, true, "Close").clicked();
+            } else {
+                ui.spinner();
+                ui.label("Waiting for GitHub to confirm the submitted change…");
+            }
+        });
+        close
+    }
+    #[cfg(test)]
+    pub(crate) fn drafting(path: &Path, title: &str) -> Self {
+        let mut pulls = Self::unloaded_tasks(path);
+        pulls.draft = Some(Draft {
+            title: title.into(),
+            ..Default::default()
+        });
+        pulls
+    }
+    /// A page of owner/repo #7 with a merge that ends as `reply` says.
+    #[cfg(test)]
+    pub(crate) fn merging(
+        path: &Path,
+        ctx: &egui::Context,
+        reply: std::sync::mpsc::Receiver<std::io::Result<()>>,
+    ) -> Self {
+        let mut pulls = Self::unloaded_tasks(path);
+        pulls.detail = Some(detail::tests::sample('a'));
+        pulls.write("Merged".into(), "Not confirmed".into(), ctx, move |_| {
+            reply.recv().unwrap()
+        });
+        pulls
+    }
+    #[cfg(test)]
+    pub(crate) fn draft_title(&self) -> Option<&str> {
+        self.draft.as_ref().map(|draft| draft.title.as_str())
+    }
     pub(crate) fn submit_palette(&mut self, ctx: &egui::Context, text: String) -> bool {
         // Only reads can be replaced. A write in progress still has to report.
-        if self.draft.is_some() || self.pending.is_some() && self.read.is_none() {
+        if self.holds_work() {
             return false;
         }
         self.detail = None;
@@ -339,7 +411,7 @@ impl Pulls {
         self.pending = Some(Job::start(ctx, move || match read {
             Read::List => match request {
                 Some((query, page)) => query.read(&path, page).map(Reply::Tasks),
-                None => pull_details::list(&path).map(|(repo, rows)| Reply::List(repo, rows)),
+                None => pull_details::list(&path).map(Reply::List),
             },
             Read::Pull(number) | Read::ReturnToPull(number) => {
                 pull_details::Header::read(&path, number, repo.as_deref())
@@ -447,11 +519,13 @@ impl Pulls {
             self.quiet = false;
             ctx.request_repaint();
             match reply {
-                Ok(Reply::List(repo, rows)) => {
-                    self.rows = rows
+                Ok(Reply::List(open)) => {
+                    self.more = open.more;
+                    self.rows = open
+                        .rows
                         .into_iter()
                         .map(|pull| Row {
-                            repo: Some(repo.clone()),
+                            repo: Some(open.repo.clone()),
                             ..Row::from(pull)
                         })
                         .collect()
@@ -806,6 +880,13 @@ impl Pulls {
                                 selection = Some((row.number, false));
                             }
                         }
+                        if self.more && self.search.is_none() {
+                            ui.add_space(8.0);
+                            ui.weak(format!(
+                                "Only the first {} open pull requests are shown. Find the others in Tasks.",
+                                self.rows.len()
+                            ));
+                        }
                     });
             });
         if let Some((n, checks)) = selection {
@@ -819,6 +900,45 @@ impl Pulls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_the_workspace_keeps_a_merge_that_has_not_reported_but_no_plain_read() {
+        let ctx = egui::Context::default();
+        let job = || Some(Job::start(&ctx, || Ok(Reply::Merge(Ok(())))));
+        let reading = Pulls {
+            pending: job(),
+            read: Some(Read::List),
+            ..Default::default()
+        };
+        assert!(reading.park().is_none());
+        let merging = Pulls {
+            pending: job(),
+            ..Default::default()
+        };
+        assert!(merging.park().is_some_and(|pulls| pulls.pending.is_some()));
+    }
+
+    #[test]
+    fn a_list_that_is_only_the_first_page_says_so() {
+        use egui_kittest::kittest::Queryable;
+        let row = serde_json::json!({"number": 2, "title":"Save", "user":{"login":"ada"}});
+        let mut ui = egui_kittest::Harness::builder().build_ui_state(
+            |ui, pane: &mut Pulls| {
+                pane.show(ui, true, None);
+            },
+            Pulls {
+                rows: vec![Row::task(&row).unwrap()],
+                more: true,
+                ..Default::default()
+            },
+        );
+        ui.run_steps(2);
+        let note = "Only the first 1 open pull requests are shown. Find the others in Tasks.";
+        ui.get_by_label(note);
+        ui.state_mut().more = false;
+        ui.run_steps(2);
+        assert!(ui.query_by_label(note).is_none());
+    }
 
     #[test]
     fn a_return_during_pr_creation_is_consumed_without_replaying_the_write() {

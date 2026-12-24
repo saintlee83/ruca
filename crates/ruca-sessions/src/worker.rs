@@ -1,9 +1,16 @@
 use super::*;
 use ruca_terminal::PtySession;
+use rusqlite::Transaction;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+/// The bytes of output that could not be saved since the last ones that were, and why.
+type Unsaved = Mutex<Option<(u64, String)>>;
+
+/// How long to wait after a write that failed, as on a full disk.
+const RETRY: Duration = Duration::from_secs(1);
 
 pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
     let owner = fs::File::options()
@@ -32,12 +39,14 @@ pub(super) fn run(mut session: Session, boot: &Bootstrap) -> io::Result<()> {
 fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     #[cfg(windows)]
     bind_process_tree()?;
-    let mut journal = connect(&session.directory.join("session.sqlite3"), false)?;
+    let journal = connect(&session.directory.join("session.sqlite3"), false)?;
     journal.execute_batch("CREATE TABLE IF NOT EXISTS journal_cursor(id INTEGER PRIMARY KEY CHECK(id=1), completed INTEGER NOT NULL); INSERT OR IGNORE INTO journal_cursor VALUES(1,0)").map_err(db_err)?;
     let dirty = Arc::new(AtomicBool::new(true));
     let notify = dirty.clone();
     let position = Arc::new(AtomicU64::new(0));
     let logged = position.clone();
+    let unsaved = Arc::new(Unsaved::default());
+    let missing = unsaved.clone();
     let agent =
         ruca_terminal::agents::program(&boot.argv).and_then(ruca_terminal::agents::agent_id);
     session.bind_activity(boot.interactive_workspace, agent)?;
@@ -60,24 +69,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         &boot.argv,
         boot.interactive_workspace && session.has_keyboard,
         move |bytes| {
-            let tx = journal
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(db_err)?;
-            let lines = bytes.iter().filter(|&&b| b == b'\n').count();
-            if lines != 0 {
-                tx.execute("UPDATE journal_cursor SET completed=completed+?", [lines])
-                    .map_err(db_err)?;
+            // The program goes on when its output cannot be saved. The next snapshot that can
+            // be written names what is missing, and only then are the bytes after it saved.
+            let mut gap = missing.lock().unwrap();
+            if let Some((count, _)) = &mut *gap {
+                *count += bytes.len() as u64;
+            } else if let Err(e) = record(&journal, bytes) {
+                *gap = Some((bytes.len() as u64, e.to_string()));
+            } else {
+                logged.fetch_add(bytes.len() as u64, Ordering::Release);
             }
-            tx.execute("INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",[bytes]).map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
-                [JOURNAL_LIMIT],
-            )
-            .map_err(db_err)?;
-            tx.execute("UPDATE workspace_activity SET last_output_at = ?", [now()])
-                .map_err(db_err)?;
-            tx.commit().map_err(db_err)?;
-            logged.fetch_add(bytes.len() as u64, Ordering::Release);
             Ok(())
         },
         move || {
@@ -112,6 +113,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             )
             .map_err(db_err)?;
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut tree = match pty.process_id() {
+        Some(pid) if !boot.interactive_workspace => {
+            crate::resources::turn_tree::TurnTree::below(pid).ok()
+        }
+        _ => None,
+    };
     // Only a compatible interactive owner opts in. The column remains NULL for
     // background chats and when an older worker starts against the new schema.
     let (start, control) = if session.has_mode_reset && boot.interactive_workspace {
@@ -135,43 +143,65 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // and older databases keep their existing input format.
     let input_sql = if linked {
         "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body FROM input i
-         LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+         LEFT JOIN control_pending c ON c.input_id=i.id WHERE i.id>? ORDER BY i.id LIMIT 1"
     } else if boot.interactive_workspace {
         "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0 FROM input i
-         LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+         LEFT JOIN control_pending c ON c.input_id=i.id WHERE i.id>? ORDER BY i.id LIMIT 1"
     } else {
-        "SELECT id,data,0,NULL,NULL,0,0 FROM input ORDER BY id LIMIT 1"
+        "SELECT id,data,0,NULL,NULL,0,0 FROM input WHERE id>? ORDER BY id LIMIT 1"
     };
     let mut enter_due = None;
     let mut line = terminal_chat::InputLine::default();
+    let mut taken = Vec::new();
+    // No write before this, once one has failed.
+    let mut hold = Instant::now();
+    let mut published = hold;
+    // Where the input modes were reset, until that is saved.
+    let mut reset_at = None;
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(db_err)?;
         if stop {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(tree) = &mut tree {
+                tree.look();
+            }
             let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until && ends_itself(db)? && pty.status()?.is_none() {
                 thread::sleep(Duration::from_millis(20));
             }
             break ("stopped", None);
         }
-        if reset {
+        if reset && Instant::now() >= hold {
             // Claim before capture so a click racing the snapshot stays pending.
-            db.execute("UPDATE session SET reset_pending=0", [])
-                .map_err(db_err)?;
-            snapshot(db, &pty, &position, true)?;
+            let done = db
+                .execute("UPDATE session SET reset_pending=0", [])
+                .map_err(db_err)
+                .and_then(|_| snapshot(db, &pty, &position, &unsaved, true, &mut reset_at));
+            if done.is_err() {
+                dirty.store(true, Ordering::Release);
+                hold = Instant::now() + RETRY;
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(tree) = &mut tree {
+            tree.follow();
         }
         if let Some(error) = pty.take_io_error() {
             return Err(io::Error::other(error));
         }
-        if let Some((rows, cols)) = db
-            .query_row(
-                "SELECT rows,cols FROM size WHERE (rows,cols)<>(?,?)",
-                params![size.0, size.1],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?
+        remove(db, &mut taken, &mut hold);
+        // A size that came with the input is not in the table before that input is removed.
+        if taken.iter().all(|input: &Taken| input.size.is_none())
+            && let Some((rows, cols)) = db
+                .query_row(
+                    "SELECT rows,cols FROM size WHERE (rows,cols)<>(?,?)",
+                    params![size.0, size.1],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?
         {
             pty.resize(rows, cols)?;
             size = (rows, cols);
@@ -180,7 +210,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         for _ in 0..16 {
             // Both remote input and resize use the same FIFO as local keystrokes.
             let input = db
-                .query_row(input_sql, [], |r| {
+                .query_row(input_sql, [taken.last().map_or(0, |t| t.id)], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
@@ -222,30 +252,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             } else {
                 None
             };
-            if remote || pending.is_some() {
-                let tx = db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(db_err)?;
-                if let Some((rows, cols)) = new_size {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO size(id,rows,cols) VALUES(1,?,?)",
-                        params![rows, cols],
-                    )
-                    .map_err(db_err)?;
-                }
-                if let Some(pending) = pending {
-                    tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])
-                        .map_err(db_err)?;
-                }
-                tx.execute("DELETE FROM input WHERE id=?", [id])
-                    .map_err(db_err)?;
-                tx.execute("DELETE FROM control_pending WHERE input_id=?", [id])
-                    .map_err(db_err)?;
-                tx.commit().map_err(db_err)?;
-            } else {
-                db.execute("DELETE FROM input WHERE id=?", [id])
-                    .map_err(db_err)?;
-            }
+            taken.push(Taken {
+                id,
+                remote,
+                size: new_size,
+                pending,
+            });
+            remove(db, &mut taken, &mut hold);
         }
         if exit.is_none()
             && let Some(status) = pty.status()?
@@ -257,20 +270,78 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         {
             break ("exited", Some(code));
         }
-        if dirty.swap(false, Ordering::AcqRel) {
-            snapshot(db, &pty, &position, false)?;
+        if Instant::now() >= hold
+            && (dirty.swap(false, Ordering::AcqRel)
+                || published.elapsed() > RETRY && unsaved.lock().unwrap().is_some())
+        {
+            published = Instant::now();
+            if snapshot(db, &pty, &position, &unsaved, false, &mut reset_at).is_err() {
+                dirty.store(true, Ordering::Release);
+                hold = Instant::now() + RETRY;
+            }
         }
         thread::sleep(Duration::from_millis(35));
     };
-    snapshot(db, &pty, &position, false)?;
+    let last = snapshot(db, &pty, &position, &unsaved, false, &mut reset_at);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(tree) = &mut tree {
+        // Once the agent is gone its children no longer say whose they are.
+        tree.look();
+    }
     drop(pty);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    match tree {
+        Some(tree) if code == Some(0) => tree.leave(),
+        tree => drop(tree),
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
     tx.execute("DELETE FROM input", []).map_err(db_err)?;
-    tx.execute("UPDATE session SET state=?,code=?", params![state, code])
-        .map_err(db_err)?;
+    tx.execute(
+        "UPDATE session SET state=?,code=?,error=coalesce(?,error)",
+        params![state, code, last.err().map(|e| e.to_string())],
+    )
+    .map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+/// Input the program got, while it waits to be removed from the queue.
+struct Taken {
+    id: i64,
+    remote: bool,
+    size: Option<(u16, u16)>,
+    pending: Option<bool>,
+}
+
+/// Removes what the program got. What cannot be removed yet is not sent again.
+fn remove(db: &Connection, taken: &mut Vec<Taken>, hold: &mut Instant) {
+    if taken.is_empty() || Instant::now() < *hold {
+        return;
+    }
+    let removed = (|| -> rusqlite::Result<()> {
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        for input in taken.iter() {
+            if let Some((rows, cols)) = input.size {
+                tx.execute(
+                    "INSERT OR REPLACE INTO size(id,rows,cols) VALUES(1,?,?)",
+                    params![rows, cols],
+                )?;
+            }
+            if let Some(pending) = input.pending {
+                tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])?;
+            }
+            tx.execute("DELETE FROM input WHERE id=?", [input.id])?;
+            if input.remote {
+                tx.execute("DELETE FROM control_pending WHERE input_id=?", [input.id])?;
+            }
+        }
+        tx.commit()
+    })();
+    match removed {
+        Ok(()) => taken.clear(),
+        Err(_) => *hold = Instant::now() + RETRY,
+    }
 }
 
 /// Whether the program asked for time to end what its signal would leave running.
@@ -283,44 +354,94 @@ fn ends_itself(db: &Connection) -> io::Result<bool> {
     .map_err(db_err)
 }
 
+fn record(journal: &Connection, bytes: &[u8]) -> io::Result<()> {
+    let tx = Transaction::new_unchecked(journal, TransactionBehavior::Immediate).map_err(db_err)?;
+    let lines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if lines != 0 {
+        tx.execute("UPDATE journal_cursor SET completed=completed+?", [lines])
+            .map_err(db_err)?;
+    }
+    tx.execute(
+        "INSERT INTO output(end,data) SELECT coalesce(max(end),0)+length(?1),?1 FROM output",
+        [bytes],
+    )
+    .map_err(db_err)?;
+    tx.execute(
+        "DELETE FROM output WHERE end <= (SELECT max(end) FROM output)-?",
+        [JOURNAL_LIMIT],
+    )
+    .map_err(db_err)?;
+    tx.execute("UPDATE workspace_activity SET last_output_at = ?", [now()])
+        .map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+/// Names the output that is missing in the journal and draws the screen after it, so that
+/// every reader goes on in step. Returns what to tell while that is not possible.
+fn name_gap(
+    journal: &Connection,
+    unsaved: &Unsaved,
+    position: &AtomicU64,
+    rows: u16,
+    screen: &[u8],
+) -> Option<String> {
+    let mut gap = unsaved.lock().unwrap();
+    let (count, why) = gap.as_ref()?;
+    let text = format!("Ruca could not save {count} bytes of output: {why}");
+    // The output may have stopped inside a sequence. The notice leaves the screen upwards, so
+    // that a window keeps it above what is drawn next.
+    let mut bytes =
+        format!("\x1b\\\x1b[0m\x1b[r\x1b[{rows}H\r\n[{text}]\r\n\x1b[{rows}S").into_bytes();
+    bytes.extend_from_slice(screen);
+    if record(journal, &bytes).is_err() {
+        return Some(text);
+    }
+    position.fetch_add(bytes.len() as u64, Ordering::Release);
+    *gap = None;
+    None
+}
+
 fn snapshot(
     db: &Connection,
     pty: &PtySession,
     position: &AtomicU64,
+    unsaved: &Unsaved,
     reset: bool,
+    reset_at: &mut Option<u64>,
 ) -> io::Result<()> {
-    let (rows, cols, bytes, position, flags) = pty.with_screen_state(reset, |s, flags| {
+    let (rows, cols, bytes, position, error, flags) = pty.with_screen_state(reset, |s, flags| {
         let (rows, cols) = s.size();
+        let bytes = s.state_formatted().into_bytes();
+        // No output comes in between, as this holds the screen.
+        let error = name_gap(db, unsaved, position, rows.get(), &bytes);
         (
             rows.get(),
             cols.get(),
-            s.state_formatted().into_bytes(),
+            bytes,
             position.load(Ordering::Acquire),
+            error,
             flags,
         )
     });
+    if reset {
+        *reset_at = Some(position);
+    }
+    let mut sql =
+        "UPDATE session SET rows=?,cols=?,screen=?,position=?,error=?,revision=revision+1"
+            .to_owned();
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&rows, &cols, &bytes, &position, &error];
     // New attachments need the live keyboard state even after the negotiation
     // bytes have fallen out of the journal. Keep it atomic with the grid.
-    let sql = match (reset, flags.is_some()) {
-        (true, true) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,reset_at=?4,keyboard_flags=?5"
-        }
-        (false, true) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,keyboard_flags=?5"
-        }
-        (true, false) => {
-            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
-            revision=revision+1,reset_at=?4"
-        }
-        (false, false) => {
-            "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1"
-        }
-    };
-    let values = params![rows, cols, bytes, position, flags];
-    db.execute(sql, &values[..if flags.is_some() { 5 } else { 4 }])
-        .map_err(db_err)?;
+    if flags.is_some() {
+        sql += ",keyboard_flags=?";
+        values.push(&flags);
+    }
+    if reset_at.is_some() {
+        sql += ",reset_at=?";
+        values.push(&*reset_at);
+    }
+    db.execute(&sql, &values[..]).map_err(db_err)?;
+    *reset_at = None;
     Ok(())
 }
 

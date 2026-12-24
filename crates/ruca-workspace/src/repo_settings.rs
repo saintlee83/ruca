@@ -37,6 +37,8 @@ pub(super) struct StoredSettings {
     pub(super) project_group_order: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) shared_issue_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agents_ask_trust: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct PresetMetadata {
@@ -83,17 +85,23 @@ pub(super) fn resolve_base(project: &Project, name: &str) -> io::Result<String> 
             .output()?,
     )
     .map_err(|_| invalid("Invalid Git ref name"))?;
-    let out = git::checked(
-        git::git(&project.path)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{name}^{{commit}}"),
-            ])
-            .output()?,
-    )?;
-    Ok(git::git_line(&out)?.to_owned())
+    let out = git::git(&project.path)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ])
+        .output()?;
+    // All Git says of a name it does not know, or of HEAD before the first commit.
+    if out.stderr.trim_ascii() == b"fatal: Needed a single revision" {
+        return Err(invalid(if name == "HEAD" {
+            "This repository has no commit yet. Make its first commit, then try again.".to_owned()
+        } else {
+            format!("No branch, tag or commit is named {name}")
+        }));
+    }
+    Ok(git::git_line(&git::checked(out)?)?.to_owned())
 }
 
 fn preset_name(name: &str) -> io::Result<&str> {
@@ -209,6 +217,26 @@ impl Store {
             .get(&p.path)
             .map(|s| s.settings.clone())
             .unwrap_or_default())
+    }
+
+    /// Orca's Let agents ask: the project's folders are not marked as trusted for agents.
+    pub fn agents_ask_trust(&self, path: &Path) -> io::Result<bool> {
+        let c = self.catalog()?;
+        let p = &c.projects[project_index(&c.projects, path)?];
+        Ok(c.repo_settings
+            .get(&p.path)
+            .is_some_and(|s| s.agents_ask_trust))
+    }
+
+    pub fn set_agents_ask_trust(&self, path: &Path, ask: bool) -> io::Result<()> {
+        self.change_catalog(|c| {
+            let p = &c.projects[project_index(&c.projects, path)?];
+            c.repo_settings
+                .entry(p.path.clone())
+                .or_default()
+                .agents_ask_trust = ask;
+            Ok(())
+        })
     }
 
     pub(super) fn issue_override(&self, project: &Project) -> io::Result<(Option<String>, bool)> {

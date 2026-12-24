@@ -110,7 +110,7 @@ impl Selection {
     pub(super) fn live(&self, store: &Store, sessions: &Sessions) -> io::Result<Inventory> {
         let mut members = Vec::new();
         for info in sessions
-            .list()?
+            .placed()?
             .into_iter()
             .filter(|i| i.cwd == self.share.session_cwd)
         {

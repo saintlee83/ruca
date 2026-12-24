@@ -5,12 +5,15 @@ mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
 mod options;
+pub(crate) mod picked;
 mod sections;
 mod visibility;
 pub(crate) use card_drop::Placement;
+pub(crate) use deletion::Deletion;
 use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
+mod deletion;
 #[cfg(test)]
 mod drop_tests;
 mod folder;
@@ -67,6 +70,11 @@ pub(crate) struct ProjectPage {
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
     pub shared: Vec<String>,
     pub adding: String,
+    /// The fields as they were read or last saved.
+    pub saved: Option<crate::settings::project::Fields>,
+    /// Orca's Agent folder trust, saved as it is chosen.
+    #[cfg(unix)]
+    pub agents_ask_trust: bool,
 }
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
@@ -93,7 +101,7 @@ impl FormatterFields {
 
     /// The formatter the fields ask for, with the program as it is on disk now.
     // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
-    fn chosen(&self) -> io::Result<Option<Formatter>> {
+    pub(crate) fn chosen(&self) -> io::Result<Option<Formatter>> {
         let words = |text: &str| {
             text.split_whitespace()
                 .map(str::to_owned)
@@ -128,6 +136,7 @@ pub(crate) enum Prompt {
     /// forced deletion where that may override it.
     Delete(Removal, Option<Box<force_delete::ForceDelete>>),
     RemoveProject(Project),
+    DeleteQuickCommand(crate::state::QuickCommand),
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
         target: Option<(PathBuf, bool)>,
@@ -171,7 +180,7 @@ pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") {
 };
 
 /// Shows the folder, or the file in its folder, in the system's file manager.
-pub(crate) fn reveal(path: &Path) {
+pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     let file = path.is_file();
     let mut command;
     if cfg!(target_os = "macos") {
@@ -192,8 +201,25 @@ pub(crate) fn reveal(path: &Path) {
         command = std::process::Command::new("xdg-open");
         command.arg(path.parent().filter(|_| file).unwrap_or(path));
     }
-    // Waited for off the UI thread so the helper process is reaped.
-    std::thread::spawn(move || drop(command.status()));
+    // Explorer reports a failure even when it opened the folder.
+    launch(ctx, command, path, cfg!(windows));
+}
+
+/// Runs `command` off the UI thread, reaps it and says when it could not open `path`.
+fn launch(ctx: &egui::Context, mut command: std::process::Command, path: &Path, spawned: bool) {
+    let ctx = ctx.clone();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let failed = format!("Could not open {}", name.to_string_lossy());
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let why = match command.status() {
+            // An app that ran for a while did open, however it ended.
+            Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
+            Ok(status) => format!("The command ended with {status}."),
+            Err(error) => error.to_string(),
+        };
+        crate::toast::info(&ctx, format!("{failed}. {why}"));
+    });
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.
@@ -226,8 +252,8 @@ pub(crate) const OPEN_IN: &str = "open-in";
 pub(crate) const CUSTOMIZE_APPS: &str = "open-in-customize";
 
 /// Runs a custom app's Terminal command with the path after it, as a shell would.
-fn launch_command(command: &str, path: &Path) {
-    let mut shell = if cfg!(windows) {
+fn launch_command(ctx: &egui::Context, command: &str, path: &Path) {
+    let shell = if cfg!(windows) {
         let mut shell = std::process::Command::new("cmd");
         shell
             .arg("/C")
@@ -242,8 +268,7 @@ fn launch_command(command: &str, path: &Path) {
             .arg(path);
         shell
     };
-    // Waited for off the UI thread so the launcher is reaped.
-    std::thread::spawn(move || drop(shell.status()));
+    launch(ctx, shell, path, false);
 }
 
 /// Orca's Open in submenu: the file manager, the chosen apps, then Customize apps....
@@ -257,7 +282,7 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         "File Manager"
     };
     if controls::menu_item(ui, Icon::FolderOpen, manager).clicked() {
-        reveal(path);
+        reveal(ui.ctx(), path);
         ui.close();
     }
     ui.separator();
@@ -268,14 +293,13 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
         if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
             let mut command = std::process::Command::new(launcher);
             command.arg(path);
-            // Waited for off the UI thread so the launcher is reaped.
-            std::thread::spawn(move || drop(command.status()));
+            launch(ui.ctx(), command, path, false);
             ui.close();
         }
     }
     for (name, command) in &apps.custom {
         if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
-            launch_command(command, path);
+            launch_command(ui.ctx(), command, path);
             ui.close();
         }
     }
@@ -289,7 +313,7 @@ pub(crate) fn open_in_menu(ui: &mut Ui, path: &Path) {
 /// The entries every card, project row and file shares: where it is, Open in, its path.
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
-        reveal(path);
+        reveal(ui.ctx(), path);
         ui.close();
     }
     ui.menu_button("Open in", |ui| open_in_menu(ui, path));
@@ -1817,6 +1841,7 @@ impl Desktop {
         controls::window_drag(ui);
         ui.horizontal_centered(|ui| {
             ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 14.0);
+            self.app_menu_in_row(ui);
             // Orca's app name, which its menu can hide.
             if self.settings.show_app_name {
                 let name = ui.add(
@@ -2392,6 +2417,9 @@ impl Desktop {
         let mut open = None;
         let mut toggle = None;
         let mut order = Vec::new();
+        let mut shown = vec![];
+        let mut pick = None;
+        let mut delete_picked = false;
         let mut ordered_paths = std::collections::BTreeSet::new();
         let mut review_conflicts = None;
         let mut open_link = None;
@@ -2422,14 +2450,18 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if let Some(at) = self.list_cursor {
+        if self.list_cursor.is_some() {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
                 ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_pressed());
-            if elsewhere || count == 0 {
+            let on = self.list_position().filter(|_| !elsewhere);
+            // A row that left the list takes the cursor with it: the keys never act on the
+            // workspace that took its place.
+            if on.is_none() {
                 self.list_cursor = None;
-            } else {
+            }
+            if let Some(mut at) = on {
                 let none = egui::Modifiers::NONE;
                 let [up, down, home, end, enter, escape] = ctx.input_mut(|i| {
                     [
@@ -2446,7 +2478,6 @@ impl Desktop {
                     i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
                         || i.consume_key(none, Key::Delete)
                 });
-                let mut at = at.min(count - 1);
                 if up {
                     at = (at + count - 1) % count;
                 }
@@ -2459,10 +2490,14 @@ impl Desktop {
                 if end {
                     at = count - 1;
                 }
-                self.list_cursor = Some(at);
                 let (project, path) = self.card_order[at].clone();
+                self.list_cursor = Some((project.clone(), path.clone()));
                 if delete && self.project.as_ref() == Some(&project) {
                     request = Some(Request::Delete(path.clone()));
+                } else if delete {
+                    let first =
+                        format!("Open a workspace of {} before deleting one.", project.name);
+                    crate::toast::info(&ctx, first);
                 }
                 if enter {
                     self.list_cursor = None;
@@ -2525,7 +2560,8 @@ impl Desktop {
                     let group = &self.groups[group];
                     let key = group_key(&group.id);
                     let expanded = !self.collapsed.contains(&key);
-                    let (rect, response) = controls::row(ui, 28.0, false, true, fill, &group.name);
+                    let id = ui.id().with(("project-group", &group.id));
+                    let (rect, response) = controls::keyed_row(ui, id, 28.0, fill, &group.name);
                     group_rects.push((group.id.clone(), rect));
                     let middle = rect.center().y;
                     // A group inside another sits under it, indented.
@@ -2606,7 +2642,8 @@ impl Desktop {
                 let current = self.project.as_ref() == Some(project);
                 let git = project.kind == ProjectKind::Git;
                 let expanded = !self.collapsed.contains(&project.path);
-                let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
+                let id = ui.id().with(("project-header", &project.path));
+                let (rect, response) = controls::keyed_row(ui, id, 28.0, fill, &project.name);
                 // Orca's project order: a header is dragged to its place among the others.
                 let response = response.interact(Sense::click_and_drag());
                 if response.drag_started() || response.dragged() || response.drag_stopped() {
@@ -2666,11 +2703,14 @@ impl Desktop {
                     let scanning = self.listings_job.is_some();
                     retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
                 }
-                // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
-                let hovering = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pos| rect.contains(pos));
+                // Orca's hover actions: the project's menu and a new workspace in it, before the
+                // arrow. They stay while the menu is open, with the pointer on it.
+                let menu_id = id.with("actions");
+                let hovering = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    || ui
+                        .ctx()
+                        .pointer_hover_pos()
+                        .is_some_and(|pos| rect.contains(pos));
                 let mut menu_button = None;
                 if hovering {
                     let actions =
@@ -2704,7 +2744,7 @@ impl Desktop {
                 };
                 response.context_menu(&mut items);
                 if let Some(menu) = &menu_button {
-                    egui::Popup::menu(menu).show(&mut items);
+                    egui::Popup::menu(menu).id(menu_id).show(&mut items);
                 }
                 if !expanded {
                     continue;
@@ -2769,6 +2809,12 @@ impl Desktop {
                 if first {
                     order.push((project.clone(), w.path.clone()));
                 }
+                let repeated = card.repeated;
+                shown.push(picked::Shown {
+                    project,
+                    workspace: w,
+                    repeated,
+                });
                 let selected = card.current;
                 let asleep = self.asleep(&w.path);
                 card.asleep = asleep;
@@ -2790,7 +2836,6 @@ impl Desktop {
                     .iter()
                     .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
-                let repeated = card.repeated;
                 if !preferences.activity {
                     card.agents.clear();
                 }
@@ -2832,6 +2877,20 @@ impl Desktop {
                 };
                 let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, content);
                 let control_clicked = hit.is_some();
+                let gesture = picked::Gesture::of(ui);
+                // Command or Ctrl and Shift only select.
+                let selects = gesture != picked::Gesture::Plain;
+                let this = picked::Shown {
+                    project,
+                    workspace: w,
+                    repeated,
+                };
+                let is_picked = self.picked.has(&this);
+                if card.clicked() && !control_clicked {
+                    pick = Some((this.place(), gesture));
+                } else if card.secondary_clicked() && !is_picked {
+                    pick = Some((this.place(), picked::Gesture::Plain));
+                }
                 return_to_input |= matches!(
                     hit,
                     Some(
@@ -2870,7 +2929,7 @@ impl Desktop {
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && !control_clicked && card.double_clicked() {
+                if current && !control_clicked && !selects && card.double_clicked() {
                     renaming = Some((w.path.clone(), repeated, card_title(w, meta).to_owned()));
                 }
                 if let Some((path, occurrence, text)) = &mut renaming
@@ -2929,7 +2988,19 @@ impl Desktop {
                         ui.ctx().request_repaint();
                     }
                 }
-                if first && self.list_cursor == Some(order.len() - 1) {
+                if is_picked {
+                    let left = card.rect.left() + lineage::indent(card.rect, depth);
+                    ui.painter().rect(
+                        card.rect.with_min_x(left),
+                        8,
+                        p.ring.gamma_multiply(0.14),
+                        (1.0, p.ring),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.ctx()
+                        .accesskit_node_builder(card.id, |node| node.set_description("Selected"));
+                }
+                if first && self.list_cursor.as_ref() == order.last() {
                     ui.painter()
                         .rect_stroke(card.rect, 8, (1.5, p.ring), egui::StrokeKind::Inside);
                 }
@@ -3012,17 +3083,28 @@ impl Desktop {
                 });
                 drag.row(&lane, index, w, depth, Some(&card));
                 // A card leads back to the workbench, as in Orca.
-                if card.clicked() && !control_clicked {
+                if card.clicked() && !control_clicked && !selects {
                     leave_page = true;
                     wake |= selected && asleep;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
-                if card.clicked() && !control_clicked && !selected {
+                if card.clicked() && !control_clicked && !selects && !selected {
                     if current {
                         open_workspace = Some(w.path.clone());
                     } else {
                         open = Some((project.clone(), w.path.clone()));
                     }
+                }
+                if self.picked.several_with(&this) {
+                    let label = format!("Delete {} Workspaces", self.picked.count());
+                    card.context_menu(|ui| {
+                        let button = ui.button(RichText::new(label).color(p.destructive));
+                        if button.clicked() {
+                            delete_picked = true;
+                            ui.close();
+                        }
+                    });
+                    continue;
                 }
                 if !current {
                     // The other actions go through the open project.
@@ -3143,11 +3225,12 @@ impl Desktop {
                                 let id = ui.id().with(("parent-search", &w.path));
                                 let mut search: String =
                                     ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                                ui.add(
+                                let field = ui.add(
                                     egui::TextEdit::singleline(&mut search)
                                         .hint_text("Search worktrees...")
                                         .desired_width(220.0),
                                 );
+                                crate::settings::named(field, "Search worktrees");
                                 let needle = search.to_lowercase();
                                 let mut any = false;
                                 for other in workspaces.iter().filter(|o| {
@@ -3220,6 +3303,15 @@ impl Desktop {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
         }
         let placement = drag.finish(ui, p, self);
+        let mut picked = self.picked.clone();
+        if picked::left(ui) {
+            picked.clear();
+        }
+        picked.follow(&shown, pick);
+        self.picked = picked;
+        if delete_picked {
+            self.open_cleanup_of(ui.ctx(), self.picked.chosen());
+        }
         if let Some(url) = open_link
             && let Err(error) = self.browser.open(&url, ui.ctx())
         {
@@ -3416,7 +3508,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.settings_project = Some(self.project_page(project));
+                self.open_project_page(project);
             }
             None => {}
         }
@@ -3683,6 +3775,12 @@ impl Desktop {
                 self.card_order[(at + if forward { 1 } else { count - 1 }) % count].clone();
             self.next = Some(Navigation::Open(project, path));
         }
+    }
+
+    /// Where the card the list's keyboard is on is now.
+    pub(crate) fn list_position(&self) -> Option<usize> {
+        let on = self.list_cursor.as_ref()?;
+        self.card_order.iter().position(|card| card == on)
     }
 
     /// `worktree.palette`: type part of a name, pick a workspace of any project.
@@ -4020,6 +4118,9 @@ impl Desktop {
 
     /// Shows the open prompt and carries out its answer.
     pub(crate) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        if self.deletion_dialog(ctx) {
+            return;
+        }
         // What removing a project leaves behind, counted before the dialog borrows the prompt.
         let removal = match &self.prompt {
             Some(Prompt::RemoveProject(project)) => {
@@ -4035,9 +4136,11 @@ impl Desktop {
             _ => None,
         };
         let mut held = force_delete::Held::default();
+        let mut below = deletion::Below::default();
         if let Some(Prompt::Delete(plan, force)) = &self.prompt {
             let path = plan.workspace.path.clone();
             held = self.held_in(&path);
+            below = self.below(plan);
             // Only once the ordinary deletion is known to be refused, and by more than children.
             if force.is_none() && (!plan.removable_without_children || !held.unsaved.is_empty()) {
                 let opened = force_delete::ForceDelete::open(ctx, self, &path, &held);
@@ -4197,6 +4300,9 @@ impl Desktop {
                                  in the repository."
                                     .into(),
                             );
+                            if !held.terminals.is_empty() {
+                                quiet(ui, deletion::stopped(held.terminals.len()));
+                            }
                             (Some("Delete worktree"), true)
                         } else {
                             if plan.dirty_or_ignored {
@@ -4215,8 +4321,8 @@ impl Desktop {
                                 quiet(
                                     ui,
                                     format!(
-                                        "{} workspaces are nested under it.",
-                                        plan.children.len()
+                                        "{} nested under it.",
+                                        plural(below.worktrees, "workspace is", "workspaces are")
                                     ),
                                 );
                             }
@@ -4236,6 +4342,10 @@ impl Desktop {
                                     && plan.removable_without_children
                                     && force.is_none();
                             if only_children {
+                                if !held.terminals.is_empty() {
+                                    quiet(ui, deletion::stopped(held.terminals.len()));
+                                }
+                                quiet(ui, below.go_too());
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
                                     if controls::destructive_button(ui, true, "Delete all").clicked() {
@@ -4306,6 +4416,12 @@ impl Desktop {
                         quiet(ui, "It can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
+                    Prompt::DeleteQuickCommand(command) => {
+                        ui.heading(format!("Delete {}?", command.name()));
+                        let gone = "This quick command will be removed from your saved list.";
+                        quiet(ui, gone.into());
+                        (Some("Delete"), true)
+                    }
                     Prompt::RemoveProject(project) => {
                         ui.heading(format!("Remove {}?", project.name));
                         ui.monospace(project.path.display().to_string());
@@ -4366,7 +4482,7 @@ impl Desktop {
             && let Some(Prompt::Delete(plan, _)) = self.prompt.take()
         {
             let path = plan.workspace.path.clone();
-            if let Err(e) = self.delete_with_children(plan, delete_all) {
+            if let Err(e) = self.delete_worktree(ctx, plan, Some(delete_all)) {
                 self.card_notices.insert(path, e.to_string());
             }
             return;
@@ -4412,7 +4528,7 @@ impl Desktop {
             }
             Some(Prompt::Delete(plan, _)) => {
                 let path = plan.workspace.path.clone();
-                match self.delete_worktree(plan) {
+                match self.delete_worktree(ctx, plan, None) {
                     // A removal that failed once the dialog closed is told on its card, as Orca's.
                     Err(e) if self.prompt.is_none() => {
                         self.card_notices.insert(path, e.to_string());
@@ -4436,6 +4552,13 @@ impl Desktop {
                     .and_then(|_| self.store.groups())
                     .map(|groups| self.groups = groups)
             }
+            Some(Prompt::DeleteQuickCommand(command)) => {
+                let saved = &mut self.settings.quick_commands;
+                if let Some(at) = saved.iter().position(|c| *c == command) {
+                    saved.remove(at);
+                }
+                Ok(())
+            }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
                 self.settings
                     .external_worktrees
@@ -4446,6 +4569,9 @@ impl Desktop {
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());
                 self.settings.parallel_setup.remove(key.as_ref());
+                // Added again it must show, and the filter must not keep an empty list.
+                self.settings.hidden_projects.retain(|p| *p != key);
+                self.settings.project_filter.retain(|p| *p != key);
                 self.search.forget(&project.path);
                 self.next = Some(Navigation::Refresh);
             }),
@@ -4469,7 +4595,7 @@ impl Desktop {
                     .collect()
             })
             .unwrap_or_default();
-        ProjectPage {
+        let mut page = ProjectPage {
             icon: marks::Editor::read(&self.settings, &project),
             setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
             mcp: Default::default(),
@@ -4483,22 +4609,30 @@ impl Desktop {
             base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
+            #[cfg(unix)]
+            agents_ask_trust: self
+                .store
+                .agents_ask_trust(&project.path)
+                .unwrap_or_default(),
             project,
-        }
+            saved: None,
+        };
+        page.saved = Some(page.fields());
+        page
     }
 
+    /// Without a `formatter`, the one chosen before stays.
     pub(crate) fn save_project(
         &mut self,
         project: &Project,
         name: &str,
         base: &str,
-        formatter: &FormatterFields,
+        formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
     ) -> io::Result<()> {
-        // Checked before anything is written: a refused program changes nothing.
-        let formatter = formatter.chosen()?;
         if project.kind == ProjectKind::Git {
-            let stored = self.store.repo_settings(&project.path)?.sparse_presets;
+            let settings = self.store.repo_settings(&project.path)?;
+            let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
                 .filter(|(name, _)| !name.trim().is_empty())
@@ -4512,6 +4646,18 @@ impl Desktop {
                     (name.trim().to_owned(), dirs)
                 })
                 .collect();
+            let typed = |(name, dirs): &&(String, String)| {
+                !name.trim().is_empty() || !dirs.trim().is_empty()
+            };
+            if wanted.len() < presets.iter().filter(typed).count() {
+                return Err(io::Error::other(
+                    "Give each sparse checkout preset a name of its own.",
+                ));
+            }
+            let base = (!base.is_empty()).then_some(base);
+            if settings.base_ref.as_deref() != base {
+                self.store.set_base(&project.path, base)?;
+            }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
                 self.store.sparse_preset(&project.path, name, None)?;
             }
@@ -4522,70 +4668,21 @@ impl Desktop {
                 self.store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
-        if self.store.formatter(&project.path)? != formatter {
+        if let Some(formatter) = formatter
+            && self.store.formatter(&project.path)? != formatter
+        {
             self.store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
             self.store.rename_project(&project.path, name)?;
-        }
-        if project.kind == ProjectKind::Git {
-            self.store
-                .set_base(&project.path, (!base.is_empty()).then_some(base))?;
-        }
-        self.next = Some(Navigation::Refresh);
-        Ok(())
-    }
-
-    /// Stops the worktree's sessions and removes its checkout.
-    /// Deletes a worktree that has children: with `delete_all` they go first, each as it
-    /// would be deleted alone, else they are detached and stay as workspaces of their own.
-    fn delete_with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
-        let Some(project) = self.project.clone() else {
-            return Err(io::Error::other("No project is open."));
-        };
-        // The worktree chosen is still the one there before its children are touched.
-        let unchanged = |plan_now: &Removal| plan_now.workspace.head == plan.workspace.head;
-        let changed = || {
-            io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
-        };
-        // Before any child is touched, the worktree is read again: still the one chosen, with
-        // the same children, and nothing but them holding it, unsaved edits included.
-        let now = self.store.preview_removal(&project, &plan.workspace.path)?;
-        let same_children = {
-            let (mut was, mut is) = (plan.children.clone(), now.children.clone());
-            was.sort();
-            is.sort();
-            was == is
-        };
-        if !unchanged(&now) || !same_children {
-            return Err(changed());
-        }
-        if !now.removable_without_children || self.unsaved_in(&plan.workspace.path) {
-            return Err(io::Error::other(
-                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
-            ));
-        }
-        if delete_all {
-            // Every worktree below is checked before any is touched, then they go deepest first.
-            self.check_below(&project, &plan.children)?;
-            self.delete_below(&project, &plan.children)?;
-        } else {
-            for child in &plan.children {
-                self.store.set_parent(&project, child, None)?;
+            // Not a refresh, which opens the workspace again and asks about unsaved files.
+            let open = self.project.iter_mut().chain(&mut self.projects);
+            for known in open.filter(|p| p.path == project.path) {
+                known.name = name.trim().to_owned();
             }
         }
-        // Read again: with its children gone or detached, it can go as any other, as long as
-        // it is still the checkout that was chosen.
-        let again = self.store.preview_removal(&project, &plan.workspace.path)?;
-        if !unchanged(&again) {
-            return Err(changed());
-        }
-        if !again.removable {
-            return Err(io::Error::other(
-                "It still cannot be deleted: resolve what holds it.",
-            ));
-        }
-        self.delete_worktree(again)
+        self.listings_stale = true;
+        Ok(())
     }
 
     /// Whether `workspace` is the open one and its editor holds unsaved edits, which the store
@@ -4594,64 +4691,16 @@ impl Desktop {
         self.workspace.as_deref() == Some(workspace) && self.has_edits()
     }
 
-    /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
-    /// as the store judges, and with unsaved edits in the editor.
-    fn check_below(&self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(project, child)?;
-            if !plan.removable_without_children || self.unsaved_in(child) {
-                return Err(io::Error::other(format!(
-                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
-                    child.display()
-                )));
-            }
-            self.check_below(project, &plan.children)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes the worktrees below, each after its own children.
-    fn delete_below(&mut self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(project, child)?;
-            self.delete_below(project, &plan.children)?;
-            let plan = self.store.preview_removal(project, child)?;
-            if !plan.removable {
-                return Err(io::Error::other(format!(
-                    "{} cannot be deleted: resolve what holds it, then delete again.",
-                    child.display()
-                )));
-            }
-            self.delete_worktree(plan)?;
-        }
-        Ok(())
-    }
-
-    fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
-        let path = &plan.workspace.path;
-        if self.workspace.as_ref() == Some(path) && self.has_edits() {
-            let refused = io::Error::other("Save or discard your edits in this worktree first.");
-            self.prompt = Some(Prompt::Delete(plan, None));
-            return Err(refused);
-        }
-        let (Some(project), Some(head)) = (&self.project, &plan.workspace.head) else {
-            return Err(io::Error::other(
-                "The worktree has no commit to check against.",
-            ));
-        };
-        self.store.remove_linked_worktree(project, path, head)?;
-        self.forget_worktree(path);
-        Ok(())
-    }
-
     /// Lets go of a worktree whose checkout is gone, and reads the workspaces again.
     fn forget_worktree(&mut self, path: &Path) {
         self.let_go(path);
-        self.next = Some(Navigation::Refresh);
+        // What waited for the deletion, such as closing, stays.
+        self.next.get_or_insert(Navigation::Refresh);
     }
 
     fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
+        self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

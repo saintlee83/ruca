@@ -156,12 +156,28 @@ impl Terminal {
         Ok(())
     }
 
+    /// The agent can go to another conversation than the one this chat shows, with `/clear` or
+    /// `/resume`. A message sent from here would end up there. Call it right after `poll`, as
+    /// the title follows that report only once a second.
+    fn check_not_left(&self) -> io::Result<()> {
+        let told = self.told_conversation();
+        let left = |source: TerminalChat| told.is_some_and(|told| told != source.thread());
+        if self.chat_source().is_some_and(left) {
+            return Err(io::Error::other(
+                "The agent has another conversation open. Go back to this one with /resume in the terminal, then try again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn show_chat(&mut self, workspace: &Path) -> io::Result<()> {
         if self.pasted.as_ref().is_some_and(|images| images.waiting()) {
             return Err(io::Error::other(
                 "Wait for the image paste to finish before switching to chat.",
             ));
         }
+        self.poll();
+        self.check_not_left()?;
         let view = self
             .linked_chat
             .as_mut()
@@ -223,6 +239,7 @@ impl Terminal {
         self.poll();
         self.unseen = false;
         self.shown_at = Some(Instant::now());
+        let current = self.check_not_left();
         let Some(view) = self.linked_chat.as_mut() else {
             return ui.allocate_response(ui.available_size(), egui::Sense::hover());
         };
@@ -257,7 +274,10 @@ impl Terminal {
                             ui.add(egui::Label::new(&view.draft).wrap().selectable(true));
                         }
                     } else if view.composer(ui, id, std::mem::take(&mut self.focus)) {
-                        match Self::submit(&mut self.session,view.source, &view.draft) {
+                        let sending = current.and_then(|()| {
+                            Self::submit(&mut self.session, view.source, &view.draft)
+                        });
+                        match sending {
                             Ok(()) => {
                                 sent = std::mem::take(&mut view.draft);
                                 view.error = None;

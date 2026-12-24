@@ -156,3 +156,160 @@ fn every_agent_page_is_of_an_agent_ruca_can_start() {
         );
     }
 }
+
+/// A hint disappears with the first letter and a label beside a field is not tied to it.
+#[test]
+fn every_field_and_slider_has_a_name() -> io::Result<()> {
+    use eframe::egui::accesskit::Role;
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    let mut nameless = vec![];
+    // Every section, then the project's page.
+    for pane in Pane::all().map(Some).chain([None]) {
+        if let Some(pane) = pane {
+            open(&mut h, pane);
+        } else {
+            let project = h.state().projects[0].clone();
+            let mut page = h.state().project_page(project);
+            page.presets.push(Default::default());
+            h.state_mut().settings_project = Some(page);
+            h.run_steps(6);
+        }
+        if let Some(folded) = match pane {
+            Some(Pane::Agents) => Some("Details"),
+            Some(Pane::Git) => Some("Action recipes"),
+            _ => None,
+        } {
+            h.get_all_by_label(folded).next().unwrap().click();
+            h.run_steps(12);
+        }
+        for role in [Role::TextInput, Role::MultilineTextInput, Role::Slider] {
+            for node in h.query_all(By::new().role(role)) {
+                let node = node.accesskit_node();
+                let named = node.label().is_some_and(|name| !name.trim().is_empty());
+                if !named {
+                    nameless.push(format!(
+                        "{:?}: {role:?} {:?}",
+                        pane.map(Pane::title),
+                        node.placeholder()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(nameless.is_empty(), "{nameless:#?}");
+    Ok(())
+}
+
+#[test]
+fn diagnostics_are_read_off_the_ui_thread() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    h.state_mut().settings_pane = Pane::Advanced;
+    h.step();
+    assert!(h.state().diagnosing.is_some() && h.state().diagnostics.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while h.state().diagnostics.is_none() {
+        assert!(std::time::Instant::now() < deadline, "no diagnostics");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    h.step();
+    assert!(h.query_by_label("Checking…").is_none());
+    assert!(!h.state().diagnostics.as_ref().unwrap().2.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_quick_command_is_deleted_only_after_it_is_confirmed() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    open(&mut h, Pane::QuickCommands);
+    for (answer, left) in [("Cancel", 1), ("Delete", 0)] {
+        h.get_by_label("Delete").click();
+        h.run_steps(4);
+        h.get_by_label_contains("This quick command will be removed");
+        let button = h.get_all_by_label(answer).last().unwrap();
+        button.click();
+        h.run_steps(4);
+        assert_eq!(h.state().settings.quick_commands.len(), left, "{answer}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_default_shell_keeps_the_typed_one_for_a_change_back() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    h.state_mut().settings.terminal_shell = "/opt/fish".into();
+    open(&mut h, Pane::Terminal);
+    h.get_by_label("Default shell").click();
+    h.run_steps(3);
+    assert!(h.state().settings.terminal_shell.is_empty());
+    assert!(h.query_by_label("Custom shell program").is_none());
+    h.get_by_label("Custom shell").click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.terminal_shell, "/opt/fish");
+    // Emptied to type another one, the field stays.
+    h.get_by_label("Custom shell program").click();
+    h.run_steps(2);
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::A);
+    h.key_press(eframe::egui::Key::Backspace);
+    h.run_steps(3);
+    assert!(h.state().settings.terminal_shell.is_empty());
+    h.input_mut().events.push(Event::Text("/bin/sh".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().settings.terminal_shell, "/bin/sh");
+    Ok(())
+}
+
+#[test]
+fn the_git_name_the_totals_and_imported_themes_are_read_off_the_ui_thread() -> io::Result<()> {
+    use crate::{job::Job, terminal_themes::CustomTheme};
+    let tmp = tempfile::tempdir()?;
+    let mut h = settings(tmp.path(), 1200.0)?;
+    assert!(h.state().reading_username.is_some());
+    h.state_mut().settings_pane = Pane::Stats;
+    h.step();
+    assert!(h.state().reading_stats.is_some() && h.state().stats.is_none());
+    let theme = CustomTheme {
+        name: "Mine".into(),
+        palette: crate::terminal_themes::BUILT_IN[0].palette(),
+    };
+    let job = Job::start(&h.ctx, move || Ok(vec![theme]));
+    h.state_mut().importing_themes = Some(job);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    // The themes are taken although their page is not opened again.
+    for pane in [Pane::Stats, Pane::Git, Pane::Appearance] {
+        h.state_mut().settings_pane = pane;
+        while match pane {
+            Pane::Stats => h.query_by_label("Agents spawned").is_none(),
+            Pane::Git => h.state().git_username.is_none(),
+            _ => false,
+        } {
+            assert!(std::time::Instant::now() < deadline, "{}", pane.title());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.step();
+        }
+        h.run_steps(3);
+    }
+    assert!(h.state().importing_themes.is_none());
+    assert_eq!(h.state().settings.custom_terminal_themes[0].name, "Mine");
+
+    // And quitting waits for them.
+    let late = CustomTheme {
+        name: "Late".into(),
+        palette: crate::terminal_themes::BUILT_IN[0].palette(),
+    };
+    let job = Job::start(&h.ctx, move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        Ok(vec![late])
+    });
+    h.state_mut().importing_themes = Some(job);
+    let ctx = h.ctx.clone();
+    h.state_mut().window_writes.remember_context(&ctx);
+    h.state_mut().finish_window_writes();
+    let (saved, _) = crate::state::Saved::load(h.state().store.profile_dir());
+    assert_eq!(saved.settings.custom_terminal_themes[1].name, "Late");
+    Ok(())
+}

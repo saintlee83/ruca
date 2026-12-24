@@ -1,6 +1,12 @@
 use crate::term::BufWrite as _;
 use alloc::{string::String, vec::Vec};
 
+/// Takes the cursor past the last column, where the next character wraps.
+/// Otherwise only drawing does that, which a cell that was cleared since can't
+/// show without a save of the cursor that replaces the program's own. This is a
+/// sequence of Ruca's, which other terminals leave out.
+const PAST_END: &str = "\x1b[?C";
+
 #[derive(Clone, Debug)]
 pub struct Grid {
     size: Size,
@@ -286,6 +292,11 @@ impl Grid {
         self.scrollback.as_ref().map_or(0, |s| s.rows.len())
     }
 
+    /// Every row that left the top of the screen, including discarded ones.
+    pub fn scrolled_rows(&self) -> usize {
+        self.scrollback.as_ref().map_or(0, |s| s.unbounded_len)
+    }
+
     pub fn scrollback(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
     }
@@ -566,23 +577,7 @@ impl Grid {
                     } else {
                         crate::term::MoveTo::new(pos).write_buf(contents);
                     }
-                    contents.push(' ');
-                    // we know that the cell has no contents, but it still may
-                    // have drawing attributes (background color, etc)
-                    let end_cell = self
-                        .drawing_cell(pos)
-                        // we assume self.pos.row is always valid, and
-                        // self.size.cols - 1 is always a valid column
-                        .unwrap();
-                    end_cell
-                        .attrs()
-                        .write_escape_code_diff(contents, &prev_attrs);
-                    crate::term::SaveCursor.write_buf(contents);
-                    crate::term::Backspace.write_buf(contents);
-                    crate::term::EraseChar::new(1).write_buf(contents);
-                    crate::term::RestoreCursor.write_buf(contents);
-                    prev_attrs
-                        .write_escape_code_diff(contents, end_cell.attrs());
+                    contents.push_str(PAST_END);
                 }
             }
         } else if let Some(prev_pos) = prev_pos {
@@ -590,6 +585,48 @@ impl Grid {
                 .write_buf(contents);
         } else {
             crate::term::MoveTo::new(self.pos).write_buf(contents);
+        }
+    }
+
+    /// Saves the cursor where the program did, on a screen without a region.
+    pub fn write_saved_cursor_formatted(&self, contents: &mut String) {
+        if self.saved_origin_mode {
+            contents.push_str("\x1b[?6h");
+        }
+        let mut pos = self.saved_pos;
+        pos.col = pos.col.min(self.size.cols() - 1);
+        crate::term::MoveTo::new(pos).write_buf(contents);
+        if self.saved_pos.col > pos.col {
+            contents.push_str(PAST_END);
+        }
+        crate::term::SaveCursor.write_buf(contents);
+    }
+
+    /// The scroll region and origin mode, with the cursor put back after them.
+    pub fn write_region_formatted(&self, contents: &mut String) {
+        use core::fmt::Write as _;
+        let full = self.scroll_top == 0
+            && self.scroll_bottom == self.size.rows() - 1;
+        if full && !self.origin_mode {
+            return;
+        }
+        let _ = write!(
+            contents,
+            "\x1b[{};{}r",
+            self.scroll_top + 1,
+            self.scroll_bottom + 1
+        );
+        let mut pos = Pos {
+            row: self.pos.row,
+            col: self.pos.col.min(self.size.cols() - 1),
+        };
+        if self.origin_mode {
+            contents.push_str("\x1b[?6h");
+            pos.row = pos.row.saturating_sub(self.scroll_top);
+        }
+        crate::term::MoveTo::new(pos).write_buf(contents);
+        if self.pos.col > pos.col {
+            contents.push_str(PAST_END);
         }
     }
 
@@ -860,6 +897,11 @@ impl Grid {
 
     pub fn col_inc(&mut self, count: u16) {
         self.pos.col = self.pos.col.saturating_add(count);
+    }
+
+    /// See `PAST_END`.
+    pub fn col_past_end(&mut self) {
+        self.pos.col = self.size.cols();
     }
 
     pub fn col_inc_clamp(&mut self, count: u16) {

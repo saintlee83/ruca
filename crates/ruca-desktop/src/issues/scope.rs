@@ -85,7 +85,11 @@ impl Scope {
     }
 
     pub(crate) fn editing(&self) -> bool {
-        self.batch.as_ref().is_some_and(|b| matches!(&b.detail,Some((_,Detail::Issue(_,panel))) if !panel.can_refresh_automatically()))
+        let detail = self.batch.as_ref().and_then(|batch| batch.detail.as_ref());
+        detail.is_some_and(|(_, detail)| match detail {
+            Detail::Issue(_, panel) => !panel.can_refresh_automatically(),
+            Detail::Pull(pulls) => pulls.holds_work(),
+        })
     }
     pub(crate) fn leave(&mut self) {
         self.batch = None;
@@ -123,9 +127,11 @@ impl Scope {
         if let Some((project, detail)) = &mut batch.detail
             && !present(&project.path)
         {
-            if let Detail::Issue(row, panel) = detail
-                && !panel.detached(ui, row)
-            {
+            let retired = match detail {
+                Detail::Issue(row, panel) => panel.detached(ui, row),
+                Detail::Pull(pulls) => pulls.detached(ui),
+            };
+            if !retired {
                 return false;
             }
             batch.detail = None;
@@ -317,8 +323,20 @@ impl Batch {
             .or_else(|| start.map(|start| Action::Create(project.clone(), start)))
             .or_else(|| open.map(Action::Browser));
         if back {
-            if matches!(detail, Detail::Pull(pulls) if pulls.list_stale()) {
-                self.reload(selected);
+            match detail {
+                // GitHub's search can take a while to find out about a change.
+                Detail::Issue(issue, _) => {
+                    if let Some(Ok(page)) = self.results.get_mut(&project.path)
+                        && let Some(item) = page
+                            .rows
+                            .iter_mut()
+                            .find(|item| item["number"] == issue.number)
+                    {
+                        issue.write_to(item);
+                    }
+                }
+                Detail::Pull(pulls) if pulls.list_stale() => self.reload(selected),
+                Detail::Pull(_) => {}
             }
             self.detail = None;
             ui.ctx().request_repaint();
@@ -424,7 +442,9 @@ impl Batch {
             return None;
         }
         let mut sorted = rows.iter().enumerate().collect::<Vec<_>>();
-        self.order.arrange(&mut sorted);
+        if wide {
+            self.order.arrange(&mut sorted);
+        }
         let mut action = None;
         let mut picked = None;
         egui::ScrollArea::vertical()
@@ -954,6 +974,145 @@ mod tests {
         h.get_by_label("Discard drafts").click();
         h.run_steps(3);
         assert!(!h.state().project_tasks.active());
+        Ok(())
+    }
+
+    #[test]
+    fn removing_the_project_of_an_open_pull_request_still_reports_a_merge_under_way()
+    -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for refused in [true, false] {
+            let root = tmp.path().join(refused.to_string());
+            std::fs::create_dir(&root)?;
+            let mut app = app(&root)?;
+            loaded(&mut app);
+            let removed = app.projects[0].clone();
+            let mut h = Harness::builder()
+                .with_size(vec2(960., 620.))
+                .build_ui_state(
+                    |ui, app: &mut Desktop| {
+                        app.selected_tasks(ui);
+                    },
+                    app,
+                );
+            let (reply, replies) = std::sync::mpsc::channel();
+            let pulls = Pulls::merging(&removed.path, &h.ctx, replies);
+            let batch = h.state_mut().project_tasks.batch.as_mut().unwrap();
+            batch.detail = Some((removed.clone(), Detail::Pull(Box::new(pulls))));
+            // Nothing else may take the place of the page meanwhile.
+            assert!(h.state().project_tasks.editing());
+            h.state_mut().projects.retain(|p| p.path != removed.path);
+            h.run_steps(3);
+            h.get_by_label("Project removed");
+            h.get_by_label("Waiting for GitHub to confirm the submitted change…");
+            let result = if refused {
+                Err(io::Error::other("It conflicts."))
+            } else {
+                Ok(())
+            };
+            reply.send(result).unwrap();
+            let waiting = |h: &Harness<'_, Desktop>| {
+                let label = "Waiting for GitHub to confirm the submitted change…";
+                h.query_by_label(label).is_some()
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while waiting(&h) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                h.run_steps(1);
+            }
+            if refused {
+                h.get_by_label("owner/repo #7");
+                h.get_by_label("It conflicts.");
+                h.get_by_label("Close").click();
+            }
+            h.run_steps(3);
+            // Back to the list of the projects that are left.
+            h.get_by_label("web #8 Second");
+            assert_eq!(h.state().project_tasks.selected.len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_issue_changed_on_its_page_shows_the_change_in_the_combined_list() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let project = app.projects[0].clone();
+        let batch = app.project_tasks.batch.as_mut().unwrap();
+        let Some(Ok(page)) = batch.results.get_mut(&project.path) else {
+            panic!("missing page")
+        };
+        page.rows[0]["labels"] = json!([{"name":"bug","color":"ff0000"}]);
+        let mut issue = Issue::from_item(&page.rows[0]).unwrap();
+        for state in ["Open", "Closed", "Completed", "Not planned", "Duplicate"] {
+            issue.state = state;
+            issue.write_to(&mut page.rows[0]);
+            assert_eq!(super::super::issue_state(&page.rows[0]), state);
+        }
+        issue.title = "Changed".into();
+        issue.state = "Not planned";
+        issue.labels.push("later".into());
+        issue.assignees = vec!["someone".into()];
+        let panel = details::Details::new(0);
+        batch.detail = Some((
+            project.clone(),
+            Detail::Issue(Box::new(issue), Box::new(panel)),
+        ));
+        let mut h = Harness::builder()
+            .with_size(vec2(1100., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("Back").click();
+        h.run_steps(4);
+        h.get_by_label("api #8 Changed");
+        h.get_by_label("web #8 Second");
+        let batch = h.state().project_tasks.batch.as_ref().unwrap();
+        let Some(Ok(page)) = batch.results.get(&project.path) else {
+            panic!("the list is read again")
+        };
+        let item = &page.rows[0];
+        assert_eq!(super::super::issue_state(item), "Not planned");
+        assert_eq!(
+            item["labels"],
+            json!([{"name":"bug","color":"ff0000"},{"name":"later"}])
+        );
+        assert_eq!(item["assignees"][0]["login"], "someone");
+        assert_eq!(item["user"]["login"], "local");
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_too_narrow_for_the_columns_does_not_keep_their_sort_order() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let mut h = Harness::builder()
+            .with_size(vec2(1100., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        let first_on_top = |h: &Harness<'_, Desktop>| {
+            let top = |label| h.get_by_label(label).rect().top();
+            top("api #8 First") < top("web #8 Second")
+        };
+        assert!(!first_on_top(&h));
+        h.get_by_label("Sort page by Title").click();
+        h.run_steps(3);
+        assert!(first_on_top(&h));
+        h.set_size(vec2(600., 620.));
+        h.run_steps(3);
+        assert!(!first_on_top(&h));
         Ok(())
     }
 }

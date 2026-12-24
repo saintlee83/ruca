@@ -3,6 +3,7 @@
 use crate::{
     Project, ProjectKind, SetupChoice, Store, controls, egui, job::Job, state::Settings, theme,
 };
+use ruca_workspace::repo_hooks::CommandText;
 use serde_json::Value;
 use std::io;
 
@@ -24,7 +25,9 @@ pub(crate) struct Editor {
     suggestions: Option<Vec<Value>>,
     pending: Option<Job<Vec<Value>>>,
     selected: usize,
-    dirty: bool,
+    pub(super) dirty: bool,
+    /// The archive script of the project's orca.yaml, shown beside the setup.
+    pub(super) archive: Option<CommandText>,
 }
 
 impl Editor {
@@ -33,16 +36,17 @@ impl Editor {
             return Self::default();
         }
         let key = project.path.to_string_lossy();
-        let shared = store
-            .repo_hooks(project, None)
-            .map(|h| h.setup.map(|s| s.content));
+        let hooks = store.repo_hooks(project, None);
         let mut editor = Self {
             local: settings.local_setup.get(key.as_ref()).cloned(),
             wait: !settings.parallel_setup.contains(key.as_ref()),
             ..Default::default()
         };
-        match shared {
-            Ok(source) => editor.shared = source,
+        match hooks {
+            Ok(hooks) => {
+                editor.shared = hooks.setup.map(|s| s.content);
+                editor.archive = hooks.archive;
+            }
             Err(error) => editor.error = Some(error.to_string()),
         }
         editor.policy = if settings.skip_setup.contains(key.as_ref()) {
@@ -290,7 +294,10 @@ mod tests {
             .args(["init", "-q", "-b", "main"])
             .output()?;
         assert!(out.status.success());
-        fs::write(repo.join("orca.yaml"), "scripts:\n  setup: 'echo shared'\n")?;
+        fs::write(
+            repo.join("orca.yaml"),
+            "scripts:\n  setup: 'echo shared'\n  archive: 'echo bye'\n",
+        )?;
         fs::write(repo.join("package.json"), "{}")?;
         fs::write(repo.join("package-lock.json"), "{}")?;
         let store = Store::new(root.join("profile"));
@@ -304,6 +311,7 @@ mod tests {
         let (store, project) = project(tmp.path())?;
         let mut prefs: Settings = serde_json::from_str("{}")?;
         let editor = Editor::read(&store, &prefs, &project);
+        assert_eq!(editor.archive.as_ref().unwrap().content, "echo bye");
         let show = project.clone();
         let data = store.clone();
         let mut h = Harness::builder()
@@ -338,7 +346,7 @@ mod tests {
         assert!(!project.path.join("node_modules").exists());
         assert_eq!(
             fs::read_to_string(project.path.join("orca.yaml"))?,
-            "scripts:\n  setup: 'echo shared'\n"
+            "scripts:\n  setup: 'echo shared'\n  archive: 'echo bye'\n"
         );
         Ok(())
     }

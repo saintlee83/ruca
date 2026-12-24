@@ -8,6 +8,7 @@ mod jira_case;
 mod layout;
 pub(crate) mod mcp;
 mod panes;
+pub(crate) mod project;
 mod scrollback;
 pub(crate) mod setup;
 mod visit;
@@ -15,16 +16,25 @@ pub(crate) mod worktree_base;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::shortcuts::{self, Command};
 use crate::theme;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
-pub(crate) use layout::{card, end_row_before_combo, group, group_with, quiet, row, section};
+pub(crate) use layout::{
+    card, end_row_before_combo, group, group_with, named, quiet, row, section,
+};
 use std::path::Path;
 pub(crate) use visit::Visit;
 
 /// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
 pub(crate) type Check = (String, String);
+
+/// A program where the login shell looks: an app started from the Finder has few folders.
+pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
+    let search = ruca_terminal::agents::search_path()?;
+    ruca_workspace::diagnostics::locate(name, &search).filter(|path| path.is_absolute())
+}
 
 /// Checks this machine and the open workspace, as `ruca doctor` does.
 pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
@@ -53,12 +63,8 @@ pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
     let Some(path) = workspace else {
         return checks;
     };
-    let report =
-        cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).and_then(|dir| {
-            diagnostics::inspect(&dir, path, |tool| {
-                diagnostics::locate(tool, &search).is_some()
-            })
-        });
+    let report = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())
+        .and_then(|dir| diagnostics::inspect(&dir, path, |name| tool(name).is_some()));
     match report {
         Ok(report) => {
             for check in report.checks {
@@ -277,6 +283,7 @@ impl Pane {
                 "Linked issues",
                 "Pull requests and checks",
                 "Left sidebar appearance",
+                "Status bar",
                 "Show Git-ignored files",
                 "Follow symlinked directories",
                 "Theme",
@@ -737,10 +744,7 @@ impl Desktop {
                 ui.colored_label(p.status_warning, changed);
             }
         });
-        if git
-            && let Ok(hooks) = self.store.repo_hooks(&page.project, None)
-            && let Some(script) = &hooks.archive
-        {
+        if let Some(script) = &page.setup.archive {
             let title = "Archive script";
             group(ui, title, |ui| {
                 quiet(ui, script.source);
@@ -784,10 +788,13 @@ impl Desktop {
                 }
                 controls::rule(ui);
                 ui.horizontal_wrapped(|ui| {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut page.adding)
-                            .hint_text("Type a path (e.g. .env or node_modules)…")
-                            .desired_width(320.0),
+                    let field = named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut page.adding)
+                                .hint_text("Type a path (e.g. .env or node_modules)…")
+                                .desired_width(320.0),
+                        ),
+                        "Shared path",
                     );
                     let typed = page.adding.trim();
                     let entered =
@@ -815,20 +822,26 @@ impl Desktop {
                 for (index, (preset, dirs)) in page.presets.iter_mut().enumerate() {
                     controls::rule(ui);
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(preset)
-                                .hint_text("Preset name")
-                                .desired_width(200.0),
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(preset)
+                                    .hint_text("Preset name")
+                                    .desired_width(200.0),
+                            ),
+                            "Preset name",
                         );
                         if controls::ghost_button(ui, true, "Delete").clicked() {
                             gone = Some(index);
                         }
                     });
-                    ui.add(
-                        egui::TextEdit::multiline(dirs)
-                            .hint_text("src/app\ndocs")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(dirs)
+                                .hint_text("src/app\ndocs")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Preset directories",
                     );
                 }
                 if let Some(index) = gone {
@@ -855,6 +868,13 @@ impl Desktop {
             });
         }
         let config = page.mcp.show(ui, &mcp_root);
+        #[cfg(unix)]
+        let mut trust = None;
+        #[cfg(unix)]
+        group(ui, "Agent folder trust", |ui| {
+            let on = self.settings.agent_workspace_trust;
+            trust = crate::agent_hooks::trust::project_setting(ui, on, page.agents_ask_trust);
+        });
         group(ui, "Danger Zone", |ui| {
             quiet(
                 ui,
@@ -876,6 +896,16 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        #[cfg(unix)]
+        if let Some(ask) = trust {
+            match self.store.set_agents_ask_trust(&page.project.path, ask) {
+                Ok(()) => {
+                    page.agents_ask_trust = ask;
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if let Some(config) = config {
             self.open_file(ui.ctx(), config);
         }
@@ -883,28 +913,10 @@ impl Desktop {
             self.worktree_visibility(project);
         }
         if save && let Some(mut page) = self.settings_project.take() {
-            let saved = page
-                .icon
-                .validate()
-                .and_then(|()| page.setup.validate())
-                .and_then(|()| {
-                    self.save_project(
-                        &page.project,
-                        &page.name,
-                        page.base.trim(),
-                        &page.formatter,
-                        &page.presets,
-                    )
-                });
-            match saved {
-                Ok(()) => {
-                    page.setup.apply(&mut self.settings, &page.project);
-                    page.icon.apply(&mut self.settings, &page.project);
-                    self.error = None;
-                    page.project.name = page.name.trim().to_owned();
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.error = self
+                .save_project_page(&mut page, true)
+                .err()
+                .map(|e| e.to_string());
             self.settings_project = Some(page);
         }
     }
@@ -969,6 +981,7 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = 0.0;
         controls::strip(ui, 48.0, 12.0, |ui| {
+            self.app_menu_in_row(ui);
             let back = controls::row(
                 ui,
                 30.0,
@@ -1084,7 +1097,7 @@ impl Desktop {
                                 );
                                 if response.clicked() {
                                     self.settings_pane = *pane;
-                                    self.settings_project = None;
+                                    self.leave_project_page();
                                     self.settings_sub = None;
                                     self.plugins.close_page();
                                     self.settings_target = None;
@@ -1107,7 +1120,7 @@ impl Desktop {
                                     );
                                     if response.clicked() {
                                         self.settings_pane = *pane;
-                                        self.settings_project = None;
+                                        self.leave_project_page();
                                         self.settings_sub = general::destination(*pane, setting);
                                         self.plugins.close_page();
                                         self.settings_target = Some(((*setting).to_owned(), None));
@@ -1178,7 +1191,7 @@ impl Desktop {
                             if response.clicked() {
                                 self.settings_target = None;
                                 self.settings_sub = None;
-                                self.settings_project = Some(self.project_page(project));
+                                self.open_project_page(project);
                             }
                             ui.add_space(4.0);
                         }
@@ -1412,13 +1425,15 @@ impl Desktop {
             Some(key) => shortcuts::Chord::of(command, modifiers, key).map_err(str::to_owned),
             None => Ok(shortcuts::Chord::of_binding(modifiers, None)),
         };
-        let chord =
-            chord.and_then(
-                |chord| match shortcuts::taken(chords, modifiers, key, command) {
-                    Some(other) => Err(format!("Those keys are for \"{}\".", other.title())),
-                    None => Ok(chord),
-                },
-            );
+        let chord = chord.and_then(|chord| {
+            let other = shortcuts::taken(chords, modifiers, key, command)
+                .map(Command::title)
+                .or_else(|| shortcuts::fixed(modifiers, key));
+            match other {
+                Some(other) => Err(format!("Those keys are for \"{other}\".")),
+                None => Ok(chord),
+            }
+        });
         match chord {
             Ok(chord) => {
                 // Orca's Change replaces those keys; Add puts them after the others.
@@ -1542,11 +1557,14 @@ impl Desktop {
                     let path = settings.agent_paths.entry(id.to_owned()).or_default();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Binary path").size(13.5));
-                        ui.add(
-                            egui::TextEdit::singleline(path)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(agent.executable.display().to_string())
-                                .desired_width(320.0),
+                        named(
+                            ui.add(
+                                egui::TextEdit::singleline(path)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text(agent.executable.display().to_string())
+                                    .desired_width(320.0),
+                            ),
+                            "Binary path",
                         );
                     });
                     quiet(
@@ -1565,11 +1583,14 @@ impl Desktop {
                     let changed = ui
                         .horizontal(|ui| {
                             ui.label(RichText::new("Arguments").size(13.5));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut extra)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("arguments")
-                                    .desired_width(320.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut extra)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("arguments")
+                                        .desired_width(320.0),
+                                ),
+                                "Arguments",
                             )
                             .on_hover_text(format!(
                                 "Arguments {id} is started with, separated by spaces"
@@ -1587,17 +1608,23 @@ impl Desktop {
                     let mut gone = None;
                     for (index, (name, value)) in env.iter_mut().enumerate() {
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(name)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("Environment variable name")
-                                    .desired_width(160.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(name)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("Environment variable name")
+                                        .desired_width(160.0),
+                                ),
+                                "Environment variable name",
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(value)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("Value")
-                                    .desired_width(200.0),
+                            named(
+                                ui.add(
+                                    egui::TextEdit::singleline(value)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("Value")
+                                        .desired_width(200.0),
+                                ),
+                                "Environment variable value",
                             );
                             if ui.button("Remove").clicked() {
                                 gone = Some(index);
@@ -1742,6 +1769,27 @@ impl Desktop {
         }
     }
 
+    /// Keeps the themes once they are read, also when another page is open by then.
+    pub(crate) fn take_imported_themes(&mut self, ctx: &egui::Context, wait: std::time::Duration) {
+        let job = self.importing_themes.as_ref();
+        let Some(read) = job.and_then(|job| job.settle(wait)) else {
+            return;
+        };
+        self.importing_themes = None;
+        match read {
+            Ok(themes) => {
+                let count = themes.len();
+                let kept = &mut self.settings.custom_terminal_themes;
+                for theme in themes {
+                    kept.retain(|t| t.name != theme.name);
+                    kept.push(theme);
+                }
+                crate::toast::info(ctx, format!("Imported {count} themes"));
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     /// Orca's Terminal themes: a palette for a dark and a light app, imports from other
     /// terminals, and colors laid over the palette in use.
     fn terminal_theme_settings(&mut self, ui: &mut Ui) {
@@ -1784,19 +1832,11 @@ impl Desktop {
                     ("Import from Kitty", "kitty"),
                     ("Import from Warp", "warp"),
                 ] {
-                    if ui.button(label).clicked() {
-                        match terminal_themes::import(source) {
-                            Ok(themes) => {
-                                let count = themes.len();
-                                let kept = &mut self.settings.custom_terminal_themes;
-                                for theme in themes {
-                                    kept.retain(|t| t.name != theme.name);
-                                    kept.push(theme);
-                                }
-                                crate::toast::info(ui.ctx(), format!("Imported {count} themes"));
-                            }
-                            Err(e) => self.error = Some(e),
-                        }
+                    let ready = self.importing_themes.is_none();
+                    if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                        self.importing_themes = Some(Job::start(ui.ctx(), move || {
+                            terminal_themes::import(source).map_err(std::io::Error::other)
+                        }));
                     }
                 }
             });
@@ -1872,10 +1912,13 @@ impl Desktop {
                 };
                 ui.heading(title);
                 ui.label("Label");
-                ui.add(
-                    egui::TextEdit::singleline(&mut command.label)
-                        .hint_text("Start dev server")
-                        .desired_width(f32::INFINITY),
+                named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut command.label)
+                            .hint_text("Start dev server")
+                            .desired_width(f32::INFINITY),
+                    ),
+                    "Label",
                 );
                 ui.label("Action");
                 ui.horizontal(|ui| {
@@ -1884,11 +1927,14 @@ impl Desktop {
                 });
                 if command.agent {
                     ui.label("Prompt");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut command.text)
-                            .hint_text("Ask the agent to investigate this workspace")
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(&mut command.text)
+                                .hint_text("Ask the agent to investigate this workspace")
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Prompt",
                     );
                     ui.label(
                         RichText::new("Multi-line prompts are fine — keep them focused.")
@@ -1897,11 +1943,14 @@ impl Desktop {
                     );
                 } else {
                     ui.label("Command");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut command.text)
-                            .font(egui::TextStyle::Monospace)
-                            .hint_text("npm run dev")
-                            .desired_width(f32::INFINITY),
+                    named(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut command.text)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("npm run dev")
+                                .desired_width(f32::INFINITY),
+                        ),
+                        "Command",
                     );
                 }
                 ui.label("Scope");
@@ -2115,9 +2164,15 @@ impl Desktop {
                     "Tint strength",
                     "Adjust the sidebar tint intensity.",
                     |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.sidebar_tint_strength, 0.0..=0.5)
+                        named(
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.settings.sidebar_tint_strength,
+                                    0.0..=0.5,
+                                )
                                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                            ),
+                            "Tint strength",
                         )
                     },
                 );

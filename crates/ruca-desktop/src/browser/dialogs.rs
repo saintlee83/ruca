@@ -1,11 +1,14 @@
 //! The page's `alert`, `confirm` and `prompt`, shown over that page only. The page stands still
-//! until it has its answer, so a dialog gives one however it goes away.
+//! until it has its answer, so a dialog gives one however it goes away. What a page may only do
+//! with the user's word is asked the same way.
 //!
 //! WebKit has no public hook for `beforeunload` and lets the page go, as Orca does.
 use super::{Url, egui};
 use crate::controls;
 use egui::{Align2, RichText};
 use std::time::{Duration, Instant};
+
+pub(super) mod native;
 
 /// Characters of a page's words that are shown.
 const TEXT: usize = 10_000;
@@ -17,6 +20,7 @@ const HELD: f64 = 0.5;
 /// How long a page the user is leaving gets no more dialogs. Moving within a page ends without
 /// a word from WebKit, so this ends by itself.
 const LEAVING: Duration = Duration::from_secs(5);
+const STOP: &str = "Don’t let this page open more dialogs";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Kind {
@@ -32,6 +36,8 @@ pub(super) struct Asked {
     title: String,
     message: String,
     text: String,
+    /// The button that agrees.
+    accept: String,
     answer: Option<Answer>,
 }
 
@@ -52,8 +58,55 @@ impl Asked {
             }),
             message: short(message),
             text: short(text),
+            accept: "OK".into(),
             answer: Some(Box::new(answer)),
         }
+    }
+
+    /// A page asks to open `link`, which `app` opens, if this Mac has one that does.
+    pub fn app(
+        origin: Option<&Url>,
+        link: &Url,
+        app: Option<&str>,
+        open: impl FnOnce() + 'static,
+    ) -> Self {
+        let Some(app) = app else {
+            let scheme = link.scheme();
+            let what = format!("wants to open this link. No app on this Mac opens {scheme} links.");
+            let alert = (Kind::Alert, "No app for this link", "OK");
+            return Self::wants(alert, origin, &what, link, || ());
+        };
+        let open_app = format!("Open {app}");
+        let confirm = (Kind::Confirm, &*format!("{open_app}?"), &*open_app);
+        let what = "wants to open another application.";
+        Self::wants(confirm, origin, what, link, open)
+    }
+
+    /// A page in a window of its own, which has no tabs, asks for a new one for `link`.
+    pub fn window(origin: Option<&Url>, link: &Url, open: impl FnOnce() + 'static) -> Self {
+        let confirm = (Kind::Confirm, "Open this link here?", "Open Here");
+        let what = "wants to open a new window. The link can replace this page instead.";
+        Self::wants(confirm, origin, what, link, open)
+    }
+
+    /// Ruca's own words about what a page wants, which name the site and the link.
+    fn wants(
+        (kind, title, accept): (Kind, &str, &str),
+        origin: Option<&Url>,
+        what: &str,
+        link: &Url,
+        agreed: impl FnOnce() + 'static,
+    ) -> Self {
+        let who = origin.map_or("This page".into(), |url| url.origin().ascii_serialization());
+        let message = format!("{who} {what}\n\n{link}");
+        let mut asked = Self::new(kind, None, &message, "", move |answer| {
+            if answer.is_some() {
+                agreed();
+            }
+        });
+        asked.title = title.into();
+        asked.accept = accept.into();
+        asked
     }
 
     fn reply(&mut self, accepted: bool) {
@@ -170,12 +223,11 @@ impl Dialogs {
                         ours.push(field.id);
                     }
                     if self.count > 1 {
-                        let label = "Don’t let this page open more dialogs";
-                        ours.push(ui.checkbox(&mut open.stop, label).id);
+                        ours.push(ui.checkbox(&mut open.stop, STOP).id);
                     }
                     ui.add_space(8.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        let ok = controls::primary_button(ui, ready, "OK");
+                        let ok = controls::primary_button(ui, ready, &asked.accept);
                         if ok.clicked() {
                             answer = Some(true);
                         }
@@ -206,10 +258,15 @@ impl Dialogs {
                 });
             });
         if let Some(accepted) = answer {
+            self.answer(accepted);
+            ctx.request_repaint();
+        }
+    }
+
+    fn answer(&mut self, accepted: bool) {
+        if let Some(mut open) = self.open.take() {
             self.quiet = open.stop;
             open.asked.reply(accepted);
-            self.open = None;
-            ctx.request_repaint();
         }
     }
 }
