@@ -81,11 +81,10 @@ impl TerminalChat {
         db.execute_batch(
             "CREATE TABLE terminal_chat(terminal TEXT PRIMARY KEY, chat TEXT NOT NULL,
                 provider TEXT NOT NULL, thread TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0,
-                line_pending INTEGER NOT NULL DEFAULT 0);
-             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0",
+                line_pending INTEGER NOT NULL DEFAULT 0);",
         )
         .map_err(db_err)?;
+        order_prompts(db)?;
         db.execute(
             "INSERT INTO terminal_chat(terminal, chat, provider, thread) VALUES(?,?,?,?)",
             params![
@@ -111,6 +110,15 @@ pub enum TypedLine {
     /// The agent did not get the last message: the terminal's keys no longer went to it, or it
     /// had asked something, which the message would have answered.
     Refused,
+}
+
+/// Lets the queue of a new session tell a prompt and its Enter from what is typed.
+pub(super) fn order_prompts(db: &Connection) -> io::Result<()> {
+    db.execute_batch(
+        "ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0;",
+    )
+    .map_err(db_err)
 }
 
 impl Store {
@@ -240,11 +248,12 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
-        Self::queue_message(&tx, body)?;
+        Self::queue_prompt(&tx, body)?;
         tx.commit().map_err(db_err)
     }
 
-    fn queue_message(db: &Connection, body: &[u8]) -> io::Result<()> {
+    /// Caller holds the transaction, so that the Enter never goes without its text.
+    pub(super) fn queue_prompt(db: &Connection, body: &[u8]) -> io::Result<()> {
         for (part, kind) in [(body, "chat_body"), (b"\r", "chat_enter")] {
             Self::queue_input(db, part)?;
             db.execute(
@@ -259,11 +268,10 @@ impl Session {
     /// Called by the worker before it takes input: follows what is typed, for an agent that is
     /// started by hand later.
     pub(super) fn follow_typed_line(&self) -> io::Result<()> {
+        order_prompts(&self.db)?;
         self.db
             .execute_batch(
-                "ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE input ADD COLUMN reader INTEGER;
+                "ALTER TABLE input ADD COLUMN reader INTEGER;
                  CREATE TABLE typed_line(pending INTEGER NOT NULL, refused INTEGER NOT NULL);
                  INSERT INTO typed_line VALUES(0,0)",
             )
@@ -319,7 +327,7 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
-        Self::queue_message(&tx, body)?;
+        Self::queue_prompt(&tx, body)?;
         tx.execute(
             "UPDATE input SET reader=? WHERE chat_body=1 OR chat_enter=1",
             [agent.pid],

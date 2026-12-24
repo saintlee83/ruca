@@ -3,13 +3,15 @@
 //! several writes from an attached terminal.
 #[derive(Default)]
 pub(crate) struct InputLine {
+    /// A key was pressed, not only the pointer moved or a window focused. Whoever reads it clears it.
+    pub(crate) keys: bool,
     edited: bool,
     paste: bool,
     escape: Vec<u8>,
 }
 
 impl InputLine {
-    fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.edited || self.paste || !self.escape.is_empty()
     }
 
@@ -26,6 +28,7 @@ impl InputLine {
                 } else {
                     // Includes Shift+Enter encoded as ESC CR.
                     self.escape.clear();
+                    self.keys = true;
                     self.edited = true;
                 }
             } else if !self.escape.is_empty() {
@@ -41,6 +44,7 @@ impl InputLine {
             } else if self.paste {
                 self.edited = true;
             } else {
+                self.keys = true;
                 match byte {
                     b'\r' | b'\n' | 3 | 21 => self.edited = false,
                     b'\t' | 0x20..=0x7e | 0x80..=0xff => self.edited = true,
@@ -54,6 +58,13 @@ impl InputLine {
 
     fn csi(&mut self, end: u8) {
         let parameters = &self.escape[2..];
+        // Pointer buttons 32 and up are moves and the wheel.
+        let pointer = parameters.strip_prefix(b"<").is_some_and(|report| {
+            let button = report.split(|b| *b == b';').next().unwrap_or_default();
+            str::from_utf8(button).is_ok_and(|n| n.parse::<u8>().is_ok_and(|n| n >= 32))
+        });
+        let focus = parameters.is_empty() && matches!(end, b'I' | b'O');
+        self.keys |= !(pointer || focus || parameters.ends_with(b":3"));
         match (parameters, end) {
             (b"200", b'~') => self.paste = true,
             (b"201", b'~') => self.paste = false,
@@ -104,5 +115,24 @@ mod tests {
         assert_eq!(line.feed(b"first\rsecond"), Some(true));
         assert_eq!(line.feed(b"\x1b\r"), None);
         assert_eq!(line.feed(b"\x03"), Some(false));
+    }
+
+    #[test]
+    fn only_keys_and_clicks_count_as_keys() {
+        for (bytes, keys) in [
+            (
+                &b"\x1b[I\x1b[O\x1b[<35;4;5M\x1b[<65;1;1M\x1b[13;1:3u"[..],
+                false,
+            ),
+            (b"\x1b[<0;4;5M", true),
+            (b"\x0f", true),
+            (b"\x1b[Z", true),
+            (b"\x1b[13u", true),
+            (b"\x1b[200~x\x1b[201~", true),
+        ] {
+            let mut line = InputLine::default();
+            line.feed(bytes);
+            assert_eq!(line.keys, keys, "{bytes:?}");
+        }
     }
 }

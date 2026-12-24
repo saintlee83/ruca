@@ -26,7 +26,7 @@ pub(crate) use links::{
 };
 use ruca_sessions::agent_report::State;
 use ruca_terminal::agents::Agent;
-use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
+use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen, paste};
 use search::Found;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -1347,26 +1347,6 @@ fn restart_argv(argv: Option<&[OsString]>, title: &str, agents: &[Agent]) -> Vec
         .find(named)
         .map(Agent::command)
         .unwrap_or_default()
-}
-
-fn paste(text: &str, bracketed: bool) -> Vec<u8> {
-    // Clipboard control bytes must never be able to end a bracketed paste.
-    let mut bytes = Vec::new();
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[200~");
-    }
-    for c in text.replace("\r\n", "\n").chars() {
-        match c {
-            '\n' | '\r' => bytes.push(b'\r'),
-            '\t' => bytes.push(b'\t'),
-            c if !c.is_control() => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
-            _ => {}
-        }
-    }
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[201~");
-    }
-    bytes
 }
 
 /// The character a key types on a US layout, for keys Option as Alt sends: letters,

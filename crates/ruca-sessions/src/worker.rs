@@ -145,6 +145,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             "SELECT stop,0 FROM session",
         )
     };
+    let followed = watch.is_some() && session.follows_agent()?;
     let db = &mut session.db;
     if db.execute(start, []).map_err(db_err)? != 1 {
         return Err(io::Error::other("session startup cancelled"));
@@ -153,7 +154,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let mut size = (24, 80);
     // Only a worker that follows the typed line owns the extra columns. Background
     // turns and older databases keep their existing input format.
-    let input_sql = if linked {
+    let input_sql = if linked || followed {
         "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,NULL FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else if tracked {
@@ -167,6 +168,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     };
     let mut enter_due = None;
     let mut line = terminal_chat::InputLine::default();
+    let mut noted = false;
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -250,6 +252,15 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 tx.commit().map_err(db_err)?;
                 continue;
             }
+            if followed && new_size.is_none() && !noted {
+                // Before it is sent: what the agent says next can be its answer.
+                if chat_enter {
+                    agent_run::entering(db)?;
+                } else if !chat_body {
+                    agent_run::typed(db, &mut line, &bytes)?;
+                }
+                noted = true;
+            }
             if let Some((rows, cols)) = new_size {
                 pty.resize(rows, cols)?;
                 size = (rows, cols);
@@ -262,6 +273,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             enter_due = None;
+            noted = false;
             let pending = if (linked || tracked) && !chat_enter && !chat_body && new_size.is_none()
             {
                 line.feed(&bytes)
