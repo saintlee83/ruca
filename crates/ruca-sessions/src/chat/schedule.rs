@@ -3,6 +3,7 @@ use super::*;
 mod calendar;
 pub mod cancel;
 pub(super) mod extra_args;
+mod keep_runs;
 pub mod local;
 pub mod look_around;
 mod management;
@@ -340,6 +341,15 @@ impl Chats {
         if removed == 0 {
             return Err(invalid("no such schedule"));
         }
+        self.db
+            .execute(
+                &format!(
+                    "DELETE FROM scheduled_work WHERE schedule=? AND {}",
+                    keep_runs::REMOVED
+                ),
+                [id.to_string()],
+            )
+            .map_err(db_err)?;
         Ok(())
     }
 

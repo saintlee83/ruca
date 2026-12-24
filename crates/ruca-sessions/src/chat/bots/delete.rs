@@ -26,6 +26,8 @@ pub(in crate::chat) const CHATS: &str =
     UNION SELECT chat FROM bot_group_chats WHERE bot=?1)";
 const SCHEDULES: &str = "(SELECT id FROM bot_schedules WHERE bot=?1)";
 const TRIGGERS: &str = "(SELECT id FROM bot_event_triggers WHERE bot=?1)";
+/// The slots of runs that are no longer in the history of its automations.
+const REMOVED_RUNS: &str = "(SELECT id FROM bot_schedules WHERE bot=?1) AND chat LIKE '-%'";
 /// Items no other bot ever held. Another bot's board counts its own events of an item that moved.
 const ITEMS: &str = "(SELECT number FROM bot_items i WHERE bot=?1
     AND NOT EXISTS(SELECT 1 FROM bot_item_events e WHERE e.item=i.number AND e.bot!=i.bot))";
@@ -36,6 +38,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_schedule_chats", "schedule", SCHEDULES),
     ("bot_look_reads", "run", CHATS),
     ("scheduled_work", "chat", CHATS),
+    ("scheduled_work", "schedule", REMOVED_RUNS),
     ("schedule_run_options", "chat", CHATS),
     ("schedule_run_turns", "run", CHATS),
     ("schedule_terminal_runs", "run", CHATS),
@@ -192,7 +195,7 @@ fn refuse(db: &Connection, key: &str) -> io::Result<()> {
 /// A chat that loses its bot or group keeps its messages and `name`, and nothing starts in it
 /// by itself any more. One without any message is removed, which the answer says.
 pub(in crate::chat) fn release(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     chat: &str,
     name: Option<&str>,
 ) -> io::Result<bool> {
