@@ -12,18 +12,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Window = Harness<'static, Chat>;
+pub(super) type Window = Harness<'static, Chat>;
 
-struct Fixture {
+pub(super) struct Fixture {
     sessions: Store,
     id: Uuid,
     session: Uuid,
-    db: rusqlite::Connection,
+    pub db: rusqlite::Connection,
 }
 
 impl Fixture {
     /// A chat whose turn runs in a worker that is still to start.
-    fn new(root: &Path) -> io::Result<Self> {
+    pub fn new(root: &Path) -> io::Result<Self> {
         let path = root.join("profile");
         let sessions = Store::at(&path)?;
         let id = sessions.chats()?.create(root, Provider::Claude)?;
@@ -70,7 +70,14 @@ impl Fixture {
         item
     }
 
-    fn answer(&self, item: &str) -> Option<Value> {
+    pub fn codex(&self, request: Value) -> String {
+        let item = self.ask("Codex", json!({}));
+        let sql = "UPDATE chat_asks SET request=? WHERE item=?";
+        self.db.execute(sql, [&request.to_string(), &item]).unwrap();
+        item
+    }
+
+    pub fn answer(&self, item: &str) -> Option<Value> {
         let answer: Option<String> = self
             .db
             .query_row("SELECT answer FROM chat_asks WHERE item=?", [item], |r| {
@@ -80,7 +87,7 @@ impl Fixture {
         answer.map(|text| serde_json::from_str(&text).unwrap())
     }
 
-    fn window(&self, root: &Path) -> Window {
+    pub fn window(&self, root: &Path) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude]);
         let (sessions, cwd) = (self.sessions.clone(), root.to_owned());
@@ -101,7 +108,7 @@ fn input_plan(request: &Value) -> &String {
     plan
 }
 
-fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
+pub(super) fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !ready(h) {
         assert!(Instant::now() < end, "still waiting: {what}");
@@ -110,7 +117,7 @@ fn until(h: &mut Window, what: &str, ready: impl Fn(&Window) -> bool) {
     }
 }
 
-fn press(h: &mut Window, label: &str) {
+pub(super) fn press(h: &mut Window, label: &str) {
     // A card of another height takes some frames to find its place.
     h.run_steps(4);
     until(h, label, |h| {
@@ -121,7 +128,7 @@ fn press(h: &mut Window, label: &str) {
     h.run_steps(2);
 }
 
-fn write(h: &mut Window, field: &str, text: &str) {
+pub(super) fn write(h: &mut Window, field: &str, text: &str) {
     h.run_steps(4);
     h.get_by_label(field).click();
     h.run_steps(2);
@@ -129,7 +136,7 @@ fn write(h: &mut Window, field: &str, text: &str) {
     h.run_steps(2);
 }
 
-fn says(h: &Window, text: &str) -> bool {
+pub(super) fn says(h: &Window, text: &str) -> bool {
     h.query_all_by_value(text).next().is_some()
 }
 
@@ -295,20 +302,11 @@ fn a_plan_is_read_in_full_answered_from_any_window_and_kept() -> io::Result<()> 
 fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path())?;
-    let ask = |request: Value| {
-        let item = f.ask("Codex", json!({}));
-        f.db.execute(
-            "UPDATE chat_asks SET request=? WHERE item=?",
-            [&request.to_string(), &item],
-        )
-        .unwrap();
-        item
-    };
-    let command = ask(
+    let command = f.codex(
         json!({"method":"item/commandExecution/requestApproval","params":{
         "command":"ls","cwd":"/work","reason":"To look","additionalPermissions":{"network":{"enabled":true}}}}),
     );
-    let more = ask(
+    let more = f.codex(
         json!({"method":"item/permissions/requestApproval","params":{
         "cwd":"/work","permissions":{"network":{"enabled":true}}}}),
     );

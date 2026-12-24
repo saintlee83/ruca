@@ -24,6 +24,8 @@ pub(super) struct State {
     going: Option<(Uuid, Job<Returned>)>,
     /// The chat has no session of its own until its next turn forks the earlier one.
     pub fork: bool,
+    /// Whether the open chat is of a kind that can go back.
+    pub offered: bool,
 }
 
 impl State {
@@ -55,14 +57,17 @@ fn told(shown: &Rewind) -> Vec<String> {
             "{gone} and the agent's work shown with them leave this chat for good."
         ));
     }
-    lines.push(
-        if shown.starts_over() {
-            "Claude starts with your next message as in a new chat."
-        } else {
-            "Claude goes on from before this message and no longer knows what came after."
-        }
-        .to_owned(),
-    );
+    lines.push(if shown.starts_over() {
+        format!(
+            "{:?} starts with your next message as in a new chat.",
+            shown.agent
+        )
+    } else {
+        format!(
+            "{:?} goes on from before this message and no longer knows what came after.",
+            shown.agent
+        )
+    });
     lines.push("File changes on disk are kept.".to_owned());
     lines
 }
@@ -70,10 +75,9 @@ fn told(shown: &Rewind) -> Vec<String> {
 impl Chat {
     /// Whether the menu of the user's messages has Rewind to here, and it can be chosen now.
     pub(super) fn can_rewind(&self, busy: bool) -> Option<bool> {
-        // Only a Claude chat of the user's own has a Plan mode.
-        self.plan
-            .chat
-            .map(|_| !busy && self.question().is_none() && !self.submitting())
+        self.rewind
+            .offered
+            .then(|| !busy && self.question().is_none() && !self.submitting())
     }
 
     fn question(&self) -> Option<&Question> {

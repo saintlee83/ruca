@@ -163,6 +163,13 @@ Pick a model and, for supported Codex conversations, a reasoning effort. **Chat 
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
+In **Ask for approval** and **Accept edits**, an MCP server that Codex uses can ask you for something. A card over the composer names the server and waits for you, also when you close the window and come back.
+
+- **A form** shows the server's fields with their limits. **Submit** sends it once every field fits. Ruca does not keep what you entered in the chat, but the server gets it, so do not enter passwords or keys.
+- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer.
+
+**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends or the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call.
+
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
 
 The list also shows the commands and monitors that Claude runs in the background, and **Stop all** ends everything in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
@@ -186,7 +193,10 @@ To recover unsent text between launches, enable **Settings → Chat → Remember
 
 Only text you type or paste is eligible. Attachments, reply selections, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 
-To take back a message in a Claude chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and Claude goes on from before it. Files on disk stay as they are. The chat has to be idle, and the turn before that message must have run in a Ruca that has this command.
+To take back a message in a Claude or Codex chat, right-click it and choose **Rewind to here**. After you confirm, the message returns to the composer, everything after it leaves the chat, and the agent goes on from before it. Files on disk stay as they are. The chat has to be idle, and its agent must still have its own record of the conversation.
+
+- **Claude** — The turn before that message must have run in a Ruca that has this command, and Claude must not have summarized the conversation since.
+- **Codex** — This needs Codex 0.180.0 or later. Your next message goes to a fork of the conversation, so Codex's own list shows both. If the fork fails, nothing is sent and you can send the message again. For a turn that ran in an earlier Ruca, the command works if Ruca can tell for certain which of Codex's turns it was.
 
 In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest message are doing, as the agent reported them. Codex reports connections in **Ask for approval** and **Accept edits**; in other modes it names only the servers it used.
 
