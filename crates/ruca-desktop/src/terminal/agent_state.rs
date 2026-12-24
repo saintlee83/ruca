@@ -1,7 +1,10 @@
 //! What a pane's agent says it is doing, in place of a guess from what it prints.
 
 use super::Terminal;
-use ruca_sessions::agent_report::{Reports, State, TERMINAL_AGENT};
+use ruca_sessions::{
+    agent_report::{Reports, State, TERMINAL_AGENT},
+    resources,
+};
 use std::time::{Duration, Instant};
 
 /// A working agent draws its progress all the time. One quiet for this long has stopped
@@ -21,6 +24,8 @@ pub(super) struct Reported {
     pub typed: Option<Instant>,
     /// A question came up since the last ask.
     asked: bool,
+    /// The process of a [`TERMINAL_AGENT`] that was started by hand in a shell.
+    by_hand: Option<(u32, u64)>,
 }
 
 impl Default for Reported {
@@ -32,6 +37,7 @@ impl Default for Reported {
             over: false,
             typed: None,
             asked: false,
+            by_hand: None,
         }
     }
 }
@@ -41,7 +47,7 @@ impl Reported {
     fn state(&mut self, output: Option<Instant>) -> Option<State> {
         let report = self.reports.current().filter(|_| self.on)?;
         let state = report.state;
-        if report.agent != "claude" {
+        if report.agent == "opencode" {
             // Its plugin tells of every answer and interruption.
             return Some(state);
         }
@@ -64,8 +70,8 @@ impl Terminal {
             return None;
         }
         // It leaves with the session, and says when it was answered or interrupted. Any program
-        // can print this, so it counts only where that agent was started.
-        if self.agent() == Some(TERMINAL_AGENT)
+        // can print this, so it counts only where that agent runs.
+        if (self.agent() == Some(TERMINAL_AGENT) || self.runs_by_hand())
             && let Some(said) = self.session.take_said()
         {
             return Some(said);
@@ -80,6 +86,23 @@ impl Terminal {
         }
         let state = self.reported.state(self.session.output_at)?;
         Some((state, new == Some(true)))
+    }
+
+    /// Whether what was said in this shell comes from an agent that runs in it. The processes are
+    /// looked through once for each word of an agent that is not known yet.
+    fn runs_by_hand(&mut self) -> bool {
+        if self.agent().is_some() || !self.session.has_said() {
+            self.reported.by_hand = None;
+            return false;
+        }
+        let known = self.reported.by_hand;
+        if known.is_none_or(|(pid, born)| resources::birth(pid) != Some(born)) {
+            self.reported.by_hand = resources::find_program(&self.session.session, TERMINAL_AGENT);
+            if self.reported.by_hand.is_none() {
+                self.session.forget_said();
+            }
+        }
+        self.reported.by_hand.is_some()
     }
 
     /// Orca's Agent needs input: whether its agent asked the user something since the last ask.
@@ -101,7 +124,10 @@ impl Terminal {
     pub fn running_agent(&self) -> Option<&'static str> {
         let reported = self.reported.reports.current();
         let reported = reported.filter(|_| self.reported.on && !self.ended);
-        self.agent().or(reported.map(|report| report.agent))
+        let by_hand = self.reported.by_hand.filter(|_| !self.ended);
+        self.agent()
+            .or(by_hand.map(|_| TERMINAL_AGENT))
+            .or(reported.map(|report| report.agent))
     }
 
     pub(crate) fn follow_agent(&mut self, on: bool) {

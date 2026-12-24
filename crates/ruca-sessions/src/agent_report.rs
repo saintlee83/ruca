@@ -16,7 +16,7 @@ use std::{
 };
 
 /// The agents whose hooks report.
-pub const AGENTS: &[&str] = &["claude", "opencode"];
+pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", "opencode"];
 
 const SCRIPTS: &str = "agent-hooks";
 const SCRIPT: &str = "status.sh";
@@ -32,18 +32,20 @@ const LIMIT: u64 = 128;
 /// looks whether the event is a subagent's: those say nothing about the agent itself, except
 /// that the user has to answer one, and that the user did. And whether a subagent still runs
 /// when the turn ends: its end starts the next turn, so that the agent is not done. Quotes in
-/// a text are escaped there, so that no text looks like either.
+/// a text are escaped there, so that no text looks like either. An error Copilot goes on after
+/// does not end its turn, and of what it calls a notification or a tool only some ask the user.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done. It keeps nothing else, prints nothing and always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"agent_id":|"type":"subagent","status":"running"')
+found=$(LC_ALL=C command -p grep -oE '"agent_id":|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
 file=$file/agent-report
 state=$2
+[ "$1 $state $found" = 'copilot waiting ' ] && exit 0
 case $found in
   *'"agent_id":'*)
     if [ "$state" = waiting ]; then

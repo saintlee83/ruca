@@ -284,6 +284,53 @@ fn a_program_in_another_pane_cannot_speak_as_codex() -> io::Result<()> {
         assert!(!f.look(), "{title}");
         assert!(!f.pane().needs_you(), "{title}");
     }
+    // Here and not in a test beside this one, as every process of a test is below its panes.
+    f.pane().title = "zsh".into();
+    let program = temp.path().join("codex");
+    fs::copy("/bin/sleep", &program)?;
+    let mut by_hand = std::process::Command::new(&program).arg("600").spawn()?;
+    let until = Instant::now() + Duration::from_secs(90);
+    // macOS checks a new program before it runs.
+    while f.pane().running_agent().is_none() {
+        assert!(Instant::now() < until, "it is not found");
+        f.prints(&codex("working"));
+        f.look();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(f.pane().running_agent(), Some("codex"));
+    assert_eq!(f.status(), "Working");
+    f.prints(&codex("blocked"));
+    assert!(f.look(), "it needs the user");
+    assert_eq!(f.status(), "Needs attention");
+    assert!(!f.look(), "told once");
+    // A window opened later knows it, and does not tell it again.
+    let id = f.pane().id();
+    *f.pane() = Terminal::attach(f.app.sessions.open(id)?)?;
+    f.pane().title = "zsh".into();
+    assert!(!f.look());
+    assert_eq!(f.status(), "Needs attention");
+    by_hand.kill()?;
+    by_hand.wait()?;
+    f.look();
+    assert!(!f.pane().needs_you(), "it was killed");
+    assert_eq!(f.pane().running_agent(), None);
+    Ok(())
+}
+
+#[test]
+fn copilot_and_gemini_wait_until_the_user_types() -> io::Result<()> {
+    for agent in ["copilot", "gemini"] {
+        let temp = tempfile::tempdir()?;
+        let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+        f.agent_says(agent, "waiting");
+        assert!(f.look(), "{agent}");
+        assert_eq!(f.pane().running_agent(), Some(agent));
+        assert_eq!(f.status(), "Needs attention");
+        // Neither tells of a no.
+        f.pane().send_input(b"\x1b")?;
+        f.look();
+        assert_ne!(f.status(), "Needs attention", "{agent}");
+    }
     Ok(())
 }
 
