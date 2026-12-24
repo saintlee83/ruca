@@ -174,7 +174,7 @@ fn a_subagent_fails_is_stopped_or_ends_in_the_background() {
             spawn(None, "f", "Fails"),
             result(None, "f", "API Error", true, json!("Error: API Error")),
             spawn(None, "s", "Stopped"),
-            notified("s", "stopped", ""),
+            notified("s", "stopped", "Stopped"),
             result(None, "s", "Interrupted", true, Value::Null),
             spawn(None, "b", "Background"),
             result(
@@ -509,5 +509,53 @@ fn a_turn_that_is_over_leaves_no_subagent_working_and_an_old_one_reads_as_before
     let mut working = told(Provider::Claude, &events);
     ended(&mut working, "running");
     assert_eq!(agent(&working[0]).state, State::Working);
+    Ok(())
+}
+
+#[test]
+fn a_stop_that_comes_too_late_is_dropped() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let chat = chats.create(root.path(), Provider::Claude)?;
+    let session = Uuid::new_v4();
+    let begun = json!({"type": "system", "subtype": "task_started", "task_id": "t1",
+        "tool_use_id": "a"});
+    let mut events = vec![spawn(None, "a", "Look"), begun];
+    let working = serde_json::to_string(&told(Provider::Claude, &events))?;
+    events.push(notified("a", "completed", "Seen"));
+    let ended = serde_json::to_string(&told(Provider::Claude, &events))?;
+    let key = session.to_string();
+    chats
+        .db
+        .execute(
+            "INSERT INTO turns(chat,session,prompt,state,created,steps) VALUES(?,?,'','running',1,?)",
+            params![chat.to_string(), key, working],
+        )
+        .unwrap();
+    // The input is not open yet.
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    chats.open_steers(session, false)?;
+    let asked = || Ok::<_, io::Error>(chats.subagent_stops(chat)?.map(|s| s.asked.len()));
+    assert!(chats.stop_subagent(chat, session, "a")?);
+    let turn = |set: &str, value: &str| {
+        let sql = format!("UPDATE turns SET {set}=? WHERE session=?");
+        chats.db.execute(&sql, params![value, key]).unwrap();
+    };
+    turn("steps", &ended);
+    assert!(chats.take_subagent_stop(session)?.is_none());
+    assert_eq!(asked()?, Some(0));
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    turn("steps", &working);
+    assert!(chats.stop_subagent(chat, session, "a")?);
+    let request = chats.take_subagent_stop(session)?.unwrap();
+    assert_eq!(request["request"]["task_id"], "t1");
+    // Written once.
+    assert!(chats.take_subagent_stop(session)?.is_none());
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    turn("state", "stopped");
+    assert_eq!(asked()?, None);
+    let left = "SELECT count(*) FROM chat_subagent_stops";
+    let left: u64 = chats.db.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
     Ok(())
 }
