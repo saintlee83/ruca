@@ -455,10 +455,10 @@ impl Explorer {
     }
 
     fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
-        // shortcut: an entry created at `to` between this check and the move is replaced, and a
-        // change of letter case alone is refused; use a no-replace rename to lift both.
+        // shortcut: an entry created at `to` between this check and the move is replaced; use a
+        // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.
-        if self.root.symlink_metadata(&to).is_ok()
+        if self.root.symlink_metadata(&to).is_ok() && !self.respelled(from, &to)?
             || self.documents.iter().any(|doc| doc.path.starts_with(&to))
         {
             return Err(io::Error::other("That name is taken in this folder."));
@@ -479,6 +479,25 @@ impl Explorer {
             }
         }
         Ok(to)
+    }
+
+    /// Whether `to` finds the entry at `from` itself: its name in other letter case, or composed
+    /// another way, where the file system takes both for one. An entry spelled as `to` is another.
+    fn respelled(&self, from: &Path, to: &Path) -> io::Result<bool> {
+        let (Some(old), Some(new)) = (from.file_name(), to.file_name()) else {
+            return Ok(false);
+        };
+        if from.parent() != to.parent() || copy::reserved_name(old) != copy::reserved_name(new) {
+            return Ok(false);
+        }
+        let mut entries = match from.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(parent) => self.root.read_dir(parent)?,
+            None => self.root.entries()?,
+        };
+        let taken = entries.try_fold(false, |taken, entry| {
+            io::Result::Ok(taken || entry?.file_name() == new)
+        })?;
+        Ok(!taken)
     }
 
     /// Copies a file next to itself as `name copy.ext`, or `name copy 2.ext` and so on when
@@ -751,6 +770,36 @@ mod tests {
             .collect::<io::Result<_>>()?;
         left.sort();
         assert_eq!(left, ["docs", "note.md"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_changes_in_letter_case_alone_but_never_takes_another_s_place() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::write(root.join("readme.md"), "one")?;
+        fs::write(root.join("Notes.md"), "two")?;
+        let mut e = Explorer::open(root)?;
+        e.preview("readme.md".into())?;
+        e.documents[0].text.push('!');
+        assert_eq!(
+            e.rename(Path::new("readme.md"), "README.md")?,
+            Path::new("README.md")
+        );
+        let names = |e: &Explorer| -> Vec<OsString> {
+            e.rows().iter().map(|row| row.entry.name.clone()).collect()
+        };
+        assert_eq!(names(&e), ["Notes.md", "README.md"]);
+        // The open file follows with its edits and still saves.
+        assert_eq!(e.documents[0].path, Path::new("README.md"));
+        e.save(false, None, None)?;
+        assert_eq!(fs::read_to_string(root.join("README.md"))?, "one!");
+        assert!(e.rename(Path::new("README.md"), "README.md").is_err());
+        // Where case does not tell names apart, this one finds another file.
+        if root.join("NOTES.md").exists() {
+            assert!(e.rename(Path::new("README.md"), "NOTES.md").is_err());
+        }
+        assert_eq!(fs::read_to_string(root.join("Notes.md"))?, "two");
         Ok(())
     }
 

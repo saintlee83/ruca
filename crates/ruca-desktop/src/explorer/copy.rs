@@ -351,7 +351,7 @@ pub(super) fn same_root(root: &Dir, workspace: &Path) -> io::Result<()> {
 
 // A missing file can still have an open draft under a case variant of
 // the proposed name on the usual macOS and Windows filesystems.
-fn reserved_name(name: &OsStr) -> OsString {
+pub(super) fn reserved_name(name: &OsStr) -> OsString {
     #[cfg(any(target_os = "macos", windows))]
     {
         use unicode_normalization::UnicodeNormalization;
