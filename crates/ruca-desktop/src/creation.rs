@@ -201,6 +201,15 @@ impl Desktop {
                         );
                     }
                 }
+                // A plugin may take its time: the workspace opens without waiting for it.
+                let (events, project, made) = (store.clone(), target.clone(), workspace.clone());
+                let told = notices.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = ruca_plugins::workspace_created(&events, &project, &made) {
+                        let text = format!("Workspace created. Could not tell plugins: {error}");
+                        toast::info(&told, text);
+                    }
+                });
                 // It never fails the workspace just made.
                 if !source.review_head && (refresh || suggest) && !progress.cancelled() {
                     progress.begin(Phase::Updating, &notices)?;

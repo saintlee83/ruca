@@ -124,6 +124,65 @@ fn creation_saves_task_identity_notes_origin_and_board_lane_before_opening_a_cha
 }
 
 #[test]
+fn a_created_workspace_is_told_to_plugins_once() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let plugin = temp.path().join("plugin");
+    fs::create_dir(&plugin)?;
+    let manifest = serde_json::json!({"manifestVersion":2,"execution":"trusted-worker","pluginApi":1,
+        "id":"log","publisher":"acme","name":"Log","version":"1.0","main":"main.mjs",
+        "capabilities":[{"kind":"workspace:read"},{"kind":"storage:own"}],
+        "contributes":{"commands":[{"id":"read","title":"Read"}],
+            "events":[{"on":"workspace.created"}]}});
+    fs::write(plugin.join("orca-plugin.json"), manifest.to_string())?;
+    let code = "export default o => {
+        o.events.on('workspace.created', async made => {
+            const seen = (await o.storage.get('seen')) || [];
+            await o.storage.set('seen', [...seen, made.path]); });
+        o.commands.register('read', async () => (await o.storage.get('seen')) || []); }";
+    fs::write(plugin.join("main.mjs"), code)?;
+    ruca_plugins::install_folder(&app.store, &plugin)?;
+    let kind = Some(ruca_plugins::Kind::Worker);
+    let now = ruca_plugins::status(&app.store, "acme.log", kind)?;
+    let approval = now["approvalFingerprint"].as_str();
+    ruca_plugins::manage(&app.store, "acme.log", kind, Some(true), approval)?;
+
+    let ctx = egui::Context::default();
+    let mut expected = Vec::new();
+    for name in ["one", "two"] {
+        let request = asked(&app, name);
+        app.start_creation(&ctx, request);
+        finish(&mut app, &ctx);
+        let Some(Navigation::Created(made)) = app.next.take() else {
+            panic!("{:?}", app.creation_error)
+        };
+        expected.push(serde_json::json!(made.workspace.path));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let read = ruca_plugins::Action::Run {
+                plugin: "acme.log".into(),
+                command: "read".into(),
+                args: "null".into(),
+            };
+            let seen = ruca_plugins::run(&app.store, read)?["value"].clone();
+            if seen
+                .as_array()
+                .is_some_and(|seen| seen.len() >= expected.len())
+            {
+                assert_eq!(seen, serde_json::json!(expected));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the plugin was never told: {seen}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_checkout_refuses_to_launch_or_submit_queued_messages() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
