@@ -101,6 +101,15 @@ struct Selection {
 }
 
 impl Projects {
+    /// Keeps only a cell being edited, or a change GitHub has not confirmed, while another
+    /// workspace is shown.
+    pub(super) fn park(mut self) -> Option<Self> {
+        if let Some(state) = &mut self.selection {
+            state.stale = true;
+        }
+        self.cells.unfinished().then_some(self)
+    }
+
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         let busy = match &self.selection {
             Some(s) => s.views.pending() || s.table.pending(),

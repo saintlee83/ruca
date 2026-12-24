@@ -188,6 +188,10 @@ fn rejected_local_targets_never_escape_to_browser_and_web_links_still_open() -> 
     assert!(h.output().platform_output.commands.iter().any(
         |c| matches!(c,OutputCommand::OpenUrl(open) if open.url=="https://example.invalid/docs")
     ));
+    // Pages that share the cache do not take over the chat's links and code blocks, which
+    // would be plain text there.
+    let cache = &h.state().markdown;
+    assert!(cache.render_link.is_none() && cache.render_code_block.is_none());
     Ok(())
 }
 

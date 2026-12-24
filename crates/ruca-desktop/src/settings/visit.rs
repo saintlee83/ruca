@@ -233,6 +233,7 @@ impl Desktop {
             .hint_text("Search settings")
             .desired_width(width)
             .show(ui);
+        out.response = super::named(out.response, "Search settings");
         crate::controls::keep_ime_focus(&out.response, self.settings_visit.composing);
         if std::mem::take(&mut self.settings_visit.search) {
             use egui::text::{CCursor, CCursorRange};

@@ -82,6 +82,12 @@ pub(super) fn folder(root: &Dir, path: &Path) -> io::Result<Dir> {
     Ok(dir)
 }
 
+/// Whether both paths find one and the same entry, be it a link.
+pub(super) fn same_entry(root: &Dir, one: &Path, other: &Path) -> io::Result<bool> {
+    let id = |path| io::Result::Ok(Identity::of(&root.symlink_metadata(path)?));
+    Ok(id(one)? == id(other)?)
+}
+
 fn split<'a>(root: &Dir, path: &'a Path) -> io::Result<(Dir, &'a OsStr)> {
     let name = path
         .file_name()
@@ -351,7 +357,7 @@ pub(super) fn same_root(root: &Dir, workspace: &Path) -> io::Result<()> {
 
 // A missing file can still have an open draft under a case variant of
 // the proposed name on the usual macOS and Windows filesystems.
-fn reserved_name(name: &OsStr) -> OsString {
+pub(super) fn reserved_name(name: &OsStr) -> OsString {
     #[cfg(any(target_os = "macos", windows))]
     {
         use unicode_normalization::UnicodeNormalization;

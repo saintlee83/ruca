@@ -122,6 +122,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             )
             .map_err(db_err)?;
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut tree = match pty.process_id() {
+        Some(pid) if !boot.interactive_workspace => {
+            crate::resources::turn_tree::TurnTree::below(pid).ok()
+        }
+        _ => None,
+    };
     // Only a compatible interactive owner opts in. The column remains NULL for
     // background chats and when an older worker starts against the new schema.
     let (start, control) = if session.has_mode_reset && boot.interactive_workspace {
@@ -159,6 +166,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(db_err)?;
         if stop {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(tree) = &mut tree {
+                tree.look();
+            }
             let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until && ends_itself(db)? && pty.status()?.is_none() {
                 thread::sleep(Duration::from_millis(20));
@@ -170,6 +181,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             db.execute("UPDATE session SET reset_pending=0", [])
                 .map_err(db_err)?;
             snapshot(db, &pty, &position, true)?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(tree) = &mut tree {
+            tree.follow();
         }
         if let Some(error) = pty.take_io_error() {
             return Err(io::Error::other(error));
@@ -273,7 +288,17 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         thread::sleep(Duration::from_millis(35));
     };
     snapshot(db, &pty, &position, false)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(tree) = &mut tree {
+        // Once the agent is gone its children no longer say whose they are.
+        tree.look();
+    }
     drop(pty);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    match tree {
+        Some(tree) if code == Some(0) => tree.leave(),
+        tree => drop(tree),
+    }
     if let Some(watch) = watch {
         watch.finish();
     }

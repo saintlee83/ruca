@@ -31,7 +31,8 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
         })?);
     }
     let root = tempfile::tempdir()?;
-    let dir = root.path().canonicalize()?;
+    let dir = root.path().canonicalize()?.join("work");
+    fs::create_dir(&dir)?;
     let agents: [(&str, &[u8]); 2] = [
         ("claude", include_bytes!("fixtures/rewind-provider.py")),
         ("codex", include_bytes!("fixtures/rewind-codex.py")),
@@ -50,7 +51,7 @@ fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
         .env("HOME", &dir)
         .env("CLAUDE_CONFIG_DIR", dir.join("kept"))
         .env("CODEX_HOME", dir.join("codex-home"))
-        .env("RUCA_HOME", dir.join("profile"))
+        .env("RUCA_HOME", dir.with_file_name("profile"))
         .env("PATH", path)
         .current_dir(&dir)
         .args(["--exact", name, "--nocapture"])
@@ -72,7 +73,7 @@ struct Chat {
 impl Chat {
     fn new(agent: Provider) -> io::Result<Self> {
         let dir = env::current_dir()?;
-        let id = Store::at(&dir.join("profile"))?
+        let id = Store::at(&dir.with_file_name("profile"))?
             .chats()?
             .create(&dir, agent)?;
         Ok(Self { dir, id })
@@ -80,7 +81,11 @@ impl Chat {
 
     /// Opened again each time, as another window or a restarted Ruca would.
     fn chats(&self) -> io::Result<Chats> {
-        Store::at(&self.dir.join("profile"))?.chats()
+        Store::at(&self.profile())?.chats()
+    }
+
+    fn profile(&self) -> PathBuf {
+        self.dir.with_file_name("profile")
     }
 
     fn start(&self, prompt: &str) -> io::Result<u64> {
@@ -243,7 +248,7 @@ fn a_chat_that_works_waits_or_went_on_stays_as_it_is() -> io::Result<()> {
             let two = chat.send("two")?;
             let shown = chat.review(&two)?;
             chat.start("wait")?;
-            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
             let reached = "SELECT EXISTS(SELECT 1 FROM chat_turn_ends WHERE session=?)";
             chat.until(|turn| {
                 db.query_row(reached, [turn.session.to_string()], |r| r.get(0))

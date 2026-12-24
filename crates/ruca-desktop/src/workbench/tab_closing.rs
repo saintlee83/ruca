@@ -85,16 +85,24 @@ struct StopPrompt {
 
 impl StopPrompt {
     fn for_tab(tab: &Tab, target: Option<Uuid>) -> Option<Self> {
+        Self::find(tab, target, |pane| pane.working || pane.runs_command())
+    }
+
+    fn find(
+        tab: &Tab,
+        target: Option<Uuid>,
+        busy: impl Fn(&crate::terminal::Terminal) -> bool,
+    ) -> Option<Self> {
         let Tab::Terminal(split) = tab else {
             return None;
         };
         let panes = split.leaves();
         let busy = panes
             .iter()
-            .find(|pane| target.is_none_or(|id| id == pane.id()) && pane.working && !pane.ended)?;
+            .find(|pane| target.is_none_or(|id| id == pane.id()) && !pane.ended && busy(pane))?;
         Some(Self {
             session: busy.id(),
-            agent: busy.agent().is_some(),
+            agent: busy.running_agent().is_some(),
             focused: panes.iter().find(|t| t.focused).map(|pane| pane.id()),
         })
     }
@@ -188,7 +196,8 @@ impl Desktop {
                 ));
             }
             if !skipped(CLOSE_BUSY_KEY)
-                && let Some(stop) = StopPrompt::for_tab(&tabs.list[index], pane)
+                // As in Orca, a script may close a quiet command without being asked.
+                && let Some(stop) = StopPrompt::find(&tabs.list[index], pane, |pane| pane.working)
             {
                 return Err(format!(
                     "Terminal {0} is still working. Stop it first, for example with \

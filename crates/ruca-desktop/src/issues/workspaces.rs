@@ -30,6 +30,10 @@ impl Task {
         })
     }
 
+    pub(crate) fn is_gitlab(&self) -> bool {
+        Reference::parse(&self.url).is_ok_and(|link| link.provider == "gitlab")
+    }
+
     pub(crate) fn label(&self) -> String {
         Reference::parse(&self.url)
             .map(|r| sidebar::display::link_label(&r))

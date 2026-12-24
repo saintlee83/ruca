@@ -9,11 +9,11 @@ pub use merge::Reviewed;
 pub mod reply;
 
 use super::{
-    PullAction, PullRequest, access, checks, invalid, pulls_at, read_json, repository_url, request,
+    ApiPull, PullAction, PullRequest, access, checks, invalid, read_json, repository_url, request,
     token,
 };
 use crate::accounts::Access;
-use reqwest::{Method, header::LINK};
+use reqwest::{Method, blocking::Response, header::LINK};
 use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
 
@@ -54,10 +54,38 @@ fn repository(base: &str) -> io::Result<&str> {
 
 /// Preserve the source of the Changes list so a remote change cannot silently
 /// substitute the same PR number in a different project when its row is opened.
-pub fn list(path: &Path) -> io::Result<(String, Vec<PullRequest>)> {
-    let base = repository_url(path)?;
-    let rows = pulls_at(&format!("{base}/pulls"), token(path)?.as_deref())?;
-    Ok((repository(&base)?.to_owned(), rows))
+pub struct Open {
+    pub repo: String,
+    pub rows: Vec<PullRequest>,
+    /// GitHub has more open pull requests than these.
+    pub more: bool,
+}
+
+pub fn list(path: &Path) -> io::Result<Open> {
+    list_at(&repository_url(path)?, token(path)?.as_deref())
+}
+
+fn list_at(base: &str, token: Option<&str>) -> io::Result<Open> {
+    let response = request(
+        Method::GET,
+        base,
+        "/pulls?state=open&per_page=100",
+        "application/vnd.github+json",
+        None,
+        token,
+    )?;
+    let more = has_next(&response);
+    let rows: Vec<ApiPull> = read_json(response)?;
+    Ok(Open {
+        repo: repository(base)?.to_owned(),
+        rows: rows.into_iter().map(Into::into).collect(),
+        more,
+    })
+}
+
+fn has_next(response: &Response) -> bool {
+    let links = response.headers().get(LINK).and_then(|v| v.to_str().ok());
+    links.is_some_and(|s| s.split(',').any(|part| part.contains("rel=\"next\"")))
 }
 
 impl Header {
@@ -210,11 +238,7 @@ impl Revision {
             None,
             token,
         )?;
-        let more = response
-            .headers()
-            .get(LINK)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.split(',').any(|part| part.contains("rel=\"next\"")));
+        let more = has_next(&response);
         let items: Vec<Value> = read_json(response)?;
         if items.len() > 100 || (more && items.is_empty()) {
             return Err(invalid("Unexpected GitHub pull request page size."));
@@ -342,6 +366,33 @@ mod tests {
         let mut incomplete = item();
         incomplete["head"]["sha"] = "abcdef".into();
         assert!(Revision::from_item("owner/repo", 7, &incomplete).is_err());
+    }
+
+    #[test]
+    fn the_open_list_says_when_github_has_more() {
+        let rows = json!([{"number":7,"title":"Seven",
+            "head":{"ref":"fix"},"base":{"ref":"main"}}]);
+        for link in [
+            None,
+            Some("<https://api.github.com/x?page=2>; rel=\"next\""),
+        ] {
+            let headers = link.map(|link| ("Link".into(), link.into()));
+            let reply = (
+                200,
+                headers.into_iter().collect(),
+                rows.to_string().into_bytes(),
+            );
+            let (list, requests) = serve_raw(vec![reply], |origin| {
+                list_at(&format!("{origin}/repos/owner/repo"), None)
+            });
+            let list = list.unwrap();
+            assert_eq!((&*list.repo, list.rows[0].number), ("owner/repo", 7));
+            assert_eq!(list.more, link.is_some());
+            assert_eq!(
+                requests[0].target,
+                "/repos/owner/repo/pulls?state=open&per_page=100"
+            );
+        }
     }
 
     #[test]
