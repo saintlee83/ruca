@@ -290,3 +290,51 @@ fn a_plan_is_read_in_full_answered_from_any_window_and_kept() -> io::Result<()> 
     assert!(says(&h, "Move the parser") && says(&h, "Test it"));
     Ok(())
 }
+
+#[test]
+fn a_codex_card_offers_only_what_codex_takes() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path())?;
+    let ask = |request: Value| {
+        let item = f.ask("Codex", json!({}));
+        f.db.execute(
+            "UPDATE chat_asks SET request=? WHERE item=?",
+            [&request.to_string(), &item],
+        )
+        .unwrap();
+        item
+    };
+    let command = ask(
+        json!({"method":"item/commandExecution/requestApproval","params":{
+        "command":"ls","cwd":"/work","reason":"To look","additionalPermissions":{"network":{"enabled":true}}}}),
+    );
+    let more = ask(
+        json!({"method":"item/permissions/requestApproval","params":{
+        "cwd":"/work","permissions":{"network":{"enabled":true}}}}),
+    );
+    let mut h = f.window(root.path());
+    let words = |h: &Window| {
+        h.query_by_label("Or tell Claude what to do instead…")
+            .is_some()
+            || h.query_by_label("Deny and send").is_some()
+    };
+    until(&mut h, "the command", |h| says(h, "Allow this command?"));
+    for text in ["ls", "/work", "Reason: To look", "network access"] {
+        assert!(says(&h, text), "{text}");
+    }
+    assert!(!words(&h));
+    assert!(
+        h.query_by_label("Allow for the rest of this turn")
+            .is_none()
+    );
+    press(&mut h, "Allow");
+    until(&mut h, "the permissions", |h| {
+        says(h, "Allow more permissions?")
+    });
+    assert_eq!(f.answer(&command), Some(json!("once")));
+    assert!(!words(&h) && h.query_by_label("Allow").is_none());
+    press(&mut h, "Allow for the rest of this turn");
+    until(&mut h, "the answer", |_| f.answer(&more).is_some());
+    assert_eq!(f.answer(&more), Some(json!("turn")));
+    Ok(())
+}
