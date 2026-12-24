@@ -94,6 +94,7 @@ fn an_answer_for_an_older_diff_never_shows() {
             h.state_mut().0 = next;
         } else {
             h.state_mut().0.reread_pictures();
+            assert!(pane(&mut h).reading.is_none(), "the old read is dropped");
         }
         answer.send(raster(image::ImageFormat::Png, 9, 9)).unwrap();
         end.recv_timeout(Duration::from_secs(30)).unwrap();
