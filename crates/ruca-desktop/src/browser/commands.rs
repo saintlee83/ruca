@@ -142,7 +142,9 @@ impl Browser {
             CloseFind => self.find.close(&self.page),
             StopPicking => self.annotate.stop(),
             ZoomIn | ZoomOut | ZoomReset => self.zoom_site(ctx, action),
-            Reload | HardReload if self.failure.is_some() || self.page.view.is_none() => {
+            Reload | HardReload
+                if self.failure.is_some() || self.page.view.is_none() || self.page.empty =>
+            {
                 self.retry()
             }
             Back | Forward | Reload | HardReload | Stop => {
@@ -244,6 +246,7 @@ impl Browser {
                     self.page.hover.clear();
                     self.loading = !finished;
                     self.page.fit.loaded();
+                    self.page.empty = false;
                     self.pending = None;
                     self.failure = None;
                     if let Some(accepted) = self.reported_url(&url) {
@@ -274,7 +277,13 @@ impl Browser {
                 Told::Icon(turn, icon) => self.icon.answered(ctx, turn, icon),
                 Told::Dialog(asked) => self.page.dialogs.ask(asked),
                 Told::Found(id, matched) => self.find.found(id, matched),
-                Told::Failed { url, domain, code } => self.failed(url, &domain, code, editing),
+                Told::Moved(url) => self.moved(&url, editing),
+                Told::Failed {
+                    url,
+                    domain,
+                    code,
+                    shown,
+                } => self.failed(url, &domain, code, shown.as_deref(), editing),
                 Told::Crashed => {
                     self.crashed();
                     self.annotate.left_page();
