@@ -442,7 +442,9 @@ impl Batch {
             return None;
         }
         let mut sorted = rows.iter().enumerate().collect::<Vec<_>>();
-        self.order.arrange(&mut sorted);
+        if wide {
+            self.order.arrange(&mut sorted);
+        }
         let mut action = None;
         let mut picked = None;
         egui::ScrollArea::vertical()
@@ -1083,6 +1085,34 @@ mod tests {
         );
         assert_eq!(item["assignees"][0]["login"], "someone");
         assert_eq!(item["user"]["login"], "local");
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_too_narrow_for_the_columns_does_not_keep_their_sort_order() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let mut h = Harness::builder()
+            .with_size(vec2(1100., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        let first_on_top = |h: &Harness<'_, Desktop>| {
+            let top = |label| h.get_by_label(label).rect().top();
+            top("api #8 First") < top("web #8 Second")
+        };
+        assert!(!first_on_top(&h));
+        h.get_by_label("Sort page by Title").click();
+        h.run_steps(3);
+        assert!(first_on_top(&h));
+        h.set_size(vec2(600., 620.));
+        h.run_steps(3);
+        assert!(!first_on_top(&h));
         Ok(())
     }
 }
