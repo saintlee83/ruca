@@ -238,7 +238,7 @@ pub(super) fn explorer_row_menu(
     }
     ui.menu_button("Open in", |ui| crate::sidebar::open_in_menu(ui, &full));
     if ui.button(crate::sidebar::REVEAL).clicked() {
-        crate::sidebar::reveal(&full);
+        crate::sidebar::reveal(ui.ctx(), &full);
         ui.close();
     }
     ui.separator();
@@ -482,7 +482,11 @@ impl Desktop {
         result
     }
 
-    fn change_entry_at(&mut self, prompt: Prompt, drop_folder: Option<&Path>) -> io::Result<()> {
+    fn change_entry_at(
+        &mut self,
+        mut prompt: Prompt,
+        drop_folder: Option<&Path>,
+    ) -> io::Result<()> {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
@@ -515,14 +519,15 @@ impl Desktop {
                     }
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
-                let moved = match &prompt {
+                let free = self.file_copy.allow_moving(workspace, path);
+                let moved = free.and_then(|()| match &prompt {
                     Prompt::Move { folder, .. } => {
                         let folder = folder.trim().trim_matches('/');
                         explorer.move_into(path, drop_folder.unwrap_or(Path::new(folder)))
                     }
                     Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
                     _ => unreachable!("matched above"),
-                };
+                });
                 moved.map(|to| {
                     undo = Some((to.clone(), path.clone()));
                     // A file's path is also its tab key. Keep the active
@@ -565,7 +570,8 @@ impl Desktop {
                     }
                 })
             }
-            // Each in turn; the first that cannot go stops the rest.
+            // Each in turn; the first that cannot go stops the rest. What lies in a folder
+            // picked with it goes with the folder.
             Prompt::Trash(_) | Prompt::TrashMany(_) => {
                 let paths = match &prompt {
                     Prompt::TrashMany(paths) => paths.as_slice(),
@@ -573,6 +579,14 @@ impl Desktop {
                     _ => unreachable!("matched above"),
                 };
                 paths.iter().try_for_each(|path| {
+                    if path
+                        .ancestors()
+                        .skip(1)
+                        .any(|a| paths.iter().any(|p| p == a))
+                    {
+                        return Ok(());
+                    }
+                    self.file_copy.allow_moving(workspace, path)?;
                     explorer.removable(path)?;
                     trashed.push(Trashed::throw(&self.bin, &explorer.root, workspace, path)?);
                     explorer.removed(path)
@@ -580,6 +594,12 @@ impl Desktop {
             }
             _ => Ok(()),
         };
+        // The next try is for what is still there: what went would stop it again.
+        if result.is_err()
+            && let Prompt::TrashMany(paths) = &mut prompt
+        {
+            paths.retain(|path| explorer.root.symlink_metadata(path).is_ok());
+        }
         if let Some((to, from)) = undo {
             // The selection follows what moved.
             for picked in self
@@ -819,6 +839,9 @@ impl Desktop {
             {
                 self.error = Some(e.to_string());
             }
+        }
+        if let Some(explorer) = &mut self.explorer {
+            explorer.read_marks(ui.ctx());
         }
         self.sparse_explorer_toolbar(ui);
         // Orca's one search field: while it holds a query, file names and text cover the tree.
@@ -1116,16 +1139,12 @@ impl Desktop {
             .is_some_and(|pos| panel.contains(pos));
         if !landed.is_empty()
             && over
-            && let Some(explorer) = &mut self.explorer
+            && let Some(explorer) = &self.explorer
         {
             let folder = hovered_folder.unwrap_or_else(|| explorer.display_root().to_owned());
-            for source in landed {
-                if let Err(e) = explorer.import(&source, &folder) {
-                    self.error = Some(e.to_string());
-                }
+            if let Err(e) = self.import_entries(ui.ctx(), &workspace, landed, folder) {
+                self.error = Some(e.to_string());
             }
-            self.review.invalidate();
-            self.invalidate_explorer_search();
         }
         self.tree_keys(ui, &order);
         if let Some(done) = renamed

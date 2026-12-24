@@ -21,6 +21,7 @@ use objc2_web_kit::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ffi::c_void,
     path::PathBuf,
     ptr::NonNull,
     rc::Rc,
@@ -123,30 +124,50 @@ define_class!(
             let original = &self.ivars().original;
             original.respondsToSelector(selector).then(|| original.clone())
         }
+
+        // An app of one page changes its address without a navigation WebKit tells of.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn moved(
+            &self,
+            _path: Option<&NSString>,
+            view: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut c_void,
+        ) {
+            if let Some(url) = view.and_then(|v| v.downcast_ref::<WKWebView>()).and_then(address) {
+                self.ivars().sink.tell(Told::Moved(url));
+            }
+        }
     }
 
     unsafe impl WKNavigationDelegate for RucaBrowserNavigation {
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn starting(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
             self.ivars().current.set(navigation.map_or(std::ptr::null(),std::ptr::from_ref));
-            let url = unsafe { view.URL() }.and_then(|url| url.absoluteString()).map(|s| s.to_string());
-            self.ivars().sink.tell(Told::Provisional(url));
+            self.ivars().sink.tell(Told::Provisional(address(view)));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn provisional_failed(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
-            self.failed(navigation, error);
+        fn provisional_failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            self.failed(view, navigation, error);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn navigation_failed(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
-            self.failed(navigation, error);
+        fn navigation_failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            self.failed(view, navigation, error);
         }
     }
 );
 
+/// The address the view has now, without one while it has no page.
+fn address(view: &WKWebView) -> Option<String> {
+    // SAFETY: A side-effect-free getter.
+    let url = unsafe { view.URL() }?;
+    Some(url.absoluteString()?.to_string())
+}
+
 impl RucaBrowserNavigation {
-    fn failed(&self, navigation: Option<&WKNavigation>, error: &NSError) {
+    fn failed(&self, view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
         if self.ivars().current.get() != navigation.map_or(std::ptr::null(), std::ptr::from_ref) {
             return;
         }
@@ -159,6 +180,7 @@ impl RucaBrowserNavigation {
             url,
             domain: error.domain().to_string(),
             code: error.code(),
+            shown: address(view),
         });
     }
 }
@@ -166,11 +188,30 @@ impl RucaBrowserNavigation {
 /// Retain the forwarding delegate for WebKit's weak property and keep the
 /// local keyboard monitor alive only while the native surface is visible.
 pub(super) struct Native {
-    _observer: Retained<RucaBrowserNavigation>,
+    web: Retained<WKWebView>,
+    observer: Retained<RucaBrowserNavigation>,
     menus: Option<Retained<RucaBrowserMenus>>,
     keys: Option<Monitor>,
     sink: Sink,
     overlay: Option<Overlay>,
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        // SAFETY: Exactly the observer added in `install`, removed once.
+        let _: () = unsafe {
+            msg_send![&*self.web, removeObserver: &*self.observer, forKeyPath: &*NSString::from_str("URL")]
+        };
+        // AppKit leaves the keys of a view that goes with the bare window, where the app never
+        // gets them.
+        if has_keys(&self.web)
+            && let Some(window) = self.web.window()
+        {
+            // SAFETY: A side-effect-free getter of a view in a window.
+            let parent = unsafe { self.web.superview() };
+            window.makeFirstResponder(parent.as_deref().map(|view| &**view));
+        }
+    }
 }
 
 impl Native {
@@ -192,8 +233,21 @@ impl Native {
         });
         let observer: Retained<RucaBrowserNavigation> = unsafe { msg_send![super(this), init] };
         unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*observer))) };
+        let web: Retained<WKWebView> = web.into_super();
+        // SAFETY: WebKit documents its URL as observable, and `Native` takes the observer away
+        // while it still holds both.
+        let _: () = unsafe {
+            msg_send![
+                &*web,
+                addObserver: &*observer,
+                forKeyPath: &*NSString::from_str("URL"),
+                options: 0_usize,
+                context: std::ptr::null_mut::<c_void>()
+            ]
+        };
         Some(Self {
-            _observer: observer,
+            web,
+            observer,
             menus: RucaBrowserMenus::install(view, sink.clone(), local, starts, ends),
             keys: None,
             overlay: Overlay::new(view.webview().into_super()),

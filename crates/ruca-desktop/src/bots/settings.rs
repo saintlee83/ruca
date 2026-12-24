@@ -173,7 +173,7 @@ impl Desktop {
                         if controls::small_icon_button(ui, Icon::FolderOpen, "Show bot folder")
                             .clicked()
                         {
-                            crate::sidebar::reveal(&bot.cwd);
+                            crate::sidebar::reveal(ui.ctx(), &bot.cwd);
                         }
                     });
                     if let Some(memory) = memories.get_mut(&bot.id).filter(|memory| memory.open) {

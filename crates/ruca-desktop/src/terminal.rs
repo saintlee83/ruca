@@ -10,6 +10,8 @@ pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;
 mod links;
+#[cfg(all(test, unix))]
+mod live;
 pub(crate) mod preview;
 mod prompt_title;
 mod search;
@@ -87,6 +89,8 @@ pub struct Terminal {
     pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
+    /// The last pass it was drawn in.
+    drawn: Option<u64>,
     /// As of the last frame it was shown.
     pub ended: bool,
     /// Its agent says it works, or else the session is printing: a program is at work in it.
@@ -310,6 +314,7 @@ impl Terminal {
             focus: true,
             flash: false,
             selection: None,
+            drawn: None,
             dragged: None,
             preedit: String::new(),
             keyboard: keyboard::Keyboard::default(),
@@ -550,7 +555,7 @@ impl Terminal {
     /// that just went quiet, out of sight.
     pub fn poll(&mut self) -> bool {
         self.finish_image();
-        match self.session.status() {
+        match self.follow() {
             Ok(exit) => self.ended = exit.is_some(),
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -584,6 +589,67 @@ impl Terminal {
         self.working = working;
         self.unseen |= finished;
         news
+    }
+
+    /// Reads new output and keeps the selection on the text it was made on.
+    fn follow(&mut self) -> io::Result<Option<String>> {
+        let place = |s: &Screen| {
+            // The row at the top of the pane, counted from the first one printed.
+            let top = s.scrolled_rows().checked_sub(s.scrollback());
+            (s.size(), s.alternate_screen(), top)
+        };
+        let before = self.session.with_screen(place);
+        let text = self.selected_text();
+        let status = self.session.status();
+        let after = self.session.with_screen(place);
+        if before != after
+            && let Some(((from, a), (to, b))) = self.selection.take()
+            && (before.0, before.1) == (after.0, after.1)
+            && let Some(up) = after
+                .2
+                .zip(before.2)
+                .and_then(|(now, was)| now.checked_sub(was))
+            && let Ok(up) = u16::try_from(up)
+        {
+            // Rows below a part of the screen that scrolls stand still.
+            let moved = [up, 0].into_iter().filter_map(|up| {
+                let from = from.checked_sub(up)?;
+                Some(((from, a), (to - up, b)))
+            });
+            for selection in moved {
+                self.selection = Some(selection);
+                if self.selected_text() == text {
+                    return status;
+                }
+            }
+            self.selection = None;
+        }
+        status
+    }
+
+    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it. What it
+    /// copied out of sight does not: the user may have copied something else since.
+    fn copy_for_program(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        let seen = self.drawn.is_some_and(|last| last + 1 >= pass);
+        self.drawn = Some(pass);
+        if let Some(text) = self.session.take_clipboard()
+            && seen
+            && theme::terminal_prefs(ctx).osc52
+        {
+            ctx.copy_text(text);
+        }
+    }
+
+    /// Whether a program runs in the pane's shell, however quiet it is. An agent the pane was
+    /// started with has helpers of its own while it waits.
+    pub(crate) fn runs_command(&self) -> bool {
+        self.agent().is_none()
+            && self
+                .session
+                .session
+                .inspect_process(true)
+                .is_ok_and(|process| process.has_child_processes)
     }
 
     /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
@@ -666,7 +732,7 @@ impl Terminal {
             self.attention = false;
         }
         let mut exited = None;
-        let running = match self.session.status() {
+        let running = match self.follow() {
             Ok(Some(exit)) => {
                 exited = Some(exit);
                 false
@@ -835,12 +901,7 @@ impl Terminal {
                 ui.ctx().copy_text(text);
             }
         }
-        // OSC 52: what a program copies goes to the clipboard, when the settings allow it.
-        if let Some(text) = self.session.take_clipboard()
-            && prefs.osc52
-        {
-            ui.ctx().copy_text(text);
-        }
+        self.copy_for_program(ui.ctx());
         // A program that asks for the kitty keyboard flags hears them.
         if let Some(answer) = self.session.take_kitty_query()
             && let Err(err) = self.session.send(&answer)
@@ -1392,6 +1453,7 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
             return vec![name[0].to_ascii_uppercase() - b'@'];
         }
         match key {
+            Key::Backspace => return if m.alt { vec![0x1b, 0x17] } else { vec![0x17] },
             Key::Space => return vec![0],
             Key::OpenBracket => return vec![27],
             Key::Backslash => return vec![28],
@@ -1400,6 +1462,13 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
         }
     }
     let modifier = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl);
+    // As in Orca: shells bind these to word movement, but not the arrows' own sequences.
+    let word = modifier == 3 || (modifier == 5 && !cfg!(target_os = "macos"));
+    match key {
+        Key::ArrowLeft if word && !cfg!(windows) => return b"\x1bb".to_vec(),
+        Key::ArrowRight if word && !cfg!(windows) => return b"\x1bf".to_vec(),
+        _ => {}
+    }
     let final_byte = match key {
         Key::ArrowUp => 'A',
         Key::ArrowDown => 'B',
@@ -1432,7 +1501,30 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
                 Key::F12 => b"\x1b[24~",
                 _ => b"",
             };
-            return bytes.to_vec();
+            let keeps = match key {
+                Key::Escape | Key::Enter | Key::Backspace if m.alt => {
+                    return [b"\x1b".as_slice(), bytes].concat();
+                }
+                Key::PageUp | Key::PageDown => !m.ctrl,
+                Key::Delete => false,
+                _ => !key.name().starts_with('F'),
+            };
+            return match bytes {
+                // xterm's form of a modified key: CSI number ; modifier ~, or CSI 1 ; modifier P.
+                [0x1b, _, number @ .., last] if modifier != 1 && !keeps => {
+                    let number = if *last == b'~' { number } else { b"1" };
+                    let modifier = modifier.to_string();
+                    [
+                        b"\x1b[".as_slice(),
+                        number,
+                        b";",
+                        modifier.as_bytes(),
+                        &[*last],
+                    ]
+                    .concat()
+                }
+                _ => bytes.to_vec(),
+            };
         }
     };
     if modifier != 1 {
