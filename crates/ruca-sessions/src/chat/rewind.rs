@@ -19,7 +19,9 @@ use std::{
 };
 
 mod codex;
+mod files;
 pub(super) use codex::TOO_OLD;
+pub use files::Files;
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
 /// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
@@ -38,6 +40,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             WHEN NEW.thread IS NOT NULL
          BEGIN DELETE FROM chat_rewinds WHERE chat=NEW.id; END;",
     )
+    .and_then(|()| db.execute_batch(files::TABLE))
     .map_err(db_err)
 }
 
@@ -65,6 +68,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_send_now", "session", TURNS),
     ("chat_stops", "session", TURNS),
     ("chat_turn_ends", "session", TURNS),
+    ("chat_file_snapshots", "session", TURNS),
     ("chat_mcp_servers", "turn", TURNS),
     ("turns", "session", TURNS),
 ];
@@ -127,6 +131,12 @@ fn gone(agent: Provider) -> io::Error {
     invalid(&format!(
         "{agent:?}'s own record of this conversation no longer has the place before that message. Choose another message, or start a new chat."
     ))
+}
+
+fn went_on() -> io::Error {
+    invalid(
+        "This chat went on since you were asked. Nothing was changed. Check it, then try again.",
+    )
 }
 
 /// Makes sure that the agent's session still has the place, and that Claude has not summarized it
@@ -406,9 +416,7 @@ impl Chats {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
                 .map_err(db_err)?;
             if self.rewind_in_snapshot(shown.chat, shown.turn)? != *shown {
-                return Err(invalid(
-                    "This chat went on since you were asked. Nothing was changed. Check it, then try again.",
-                ));
+                return Err(went_on());
             }
             let key = shown.chat.to_string();
             let run = |sql: &str| {

@@ -512,7 +512,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
-            return Err(io::Error::other("This folder is being deleted"));
+            return Err(io::Error::other(
+                "This folder is being deleted, or its files are being put back. Try again in a moment",
+            ));
         }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim

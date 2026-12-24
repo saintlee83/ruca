@@ -1236,8 +1236,9 @@ impl Desktop {
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             project_tasks: Default::default(),
             // Orca's onboarding opens by itself once, on the first launch.
-            onboarding: (!cfg!(test) && !save_locked && !saved.settings.onboarded)
-                .then(onboarding::Onboarding::new),
+            onboarding: (!cfg!(test) && !save_locked)
+                .then(|| onboarding::Onboarding::first(&saved.settings))
+                .flatten(),
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
@@ -2415,33 +2416,26 @@ impl Desktop {
                         );
                         tabs.last_activity_at = tabs.last_activity_at.max(Some(at));
                     }
-                    if finished && !muted && self.settings.notify_complete {
-                        quiet.push((
-                            format!("{} is waiting for you.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
-                    }
                     let rang = terminal.rang();
                     terminal.rung |= rang;
                     let asked = terminal.asked();
                     terminal.attention |= rang || finished || asked;
-                    if asked && !muted && self.settings.notify_needs_input {
-                        quiet.push((
-                            format!("{} needs your input.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
-                    }
-                    if rang && !muted && self.settings.notify_bell {
-                        quiet.push((
-                            format!("{} rang the bell.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
+                    // The one that says most first: the others about this pane are then left out.
+                    let s = &self.settings;
+                    for (news, said, urgent) in [
+                        (asked && s.notify_needs_input, "needs your input.", true),
+                        (finished && s.notify_complete, "is waiting for you.", false),
+                        (rang && s.notify_bell, "rang the bell.", false),
+                    ] {
+                        if news && !muted {
+                            quiet.push((
+                                format!("{} {said}", terminal.label()),
+                                place.to_owned(),
+                                path.clone(),
+                                activity::ThreadKey::Terminal(terminal.id()),
+                                urgent,
+                            ));
+                        }
                     }
                     live |= !terminal.ended;
                 }
@@ -2483,7 +2477,9 @@ impl Desktop {
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
                     let thread = activity::ThreadKey::Chat(info.id);
-                    quiet.push((format!("{title} {said}"), place, info.cwd.clone(), thread));
+                    let urgent = state != "completed";
+                    let news = format!("{title} {said}");
+                    quiet.push((news, place, info.cwd.clone(), thread, urgent));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);
@@ -2492,18 +2488,20 @@ impl Desktop {
         if live {
             ctx.request_repaint_after(second);
         }
-        let focused = ctx.input(|i| i.focused);
+        let focused = status_bar::foreground(ctx);
         // A program that finished while the window was in the background asks for a look.
         if !quiet.is_empty() && !focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
         }
-        for (pane, place, path, thread) in quiet.iter().filter(|_| self.settings.notifications) {
+        let wanted = quiet.iter().filter(|_| self.settings.notifications);
+        for (pane, place, path, thread, urgent) in wanted {
             // Orca's Suppress while focused: the workspace in front is already seen.
             let seen = focused && self.workspace.as_ref() == Some(path);
             if (seen && self.settings.notify_suppress_focused)
                 || (!self.settings.notify_hidden && self.in_hidden_project(path))
+                || !self.inbox.tells(*thread, *urgent)
             {
                 continue;
             }
@@ -3613,8 +3611,10 @@ impl Desktop {
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
             single_instance::bring_forward(ctx);
-            if let Some(target) = target {
-                self.open_notified(target);
+            if let Some(target) = target
+                && !self.open_notified(target)
+            {
+                toast::info(ctx, "The workspace of this notification is no longer here.");
             }
         }
         self.poll_keybindings(ctx);
@@ -3838,6 +3838,7 @@ impl Desktop {
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
+        chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);

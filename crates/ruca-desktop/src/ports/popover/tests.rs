@@ -90,6 +90,96 @@ fn clicking_the_count_opens_a_popover_and_only_explicit_panel_navigation_opens_t
     Ok(())
 }
 
+/// The panel alone, with one listener on 3300.
+fn panel(root: &Path) -> io::Result<Window> {
+    let app = std::mem::replace(
+        fixture(root)?.state_mut(),
+        Desktop::new(Store::new(root.join("unused")))?,
+    );
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(600., 500.))
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                egui::CentralPanel::default().show(ctx, |ui| app.ports_panel(ui));
+            },
+            app,
+        );
+    crate::configure_style(&h.ctx);
+    h.run_steps(4);
+    Ok(h)
+}
+
+#[test]
+fn the_panel_opens_a_port_where_links_open() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path())?;
+    h.get_by_label("Port 3300").click();
+    h.run_steps(1);
+    assert!(h.output().platform_output.commands.iter().any(
+        |c| matches!(c, egui::OutputCommand::OpenUrl(url) if url.url == "http://localhost:3300")
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_open_menu_stays_with_its_listener_when_a_scan_finds_another() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path())?;
+    h.get_by_label("Port 3300").click_secondary();
+    h.run_steps(3);
+    let current = h.state().workspace.clone().unwrap();
+    let above = port(2200, &current);
+    h.state_mut().ports.listed.insert(0, above);
+    h.run_steps(2);
+    h.get_by_label("Stop Process").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ports.stopping.as_ref().unwrap().port, 3300);
+    Ok(())
+}
+
+#[test]
+fn the_stop_question_stays_when_the_list_empties() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path())?;
+    let ports = &mut h.state_mut().ports;
+    ports.stopping = ports.listed.first().cloned();
+    ports.listed.clear();
+    h.run_steps(3);
+    h.get_by_label("Stop Process?");
+    h.get_by_label("Cancel");
+    Ok(())
+}
+
+#[test]
+fn the_stop_question_offers_no_choice_it_does_not_keep() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path())?;
+    let ports = &mut h.state_mut().ports;
+    ports.stopping = ports.listed.first().cloned();
+    h.run_steps(3);
+    h.get_by_label("Stop Process?");
+    assert!(h.query_by_label("Don't ask again").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_minimized_window_does_not_scan() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::new(root.path().join("profile"));
+    let mut ports = Ports::default();
+    ports.select_root(root.path());
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .minimized = Some(true);
+    let _ = ctx.run(input, |ctx| ports.refresh(ctx, &store, false, true));
+    assert!(ports.job.is_none() && ports.read.is_none());
+    Ok(())
+}
+
 #[test]
 fn details_and_open_target_the_selected_loopback_url_only() -> io::Result<()> {
     let root = tempfile::tempdir()?;

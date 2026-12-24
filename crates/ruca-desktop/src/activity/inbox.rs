@@ -3,7 +3,7 @@ use super::{Ask, Thread};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -20,9 +20,25 @@ pub(crate) struct Inbox {
     pub(super) marked_unread: HashSet<ThreadKey>,
     cleared: HashMap<ThreadKey, Option<Instant>>,
     anchor: Option<ThreadKey>,
+    /// When a notification was last sent about each thread.
+    told: HashMap<ThreadKey, Instant>,
 }
 
+/// Orca's burst cooldown: a bell and the end of the turn that rang it are one piece of news.
+const TOLD: Duration = Duration::from_secs(5);
+
 impl Inbox {
+    /// Whether to send a notification about this thread now. A question or a failure always is,
+    /// other news only when nothing was said about the thread a moment ago.
+    pub(crate) fn tells(&mut self, thread: ThreadKey, urgent: bool) -> bool {
+        self.told.retain(|_, at| at.elapsed() < TOLD);
+        let tell = urgent || !self.told.contains_key(&thread);
+        if tell {
+            self.told.insert(thread, Instant::now());
+        }
+        tell
+    }
+
     pub(crate) fn unread(&self, pane: &crate::terminal::Terminal) -> bool {
         pane.unseen || pane.rung || self.marked_unread.contains(&ThreadKey::Terminal(pane.id()))
     }
