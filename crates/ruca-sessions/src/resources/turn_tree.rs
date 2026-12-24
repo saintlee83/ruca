@@ -31,6 +31,9 @@ pub(crate) struct TurnTree {
     /// The group `root` runs in if it was made outside, so that others can be in it.
     outside: Option<u32>,
     known: BTreeMap<u32, u64>,
+    /// Those of them whose program could not be told at the last look. They are left alone, but
+    /// stay known: with the parent gone, nothing else would lead to them again.
+    unclear: HashSet<u32>,
     /// The children these had at the last look, also those that are not the turn's.
     children: HashSet<u32>,
     looked: Option<Instant>,
@@ -43,6 +46,7 @@ impl TurnTree {
             root: (root, row.born),
             outside: (row.group != root).then_some(row.group),
             known: BTreeMap::new(),
+            unclear: HashSet::new(),
             children: HashSet::new(),
             looked: None,
         })
@@ -63,16 +67,22 @@ impl TurnTree {
             stack.push(self.root.0);
         }
         let mut groups = HashSet::new();
+        self.unclear.clear();
         while let Some(pid) = stack.pop() {
             let Some(row) = rows.remove(&pid) else {
                 continue;
             };
             if pid != self.root.0 {
-                if row.group == pid && stands_alone(pid) {
+                let alone = (row.group == pid).then(|| stands_alone(pid));
+                if let Some(Ok(true)) = alone {
                     self.known.remove(&pid);
                     continue;
                 }
                 self.known.insert(pid, row.born);
+                if let Some(Err(_)) = alone {
+                    self.unclear.insert(pid);
+                    continue;
+                }
             }
             // Only what this one started can be in a group it is in, also when the parent is gone.
             let group =
@@ -121,6 +131,9 @@ impl Drop for TurnTree {
             }
             let force = began.elapsed() >= ASKING;
             for (&pid, &born) in &self.known {
+                if self.unclear.contains(&pid) {
+                    continue;
+                }
                 if (force || asked.insert((pid, born))) && birth(pid) == Some(born) {
                     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
                     // SAFETY: a signal to one process, which was just seen to be the one known.
@@ -135,17 +148,18 @@ impl Drop for TurnTree {
 /// Whether the leader of a group is not the turn's although its agent started it: the worker of
 /// another chat or terminal, which has its own Stop, the app, or a server that Codex or Claude
 /// starts in the background for all its windows. A turn's own Codex server leads no group.
-fn stands_alone(pid: u32) -> bool {
-    // One whose program cannot be told is not ended either.
-    let Ok([program, first]) = start_of_argv(pid) else {
-        return true;
-    };
-    match program.rsplit(|b| *b == b'/').next() {
+fn stands_alone(pid: u32) -> io::Result<bool> {
+    #[cfg(test)]
+    if tests::UNREADABLE.get() == Some(pid) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let [program, first] = start_of_argv(pid)?;
+    Ok(match program.rsplit(|b| *b == b'/').next() {
         Some(b"ruca-desktop") => true,
         Some(b"codex") if first == b"app-server" => true,
         Some(b"claude") if first == b"daemon" => true,
         _ => first == crate::WORKER.as_bytes(),
-    }
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -251,6 +265,11 @@ mod tests {
     use super::*;
     use std::process::{Child, Command};
 
+    thread_local! {
+        /// As a process is for a moment while it turns into another program.
+        pub static UNREADABLE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
     struct Running(Child);
     impl Running {
         fn new(command: &mut Command) -> Self {
@@ -287,6 +306,28 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_cannot_be_told_yet_stays_known_and_is_left_alone() {
+        use std::os::unix::process::CommandExt;
+        let root = Running::new(Command::new("sleep").arg("300"));
+        let mut other = Running::new(Command::new("sleep").arg("300").process_group(0));
+        let mut tree = TurnTree::below(root.0.id()).unwrap();
+        let pid = other.0.id();
+        tree.known.insert(pid, birth(pid).unwrap());
+        UNREADABLE.set(Some(pid));
+        tree.look();
+        assert!(tree.known.contains_key(&pid) && tree.unclear.contains(&pid));
+        drop(tree);
+        assert!(other.0.try_wait().unwrap().is_none());
+
+        let mut tree = TurnTree::below(root.0.id()).unwrap();
+        tree.known.insert(pid, birth(pid).unwrap());
+        tree.look();
+        UNREADABLE.set(None);
+        drop(tree);
+        assert!(other.0.try_wait().unwrap().is_some());
+    }
+
+    #[test]
     fn another_session_and_the_app_stand_alone() {
         use std::os::unix::process::CommandExt;
         let temp = tempfile::tempdir().unwrap();
@@ -302,12 +343,13 @@ mod tests {
             let mut command = Command::new("/bin/sh");
             command.arg0(program).arg(first).current_dir(temp.path());
             let running = Running::new(command.stdin(std::process::Stdio::piped()));
-            assert_eq!(stands_alone(running.0.id()), alone, "{program} {first}");
+            let found = stands_alone(running.0.id()).unwrap();
+            assert_eq!(found, alone, "{program} {first}");
         }
         let ran = |name| Running::new(Command::new("tail").arg0(name).args(["-f", "/dev/null"]));
-        assert!(stands_alone(ran("/opt/ruca/ruca-desktop").0.id()));
+        assert!(stands_alone(ran("/opt/ruca/ruca-desktop").0.id()).unwrap());
         let other = ran("tail");
-        assert!(!stands_alone(other.0.id()));
+        assert!(!stands_alone(other.0.id()).unwrap());
         assert_eq!(
             start_of_argv(other.0.id()).unwrap(),
             [b"tail".to_vec(), b"-f".to_vec()]
