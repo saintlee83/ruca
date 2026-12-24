@@ -64,6 +64,10 @@ struct Claim {
     precheck: bool,
 }
 
+/// How far a clock is corrected in passing. A schedule that waits longer than its cadence allows by
+/// more than this was planned by a clock that has been set back since.
+const CLOCK_SLACK_MS: u64 = 60_000;
+
 /// What automations, bot items, group rooms and chats gained without a new schema version, which would
 /// lock out an earlier Ruca.
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
@@ -351,7 +355,7 @@ impl Chats {
     fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
             (SELECT COALESCE(t.chat,sw.chat) FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
-             LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
+             LEFT JOIN schedule_run_turns t ON t.run=sw.chat WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.rowid DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args,
             EXISTS(SELECT 1 FROM schedule_reuse r WHERE r.schedule=s.id) AND NOT new_run AND extra_args IS NULL,
             EXISTS(SELECT 1 FROM schedule_terminals t WHERE t.schedule=s.id)
             FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1)
@@ -412,7 +416,7 @@ impl Chats {
     fn prior_job_active(&self, schedule: &str, at: u64) -> io::Result<bool> {
         let latest=self.db.query_row("SELECT sw.chat,bw.created,bw.error,
             EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=bw.bot WHERE c.id=sw.chat AND c.cwd<>b.cwd)
-            FROM scheduled_work sw JOIN bot_work bw ON bw.chat=sw.chat WHERE schedule=? ORDER BY slot DESC LIMIT 1",
+            FROM scheduled_work sw JOIN bot_work bw ON bw.chat=sw.chat WHERE schedule=? ORDER BY sw.rowid DESC LIMIT 1",
             [schedule],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,bool>(3)?))).optional().map_err(db_err)?;
         let Some((id, created, error, own_worktree)) = latest else {
             return Ok(false);
@@ -459,9 +463,45 @@ impl Chats {
         })
     }
 
+    /// Brings back the schedules that a clock running ahead put off until long after their next slot.
+    /// Caller holds the transaction.
+    fn follow_clock(&self, at: u64) -> io::Result<()> {
+        let waiting = self
+            .db
+            .prepare(
+                "SELECT id,next_ms,interval_ms,expression,timezone
+                 FROM schedule_settings WHERE enabled=1 AND next_ms>?",
+            )
+            .map_err(db_err)?
+            .query_map([at + CLOCK_SLACK_MS], |r| {
+                let cadence = (r.get(2)?, r.get(3)?, r.get(4)?);
+                Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, cadence))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?;
+        for (id, next, (interval, expression, zone)) in waiting {
+            // One that cannot be read must not hold back the others.
+            let latest = Cadence::stored(interval, expression, zone)
+                .and_then(|cadence| cadence.next(at + CLOCK_SLACK_MS));
+            if let Ok(latest) = latest
+                && next > latest
+            {
+                self.db
+                    .execute(
+                        "UPDATE bot_schedules SET next_ms=? WHERE id=?",
+                        params![latest, id],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+        Ok(())
+    }
+
     fn claim_due(&self, at: u64) -> io::Result<Option<Claim>> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        self.follow_clock(at)?;
         let due = tx
             .prepare(
                 "SELECT id,interval_ms,next_ms,expression,timezone
@@ -497,6 +537,7 @@ impl Chats {
             }
         }
         let Some(((id, interval, next, expression, zone), job, active)) = ready else {
+            tx.commit().map_err(db_err)?;
             return Ok(None);
         };
         let schedule = job.id;
@@ -510,7 +551,15 @@ impl Chats {
             params![cadence.next(slot)?, id],
         )
         .map_err(db_err)?;
-        let (chat, worktree) = if active {
+        // The clock came to this time once before, and a time slot starts one run.
+        let claimed: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM scheduled_work WHERE schedule=? AND slot=?)",
+                params![id, slot],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let (chat, worktree) = if active || claimed {
             (None, None)
         } else if job.options.missed(slot, at) {
             self.record_missed_run(&job, slot)?;

@@ -91,7 +91,7 @@ impl Chats {
             .query_row(
                 "SELECT sw.slot FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
              WHERE sw.schedule=?1 AND sw.chat=?2 AND w.bot=?3 AND w.title=?4
-               AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?1)",
+               AND sw.rowid=(SELECT max(rowid) FROM scheduled_work WHERE schedule=?1)",
                 params![
                     schedule.to_string(),
                     chat.to_string(),
