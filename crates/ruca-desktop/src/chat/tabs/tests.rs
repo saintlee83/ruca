@@ -428,3 +428,49 @@ fn focus_review_rechecks_a_pending_composer_after_a_hidden_receipt() -> io::Resu
     assert!(drafts[&b].composer().is_empty());
     Ok(())
 }
+
+#[test]
+fn a_closed_chat_tab_lets_go_of_its_transcript_and_reopens_as_it_was() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    let chats = h.state().sessions.chats()?;
+    let id = chats.create(&path, Provider::Codex)?;
+    chats.create(&path, Provider::Codex)?;
+    let db = root.path().join("state/sessions/chats.sqlite3");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO turns(chat,session,prompt,answer,state,created)
+             VALUES(?,?,'the question','the answer','completed',1)",
+            [id.to_string(), Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    let open = |h: &mut Window| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        tabs.reveal(Tab::Conversation(id, "the question".into()));
+        h.run_steps(4);
+        h.get_by_label("the answer");
+    };
+    open(&mut h);
+    let chat = h.state_mut().conversations.get_mut(&id).unwrap();
+    chat.add_to_composer("unsent words");
+    assert_eq!(chat.list.len(), 2);
+
+    // Behind another tab it keeps everything.
+    h.state_mut().benches.get_mut(&path).unwrap().focus(0);
+    h.run_steps(3);
+    assert_eq!(h.state().conversations[&id].turns.len(), 1);
+    open(&mut h);
+
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.close(tabs.front);
+    h.run_steps(3);
+    let chat = &h.state().conversations[&id];
+    assert!(chat.turns.is_empty());
+    assert_eq!(chat.list.len(), 1);
+    assert_eq!(chat.title().as_deref(), Some("the question"));
+    open(&mut h);
+    assert_eq!(h.state().conversations[&id].composer(), "unsent words");
+    Ok(())
+}
