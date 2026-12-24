@@ -281,6 +281,12 @@ impl Chats {
         };
         if enabled != was_enabled {
             let next = if enabled {
+                // The bot may have another agent than when the arguments were written.
+                let job = self.schedule_by_id(id.parse().map_err(io::Error::other)?)?;
+                extra_args::check(
+                    self.bot(job.bot)?.provider,
+                    job.options.extra_args.as_deref().unwrap_or_default(),
+                )?;
                 Some(Cadence::stored(interval, expression, zone)?.next(now())?)
             } else {
                 None

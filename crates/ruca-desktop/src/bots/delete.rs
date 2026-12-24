@@ -234,6 +234,7 @@ impl Desktop {
                 room.invalidate();
             }
             self.settings.bots.order.retain(|bot| *bot != id);
+            self.settings.bots.notifications.remove(&id);
             let key = id.to_string();
             self.settings.hidden_bots.retain(|bot| *bot != key);
             self.bot_list.panel.forget(id);

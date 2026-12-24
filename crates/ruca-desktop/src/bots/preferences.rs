@@ -1,4 +1,7 @@
-use super::catalog::{Show, Sort};
+use super::{
+    catalog::{Show, Sort},
+    notifications::Notifications,
+};
 use crate::chat::room::Replies;
 use ruca_sessions::{Uuid, chat::Provider};
 use serde::{Deserialize, Serialize};
@@ -51,6 +54,9 @@ pub(crate) struct Preferences {
     /// Who answers an owner's message in each group that names nobody.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) group_replies: BTreeMap<Uuid, Replies>,
+    /// Bots with a notification switched off.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) notifications: BTreeMap<Uuid, Notifications>,
 }
 
 fn known_provider<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Provider>, D::Error> {
@@ -72,6 +78,7 @@ impl Default for Preferences {
             provider: None,
             permission: Permission::Inherit,
             group_replies: BTreeMap::new(),
+            notifications: BTreeMap::new(),
         }
     }
 }
