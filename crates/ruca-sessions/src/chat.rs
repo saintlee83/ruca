@@ -1181,6 +1181,11 @@ impl Chats {
                     .into_iter()
                     .partition(|arg| arg.kind == schedule::extra_args::Kind::Effort);
                 cmd.args(config.iter().flat_map(|arg| &arg.argv));
+                // `resume` knows no `--sandbox` of its own.
+                cmd.args(options::permission_args(
+                    provider,
+                    options.permission.as_deref(),
+                ));
                 if previous.is_some() {
                     cmd.arg("resume");
                 }
@@ -1188,10 +1193,6 @@ impl Chats {
                     files.add_args(&mut cmd, "--image");
                 }
                 cmd.args(["--json", "--skip-git-repo-check"]);
-                cmd.args(options::permission_args(
-                    provider,
-                    options.permission.as_deref(),
-                ));
                 cmd.args(look);
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
