@@ -95,6 +95,13 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 - **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
 - Other filters can hide primary or detached checkouts, CLI-created worktrees and worktrees created by paired clients. In the project menu, **Worktree visibility…** lets you choose which unrecorded worktrees stay visible. Older registrations can lack source information. Hiding a worktree keeps its files and sessions.
 
+#### Deleting several workspaces
+
+**Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
+
+- After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
+- In the sidebar, Command-click (Ctrl-click on Linux and Windows) selects cards without opening them, and Shift-click selects a range. Right-click one of them and choose **Delete N Workspaces** to review just these. Primary checkouts cannot be selected. A card that is hidden, filtered out, or switched to another branch leaves the selection.
+
 #### Creating a workspace
 
 Choose **New workspace** and select a Git project. Start from the project default, another ref, or an existing branch under **Advanced**. **Fetch remote base before creating** refreshes a remote-tracking branch. If a fetch fails and Git has a cached commit, the notice identifies the fallback.
