@@ -1,7 +1,10 @@
 use super::*;
 use crate::image_decode::fixtures::raster;
 use egui::{Event, Modifiers, PointerButton};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use file::{Source, Target as FileTarget, View};
 use std::{
     fs,
@@ -185,7 +188,8 @@ fn corrupt_and_oversized_pictures_say_why_beside_the_readable_side() {
         let message = "Modified a.png: Failed to load file preview";
         wait(&mut h, message);
         let node = h.get_by_label_contains(message);
-        assert!(node.label().unwrap().contains(why), "{:?}", node.label());
+        let label = node.accesskit_node().label().unwrap();
+        assert!(label.contains(why), "{label}");
     }
 }
 
