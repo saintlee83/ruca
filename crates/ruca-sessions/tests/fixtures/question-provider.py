@@ -54,7 +54,8 @@ assert option("--tools") == "AskUserQuestion"
 start = read()
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][0]["text"]
-emit({"type": "system", "subtype": "init", "session_id": thread})
+emit({"type": "system", "subtype": "init", "session_id": thread, "tools": ["mcp__docs__search"],
+      "mcp_servers": [{"name": "docs", "status": "connected"}]})
 if mode in ("killed", "killed-late", "open"):
     sys.stdout.write('{"cut')
     sys.stdout.flush()

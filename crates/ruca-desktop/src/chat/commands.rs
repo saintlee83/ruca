@@ -1,6 +1,6 @@
 //! The commands of the `/` picker. Those Ruca answers itself never reach the agent, whose
 //! one-shot run would read most of them as text; the rest are the ones Claude's run carries out.
-use super::{Chat, Job, Provider, Store, Uuid, egui, io, tabs};
+use super::{Chat, Job, Provider, Store, Uuid, egui, io, mcp_tray, tabs};
 use ruca_sessions::chat::{CLAUDE_COMMANDS, options::takes_model};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,11 +12,12 @@ pub(super) enum Action {
     Clear,
     Goal,
     Plan,
+    Mcp,
     Resume,
 }
 
 /// What Ruca answers itself, by name.
-const OWN: [(&str, Action); 8] = [
+const OWN: [(&str, Action); 9] = [
     ("new", Action::New),
     ("model", Action::Model),
     ("effort", Action::Effort),
@@ -24,6 +25,7 @@ const OWN: [(&str, Action); 8] = [
     ("clear", Action::Clear),
     ("goal", Action::Goal),
     ("plan", Action::Plan),
+    ("mcp", Action::Mcp),
     ("resume", Action::Resume),
 ];
 
@@ -105,6 +107,8 @@ impl Chat {
         add(idle, "goal", "Set or view the goal");
         let plan = own && self.plan_mode(agent).is_some();
         add(plan, "plan", "Switch to Plan mode");
+        let mcp = open && mcp_tray::told_by(agent);
+        add(mcp, "mcp", "Show MCP servers");
         add(true, "resume", "Open Agent Session History");
         rows
     }
@@ -126,6 +130,7 @@ impl Chat {
             Action::Permissions => agent != Provider::OpenCode,
             Action::Model => takes_model(agent),
             Action::Plan => agent == Provider::Claude,
+            Action::Mcp => mcp_tray::told_by(agent),
             _ => true,
         };
         known.then(|| (name, action, rest.trim().to_owned()))
@@ -176,6 +181,10 @@ impl Chat {
             Action::New => self.open_tab = Some(tabs::Open::New),
             Action::Resume => self.history = Some(rest),
             Action::Clear => self.clear_context(ctx, sessions, seen),
+            Action::Mcp => {
+                self.mcp.open = true;
+                self.updated = None;
+            }
             Action::Goal if rest.eq_ignore_ascii_case("clear") => {
                 self.goal_mode = false;
                 self.exit_goal(sessions);
