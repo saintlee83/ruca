@@ -11,6 +11,7 @@ mod look_around;
 mod manage;
 mod memory;
 mod needs;
+mod notifications;
 mod order;
 mod panel;
 mod picture;
@@ -116,6 +117,7 @@ impl Desktop {
 
     pub(crate) fn finish_tidy_ups(&mut self) {
         self.bot_list.panel.stop_tidying();
+        self.bot_list.nightly = Default::default();
         memory::tidy::finish();
     }
 
@@ -139,14 +141,19 @@ impl Desktop {
         else {
             return;
         };
-        let key = crate::tabs::Tab::Conversation(chat.session_id, String::new()).key();
+        let chat = chat.session_id;
+        self.retitle_home(chat, prior, &format!("{next} · {HOME_TITLE}"));
+    }
+
+    /// Gives the tab of a bot's Home Chat another title, unless the owner gave it one.
+    fn retitle_home(&mut self, chat: Uuid, prior: &Bot, title: &str) {
+        let key = crate::tabs::Tab::Conversation(chat, String::new()).key();
         let old = format!("{} · {HOME_TITLE}", prior.role.name);
-        let title = format!("{next} · {HOME_TITLE}");
         for tabs in self.benches.values_mut() {
             if let Some(stored) = tabs.titles.get_mut(&key)
                 && *stored == old
             {
-                stored.clone_from(&title);
+                title.clone_into(stored);
             }
         }
     }
@@ -178,7 +185,10 @@ impl Desktop {
                     self.renaming_bot = None;
                 }
                 Ask::Edit(id) => {
-                    self.new_bot = Some(NewBot::for_bot(self.sessions.chats()?.bot(id)?)?)
+                    self.new_bot = Some(NewBot::for_bot(
+                        self.sessions.chats()?.bot(id)?,
+                        self.settings.bots.notifications(id),
+                    )?)
                 }
                 Ask::Picture(id) => self.bot_list.pictures.get_mut().edit(
                     ctx,

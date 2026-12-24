@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 const GRACE_MS: u64 = 120_000;
 
-pub(super) fn ensure_schema(db: &Connection) -> io::Result<()> {
+pub(in crate::chat) fn ensure_schema(db: &Connection) -> io::Result<()> {
     schema::ensure(db)
 }
 

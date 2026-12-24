@@ -1,4 +1,4 @@
-//! Orca's Tidy-up, started only by the owner's click: the Source Control agent proposes what to
+//! Orca's Tidy-up when the owner asks for one: the Source Control agent proposes what to
 //! merge, reword or forget on a run of its own without tools, and only the lines the owner
 //! ticks are saved. History undoes each of them.
 use super::{controls, theme};
@@ -22,12 +22,19 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The runs whose agents have not ended, also of those stopped and forgotten.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
-struct Live;
+pub(super) struct Live;
+
+impl Live {
+    pub(super) fn new() -> Self {
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
 
 impl Drop for Live {
     fn drop(&mut self) {
@@ -36,12 +43,12 @@ impl Drop for Live {
 }
 
 /// Stops its agent when dropped.
-struct Run {
-    job: Job<(Snapshot, Vec<Change>)>,
-    stop: Arc<AtomicBool>,
+pub(super) struct Run<T = (Snapshot, Vec<Change>)> {
+    pub(super) job: Job<T>,
+    pub(super) stop: Arc<AtomicBool>,
 }
 
-impl Drop for Run {
+impl<T> Drop for Run<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -69,7 +76,7 @@ pub(super) struct Tidy {
     error: Option<String>,
 }
 
-fn propose(
+pub(super) fn propose(
     store: &Store,
     bot: Uuid,
     agent: &CommitAgent,
@@ -104,8 +111,7 @@ impl Tidy {
     fn start(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, agent: &CommitAgent) {
         let stop = Arc::new(AtomicBool::new(false));
         let (store, agent, stopped) = (sessions.clone(), agent.clone(), stop.clone());
-        LIVE.fetch_add(1, Ordering::Relaxed);
-        let live = Live;
+        let live = Live::new();
         let job = Job::start(ctx, move || {
             let _live = live;
             propose(&store, bot, &agent, &stopped)

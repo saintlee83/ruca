@@ -351,7 +351,7 @@ Terminals run as background PTYs for each workspace. Reopen the desktop app or a
 
 Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 
-**Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
+**Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot's editor also sets which of its news raises a notification, and can give the bot another agent: the Home Chat then starts fresh, and existing chats keep the agent they have. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
 
 ### Artifacts
 

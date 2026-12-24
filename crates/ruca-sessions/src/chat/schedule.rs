@@ -10,6 +10,7 @@ pub(super) mod new_run;
 pub mod options;
 pub(crate) mod precheck;
 mod reuse;
+pub mod tidy_up;
 pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
@@ -65,11 +66,11 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=16 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=17 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns','bot_group_answers_seen',
               'chat_prompt_cache','bot_look_suggestions','bot_memory_chats','bot_look_seen','bot_settings',
               'bot_look_chats','chat_asks','chat_plans','chat_steers','chat_mcp_servers','chat_rewinds',
-              'chat_subagent_stops')",
+              'chat_subagent_stops','bot_tidy_ups')",
             [],
             |r| r.get(0),
         )
@@ -87,6 +88,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::groups::seen::schema(&tx)?;
     super::idle_compaction::schema(&tx)?;
     look_around::schema(&tx)?;
+    tidy_up::schema(&tx)?;
     super::bots::made_in::schema(&tx)?;
     super::asks::schema(&tx)?;
     super::plans::schema(&tx)?;
@@ -285,6 +287,12 @@ impl Chats {
         };
         if enabled != was_enabled {
             let next = if enabled {
+                // The bot may have another agent than when the arguments were written.
+                let job = self.schedule_by_id(id.parse().map_err(io::Error::other)?)?;
+                extra_args::check(
+                    self.bot(job.bot)?.provider,
+                    job.options.extra_args.as_deref().unwrap_or_default(),
+                )?;
                 Some(Cadence::stored(interval, expression, zone)?.next(now())?)
             } else {
                 None

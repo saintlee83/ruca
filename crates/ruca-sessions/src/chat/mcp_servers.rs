@@ -192,23 +192,30 @@ fn codex(told: &Value) -> Option<Server> {
 /// One plain line of at most `limit` characters, with no more of a URL than its host: the rest
 /// can hold a token. None if nothing is left.
 fn line(text: &str, limit: usize) -> Option<String> {
-    let plain = |c: char| match c {
-        // These turn the direction of the text after them.
-        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
-        c if c.is_control() => ' ',
-        c => c,
+    let between = |c: char| {
+        // The last two turn the direction of the text after them.
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
-    let text: String = text.chars().take(limit * 20).map(plain).collect();
-    let words = text.split_whitespace().map(|word| {
+    let mut plain = String::new();
+    // Every word whole: a URL cut short can end in a password, which then looks like its host.
+    for word in text.split(between).filter(|word| !word.is_empty()) {
+        if plain.len() > limit * 4 {
+            break;
+        }
+        if !plain.is_empty() {
+            plain.push(' ');
+        }
         let Some((scheme, rest)) = word.split_once("://") else {
-            return word.to_owned();
+            plain.push_str(word);
+            continue;
         };
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
         let host = host.rsplit('@').next().unwrap_or("");
-        format!("{scheme}://{host}")
-    });
-    let text = words.collect::<Vec<_>>().join(" ");
-    let mut chars = text.chars();
+        plain.extend([scheme, "://", host]);
+    }
+    let mut chars = plain.chars();
     let mut line: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
         line.push('…');

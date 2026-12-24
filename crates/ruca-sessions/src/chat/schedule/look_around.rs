@@ -297,7 +297,7 @@ fn busy() -> io::Error {
 }
 
 impl Chats {
-    fn look_schedule(&self, bot: Uuid) -> io::Result<Option<Schedule>> {
+    pub(in crate::chat) fn look_schedule(&self, bot: Uuid) -> io::Result<Option<Schedule>> {
         self.db
             .query_row(
                 "SELECT schedule FROM bot_look_arounds WHERE bot=?",
@@ -466,15 +466,20 @@ impl Chats {
             .map_err(db_err)?;
             self.store_enabled(&id.to_string(), true)?;
         } else if let Some(job) = current {
-            // The record of a look that still runs keeps a second one from starting. Without
-            // any look, nothing is left behind that would keep the bot from being removed.
-            if job.last_chat.is_some() {
-                self.store_enabled(&job.id.to_string(), false)?;
-            } else {
-                self.delete_schedule(job.id)?;
-            }
+            self.stop_looks(&job)?;
         }
         tx.commit().map_err(db_err)
+    }
+
+    /// Caller holds the transaction.
+    pub(in crate::chat) fn stop_looks(&self, job: &Schedule) -> io::Result<()> {
+        // The record of a look that still runs keeps a second one from starting. Without
+        // any look, nothing is left behind that would keep the bot from being removed.
+        if job.last_chat.is_some() {
+            self.store_enabled(&job.id.to_string(), false)
+        } else {
+            self.delete_schedule(job.id)
+        }
     }
 
     /// Starts one look now. The next scheduled one stays as it is.
