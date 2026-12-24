@@ -23,6 +23,8 @@ const NIGHT: &str = "FREQ=DAILY;BYHOUR=3";
 pub const FAILURES: u32 = 10;
 /// Longer than an agent is given, so a run without an end after this was cut off.
 const RUN_LIMIT_MS: u64 = 10 * 60 * 1000;
+/// A night this far ahead was set by a clock that ran ahead. A change of the time zone moves it by less.
+const AHEAD_MS: u64 = 2 * 24 * 60 * 60 * 1000;
 const UNFINISHED: &str = "The last tidy-up didn’t finish, so nothing changed.";
 
 /// `error` tells the owner about the last run, also about one that saved only a part. `first` to
@@ -174,6 +176,12 @@ impl Chats {
         let night = Calendar::parse(NIGHT, None)?.latest(at)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        tx.execute(
+            "UPDATE bot_tidy_ups SET night=min(night,?1),on_since=min(on_since,?1)
+             WHERE night>?2 OR on_since>?2",
+            params![night, at + AHEAD_MS],
+        )
+        .map_err(db_err)?;
         let owed = tx
             .prepare(
                 "SELECT t.bot,EXISTS(SELECT 1 FROM bot_memory_facts f WHERE f.bot=t.bot AND f.text IS NOT NULL
