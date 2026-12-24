@@ -6,6 +6,7 @@ mod hunks;
 pub(crate) mod ink;
 pub(crate) use hunks::Hunks;
 mod pick;
+mod pictures;
 #[cfg(test)]
 mod preference_tests;
 mod preferences;
@@ -340,10 +341,15 @@ fn laid<'a>(
     kinds: &[Line],
     width: f32,
     marks: impl Fn(usize) -> &'a [Range<usize>],
+    picture: impl Fn(usize) -> Option<f32>,
 ) -> Arc<Galley> {
     laid_as(cache, ui, p, width, |font| {
         let mut job = LayoutJob::default();
         for (at, (line, kind)) in text.split_inclusive('\n').zip(kinds).enumerate() {
+            if let Some(height) = picture(at) {
+                pictures::space(&mut job, &font, line, height);
+                continue;
+            }
             ink::append(&mut job, &p, &font, (line, *kind), &[], marks(at));
         }
         job
@@ -451,6 +457,7 @@ pub struct DiffView {
     /// text and its kinds.
     shown: Option<Shown>,
     projection: Projection,
+    pictures: pictures::Pictures,
     /// The changed words, once they are found, and the search for them.
     marks: Option<Marks>,
     marking: Option<Job<Marks>>,
@@ -480,6 +487,7 @@ impl DiffView {
             lines,
             text,
             projection,
+            pictures: Default::default(),
             marks: None,
             marking: None,
             refreshes: 0,
@@ -688,6 +696,7 @@ impl DiffView {
                 self.collapse.then_some(&self.opened),
             ));
         }
+        self.fit_pictures(ui.available_width());
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
                 self.show_sides(ui, p, active)
@@ -711,7 +720,9 @@ impl DiffView {
             ..
         } = view;
         let marks = |at: usize| marks_of(&self.marks, kept.get(at));
-        let galley = laid(&mut self.galley, ui, p, shown, kinds, width, marks);
+        let galley = laid(&mut self.galley, ui, p, shown, kinds, width, marks, |at| {
+            self.pictures.height(kept.get(at))
+        });
         let mut note = None;
         let mut action = None;
         let content = ui.available_rect_before_wrap();
@@ -733,6 +744,7 @@ impl DiffView {
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
                     let mut first_row = true;
+                    let mut pictures = vec![];
                     for placed in &galley.rows {
                         let top = origin.y + placed.pos.y;
                         let bottom = top + placed.row.size.y;
@@ -750,6 +762,10 @@ impl DiffView {
                             let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
                             shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));
                             action = unchanged::draw(ui, band, fold).or(action.take());
+                        }
+                        if first_row && self.pictures.height(kept.get(index)).is_some() {
+                            let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
+                            pictures.push((line, band));
                         }
                         // Orca's file header: fold and Viewed at its end.
                         if first_row
@@ -794,6 +810,9 @@ impl DiffView {
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
+                    for (line, band) in pictures {
+                        self.pictures.show(ui, line, band, false);
+                    }
                     if let (Some(picker), Some(surface)) = (&self.picker, &surface) {
                         self.picked = picker.show(ui, surface).or(self.picked);
                     }
@@ -833,6 +852,11 @@ impl DiffView {
             let at = lines.get(row).copied().flatten();
             marks_of(&self.marks, at.and_then(|at| kept.get(at)))
         };
+        // A picture's line stands on both sides.
+        let picture = |row: usize| {
+            let at = sides.modified.get(row).copied().flatten()?;
+            self.pictures.height(kept.get(at))
+        };
         let columns = [
             (
                 laid(
@@ -843,6 +867,7 @@ impl DiffView {
                     &sides.left_kinds,
                     f32::INFINITY,
                     |row| marks(&sides.removed, row),
+                    picture,
                 ),
                 &sides.left_kinds,
             ),
@@ -855,6 +880,7 @@ impl DiffView {
                     &sides.right_kinds,
                     f32::INFINITY,
                     |row| marks(&sides.modified, row),
+                    picture,
                 ),
                 &sides.right_kinds,
             ),
@@ -994,6 +1020,18 @@ impl DiffView {
                     )
                     .or(action.take());
                 }
+            }
+            let mut pictures = vec![];
+            for &line in self.pictures.lines() {
+                let index = kept.partition_point(|at| *at < line);
+                if kept.get(index) == Some(&line)
+                    && let Some(band) = sides.rows.get(index).and_then(|row| band_for(*row))
+                {
+                    pictures.push((line, band));
+                }
+            }
+            for (line, band) in pictures {
+                self.pictures.show(ui, line, band, true);
             }
             for fold in folds {
                 if let Some(band) = sides.rows.get(fold.at).and_then(|row| band_for(*row))
