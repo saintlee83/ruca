@@ -12,6 +12,8 @@ native = json.loads(recording.splitlines()[0])["sessionID"]
 args = sys.argv[1:]
 with (here / "asked").open("a") as asked:
     asked.write(json.dumps(args) + "\n")
+with (here / "keys").open("a") as keys:
+    keys.write(f"{args[0]} {os.environ.get('ANTHROPIC_API_KEY')}\n")
 
 
 def refuse(said):

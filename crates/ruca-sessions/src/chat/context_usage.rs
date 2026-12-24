@@ -7,18 +7,12 @@
 //! tokens, and its API or commands the model that answered and that model's window. Gemini's other turns end
 //! with totals only.
 use super::{
-    Chats, Connection, Provider, Uuid, codex::has_table, db_err, idle_compaction, opencode, params,
-    usage::count,
+    Chats, Connection, Provider, Uuid, codex::has_table, db_err, delegation::Agent,
+    idle_compaction, opencode, params, usage::count,
 };
 use rusqlite::OptionalExtension;
 use serde_json::Value;
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{io, sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextUsage {
@@ -39,7 +33,7 @@ pub(super) struct Tracker<'a> {
     /// What OpenCode's newest step used, the program to ask, and its answer: the model that
     /// answers with its window.
     step: Option<u64>,
-    exe: Option<(PathBuf, bool)>,
+    agent: Option<(Agent, bool)>,
     window: Option<mpsc::Receiver<(String, u64)>>,
 }
 
@@ -52,7 +46,7 @@ impl<'a> Tracker<'a> {
             last: None,
             measured: false,
             step: None,
-            exe: None,
+            agent: None,
             window: None,
         }
     }
@@ -117,8 +111,8 @@ impl<'a> Tracker<'a> {
     }
 
     /// Lets the tracker ask OpenCode, 1 if `first`, which model answers and how large its window is.
-    pub(super) fn open_code(&mut self, exe: &Path, first: bool) {
-        self.exe = Some((exe.to_owned(), first));
+    pub(super) fn open_code(&mut self, agent: &Agent, first: bool) {
+        self.agent = Some((agent.clone(), first));
     }
 
     /// Asks while the turn runs, once: the stream names neither.
@@ -127,14 +121,14 @@ impl<'a> Tracker<'a> {
         let (Some(session), Some(message)) = (session.as_str(), message.as_str()) else {
             return;
         };
-        let Some((exe, first)) = self.exe.take() else {
+        let Some((agent, first)) = self.agent.take() else {
             return;
         };
         let (session, message) = (session.to_owned(), message.to_owned());
         let known = self.known().unwrap_or(None);
         let (send, answer) = mpsc::channel();
         let asked = thread::Builder::new().spawn(move || {
-            if let Some(found) = opencode::window(&exe, first, &session, &message, known) {
+            if let Some(found) = opencode::window(&agent, first, &session, &message, known) {
                 let _ = send.send(found);
             }
         });
@@ -526,6 +520,10 @@ esac
         );
         std::fs::write(&exe, script)?;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        let agent = Agent {
+            exe,
+            handoff: false,
+        };
         let write =
             |name: &str, text: Value| std::fs::write(f.root.path().join(name), text.to_string());
         let model = |provider: &str| json!({"data":{"type":"assistant","model":{"id":"m","providerID":provider}}});
@@ -538,7 +536,7 @@ esac
         )?;
         let turn = |tokens: Value| -> io::Result<Option<ContextUsage>> {
             let mut tracker = Tracker::new(&f.chats.db, f.chat);
-            tracker.open_code(&exe, false);
+            tracker.open_code(&agent, false);
             let part = json!({"messageID":"msg_1"});
             for _ in 0..2 {
                 tracker.observe(
@@ -589,9 +587,13 @@ esac
         let stand_in = include_bytes!("../../tests/fixtures/opencode-1.py");
         std::fs::write(&exe, stand_in)?;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        let agent = Agent {
+            exe,
+            handoff: false,
+        };
         for _ in 0..2 {
             let mut tracker = Tracker::new(&f.chats.db, f.chat);
-            tracker.open_code(&exe, true);
+            tracker.open_code(&agent, true);
             for line in recording.lines() {
                 tracker.observe(Provider::OpenCode, &serde_json::from_str(line)?);
             }

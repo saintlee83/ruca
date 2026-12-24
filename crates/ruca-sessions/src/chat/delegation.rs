@@ -34,6 +34,24 @@ pub(super) fn provider_environment(cmd: &mut Command) {
     }
 }
 
+/// An agent's program in the environment of its turn, for the turn and for what is asked beside it.
+#[derive(Clone)]
+pub(super) struct Agent {
+    pub exe: PathBuf,
+    pub handoff: bool,
+}
+
+impl Agent {
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.exe);
+        shell_env::apply(&mut cmd);
+        if self.handoff {
+            provider_environment(&mut cmd);
+        }
+        cmd
+    }
+}
+
 #[derive(Serialize)]
 pub struct Handoff {
     pub request_id: String,

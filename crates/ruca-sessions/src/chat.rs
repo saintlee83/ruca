@@ -1129,12 +1129,11 @@ impl Chats {
             schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
             schedule::extra_args::Kind::Directory => look.is_empty(),
         });
-        let exe = provider.executable()?;
-        let mut cmd = Command::new(&exe);
-        shell_env::apply(&mut cmd);
-        if handoff {
-            delegation::provider_environment(&mut cmd);
-        }
+        let agent = delegation::Agent {
+            exe: provider.executable()?,
+            handoff,
+        };
+        let mut cmd = agent.command();
         cmd.env(bots::made_in::CHAT_ENV, &id);
         // The detached worker has already entered the approved launch directory.
         cmd.current_dir(".")
@@ -1165,16 +1164,16 @@ impl Chats {
         let mut copilot = None;
         let mut open_code_1 = false;
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
+            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
                 open_code_1 =
-                    opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                    opencode::command(&agent, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
-                context.open_code(&exe, open_code_1);
+                context.open_code(&agent, open_code_1);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }
@@ -1233,7 +1232,7 @@ impl Chats {
                     options::permission_args(provider, options.permission.as_deref())
                 });
                 if !look.is_empty() {
-                    schedule::look_around::check_claude(&exe)?;
+                    schedule::look_around::check_claude(&agent.exe)?;
                     cmd.args(look);
                 }
                 if let Some(model) = &options.model {
