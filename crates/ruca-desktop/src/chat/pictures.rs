@@ -13,6 +13,7 @@ use crate::icons::Icon;
 pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 use mark::Note;
+use ruca_sessions::chat::Chats;
 use std::{collections::HashMap, io, path::PathBuf};
 use viewer::{Gallery, Origin, Viewer};
 
@@ -60,6 +61,30 @@ impl Ready {
             stored_sha: None,
         })
     }
+}
+
+/// A picture of a message that returns to the composer.
+pub(super) struct Kept(Ready);
+
+impl Kept {
+    pub fn read(
+        ctx: &Context,
+        chats: &Chats,
+        chat: Uuid,
+        id: Uuid,
+        prompt: &str,
+    ) -> io::Result<Self> {
+        let mut ready = stored(ctx, chats, chat, id)?;
+        ready.file.inherit_legacy_number(data::last_note(prompt));
+        Ok(Self(ready))
+    }
+}
+
+fn stored(ctx: &Context, chats: &Chats, chat: Uuid, id: Uuid) -> io::Result<Ready> {
+    let (item, bytes) = chats.verified_attachment(chat, id, data::BYTES)?;
+    let mut ready = Ready::new(ctx, File::saved(item.name, bytes))?;
+    ready.stored_sha = item.sha256;
+    Ok(ready)
 }
 
 struct Draft {
@@ -145,13 +170,27 @@ impl Pictures {
         Ok(())
     }
 
+    pub fn give_back(&mut self, chat: Option<Uuid>, here: bool, pictures: Vec<Kept>) {
+        let draft = if here {
+            &mut self.draft
+        } else if pictures.is_empty() {
+            return;
+        } else {
+            self.parked.entry(chat).or_default()
+        };
+        draft.extend(pictures.into_iter().map(|picture| Draft {
+            paste: None,
+            data: Load::Ready(picture.0),
+            notes: Vec::new(),
+        }));
+    }
+
     pub fn has_notes(&self) -> bool {
         self.draft.iter().any(|p| !p.notes.is_empty())
     }
     pub fn is_empty(&self) -> bool {
         self.draft.is_empty()
     }
-    #[cfg(target_os = "macos")]
     pub fn count(&self) -> usize {
         self.draft.len()
     }
@@ -401,12 +440,7 @@ impl Pictures {
             let sessions = sessions.clone();
             let draw = ctx.clone();
             let data = Load::Reading(Job::start(ctx, move || {
-                let (item, bytes) = sessions
-                    .chats()?
-                    .verified_attachment(chat, id, data::BYTES)?;
-                let mut ready = Ready::new(&draw, File::saved(item.name, bytes))?;
-                ready.stored_sha = item.sha256;
-                Ok(ready)
+                stored(&draw, &sessions.chats()?, chat, id)
             }));
             Cached { frame, data }
         });

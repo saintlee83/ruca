@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Offline Claude with sessions on disk. It answers with the messages it knows of."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import uuid
+
+folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude", "projects", "here")
+folder.mkdir(parents=True, exist_ok=True)
+with open("argv.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if Path("broken").exists():
+    sys.exit("Claude could not start")
+
+
+def option(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+
+if option("--input-format") == "stream-json":
+    prompt = json.loads(sys.stdin.readline())["message"]["content"][-1]["text"]
+else:
+    prompt = sys.stdin.read()
+session, rows = option("--resume"), []
+if session:
+    rows = [json.loads(line) for line in open(folder / f"{session}.jsonl", encoding="utf-8")]
+at = option("--resume-session-at")
+if at:
+    ends = [n for n, row in enumerate(rows) if row["uuid"] == at]
+    if not ends:
+        sys.exit(f"No message found with message.uuid of: {at}")
+    rows = rows[:ends[0] + 1]
+if session is None or "--fork-session" in sys.argv:
+    session = str(uuid.uuid4())
+    with open(folder / f"{session}.jsonl", "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
+
+
+def keep(**row):
+    row = {"uuid": str(uuid.uuid4()), "parent_tool_use_id": None, **row}
+    rows.append(row)
+    with open(folder / f"{session}.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    return row
+
+
+def emit(**value):
+    print(json.dumps({"session_id": session, **value}), flush=True)
+
+
+emit(type="system", subtype="init")
+keep(type="user", said=prompt)
+if prompt == "summarize":
+    emit(**keep(type="system", subtype="compact_boundary"))
+answer = " ".join(row["said"] for row in rows if "said" in row)
+emit(**keep(type="assistant", message={"content": [{"type": "text", "text": answer}]}))
+# What a subagent says is no place in the conversation.
+emit(type="assistant", uuid=str(uuid.uuid4()), parent_tool_use_id="toolu_1", message={"content": []})
+if prompt == "wait":
+    signal.pause()
+emit(type="result", subtype="success", is_error=False, result=answer,
+     usage={"input_tokens": 1, "output_tokens": 2})

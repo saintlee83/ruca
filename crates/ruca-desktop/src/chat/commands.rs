@@ -153,7 +153,7 @@ impl Chat {
             } else if busy {
                 format!("Wait for the agent to finish or stop it, then send /{name} again.")
             } else if action == Action::Clear && self.thread.is_none() {
-                "This chat has no context to clear.".to_owned()
+                "There is nothing to clear until you send the next message.".to_owned()
             } else {
                 format!("/{name} isn't available in this chat.")
             });

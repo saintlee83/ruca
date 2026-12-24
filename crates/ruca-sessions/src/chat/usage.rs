@@ -185,7 +185,8 @@ impl Chats {
               CASE WHEN count(u.cached)=count(u.session) THEN sum(u.cached) END,
               CASE WHEN count(u.written)=count(u.session) THEN sum(u.written) END,
               CASE WHEN count(u.reasoning)=count(u.session) THEN sum(u.reasoning) END
-            FROM chats c JOIN turns t ON t.chat=c.id
+            FROM chats c JOIN (SELECT session,chat,created,state FROM turns
+                UNION ALL SELECT session,chat,created,'completed' FROM chat_rewound_turns) t ON t.chat=c.id
               LEFT JOIN usage u ON u.session=t.session
             WHERE c.cwd=?1 AND t.created BETWEEN ?2 AND ?3 AND t.state='completed'
               AND NOT EXISTS(SELECT 1 FROM chat_imports i WHERE i.chat=c.id)

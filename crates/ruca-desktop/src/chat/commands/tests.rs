@@ -144,7 +144,7 @@ fn clear_starts_the_next_turn_fresh_and_sends_nothing() -> io::Result<()> {
         send(&mut h, "/clear");
         assert_eq!(
             h.state().error.as_deref(),
-            Some("This chat has no context to clear.")
+            Some("There is nothing to clear until you send the next message.")
         );
         assert_eq!(chats.history(id, None, 5)?.len(), 1);
     }

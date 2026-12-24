@@ -47,6 +47,7 @@ mod pictures;
 mod plan;
 mod queue;
 mod reply;
+mod rewind;
 pub(crate) mod room;
 pub(crate) mod shell_variables;
 mod steers;
@@ -137,6 +138,7 @@ pub(super) struct Chat {
     /// `/resume` asked for the session history, with what to search it for.
     pub(crate) history: Option<String>,
     replies: reply::Replies,
+    rewind: rewind::State,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
@@ -284,6 +286,7 @@ impl Chat {
             || self.continuation.waiting()
             || self.limit.waiting()
             || self.commands.clearing()
+            || self.rewind.waiting()
     }
 
     /// Keeps the queued messages until the user sends them.
@@ -474,6 +477,7 @@ impl Default for Chat {
             commands: Default::default(),
             history: None,
             replies: Default::default(),
+            rewind: Default::default(),
             older_active: None,
             updated: None,
             loaded: false,
@@ -913,8 +917,11 @@ impl Chat {
             self.updated = None;
         }
         self.poll_clear(ui.ctx());
-        let continuing =
-            self.continuation.waiting() || self.limit.waiting() || self.commands.clearing();
+        self.show_rewind(ui.ctx(), sessions);
+        let continuing = self.continuation.waiting()
+            || self.limit.waiting()
+            || self.commands.clearing()
+            || self.rewind.waiting();
         let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current)
             || self
@@ -1206,6 +1213,8 @@ impl Chat {
         let mut continue_turn = false;
         let mut open_find = false;
         let mut reply_to = None;
+        let mut rewind_to = None;
+        let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
         let mut queue_action = None;
@@ -2175,9 +2184,15 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
+                                                let mut back = false;
+                                                let rewind = can_rewind.map(|on| (on, &mut back));
                                                 let (reply, find) = reply::menu(
                                                     ui, &message, body, can_reply, None, None,
+                                                    rewind,
                                                 );
+                                                if back {
+                                                    rewind_to = Some(t.number);
+                                                }
                                                 open_find |= find;
                                                 if reply {
                                                     reply_to = Some((t.number, None));
@@ -2294,6 +2309,7 @@ impl Chat {
                                             false,
                                             Some(&message),
                                             files,
+                                            None,
                                         );
                                         open_find |= find;
                                         if let Some(action) = message.file() {
@@ -2363,6 +2379,7 @@ impl Chat {
                                         can_reply,
                                         Some(&message),
                                         assets.and_then(|scope| scope.files),
+                                        None,
                                     );
                                     if let Some(action) = message.file() {
                                         self.file_action = Some(action);
@@ -2577,6 +2594,9 @@ impl Chat {
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
             ui.ctx().request_repaint();
+        }
+        if let Some(turn) = rewind_to {
+            self.ask_rewind(ui.ctx(), sessions, turn);
         }
         if open_find {
             self.open_find();
