@@ -157,9 +157,11 @@ impl Terminal {
     }
 
     /// The agent can go to another conversation than the one this chat shows, with `/clear` or
-    /// `/resume`. A message sent from here would end up there.
+    /// `/resume`. A message sent from here would end up there. Call it right after `poll`, as
+    /// the title follows that report only once a second.
     fn check_not_left(&self) -> io::Result<()> {
-        let left = |source: TerminalChat| self.told.is_some_and(|told| told != source.thread());
+        let told = self.told_conversation();
+        let left = |source: TerminalChat| told.is_some_and(|told| told != source.thread());
         if self.chat_source().is_some_and(left) {
             return Err(io::Error::other(
                 "The agent has another conversation open. Go back to this one with /resume in the terminal, then try again.",
@@ -174,6 +176,7 @@ impl Terminal {
                 "Wait for the image paste to finish before switching to chat.",
             ));
         }
+        self.poll();
         self.check_not_left()?;
         let view = self
             .linked_chat

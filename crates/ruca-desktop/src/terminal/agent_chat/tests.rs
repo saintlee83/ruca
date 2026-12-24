@@ -50,11 +50,15 @@ struct Fixture {
 
 impl Fixture {
     fn new(app: &Desktop, path: &Path) -> io::Result<Self> {
+        Self::of(Provider::Codex, app, path)
+    }
+
+    fn of(provider: Provider, app: &Desktop, path: &Path) -> io::Result<Self> {
         let sessions = &app.sessions;
         let profile = app.store.profile_dir().join("sessions");
-        let chat = sessions.chats()?.create(path, Provider::Codex)?;
+        let chat = sessions.chats()?.create(path, provider)?;
         let thread = Uuid::new_v4().to_string();
-        let source = TerminalChat::new(chat, Provider::Codex, &thread).unwrap();
+        let source = TerminalChat::new(chat, provider, &thread).unwrap();
         let chats = Connection::open(profile.join("chats.sqlite3")).unwrap();
         chats
             .execute(
@@ -878,25 +882,41 @@ fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Resu
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut app, path) = window(root.path())?;
-    let fixture = Fixture::new(&app, &path)?;
+    let fixture = Fixture::of(Provider::Claude, &app, &path)?;
     let pane = fixture.terminal(&app, "Agent")?;
     let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0);
     app.benches.insert(path.clone(), tabs);
-    // The window's look at the hooks would take back what this test says for them.
+    // The titles are not looked at again, so only the hooks' files tell where the agent is.
     app.polled_at = Instant::now() + Duration::from_secs(3600);
     let mut h = paint(app);
-    let tell = |h: &mut Window, id: Uuid| {
-        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
-        let split = tabs.terminals_mut().next().unwrap();
-        split.focused_mut().told = Some(id);
+    let pid = std::process::id();
+    let made =
+        "CREATE TABLE resource_root(worker INTEGER,worker_born INTEGER,pid INTEGER,born INTEGER)";
+    fixture.db.execute_batch(made).unwrap();
+    let born = ruca_sessions::resources::birth(pid);
+    let own = params![pid, born];
+    let row = "INSERT INTO resource_root VALUES(0,0,?,?)";
+    fixture.db.execute(row, own).unwrap();
+    let folder = PathBuf::from(fixture.db.path().unwrap());
+    let tell = |id: Uuid| {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, line) in [
+            ("agent-conversation", format!("{pid} {id}\n")),
+            ("agent-report", format!("idle {pid} claude\n")),
+        ] {
+            let file = folder.with_file_name(name);
+            fs::write(&file, line).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
     };
     click(&mut h, "Continue in chat");
     text(&mut h, "for the first");
-    tell(&mut h, Uuid::new_v4());
+    tell(Uuid::new_v4());
     click(&mut h, "Send");
     let view = |h: &Window| {
         let view = fixture.pane(h).linked_chat.as_ref().unwrap();
@@ -910,8 +930,7 @@ fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Res
     click(&mut h, "Continue in chat");
     assert!(!fixture.pane(&h).chat_visible());
     h.state_mut().error = None;
-    tell(&mut h, fixture.source.thread());
-    h.run_steps(3);
+    tell(fixture.source.thread());
     click(&mut h, "Continue in chat");
     click(&mut h, "Send");
     assert_eq!(fixture.input(), b"for the first\r");
