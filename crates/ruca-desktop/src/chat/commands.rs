@@ -73,8 +73,12 @@ impl Chat {
                 rows.push(Row { name, about });
             }
         };
-        let efforts = agent == Provider::Codex
-            && !ruca_sessions::chat::codex::efforts(self.model.as_deref()).is_empty();
+        let model = self.model.as_deref();
+        let efforts = match agent {
+            Provider::Codex => !ruca_sessions::chat::codex::efforts(model).is_empty(),
+            Provider::Copilot => model.is_some(),
+            _ => false,
+        };
         add(
             open && !self.pinned && !self.submitting(),
             "new",
@@ -126,7 +130,7 @@ impl Chat {
         let (name, action) = OWN.into_iter().find(|(own, _)| *own == name)?;
         // An option Ruca does not have for this agent may still be one of the agent's.
         let known = match action {
-            Action::Effort => agent == Provider::Codex,
+            Action::Effort => matches!(agent, Provider::Codex | Provider::Copilot),
             Action::Permissions => agent != Provider::OpenCode,
             Action::Model => takes_model(agent),
             Action::Plan => agent == Provider::Claude,
