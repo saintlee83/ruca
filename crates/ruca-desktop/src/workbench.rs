@@ -3861,7 +3861,10 @@ impl Desktop {
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         let command = egui::Modifiers::COMMAND;
         let step = ctx.input_mut(|i| {
-            // egui lets Shift pass when matching; Command+Shift+0 and minus are other keys.
+            // egui lets Shift and Alt pass when matching; with them these are other keys.
+            if i.modifiers.alt {
+                return None;
+            }
             let shift = i.modifiers.shift;
             if i.consume_key(command, egui::Key::Plus)
                 || i.consume_key(command, egui::Key::Equals)

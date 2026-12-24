@@ -185,14 +185,14 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/layout.rs, settings/panes.rs` — Every section and the project page use bordered groups with titles, descriptions and switch rows. Search results can open Workspace folder settings directly.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
-- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, sidebar.rs Prompt::Project`
+- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened.
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
 - ✓ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs, diff/unchanged.rs` — Select the layout, wrapping, whitespace handling, default file tree and whether a file's diff folds its unchanged lines. Folded lines open whole or twenty at a time while the files of a patch fit in 2 MiB.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
 - ✓ [M] Configure sidebar tint, card layout, property rows, pinned copies, ignored files and symlink handling — `settings.rs`, `sidebar/display.rs`, `explorer.rs`.
-- ✓ [M] Group, search, filter and edit shortcuts with multiple bindings and a terminal-first policy — `shortcuts.rs`, `shortcuts/file.rs`.
+- ✓ [M] Group, search, filter and edit shortcuts with multiple bindings and a terminal-first policy — `shortcuts.rs`, `shortcuts/fixed.rs`, `shortcuts/file.rs` — Keys with a fixed use, such as Cmd+S and zoom, cannot be assigned.
 - ✓ [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
 - ✓ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, workbench.rs, issues/board.rs` — Choose a default comparison base, source control order and the case of the Jira issue key proposed for a new workspace. Manual names stay unchanged.
 - ✓ [S] Edit worktree shared paths in project settings — `settings.rs`
@@ -476,7 +476,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
 - ✓ [M] Set project initials, emoji, color or a PNG and open the project preview — `sidebar/marks.rs`.
-- ✓ [M] Edit profile keybindings with reload and diagnostics — `shortcuts/file.rs`, `shortcuts/file/editor.rs`.
+- ✓ [M] Edit profile keybindings with reload and diagnostics — `shortcuts/file.rs`, `shortcuts/file/editor.rs` — A command on a key with a fixed use gets a warning.
 - ✓ [M] Choose an Explorer root for a cone-mode sparse checkout — `explorer/sparse.rs`. This is a display setting. Git’s index and files stay unchanged.
 
 ### 29. Chat stream details that need provider parsing

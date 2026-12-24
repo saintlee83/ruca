@@ -21,8 +21,9 @@ impl<T: Send + 'static> Job<T> {
     }
 
     /// Lets the work end first, for at most `limit`, when nothing will poll any more.
-    pub fn settle(&self, limit: std::time::Duration) {
-        let _ = self.0.recv_timeout(limit);
+    pub fn settle(&self, limit: std::time::Duration) -> Option<io::Result<T>> {
+        let ended = self.0.recv_timeout(limit);
+        ended.map_or_else(|_| self.poll(), Some)
     }
 
     /// The result once the work is done, `None` while it runs. Drop the job after it reports:

@@ -80,7 +80,7 @@ impl Progress {
         self.state().phase.before_checkout()
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.state().cancelled = true;
     }
 
