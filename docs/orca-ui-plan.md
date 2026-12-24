@@ -361,7 +361,7 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
 - ✓ [M] Find in page in the embedded macOS browser — `browser/find.rs`. WebKit reports whether it found a match without a total count.
-- ◐ [S] Add page zoom per site with address-bar chips — `browser/zoom.rs` — Tabs of a site share its zoom, in Orca's steps from 25 to 500 %, until the app closes. Embedded macOS pages only. Default Zoom and Fit Width remain. Keeping zoom across restarts waits for the decision on persisting browser data, as every page is private.
+- ◐ [S] Add page zoom per site with address-bar chips — `browser/zoom.rs`, `browser/fit_width.js` — Tabs of a site share its zoom, in Orca's steps from 25 to 500 %, and its Fit to Width, until the app closes. Default zoom in Settings applies to every site without its own. Embedded macOS pages only. Keeping a site's zoom across restarts waits for the decision on persisting browser data, as every page is private.
 - ✓ [S] Add the Browser menu with Browser Settings — `browser.rs`
 - ✓ [S] Open the current web page in the default browser from the Browser menu or sidebar — `browser.rs`, `sidebar.rs`. Local previews and unfinished addresses stay in Ruca.
 - ✓ [M] List the current workspace’s development servers on New Tab without first opening Ports — `browser/landing.rs`, `ports.rs`.
