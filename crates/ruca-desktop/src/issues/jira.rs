@@ -307,7 +307,7 @@ impl Tasks {
                 self.filters = Some(data);
             }
             let before = self.draft.mode;
-            egui::ComboBox::from_id_salt("jira-presets")
+            let chooser = egui::ComboBox::from_id_salt("jira-presets")
                 .selected_text(self.draft.mode.name())
                 .width(122.0)
                 .show_ui(ui, |ui| {
@@ -321,6 +321,7 @@ impl Tasks {
                         ui.selectable_value(&mut self.draft.mode, mode, mode.name());
                     }
                 });
+            controls::name(&chooser.response, "Filter");
             if before != self.draft.mode && self.draft.mode != Preset::Custom {
                 self.apply();
             }

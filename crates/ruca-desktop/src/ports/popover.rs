@@ -93,6 +93,7 @@ impl Desktop {
                 list.count,
                 list.external.len()
             ));
+        controls::name_button(&segment, &format!("Ports {}", list.count), "");
         let mut refresh = false;
         let mut action = None;
         let shown = egui::Popup::menu(&segment)

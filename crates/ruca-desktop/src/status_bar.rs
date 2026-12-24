@@ -123,6 +123,8 @@ impl Desktop {
                             .selectable(false)
                             .sense(Sense::click()),
                         );
+                        let name = blame.line(crate::blame::now());
+                        crate::controls::name_button(&text, &name, "Open the commit");
                         let (mark, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         icons::paint(ui.painter(), mark, Icon::History, p.muted_foreground);
                         let text = text.on_hover_ui(|ui| {

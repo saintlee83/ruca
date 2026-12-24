@@ -474,6 +474,7 @@ impl Desktop {
                                     "Inspect skill"
                                 };
                                 let row = row.on_hover_text(hint);
+                                controls::name_button(&row, &skill.name, hint);
                                 let mut menu = |ui: &mut Ui| {
                                     if let Some(action) = actions(ui, skill) {
                                         chosen = Some((action, vec![*skill]));

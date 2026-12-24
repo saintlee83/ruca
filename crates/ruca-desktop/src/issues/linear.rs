@@ -274,7 +274,7 @@ impl Tasks {
                 .iter()
                 .find(|t| Some(&t.id) == self.team.as_ref())
                 .map_or("All teams", |t| t.name.as_str());
-            egui::ComboBox::from_id_salt("linear-team")
+            let chooser = egui::ComboBox::from_id_salt("linear-team")
                 .width(110.0)
                 .selected_text(current)
                 .show_ui(ui, |ui| {
@@ -297,12 +297,13 @@ impl Tasks {
                         self.load_teams(ui, path);
                     }
                 });
+            controls::name(&chooser.response, "Team");
             if changed {
                 self.projects.restart();
                 self.views.restart();
             }
             if self.list == List::Issues {
-                egui::ComboBox::from_id_salt("linear-mode")
+                let chooser = egui::ComboBox::from_id_salt("linear-mode")
                     .width(116.0)
                     .selected_text(self.mode.name())
                     .show_ui(ui, |ui| {
@@ -318,6 +319,7 @@ impl Tasks {
                                 .changed();
                         }
                     });
+                controls::name(&chooser.response, "Filter");
             }
             if changed {
                 self.pages.restart();

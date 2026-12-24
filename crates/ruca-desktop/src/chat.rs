@@ -1080,7 +1080,7 @@ impl Chat {
                 // An independent draft can choose a provider, but never adopt an older session.
                 if !self.pinned || self.current.is_some() {
                     ui.add_enabled_ui(!self.pinned, |ui| {
-                        egui::ComboBox::from_id_salt("conversation")
+                        let chooser = egui::ComboBox::from_id_salt("conversation")
                             .selected_text(
                                 selected.map_or_else(|| "New conversation".into(), label),
                             )
@@ -1089,10 +1089,11 @@ impl Chat {
                                     ui.selectable_value(&mut self.current, Some(c.id), label(c));
                                 }
                             });
+                        controls::name(&chooser.response, "Conversation");
                     });
                 }
                 if self.current.is_none() {
-                    egui::ComboBox::from_id_salt("chat-provider")
+                    let chooser = egui::ComboBox::from_id_salt("chat-provider")
                         .selected_text(
                             self.bots
                                 .iter()
@@ -1136,6 +1137,7 @@ impl Chat {
                                 }
                             }
                         });
+                    controls::name(&chooser.response, "Agent");
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

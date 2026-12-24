@@ -1558,13 +1558,14 @@ impl Desktop {
                     );
                     let path = settings.agent_paths.entry(id.to_owned()).or_default();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Binary path").size(13.5));
+                        let label = ui.label(RichText::new("Binary path").size(13.5));
                         ui.add(
                             egui::TextEdit::singleline(path)
                                 .font(egui::TextStyle::Monospace)
                                 .hint_text(agent.executable.display().to_string())
                                 .desired_width(320.0),
-                        );
+                        )
+                        .labelled_by(label.id);
                     });
                     quiet(
                         ui,
@@ -1581,7 +1582,7 @@ impl Desktop {
                         .unwrap_or_else(|| crate::full_access_arguments(id).to_owned());
                     let changed = ui
                         .horizontal(|ui| {
-                            ui.label(RichText::new("Arguments").size(13.5));
+                            let label = ui.label(RichText::new("Arguments").size(13.5));
                             ui.add(
                                 egui::TextEdit::singleline(&mut extra)
                                     .font(egui::TextStyle::Monospace)
@@ -1591,6 +1592,7 @@ impl Desktop {
                             .on_hover_text(format!(
                                 "Arguments {id} is started with, separated by spaces"
                             ))
+                            .labelled_by(label.id)
                             .changed()
                         })
                         .inner;
@@ -1888,38 +1890,41 @@ impl Desktop {
                     "Add Quick Command"
                 };
                 ui.heading(title);
-                ui.label("Label");
+                let label = ui.label("Label");
                 ui.add(
                     egui::TextEdit::singleline(&mut command.label)
                         .hint_text("Start dev server")
                         .desired_width(f32::INFINITY),
-                );
+                )
+                .labelled_by(label.id);
                 ui.label("Action");
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut command.agent, false, "Terminal Command");
                     ui.selectable_value(&mut command.agent, true, "Agent Prompt");
                 });
                 if command.agent {
-                    ui.label("Prompt");
+                    let label = ui.label("Prompt");
                     ui.add(
                         egui::TextEdit::multiline(&mut command.text)
                             .hint_text("Ask the agent to investigate this workspace")
                             .desired_rows(4)
                             .desired_width(f32::INFINITY),
-                    );
+                    )
+                    .labelled_by(label.id);
                     ui.label(
                         RichText::new("Multi-line prompts are fine — keep them focused.")
                             .size(12.0)
                             .weak(),
                     );
                 } else {
-                    ui.label("Command");
+                    let label = ui.label("Command");
                     ui.add(
                         egui::TextEdit::singleline(&mut command.text)
                             .font(egui::TextStyle::Monospace)
                             .hint_text("npm run dev")
                             .desired_width(f32::INFINITY),
-                    );
+                    )
+                    .labelled_by(label.id);
                 }
                 ui.label("Scope");
                 let shown = command
@@ -1929,7 +1934,7 @@ impl Desktop {
                         let named = projects.iter().find(|(p, _)| p == path);
                         named.map_or("Project not in list".to_owned(), |(_, name)| name.clone())
                     });
-                egui::ComboBox::from_id_salt("quick-command-scope")
+                let chooser = egui::ComboBox::from_id_salt("quick-command-scope")
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut command.project, None, "Global");
@@ -1937,6 +1942,7 @@ impl Desktop {
                             ui.selectable_value(&mut command.project, Some(path.clone()), name);
                         }
                     });
+                controls::name(&chooser.response, "Scope");
                 ui.checkbox(&mut command.append_enter, "Append Enter — run immediately");
                 ui.label(
                     RichText::new("Submit immediately instead of only inserting text.")

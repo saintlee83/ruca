@@ -256,6 +256,7 @@ fn rename(
             .char_limit(64)
             .desired_width(f32::INFINITY),
     );
+    controls::name(&field, "Group name");
     if busy {
         return true;
     }

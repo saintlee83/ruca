@@ -188,7 +188,7 @@ impl Desktop {
                         .desired_width(200.0),
                 );
                 end_row_before_combo(ui);
-                egui::ComboBox::from_id_salt("terminal-font-weight")
+                let chooser = egui::ComboBox::from_id_salt("terminal-font-weight")
                     .selected_text(self.settings.terminal_font_weight.clone())
                     .show_ui(ui, |ui| {
                         for weight in ["Regular", "Medium", "SemiBold", "Bold"] {
@@ -199,6 +199,7 @@ impl Desktop {
                             );
                         }
                     });
+                controls::name(&chooser.response, "Font weight");
             });
             let family = self.settings.terminal_font_family.trim();
             if !family.is_empty() && !theme::terminal_family_found(ui.ctx()) {

@@ -582,7 +582,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
     }
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("cleanup-sort")
+            let chooser = egui::ComboBox::from_id_salt("cleanup-sort")
                 .selected_text(
                     ORDERS
                         .iter()
@@ -594,6 +594,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
                         ui.selectable_value(&mut pick.order, order, label);
                     }
                 });
+            controls::name(&chooser.response, "Sort by");
             ui.add(
                 egui::TextEdit::singleline(&mut pick.query)
                     .hint_text("Search workspaces")
