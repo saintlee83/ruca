@@ -281,6 +281,20 @@ fn character(key: Key) -> Option<char> {
     }
 }
 
+/// What Command with an editing key types: Orca's delete and move to the ends of the line.
+fn command_key(key: Key, m: Modifiers, mode: Mode) -> &'static [u8] {
+    match key {
+        _ if m.shift || m.alt || m.ctrl => b"",
+        Key::Backspace => b"\x15",
+        Key::Delete => b"\x0b",
+        Key::ArrowLeft if mode.flags == 0 => b"\x01",
+        Key::ArrowRight if mode.flags == 0 => b"\x05",
+        Key::ArrowLeft => b"\x1b[H",
+        Key::ArrowRight => b"\x1b[F",
+        _ => b"",
+    }
+}
+
 impl Keyboard {
     pub(super) fn clear(&mut self) {
         self.held.clear();
@@ -319,7 +333,7 @@ impl Keyboard {
                 .unwrap_or_default();
         }
         if m.mac_cmd {
-            return vec![];
+            return command_key(key, m, mode).to_vec();
         }
         let all = mode.enabled(Flags::ALL_KEYS);
         let enhanced = all || mode.enabled(Flags::DISAMBIGUATE);
