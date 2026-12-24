@@ -343,6 +343,11 @@ pub fn set_editor_family(ctx: &egui::Context, found: bool) {
     });
 }
 
+pub fn editor_family_found(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::new(EDITOR_FAMILY)))
+        .unwrap_or(false)
+}
+
 /// Workspace fonts take effect next pass. Keep a font extension from
 /// replacing the pending definitions with a copy of the old set.
 pub(crate) fn workspace_fonts_frame(ctx: &egui::Context) -> Option<u64> {
@@ -356,8 +361,7 @@ pub(crate) fn workspace_fonts_pending(ctx: &egui::Context) -> bool {
 /// Orca's editor font for editors and diffs: the one the settings name, else the terminal's,
 /// else the built-in monospace.
 pub fn editor_font(ctx: &egui::Context, size: f32) -> FontId {
-    let editor = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(EDITOR_FAMILY)));
-    if editor == Some(true) {
+    if editor_family_found(ctx) {
         named_or_mono(ctx, EDITOR_FAMILY, size)
     } else if terminal_family_found(ctx) {
         named_or_mono(ctx, TERMINAL_FAMILY, size)
