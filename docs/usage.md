@@ -159,7 +159,7 @@ Choose **Open in a window** to use a separate native WebView. Linux and Windows 
 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
-Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. OpenCode chats have none of these: a message sent from the desktop to OpenCode 1 waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask. OpenCode 2 does not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
@@ -169,6 +169,10 @@ In **Ask for approval** and **Accept edits**, an MCP server that Codex uses can 
 - **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer.
 
 **Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends or the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call.
+
+In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
+
+The list also shows the commands and monitors that Claude runs in the background, and **Stop all** ends everything in it. When background work ends, Claude can go on with another reply in the same turn, which asks and takes messages like the first. A turn lasts until its background commands have ended, however long they run: if Claude started a server, stop the server there, or stop the turn, before the next queued message is sent. A monitor can be stopped until Claude has replied; Claude ends it by itself ten minutes after its last reply.
 
 While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
@@ -355,6 +359,10 @@ Terminals run as background PTYs for each workspace. Reopen the desktop app or a
 Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
 
 **Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot's editor also sets which of its news raises a notification, and can give the bot another agent: the Home Chat then starts fresh, and existing chats keep the agent they have. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
+
+**Tools** under a bot in **Settings → Bots** lists the MCP servers that only this bot's chats start with, in addition to the ones its agent has already. A tool is a server name with either a URL and its headers, or a command with its arguments and variables. For the value of a header or variable, enter the name of an environment variable. Ruca saves only that name, reads the value from your login shell or its own environment when a turn starts, and hands it to the agent. The agent and the programs it starts can read the value. The rest is saved as typed, so keep keys out of URLs and arguments. A bare token for an `Authorization` header is sent as `Bearer <token>`. A change applies from the next turn, and Ruca never writes a tool into the agent's or the project's own settings.
+
+Groups and automations use the bot's tools too. Tasks handed over by another bot, **Look around** and the memory tidy-up do not. If a variable is not set, the turn runs without that tool, and in Claude and Codex chats the list of MCP servers shows why. If the agent has a server of the same name, Claude uses the bot's. Codex combines the two, or keeps its own when one is a URL and the other a command. Bot chats cannot stop to ask for permission, so without **Full access** the agent may refuse a tool that its own settings do not allow. Gemini cannot take servers for one run, so a Gemini bot starts without them.
 
 ### Artifacts
 

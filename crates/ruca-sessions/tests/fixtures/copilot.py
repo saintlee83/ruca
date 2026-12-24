@@ -110,6 +110,8 @@ while True:
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
     elif method == "session/new":
         opened = "new"
+        if params["mcpServers"]:
+            Path("started").write_text(json.dumps(params) + "\n")
         result = {"sessionId": session, "configOptions": options()}
     elif method == "session/load":
         assert params["sessionId"] == session

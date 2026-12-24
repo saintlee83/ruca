@@ -44,6 +44,58 @@ def steered():
     return said["uuid"]
 
 
+def task(name, status):
+    """An end, as Claude 2.1.358 tells it: what was stopped only has what it was started for."""
+    emit(type="system", subtype="task_notification", task_id=f"task-{name}", tool_use_id=name,
+         status=status, summary=name if status == "stopped" else f"report {name}")
+
+
+def behind(*names, commands=()):
+    emit(type="system", subtype="background_tasks_changed", tasks=[
+        {"task_id": f"task-{name}", "task_type": kind}
+        for kind, names in (("local_agent", names), ("local_bash", commands)) for name in names])
+
+
+def command_behind(name, moved=False):
+    """A command in the background, from its start or moved there by Claude."""
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": name, "name": "Bash", "input": {"command": f"serve {name}"}}]})
+    emit(type="system", subtype="task_started", task_id=f"task-{name}", tool_use_id=name,
+         task_type="local_bash", is_backgrounded=not moved)
+    emit(type="user", parent_tool_use_id=None, tool_use_result={"backgroundTaskId": f"task-{name}"},
+         message={"content": [{"type": "tool_result", "tool_use_id": name, "content": "Running"}]})
+
+
+def launch(name):
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": name, "name": "Agent",
+         "input": {"description": name, "prompt": "Look"}}]})
+    emit(type="system", subtype="task_started", task_id=f"task-{name}", tool_use_id=name,
+         task_type="local_agent")
+    emit(type="user", parent_tool_use_id=None, tool_use_result={"status": "async_launched"},
+         message={"content": [{"type": "tool_result", "tool_use_id": name, "content": "Started"}]})
+
+
+def stopping():
+    """The next request to stop an agent, and what answers it."""
+    said = json.loads(sys.stdin.readline())
+    assert said["type"] == "control_request", said
+    with open("stops.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(said["request"]) + "\n")
+    return lambda **more: emit(type="control_response", response={
+        "subtype": "success", "request_id": said["request_id"], "response": {}, **more})
+
+
+def began():
+    """The start of a reply. Claude 2.1.358 says it for each."""
+    emit(type="system", subtype="init", permissionMode=option("--permission-mode") or "default",
+         capabilities=["msg_lifecycle_v1"] if mode.startswith("steer") and mode != "steer-old" else [])
+
+
+def idle():
+    emit(type="system", subtype="session_state_changed", state="idle")
+
+
 def reply():
     line = sys.stdin.readline()
     if not line:
@@ -73,8 +125,7 @@ assert option("--input-format") == option("--output-format") == "stream-json"
 start = json.loads(sys.stdin.readline())
 assert start["type"] == "user" and start["message"]["role"] == "user"
 mode = start["message"]["content"][-1]["text"]
-emit(type="system", subtype="init", permissionMode=option("--permission-mode") or "default",
-     capabilities=["msg_lifecycle_v1"] if mode.startswith("steer") and mode != "steer-old" else [])
+began()
 with open("modes", "a", encoding="utf-8") as f:
     f.write(f"{option('--permission-mode')}\n")
 emit(type="assistant", parent_tool_use_id=None, message={"role": "assistant", "content": []})
@@ -187,9 +238,87 @@ elif mode == "steer-plan":
     assert reply()["response"]["behavior"] == "deny"
     ask(2, "ExitPlanMode", {"plan": "# Plan 2"}, requires_user_interaction=True)
     assert reply()["response"]["behavior"] == "allow"
+elif mode in ("steer-agents", "agents-old"):
+    launch("a")
+    launch("b")
+    behind("a", "b")
+    finish("started")
+    if mode == "agents-old":
+        assert sys.stdin.read() == ""
+    else:
+        stopping()(subtype="error", error="busy")
+        # Claude says this also of an agent it does not know.
+        stopping()()
+        answer = stopping()
+        task("a", "stopped")
+        behind("b")
+        answer()
+        while not Path("go").exists():
+            time.sleep(0.01)
+    task("b", "completed")
+    behind()
+elif mode == "steer-commands":
+    launch("a")
+    command_behind("web")
+    command_behind("db", moved=True)
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": "log", "name": "Monitor", "input": {"command": "tail log"}}]})
+    emit(type="system", subtype="task_started", task_id="task-log", tool_use_id="log",
+         task_type="local_bash", is_backgrounded=True)
+    emit(type="user", parent_tool_use_id=None,
+         tool_use_result={"taskId": "task-log", "timeoutMs": 60000, "persistent": False},
+         message={"content": [{"type": "tool_result", "tool_use_id": "log", "content": "Started"}]})
+    left = ["a", "web", "db", "log"]
+    behind("a", commands=left[1:])
+    finish("started")
+    for name in ("a", "web", "db"):
+        answer = stopping()
+        task(name, "stopped")
+        left.remove(name)
+        behind(commands=left)
+        answer()
+    # The monitor alone does not hold the input open: Claude stops it after a while. It does not
+    # say again that it is idle then, so the input ends after a wait.
+    assert sys.stdin.read() == ""
+    task("log", "stopped")
+    behind()
+elif mode in ("steer-agent-round", "steer-command-round", "steer-rounds", "steer-midway"):
+    # What ran in the background ends, and Claude goes on with a reply that asks.
+    assert os.environ["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] == "1"
+    kinds = {"steer-command-round": [command_behind], "steer-rounds": [launch, command_behind]}
+    for number, start_one in enumerate(kinds.get(mode, [launch]), 1):
+        name = f"bg{number}"
+        start_one(name)
+        behind(name)
+        if mode != "steer-midway":
+            finish(f"round {number}")
+            idle()
+        task(name, "completed")
+        behind()
+        if mode == "steer-midway":
+            finish(f"round {number}")
+        time.sleep(0.5)
+        began()
+        ask(number, "Bash", command)
+        assert reply()["response"]["behavior"] == "allow"
+elif mode == "steer-idle":
+    command_behind("web")
+    behind(commands=["web"])
+    finish("started")
+    idle()
+    answer = stopping()
+    task("web", "stopped")
+    behind()
+    answer()
+    idle()
+    # No reply follows, so the input ends at once and not only after a wait.
+    assert select.select([sys.stdin], [], [], 3)[0]
+    assert sys.stdin.read() == ""
+    sys.exit(0)
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
 finish("done")
+idle()
 if mode == "background":
     # The input stays open for what a subagent still waits for.
     reply()

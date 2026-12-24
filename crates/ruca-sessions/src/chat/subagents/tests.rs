@@ -174,7 +174,7 @@ fn a_subagent_fails_is_stopped_or_ends_in_the_background() {
             spawn(None, "f", "Fails"),
             result(None, "f", "API Error", true, json!("Error: API Error")),
             spawn(None, "s", "Stopped"),
-            notified("s", "stopped", ""),
+            notified("s", "stopped", "Stopped"),
             result(None, "s", "Interrupted", true, Value::Null),
             spawn(None, "b", "Background"),
             result(
@@ -510,4 +510,113 @@ fn a_turn_that_is_over_leaves_no_subagent_working_and_an_old_one_reads_as_before
     ended(&mut working, "running");
     assert_eq!(agent(&working[0]).state, State::Working);
     Ok(())
+}
+
+#[test]
+fn a_stop_that_comes_too_late_is_dropped() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let chat = chats.create(root.path(), Provider::Claude)?;
+    let session = Uuid::new_v4();
+    let begun = json!({"type": "system", "subtype": "task_started", "task_id": "t1",
+        "tool_use_id": "a"});
+    let mut events = vec![spawn(None, "a", "Look"), begun];
+    let working = serde_json::to_string(&told(Provider::Claude, &events))?;
+    events.push(notified("a", "completed", "Seen"));
+    let ended = serde_json::to_string(&told(Provider::Claude, &events))?;
+    let key = session.to_string();
+    chats
+        .db
+        .execute(
+            "INSERT INTO turns(chat,session,prompt,state,created,steps) VALUES(?,?,'','running',1,?)",
+            params![chat.to_string(), key, working],
+        )
+        .unwrap();
+    // The input is not open yet.
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    chats.open_steers(session, false)?;
+    let asked = || Ok::<_, io::Error>(chats.subagent_stops(chat)?.map(|s| s.asked.len()));
+    assert!(chats.stop_subagent(chat, session, "a")?);
+    let turn = |set: &str, value: &str| {
+        let sql = format!("UPDATE turns SET {set}=? WHERE session=?");
+        chats.db.execute(&sql, params![value, key]).unwrap();
+    };
+    turn("steps", &ended);
+    assert!(chats.take_subagent_stop(session)?.is_none());
+    assert_eq!(asked()?, Some(0));
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    turn("steps", &working);
+    assert!(chats.stop_subagent(chat, session, "a")?);
+    let request = chats.take_subagent_stop(session)?.unwrap();
+    assert_eq!(request["request"]["task_id"], "t1");
+    // Written once.
+    assert!(chats.take_subagent_stop(session)?.is_none());
+    assert!(!chats.stop_subagent(chat, session, "a")?);
+    turn("state", "stopped");
+    assert_eq!(asked()?, None);
+    let left = "SELECT count(*) FROM chat_subagent_stops";
+    let left: u64 = chats.db.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn a_command_in_the_background_ends_when_claude_says_so() {
+    let bash = |id: &str| call(None, id, "Bash", json!({"command": format!("serve {id}")}));
+    let begun = |id: &str, behind: bool| {
+        json!({"type": "system", "subtype": "task_started", "task_id": format!("t-{id}"),
+            "tool_use_id": id, "task_type": "local_bash", "is_backgrounded": behind})
+    };
+    let answered = |id: &str, task: Value| {
+        result(
+            None,
+            id,
+            "Running",
+            false,
+            json!({"backgroundTaskId": task}),
+        )
+    };
+    let mut events = vec![
+        bash("web"),
+        begun("web", true),
+        answered("web", json!("t-web")),
+        // Claude waited for this one before it moved it, and for the last to its end.
+        bash("db"),
+        begun("db", false),
+        answered("db", json!("t-db")),
+        bash("ls"),
+        begun("ls", false),
+        answered("ls", Value::Null),
+    ];
+    let steps = told(Provider::Claude, &events);
+    let tasks: Vec<_> = steps.iter().map(Step::task).collect();
+    assert_eq!(tasks, [Some("t-web"), Some("t-db"), None]);
+    let ends: Vec<_> = steps.iter().map(|step| step.ended_ms.is_some()).collect();
+    assert_eq!(ends, [false, false, true]);
+    // Saved, a step from before reads as one that ended.
+    let saved = serde_json::to_string(&steps).unwrap();
+    assert_eq!(saved.matches("background").count(), 2);
+    let mut read: Vec<Step> = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read, steps);
+    ended(&mut read, "completed");
+    let state = |step: &Step| step.background.as_ref().map(|command| command.state);
+    assert_eq!(state(&read[0]), Some(State::Unknown));
+
+    events.push(notified("web", "stopped", "Run the server"));
+    let failed = "Background command \"exit code 7\" failed with exit code 3";
+    events.push(notified("db", "failed", failed));
+    let steps = told(Provider::Claude, &events);
+    assert_eq!(state(&steps[0]), Some(State::Stopped));
+    assert_eq!(state(&steps[1]), Some(State::Failed));
+    assert_eq!((steps[0].failed, steps[0].exit), (false, None));
+    assert_eq!((steps[1].failed, steps[1].exit), (true, Some(3)));
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.task().is_none() && step.ended_ms.is_some())
+    );
+    assert_eq!(
+        exit("Background command \"x\" completed (exit code 0)"),
+        Some(0)
+    );
 }

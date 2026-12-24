@@ -149,6 +149,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(db_err)?;
         if stop {
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until && ends_itself(db)? && pty.status()?.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
             break ("stopped", None);
         }
         if reset {
@@ -267,6 +271,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     tx.execute("UPDATE session SET state=?,code=?", params![state, code])
         .map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+/// Whether the program asked for time to end what its signal would leave running.
+fn ends_itself(db: &Connection) -> io::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ends_itself')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
 }
 
 fn snapshot(
