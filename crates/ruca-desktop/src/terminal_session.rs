@@ -423,7 +423,7 @@ impl History {
                         if ui.button("Attach").clicked() {
                             attach = Some(info.id);
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button("End").clicked() {
                             stop = Some(info.id);
                         }
                     }

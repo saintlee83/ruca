@@ -2115,7 +2115,7 @@ impl Desktop {
                         if controls::small_icon_button(
                             ui,
                             Icon::ExternalLink,
-                            "Open page in default browser",
+                            "Open Page In Default Browser",
                         )
                         .clicked()
                         {
@@ -4282,7 +4282,8 @@ impl Desktop {
                         (Some("Save"), false)
                     }
                     Prompt::Delete(plan, force) => {
-                        ui.heading("Delete worktree?");
+                        let meta = self.metadata.get(&plan.workspace.path);
+                        ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
                         if plan.removable && force.is_none() {
                             quiet(
@@ -4291,7 +4292,7 @@ impl Desktop {
                                  in the repository."
                                     .into(),
                             );
-                            (Some("Delete worktree"), true)
+                            (Some("Delete"), true)
                         } else {
                             if plan.dirty_or_ignored {
                                 quiet(ui, "It holds uncommitted or ignored files.".into());

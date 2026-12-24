@@ -313,7 +313,7 @@ impl Command {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::NewTerminal => "New terminal",
+            Self::NewTerminal => "New terminal tab",
             Self::NewBrowser => "New browser tab",
             Self::NewBrowserSplitRight => "New browser tab in right split",
             Self::NewAgent => "New agent tab (default agent)",
@@ -331,18 +331,18 @@ impl Command {
             Self::PreviousTab => "Previous tab",
             Self::RecentTab => "Most recent tab",
             Self::SelectTab(_) => "Go to tab by number",
-            Self::SelectWorkspace(_) => "Select Workspace 1–9",
+            Self::SelectWorkspace(_) => "Select workspace 1–9",
             Self::SplitRight => "Split pane right",
             Self::SplitDown => "Split pane down",
             Self::NextPane => "Next pane",
             Self::PreviousPane => "Previous pane",
             Self::ExpandPane => "Expand or restore pane",
             Self::RenameTab => "Rename active tab",
-            Self::ToggleChangesView => "Toggle Changes View",
+            Self::ToggleChangesView => "Toggle changes view",
             Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
-            Self::Explorer => "Show explorer",
+            Self::Explorer => "Show Explorer",
             Self::SourceControl => "Show source control",
             Self::PreviousWorkspace => "Previous workspace",
             Self::NextWorkspace => "Next workspace",
@@ -352,8 +352,8 @@ impl Command {
             Self::Settings => "Open settings",
             Self::HistoryBack => "Back to the workspace before",
             Self::HistoryForward => "Forward to the workspace after",
-            Self::NewWorkspace => "New worktree",
-            Self::RenameWorkspace => "Rename workspace",
+            Self::NewWorkspace => "Create worktree",
+            Self::RenameWorkspace => "Rename worktree",
             Self::CollapseProjects => "Collapse or expand all projects",
             Self::Ports => "Show ports",
             Self::ToggleBoard => "Toggle workspace board",
@@ -689,7 +689,7 @@ fn consume_press(
     key: Key,
     once: bool,
 ) -> Option<Option<(Command, usize)>> {
-    // Shift reverses the recent tabs, and Orca's New worktree also has it.
+    // Shift reverses the recent tabs, and Orca's Create worktree also has it.
     let shifts = matches!(command, Command::RecentTab | Command::NewWorkspace);
     let matches_key = |actual: Key, m: Modifiers| {
         is_press(actual, m, modifiers, key)
@@ -916,7 +916,7 @@ mod tests {
                 assert!(ctx.input(|i| i.key_pressed(key)));
             });
         }
-        // Shift reverses the recent tabs, and Orca's New worktree has it too.
+        // Shift reverses the recent tabs, and Orca's Create worktree has it too.
         let ran = |modifiers, key| press(&off, frame(modifiers, Some(key)), false, None);
         assert_eq!(
             ran(Modifiers::CTRL | shift, Key::Tab),
@@ -1158,7 +1158,7 @@ mod tests {
                 "Open tasks",
                 "Send review notes to agent",
                 "Switch input source / language (native)",
-                "Toggle Changes View",
+                "Toggle changes view",
                 #[cfg(not(target_os = "macos"))]
                 "New browser tab in right split",
                 #[cfg(not(target_os = "macos"))]

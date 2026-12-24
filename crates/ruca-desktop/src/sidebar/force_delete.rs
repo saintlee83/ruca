@@ -1,4 +1,4 @@
-//! Orca's Force delete for one worktree, inside the Delete Worktree dialog: what it would
+//! Orca's Force delete for one worktree, inside the dialog that deletes it: what it would
 //! lose, read off the UI thread, then a confirmation bound to exactly that.
 use super::*;
 use crate::job::Job;

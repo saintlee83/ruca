@@ -4634,7 +4634,7 @@ mod tests {
         assert_eq!(old[0].height(), new[0].height());
         assert!(harness.state().settings.split_diff);
 
-        harness.get_by_label("One column").click();
+        harness.get_by_label("Inline").click();
         harness.run_steps(3);
         assert_eq!(holding(&harness, "-one"), holding(&harness, "+two"));
         Ok(())
@@ -7596,7 +7596,7 @@ mod tests {
         }
         assert_eq!(harness.state().mission_control, Some(vec![]));
         assert!(harness.query_by_label(shortcuts::MISSION_CONTROL).is_none());
-        // Control+1 is Go to tab by number's on macOS and Select Workspace 1–9's elsewhere:
+        // Control+1 is Go to tab by number's on macOS and Select workspace 1–9's elsewhere:
         // with Mission Control on it, that row says so, and the Conflicts filter shows it.
         harness.state_mut().mission_control = Some(vec![(Modifiers::CTRL, Key::Num1)]);
         harness.run_steps(2);
@@ -7607,7 +7607,7 @@ mod tests {
         harness.get_by_label(if cfg!(target_os = "macos") {
             "Go to tab by number"
         } else {
-            "Select Workspace 1–9"
+            "Select workspace 1–9"
         });
         assert!(harness.query_by_label("Open tasks").is_none());
         // Leaving the page forgets them: they are read again when it opens next.
@@ -7899,7 +7899,7 @@ mod tests {
 
         // Work that is not committed is never deleted: the dialog only explains.
         ask_to_delete(&mut harness, "feature/changed");
-        assert!(harness.query_by_label("Delete worktree").is_none());
+        assert!(harness.query_by_label("Delete").is_none());
         // The dialog still grows with what a forced deletion would lose, so not by a click.
         harness.key_press(egui::Key::Escape);
         harness.run_steps(2);
@@ -7907,7 +7907,7 @@ mod tests {
         assert!(changed.path.join("untracked").is_file());
 
         ask_to_delete(&mut harness, "feature/clean");
-        harness.get_by_label("Delete worktree").click();
+        harness.get_by_label("Delete").click();
         harness.run_steps(4);
         let app = harness.state();
         assert_eq!(app.error, None);
@@ -8880,8 +8880,9 @@ mod tests {
         let mut harness = window(root.path())?;
         let ctx = harness.ctx.clone();
         let offered = |harness: &egui_kittest::Harness<'_, Desktop>| {
-            let item = harness.get_by_label("Open Page In Default Browser");
-            !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled()
+            // The sidebar has the same button, for a web page only.
+            let mut items = harness.get_all_by_label("Open Page In Default Browser");
+            items.all(|item| !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled())
         };
 
         harness

@@ -109,7 +109,7 @@ fn force_delete_names_what_goes_and_asks_again_when_that_changed() -> io::Result
     let place = h.get_by_label("Force delete").rect().left();
     assert!(h.get_by_label("Close").rect().right() < place);
     // The ordinary deletion still only explains.
-    assert!(h.query_by_label("Delete worktree").is_none());
+    assert!(h.query_by_label("Delete").is_none());
     until(&mut h, offered);
     assert!(says(&h, "5 untracked files: a, b, c and 2 more"));
     assert!(says(&h, "The branch topic stays"));
@@ -165,7 +165,7 @@ fn unsaved_edits_and_detached_commits_are_named_before_they_go() -> io::Result<(
     explorer.documents[open].text.push_str(" unsaved");
     // Clean for Git: only the edits hold it.
     ask(&mut h, &topic)?;
-    assert!(h.query_by_label("Delete worktree").is_none());
+    assert!(h.query_by_label("Delete").is_none());
     until(&mut h, offered);
     assert!(says(&h, "1 file with unsaved edits in open tabs: readme"));
     press(&mut h, "Close");
