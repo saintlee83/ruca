@@ -1,7 +1,6 @@
 //! Local workspace capacity is checked off the frame thread. An expired
 //! request still owns its slot until the OS returns.
 use crate::{Desktop, controls, job::Job, toast};
-use cap_std::fs::Dir;
 use eframe::egui;
 use ruca_workspace::{
     ProjectKind,
@@ -223,10 +222,7 @@ impl Desktop {
             started: now,
             roots,
             job: Job::start(ctx, move || {
-                Ok(first_low(&requested, now, |path| {
-                    let dir = Dir::open_ambient_dir(path, cap_std::ambient_authority()).ok()?;
-                    diagnostics::disk_space(&dir, path)
-                }))
+                Ok(first_low(&requested, now, diagnostics::disk_space_at))
             }),
         });
     }
