@@ -84,6 +84,15 @@ fn a_message_that_cannot_go_in_stays_queued() -> io::Result<()> {
     chats.close_steers(f.session)?;
     assert!(!chats.steer(f.chat, planned.id, 1, f.session)?);
     chats.open_steers(f.session, true)?;
+    // Another window has just held back what is queued.
+    let hold = |paused| -> io::Result<()> {
+        let seen = chats.queue_review(f.chat)?.delivery.version;
+        chats.set_queue_paused(f.chat, paused, &seen).map(drop)
+    };
+    hold(true)?;
+    assert!(!chats.steer(f.chat, planned.id, 1, f.session)?);
+    hold(false)?;
+    assert!(chats.steerable(f.chat)?.is_some());
     f.end();
     assert!(!chats.steer(f.chat, planned.id, 1, f.session)?);
     chats.open_steers(f.session, true)?;
@@ -160,7 +169,21 @@ fn a_read_message_is_kept_past_the_step_limit_and_found() -> io::Result<()> {
     assert_eq!(said, ["paint the zebra \"steer\""]);
     let handoff = chats.handoff_snapshot(f.chat, crate::chat::vault::HandoffScope::Full)?;
     let snapshot: Value = serde_json::from_slice(&std::fs::read(handoff.snapshot)?)?;
-    assert_eq!(snapshot["turns"][0]["messages"][1]["text"], message.prompt);
+    let messages = snapshot["turns"][0]["messages"].as_array().unwrap();
+    let messages: Vec<_> = messages
+        .iter()
+        .map(|said| (said["role"].as_str(), said["text"].as_str()))
+        .collect();
+    let (user, agent) = (Some("user"), Some("assistant"));
+    assert_eq!(
+        messages,
+        [
+            (user, Some("go")),
+            (agent, Some("한")),
+            (user, Some(&*message.prompt)),
+            (agent, Some("글 ok")),
+        ]
+    );
     Ok(())
 }
 
