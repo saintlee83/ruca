@@ -1020,6 +1020,7 @@ impl Desktop {
     /// Starts the automations that are due, about every half minute, while the app runs.
     pub(crate) fn dispatch_automations(&mut self, ctx: &egui::Context) {
         self.finish_run_now();
+        self.finish_nightly_tidy_up(ctx);
         // A test's worker would be the test binary: nothing is ever dispatched there.
         if cfg!(test) {
             return;
@@ -1053,6 +1054,7 @@ impl Desktop {
             return;
         }
         self.dispatched_at = Some(Instant::now());
+        self.start_nightly_tidy_up(ctx);
         let (sessions, store) = (self.sessions.clone(), self.store.clone());
         let behavior = self.settings.chat_behavior;
         let open = self.idle_open_chats();
