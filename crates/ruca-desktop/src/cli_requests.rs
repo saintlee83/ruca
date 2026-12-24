@@ -9,14 +9,16 @@ use crate::{
     single_instance::bring_forward,
     state::SavedTab,
     terminal::{LinkWorkspace, Source, SourcePosition, Terminal},
+    terminal_owners::Owners,
     workbench::is_picture,
 };
 use ruca_sessions::{
-    Uuid,
+    Info, Uuid,
     desktop::{self, Command, Done, Pane},
 };
 use ruca_workspace::{Project, Store, canonical_path};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
@@ -28,9 +30,22 @@ const TITLE_LIMIT: usize = 500;
 pub(crate) struct Requests {
     /// The folder may hold commands nobody looked at yet.
     pub waiting: bool,
-    /// The one command whose file is being looked up. The rest wait in the folder, where
+    /// The one command whose file or workspace is being looked up. The rest wait in the folder, where
     /// their senders can still withdraw them.
-    checking: Option<(Uuid, Job<Opening>)>,
+    checking: Option<(Uuid, Job<Found>)>,
+}
+
+enum Found {
+    Opening(Opening),
+    Unopened(Command, Unopened),
+}
+
+/// The workspace a command for panes is about, which this window had not opened.
+struct Unopened {
+    workspace: PathBuf,
+    /// Its sessions, and those this found to be its own in an older layout.
+    known: Vec<Info>,
+    owned: BTreeMap<Uuid, String>,
 }
 
 /// A file or change that was found in a workspace of a registered project.
@@ -56,7 +71,18 @@ fn check(
     find: impl FnOnce(&Project, &Path, &Path) -> io::Result<What>,
 ) -> io::Result<Opening> {
     let workspace = canonical_path(worktree)?;
-    let project = store
+    let project = project_of(store, &workspace)?;
+    let what = find(&project, &workspace, path)?;
+    Ok(Opening {
+        project,
+        workspace,
+        focus,
+        what,
+    })
+}
+
+fn project_of(store: &Store, workspace: &Path) -> io::Result<Project> {
+    store
         .list()?
         .into_iter()
         .find(|project| {
@@ -66,17 +92,52 @@ fn check(
                 .is_ok_and(|rows| rows.iter().any(|row| row.path == workspace))
         })
         .ok_or_else(|| {
-            io::Error::other(format!(
-                "{} is not a workspace of a project in Ruca.",
-                workspace.display()
-            ))
-        })?;
-    let what = find(&project, &workspace, path)?;
-    Ok(Opening {
-        project,
+            let archived = store.archived_paths();
+            let why = if archived.is_ok_and(|paths| paths.contains(workspace)) {
+                "is archived. Restore it in Ruca first."
+            } else {
+                "is not a workspace of a project in Ruca."
+            };
+            io::Error::other(format!("{} {why}", workspace.display()))
+        })
+}
+
+fn missing(pane: &Pane) -> String {
+    match pane {
+        Pane::Terminal(id) => format!("Ruca has no open terminal pane {id}."),
+        Pane::ActiveIn(path) => format!("Ruca has no open terminal pane in {}.", path.display()),
+    }
+}
+
+/// Look up whose panes a command is about: as on a first visit, those of the saved strip and
+/// the sessions started there by other means.
+fn find_unopened(
+    store: &Store,
+    sessions: &ruca_sessions::Store,
+    owners: &Owners,
+    pane: &Pane,
+) -> io::Result<Unopened> {
+    let named = match pane {
+        Pane::ActiveIn(path) => path.clone(),
+        Pane::Terminal(id) => {
+            let listed = sessions.list_for_desktop()?;
+            let found = listed.iter().find(|(info, _)| info.id == *id);
+            let (info, recorded) = found.ok_or_else(|| io::Error::other(missing(pane)))?;
+            let owner = owners.owner(info, recorded.as_deref());
+            owner.unwrap_or(&info.cwd).to_owned()
+        }
+    };
+    let workspace = canonical_path(&named).map_err(|e| {
+        let why = format!("The folder {} cannot be opened: {e}", named.display());
+        io::Error::new(e.kind(), why)
+    })?;
+    project_of(store, &workspace)?;
+    let mut owned = BTreeMap::new();
+    let known = owners.restore(sessions, &workspace, &mut owned)?;
+    Ok(Unopened {
         workspace,
-        focus,
-        what,
+        known,
+        owned,
     })
 }
 
@@ -146,14 +207,17 @@ impl Desktop {
                 let Some(found) = job.poll() else { return };
                 let id = *id;
                 instance.commands.checking = None;
-                let opened = found
-                    .map_err(|e| e.to_string())
-                    .and_then(|opening| self.open_from_cli(ctx, opening));
-                let done = |message| Done {
-                    message,
-                    terminal: None,
+                let result = match found {
+                    Err(e) => Err(e.to_string()),
+                    Ok(Found::Unopened(command, place)) => self.act_unopened(ctx, command, place),
+                    Ok(Found::Opening(opening)) => {
+                        self.open_from_cli(ctx, opening).map(|message| Done {
+                            message,
+                            terminal: None,
+                        })
+                    }
                 };
-                (id, opened.map(done))
+                (id, result)
             } else {
                 if !instance.commands.waiting {
                     return;
@@ -180,6 +244,7 @@ impl Desktop {
                                 });
                                 find_file(workspace, path, position).map(What::File)
                             })
+                            .map(Found::Opening)
                         });
                         instance.commands.checking = Some((id, job));
                         continue;
@@ -200,11 +265,26 @@ impl Desktop {
                                     find_change(project, workspace, path, staged)
                                 },
                             )
+                            .map(Found::Opening)
                         });
                         instance.commands.checking = Some((id, job));
                         continue;
                     }
-                    Ok(command) => (id, self.act_from_cli(ctx, command)),
+                    Ok(command) => {
+                        if let Some(pane) = self.unopened(&command) {
+                            let owners = self.terminal_owners();
+                            let sessions = self.sessions.clone();
+                            let job = Job::start(ctx, move || {
+                                let place = find_unopened(&store, &sessions, &owners, &pane)?;
+                                Ok(Found::Unopened(command, place))
+                            });
+                            if let Some(instance) = &mut self.instance {
+                                instance.commands.checking = Some((id, job));
+                            }
+                            continue;
+                        }
+                        (id, self.act_from_cli(ctx, command))
+                    }
                 }
             };
             ctx.request_repaint();
@@ -408,15 +488,70 @@ impl Desktop {
                 .get(workspace)
                 .and_then(|tabs| Some((workspace.clone(), tabs.terminal_in_use()?))),
         };
-        found.ok_or_else(|| {
-            let missing = match pane {
-                Pane::Terminal(id) => format!("Ruca has no open terminal pane {id}."),
-                Pane::ActiveIn(path) => {
-                    format!("Ruca has no open terminal pane in {}.", path.display())
-                }
-            };
-            format!("{missing} The panes of a workspace open with it: select it in Ruca first.")
-        })
+        found.ok_or_else(|| missing(&pane))
+    }
+
+    /// The pane a command names, or any of its workspace, when no open workspace has it.
+    fn unopened(&self, command: &Command) -> Option<Pane> {
+        let pane = match command {
+            Command::Send { pane, .. }
+            | Command::Close { pane, .. }
+            | Command::SetPaneTitle { pane, .. } => pane.clone(),
+            Command::CloseAll { worktree } => Pane::ActiveIn(worktree.clone()),
+            Command::Show | Command::OpenFile { .. } | Command::OpenDiff { .. } => return None,
+        };
+        let open = match &pane {
+            Pane::Terminal(id) => {
+                let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
+                tabs.any(|tab| tab.has_session(*id))
+            }
+            Pane::ActiveIn(workspace) => self.benches.contains_key(workspace),
+        };
+        (!open).then_some(pane)
+    }
+
+    /// Act on the strip a workspace was left with, and put it away again. It stays unopened:
+    /// nothing follows its programs, loads its pages or tidies its chats for this.
+    fn act_unopened(
+        &mut self,
+        ctx: &egui::Context,
+        command: Command,
+        place: Unopened,
+    ) -> desktop::Reply {
+        let Unopened {
+            workspace,
+            known,
+            owned,
+        } = place;
+        // Opened by the user in the meantime.
+        if self.benches.contains_key(&workspace) {
+            return self.act_from_cli(ctx, command);
+        }
+        if self.cleanup.deletes(&workspace) {
+            return Err("This workspace is being deleted.".to_owned());
+        }
+        if !matches!(command, Command::Send { .. }) {
+            // The strip on disk may be newer than the one known here.
+            self.save_now(ctx).map_err(|why| {
+                format!("Nothing was changed, as Ruca cannot save its tabs. {why}")
+            })?;
+        }
+        let strip = self
+            .saved_strip(&workspace, known, false)
+            .map_err(|e| format!("Nothing was done, as a terminal there cannot be read: {e}"))?;
+        self.legacy_pane_owners.extend(owned);
+        self.benches.insert(workspace.clone(), strip);
+        let before = self.snapshot(ctx);
+        let result = self.act_from_cli(ctx, command);
+        let after = self.snapshot(ctx);
+        self.benches.remove(&workspace);
+        if before.workspaces != after.workspaces || before.pane_names != after.pane_names {
+            self.keep_strips(ctx, after).map_err(|why| {
+                let done = result.as_ref().map_or_else(|e| e, |done| &done.message);
+                format!("{done} Ruca could not save that for its next start. {why}")
+            })?;
+        }
+        result
     }
 
     fn terminal_from_cli(&mut self, workspace: &Path, id: Uuid) -> Option<&mut Terminal> {
@@ -491,10 +626,7 @@ impl Desktop {
             Command::CloseAll { worktree } => {
                 self.may_close()?;
                 let Some(tabs) = self.benches.get(&worktree) else {
-                    return Err(format!(
-                        "{} is not open in Ruca. Select it there first.",
-                        worktree.display()
-                    ));
+                    return Err(missing(&Pane::ActiveIn(worktree)));
                 };
                 if self.opening_terminal(&worktree) {
                     return Err("A terminal is still starting there. Try again.".to_owned());
