@@ -65,6 +65,9 @@ fn mentioned(
     };
     if message.1 {
         named(&turn.answer)
+            || super::viewed(&turn.steps)
+                .iter()
+                .any(|name| local::relative(files.path, name).as_deref() == Some(path))
     } else {
         crate::chat::steers::said(turn).any(named)
     }
@@ -153,9 +156,15 @@ impl Media {
         reset
     }
 
-    pub fn remember(&mut self, turn: Uuid, id: Uuid, existing: usize, response: &egui::Response) {
+    pub fn remember(
+        &mut self,
+        message: (Uuid, bool),
+        id: Uuid,
+        existing: usize,
+        response: &egui::Response,
+    ) {
         self.visible.push(Slide {
-            message: (turn, false),
+            message,
             opener: response.id,
             asset: Asset::Stored { id, existing },
         });
@@ -466,6 +475,35 @@ impl Pictures {
             }
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The pictures the agent opened in these steps, as they are in the workspace now. One
+    /// elsewhere is only named by its step.
+    pub fn viewed(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        turn: &Turn,
+        steps: std::ops::Range<usize>,
+    ) {
+        let Some((scope, files)) = scope.and_then(|scope| Some((scope, scope.files?))) else {
+            return;
+        };
+        let paths: Vec<_> = super::viewed(&turn.steps[steps.clone()])
+            .into_iter()
+            .filter_map(|name| local::relative(files.path, name))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        ui.push_id(("viewed", turn.session, steps.start), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for path in paths {
+                    self.media
+                        .local_image(ui, scope, (turn.session, true), path);
+                }
+            })
+        });
     }
 
     pub fn references(

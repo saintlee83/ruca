@@ -105,7 +105,7 @@ impl Bubble<'_> {
         let mut content = |ui: &mut Ui| {
             let owner = self.assets.map(|scope| scope.owner);
             // One not read yet is kept with the queue, not with the turn.
-            let turn = (!matches!(fate, Fate::Waiting)).then_some(self.turn.session);
+            let turn = (!matches!(fate, Fate::Waiting)).then_some((self.turn.session, false));
             self.pictures
                 .saved_row(ui, self.sessions, owner, images, prompt, turn);
             if let Some(quote) = &quote {

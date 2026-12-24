@@ -13,7 +13,7 @@ use crate::icons::Icon;
 pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 use mark::Note;
-use ruca_sessions::chat::Chats;
+use ruca_sessions::chat::{Chats, steps::Step};
 use std::{collections::HashMap, io, path::PathBuf};
 use viewer::{Gallery, Origin, Viewer};
 
@@ -108,10 +108,33 @@ pub(super) struct Pictures {
     media: media::Media,
 }
 
-/// The pictures of each message the user wrote in the turn.
-fn images(turn: &ruca_sessions::chat::Turn) -> impl Iterator<Item = &Vec<Uuid>> {
+/// The pictures the agent made in these steps.
+fn made(steps: &[Step]) -> Vec<Uuid> {
+    steps.iter().filter_map(|step| step.image).collect()
+}
+
+/// The pictures the agent opened in these steps, each once, as far as it could.
+fn viewed(steps: &[Step]) -> Vec<&str> {
+    let mut paths = vec![];
+    for step in steps {
+        if let Some(path) = step.viewed.as_deref()
+            && step.ended_ms.is_some()
+            && !step.failed
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The pictures of each message the user wrote in the turn, and of what the agent did between them.
+fn images(turn: &ruca_sessions::chat::Turn) -> impl Iterator<Item = Vec<Uuid>> {
     let steers = turn.steps.iter().filter_map(|step| step.steer.as_ref());
-    std::iter::once(&turn.image_attachments).chain(steers.map(|steer| &steer.images))
+    let pieces = turn.steps.split(|step| step.steer.is_some());
+    std::iter::once(turn.image_attachments.clone())
+        .chain(steers.map(|steer| steer.images.clone()))
+        .chain(pieces.map(made))
 }
 
 impl Pictures {
@@ -248,7 +271,7 @@ impl Pictures {
         } = &viewer.gallery
             && !turns
                 .iter()
-                .any(|t| t.session == *session && images(t).any(|shown| shown == ids))
+                .any(|t| t.session == *session && images(t).any(|shown| shown == *ids))
         {
             self.changed(ui.ctx());
             return false;
@@ -448,6 +471,23 @@ impl Pictures {
         &cached.data
     }
 
+    /// The pictures the agent made in these steps of the turn.
+    pub fn made(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        turn: &ruca_sessions::chat::Turn,
+        steps: std::ops::Range<usize>,
+    ) {
+        if let Some(scope) = scope {
+            let ids = made(&turn.steps[steps.clone()]);
+            ui.push_id(("made", turn.session, steps.start), |ui| {
+                let turn = Some((turn.session, true));
+                self.saved_row(ui, scope.sessions, Some(scope.owner), &ids, "", turn);
+            });
+        }
+    }
+
     pub fn saved_row(
         &mut self,
         ui: &mut Ui,
@@ -455,7 +495,8 @@ impl Pictures {
         chat: Option<Uuid>,
         ids: &[Uuid],
         prompt: &str,
-        turn: Option<Uuid>,
+        // The turn, and whether it is the agent that shows them.
+        turn: Option<(Uuid, bool)>,
     ) {
         let size = if turn.is_some() { 88. } else { 40. };
         let Some(chat) = chat.filter(|_| !ids.is_empty()) else {
@@ -463,7 +504,11 @@ impl Pictures {
         };
         ui.horizontal_wrapped(|ui| {
             for (index, &id) in ids.iter().enumerate() {
-                let (rect, response) = tile(ui, size, &format!("Open image {}", index + 1));
+                let kind = match turn {
+                    Some((_, true)) => "generated image",
+                    _ => "image",
+                };
+                let (rect, response) = tile(ui, size, &format!("Open {kind} {}", index + 1));
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -493,7 +538,7 @@ impl Pictures {
                     self.viewer = Some(Viewer::new(
                         Gallery::Saved {
                             chat,
-                            origin: turn.map_or(Origin::Queue, Origin::Message),
+                            origin: turn.map_or(Origin::Queue, |turn| Origin::Message(turn.0)),
                             ids: ids.to_owned(),
                             existing: data::last_note(prompt),
                         },

@@ -1087,7 +1087,8 @@ pub(super) fn run_turn_if_requested() -> bool {
 }
 
 impl Chats {
-    fn store_steps(&self, sid: Uuid, taken: &[steps::Step]) -> io::Result<()> {
+    fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
+        images::keep(&self.db, sid, taken);
         self.db
             .execute(
                 "UPDATE turns SET steps=? WHERE session=?",
@@ -1490,10 +1491,8 @@ impl Chats {
             // An app-server stays once its turn is over.
             while !server.as_ref().is_some_and(|server| server.over) {
                 line.clear();
-                let most = match &server {
-                    Some(_) => codex_server::FRAME_LIMIT,
-                    None => 4 * RESULT_LIMIT,
-                };
+                // A picture a tool gave back comes in one line too.
+                let most = codex_server::FRAME_LIMIT;
                 events
                     .by_ref()
                     .take((most + 1) as u64)
@@ -1538,7 +1537,7 @@ impl Chats {
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
                 if reader.observe(&mut taken, provider, &e, crate::now()) {
-                    self.store_steps(sid, &taken)?;
+                    self.store_steps(sid, &mut taken)?;
                 }
                 if provider == Provider::Claude {
                     self.turn_reached(sid, &e, claude.as_deref())?;
@@ -1624,7 +1623,7 @@ impl Chats {
                     }
                 }
                 if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
-                    self.store_steps(sid, &taken)?;
+                    self.store_steps(sid, &mut taken)?;
                 }
                 self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
                 if provider == Provider::OpenCode {
@@ -1712,7 +1711,7 @@ impl Chats {
         }
         // Codex writes the last of its session file as it ends.
         if rollout.follow(thread_id.as_deref(), &mut context, &mut taken) {
-            self.store_steps(sid, &taken)?;
+            self.store_steps(sid, &mut taken)?;
         }
         self.codex_turn_reached(sid, thread_id.as_deref(), &mut rollout)?;
         context.finish(provider);

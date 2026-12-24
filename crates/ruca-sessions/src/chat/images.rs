@@ -1,8 +1,11 @@
 //! Only image IDs explicitly selected for a manual turn are delivered to its provider.
-use super::{Provider, Uuid, attachments, invalid};
+use super::{
+    Provider, Uuid, attachments, db_err, invalid,
+    steps::{self, Step},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -77,6 +80,54 @@ pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<
         verify_pixels(&image)?;
     }
     Ok(())
+}
+
+/// The room pictures the agent made leave for what the user attaches.
+const LEFT_FREE: u64 = 32 * 1024 * 1024;
+
+/// Keeps the pictures the agent made in a turn with those of its messages. One that cannot be kept
+/// is said to be so in its step and costs the turn nothing.
+pub(super) fn keep(db: &Connection, turn: Uuid, steps: &mut [Step]) {
+    for step in steps {
+        let Some(made) = step.made.take().filter(|_| step.image.is_none()) else {
+            continue;
+        };
+        match store(db, turn, &made) {
+            Ok(id) => step.image = Some(id),
+            Err(error) => {
+                step.action = steps::NO_PREVIEW.into();
+                let saved = step.output.take().map(|path| format!("\n{path}"));
+                step.output = Some(format!("{error}{}", saved.unwrap_or_default()));
+            }
+        }
+    }
+}
+
+fn store(db: &Connection, turn: Uuid, made: &str) -> io::Result<Uuid> {
+    if made.len() as u64 > IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err(invalid("The image is larger than 8 MiB."));
+    }
+    let bytes = STANDARD
+        .decode(made)
+        .map_err(|_| invalid("The agent sent no readable image."))?;
+    let suffix = attachments::temporary_image_suffix(&bytes)?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
+    let chat: String = tx
+        .query_row(
+            "SELECT chat FROM turns WHERE session=?",
+            [turn.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let chat = chat.parse().map_err(io::Error::other)?;
+    if attachments::free(&tx)? < bytes.len() as u64 + LEFT_FREE {
+        return Err(invalid(
+            "Ruca's attachment storage has no room for the image. Remove attachments to see the next one.",
+        ));
+    }
+    let id = attachments::store(&tx, chat, &format!("Generated image{suffix}"), &bytes)?;
+    tx.commit().map_err(db_err)?;
+    Ok(id)
 }
 
 pub(super) struct ImageFiles {
@@ -179,5 +230,69 @@ pub(super) fn input(
             return Ok((Message::Gemini(blocks), None));
         }
         Ok((Message::Stdin(user_message(blocks.into())), None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+
+    #[test]
+    fn what_cannot_be_kept_of_a_made_picture_is_said_in_its_step_alone() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        let (chat, turn) = (chats.create(root.path(), Provider::Codex)?, Uuid::new_v4());
+        chats
+            .db
+            .execute(
+                "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'','running',1)",
+                [chat.to_string(), turn.to_string()],
+            )
+            .map_err(db_err)?;
+        let mut png = Cursor::new(vec![]);
+        let picture = image::RgbImage::new(4, 4);
+        picture.write_to(&mut png, ImageFormat::Png).unwrap();
+        let png = STANDARD.encode(png.get_ref());
+        let tell = |id: &str, made: &str| {
+            let event = json!({"type":"item.completed","item":{"type":"image_generation",
+                "id":id,"status":"completed","result":made,"saved_path":"/codex/a.png"}});
+            let mut steps = vec![];
+            steps::observe(&mut steps, Provider::Codex, &event, 1);
+            keep(&chats.db, turn, &mut steps);
+            steps.pop().unwrap()
+        };
+        let whole = tell("a", &png);
+        assert!(whole.image.is_some() && whole.made.is_none());
+        let large = "A".repeat(IMAGE_BYTES as usize * 4 / 3 + 8);
+        let text = STANDARD.encode("<svg/>");
+        for (made, why) in [
+            (&*large, "8 MiB"),
+            ("not base64", "readable"),
+            (&*text, "PNG or JPEG"),
+            (&png[..40], "Invalid image"),
+        ] {
+            let step = tell("b", made);
+            assert_eq!((&*step.action, step.image), (steps::NO_PREVIEW, None));
+            let said = step.output.unwrap();
+            assert!(
+                said.contains(why) && said.ends_with("\n/codex/a.png"),
+                "{said}"
+            );
+        }
+        assert_eq!(chats.attachments(chat)?.len(), 1);
+        // The last of the storage is left to what the user attaches.
+        for _ in 0..2 {
+            let full =
+                "INSERT INTO chat_attachments(id,chat,name,size,updated) VALUES(?,'','a',?,0)";
+            let size = 48 * 1024 * 1024;
+            chats
+                .db
+                .execute(full, rusqlite::params![Uuid::new_v4().to_string(), size])
+                .map_err(db_err)?;
+        }
+        assert!(tell("c", &png).output.unwrap().contains("no room"));
+        assert!(chats.attachment_start(chat, "mine.png", 9, None).is_ok());
+        Ok(())
     }
 }

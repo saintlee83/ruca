@@ -77,6 +77,9 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
+/// The pictures the agent made in those turns.
+const MADE: &str = "(SELECT json_extract(s.value,'$.image') FROM turns t,json_each(t.steps) s
+    WHERE t.chat=?1 AND t.number>=?2)";
 
 /// A place in one of the agent's sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,12 +432,14 @@ impl Chats {
                 })
                 .map_err(db_err)
             };
-            run(&format!(
-                "DELETE FROM chat_attachment_chunks WHERE id IN {PICTURES}"
-            ))?;
-            run(&format!(
-                "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {PICTURES}"
-            ))?;
+            for pictures in [PICTURES, MADE] {
+                run(&format!(
+                    "DELETE FROM chat_attachment_chunks WHERE id IN {pictures}"
+                ))?;
+                run(&format!(
+                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {pictures}"
+                ))?;
+            }
             run("INSERT INTO chat_rewound_turns(session,chat,created)
                  SELECT session,chat,created FROM turns WHERE chat=?1 AND number>=?2 AND state='completed'")?;
             if inbox::has(&tx, "chat_context_clears")? {

@@ -1,6 +1,6 @@
 //! OpenCode's tool calls. `run --format json` prints each once, when it ended, with when it began.
 //! OpenCode 2 keeps the tool's own metadata one level further in than OpenCode 1.
-use super::{Step, file_name, output, step, tool};
+use super::{Step, file_name, output, picture, step, tool};
 use crate::chat::{edits, opened_pulls, subagents};
 use serde_json::Value;
 
@@ -63,6 +63,7 @@ fn call(name: &str, part: &Value) -> Option<Step> {
         } else {
             vec![]
         },
+        viewed: Some(target).filter(|_| action == "Read").and_then(picture),
         // The name of a tool Ruca does not know is cut like any other word of a line.
         ..step(
             &step("", action).target,

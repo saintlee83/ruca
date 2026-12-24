@@ -519,3 +519,60 @@ fn stored_image_previews_reject_stale_corrupt_oversized_and_unowned_bytes() -> i
     assert!(db.verified_attachment(f.owner, id, data::BYTES).is_err());
     Ok(())
 }
+
+#[test]
+fn pictures_the_agent_made_and_opened_stand_with_its_turn_and_in_the_gallery() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let sent = f.store(
+        f.owner,
+        "sent.png",
+        &raster(image::ImageFormat::Png, 16, 32),
+    )?;
+    let name = "Generated image.png";
+    let made = f.store(f.owner, name, &raster(image::ImageFormat::Png, 32, 16))?;
+    let shot = f.path.join("shot.png");
+    fs::write(&shot, raster(image::ImageFormat::Png, 20, 20))?;
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, raster(image::ImageFormat::Png, 20, 20))?;
+    let viewed = |path: &Path, failed: bool| {
+        serde_json::json!({"action":"Viewed image","ended_ms":1,"failed":failed,"viewed":path,
+            "target":path.file_name().unwrap().to_str()})
+    };
+    let steps = serde_json::json!([viewed(&shot, false), viewed(&shot, false),
+        viewed(&f.path.join("gone.png"), true), viewed(&outside, false),
+        {"action":"Generated image","target":"","image":made}]);
+    let turn = f.add("draw", "Here it is", &[sent]);
+    f.db.execute(
+        "UPDATE turns SET steps=?,finished=2 WHERE session=?",
+        [steps.to_string(), turn.to_string()],
+    )
+    .unwrap();
+    f.mount(&mut h, false);
+    // What was made shows while the steps are folded, what was opened with them.
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 2);
+    assert!(h.query_by_label("Open image shot.png").is_none());
+    h.get_by_label_contains("Worked for").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 3);
+    assert_eq!(h.query_all_by_label("Open image shot.png").count(), 1);
+    assert_eq!(h.query_all_by_label_contains("outside.png").count(), 1);
+    h.get_by_label("Open generated image 1").click();
+    h.run_steps(4);
+    h.get_by_label("Image 3 of 3");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Generated image.png   ·")
+            .is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("shot.png   ·").is_some()
+    });
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // One the agent opened is the file as it is now.
+    fs::remove_file(&shot)?;
+    h.get_by_label("Open image shot.png").click();
+    h.run_steps(5);
+    assert!(f.pictures(&h).viewer.is_none());
+    Ok(())
+}

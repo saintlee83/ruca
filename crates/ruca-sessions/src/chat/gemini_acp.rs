@@ -384,7 +384,7 @@ impl Chats {
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
             if calls.observe(&mut taken, update, crate::now()) {
-                self.store_steps(sid, &taken)?;
+                self.store_steps(sid, &mut taken)?;
             }
             if update["sessionUpdate"] == "agent_message_chunk"
                 && update["content"]["type"] == "text"

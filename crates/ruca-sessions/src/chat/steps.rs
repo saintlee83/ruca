@@ -63,7 +63,22 @@ pub struct Step {
     /// if nobody can tell whether the agent read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+    /// The picture the agent made, kept with those of the chat's messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<super::Uuid>,
+    /// The same as it came, in base64, until it is kept.
+    #[serde(skip)]
+    pub made: Option<String>,
+    /// The path of the picture the agent opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewed: Option<String>,
 }
+
+/// Orca's words for a picture the agent makes, made, could not make, and one that cannot be shown.
+const GENERATING: &str = "Generating image…";
+const GENERATED: &str = "Generated image";
+const NOT_GENERATED: &str = "Image generation failed";
+pub(super) const NO_PREVIEW: &str = "Image generated: preview unavailable";
 
 pub const STEERED: &str = "Steered";
 
@@ -169,8 +184,8 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
     let mut changed = false;
     for step in found {
         let outcome = [COMPACTED, COMPACTION_FAILED].contains(&step.action.as_str());
-        // A turn's pull request often comes last, after more steps than are kept.
-        let opens = step.creates.is_some() || !step.pulls.is_empty();
+        // A turn's pull request or picture often comes last, after more steps than are kept.
+        let opens = step.creates.is_some() || !step.pulls.is_empty() || step.made.is_some();
         let room = steps.len() < if opens { 2 * LIMIT } else { LIMIT };
         match steps.iter_mut().rev().find(|kept| {
             (kept.id.is_some() && kept.id == step.id)
@@ -186,6 +201,7 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
                     background,
                     started_ms: kept.started_ms.or(step.started_ms),
                     ended_ms: kept.ended_ms.or(step.ended_ms),
+                    image: kept.image.or(step.image),
                     ..step
                 };
             }
@@ -468,6 +484,15 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     .map(thought)
                     .into_iter()
                     .collect(),
+                "image_generation" => vec![generated(id, item)],
+                "image_view" => {
+                    let path = item["path"].as_str().unwrap_or("");
+                    vec![Step {
+                        id,
+                        viewed: picture(path),
+                        ..step("Viewed image", file_name(path))
+                    }]
+                }
                 "mcp_tool_call" => vec![Step {
                     id,
                     failed: item["status"] == "failed",
@@ -478,6 +503,38 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         }
         _ => vec![],
     }
+}
+
+/// A picture the agent makes. Codex gives it whole, and says where it saved it too.
+fn generated(id: Option<String>, item: &Value) -> Step {
+    let status = item["status"].as_str().unwrap_or("");
+    let failed = status == "failed" || !item["failure"].is_null();
+    let made = item["result"].as_str().filter(|data| !data.is_empty());
+    let made = made.filter(|_| status == "completed" && !failed);
+    let action = match status {
+        _ if failed => NOT_GENERATED,
+        "in_progress" | "inProgress" | "generating" => GENERATING,
+        _ if made.is_some() => GENERATED,
+        _ => NO_PREVIEW,
+    };
+    Step {
+        id,
+        failed,
+        output: output(item["saved_path"].as_str().unwrap_or("")),
+        made: made.map(str::to_owned),
+        ..step(action, "")
+    }
+}
+
+/// The path of a file, if it is a picture that can be shown.
+pub(super) fn picture(path: &str) -> Option<String> {
+    let (_, extension) = file_name(path).rsplit_once('.')?;
+    let shown = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    let known = shown
+        .iter()
+        .any(|kind| extension.eq_ignore_ascii_case(kind));
+    // One that was cut short would lead to another file.
+    (known && path.len() <= 4096).then(|| path.to_owned())
 }
 
 /// A named tool call, put in Orca's words where it has them.
@@ -520,7 +577,10 @@ fn tool(name: &str, input: &Value) -> Step {
             .find_map(|key| input[key].as_str())
             .unwrap_or(""),
     };
-    step(action, target)
+    Step {
+        viewed: path.filter(|_| action == "Read").and_then(picture),
+        ..step(action, target)
+    }
 }
 
 pub(super) fn step(action: &str, target: &str) -> Step {
@@ -789,5 +849,25 @@ mod tests {
         for (count, written) in said {
             assert_eq!(tokens(count), written, "{count}");
         }
+    }
+
+    #[test]
+    fn a_picture_that_was_read_leads_to_its_file() {
+        let read = |path: &str| {
+            let call = json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","id":"a","name":"Read","input":{"file_path":path}}]}});
+            of(Provider::Claude, &call).pop().unwrap().viewed
+        };
+        assert_eq!(read("/work/A b.PNG").as_deref(), Some("/work/A b.PNG"));
+        assert_eq!(read("/work/a.svg"), None);
+        assert_eq!(read("/work/png"), None);
+        let part = |tool: &str| {
+            let part = json!({"type":"tool","tool":tool,"callID":"a","state":{"status":"completed",
+                "input":{"filePath":"/work/a.webp","path":"/work/a.webp"},"output":""}});
+            let event = json!({"type":"tool_use","part":part});
+            of(Provider::OpenCode, &event).pop().unwrap().viewed
+        };
+        assert_eq!(part("read").as_deref(), Some("/work/a.webp"));
+        assert_eq!(part("list"), None);
     }
 }

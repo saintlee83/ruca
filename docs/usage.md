@@ -184,6 +184,8 @@ While the agent is working, choose **Queue** to save another message. **Send now
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
+An image Codex generates appears with its reply, opens in the same preview and is kept with the chat, even if Codex's own file is deleted later. Generated PNG and JPEG images up to 8 MiB are kept, as long as 32 MiB of the attachment storage stays free for your own attachments. Otherwise the step says why there is no preview and where Codex saved the file. An image that Codex, Claude or OpenCode opens in the workspace appears below the steps of the turn and shows the file as it is now. For an image outside the workspace, the step only names the file.
+
 Choose **Attach files** or drop a document, then decide how to include it.
 
 - **Use @reference** adds the workspace-relative path. An agent with file access can read the file at that location.

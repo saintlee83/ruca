@@ -395,7 +395,14 @@ fn inside(method: &str, params: &Value) -> Option<Value> {
     let thread = params["threadId"].as_str()?;
     Some(match method {
         "turn/started" => subagents::began(thread),
-        "item/started" | "item/completed" => subagents::told(thread, told(method, params)?),
+        "item/started" | "item/completed" => {
+            let mut event = told(method, params)?;
+            // shortcut: a subagent's picture is only named, until its steps can show one.
+            if event["item"]["type"] == "image_generation" {
+                event["item"]["result"].take();
+            }
+            subagents::told(thread, event)
+        }
         "thread/tokenUsage/updated" => {
             subagents::spent(thread, &params["tokenUsage"]["total"]["totalTokens"])
         }
@@ -452,6 +459,9 @@ fn item(item: &Value) -> Option<Value> {
         "mcpToolCall" => {
             json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"]})
         }
+        "imageGeneration" => json!({"type":"image_generation","id":id,"status":item["status"],
+            "failure":item["failure"],"result":item["result"],"saved_path":item["savedPath"]}),
+        "imageView" => json!({"type":"image_view","id":id,"path":item["path"]}),
         "webSearch" => json!({"type":"web_search","id":id,"query":item["query"]}),
         "reasoning" => {
             let summary = item["summary"].as_array().into_iter().flatten();

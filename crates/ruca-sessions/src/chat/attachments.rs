@@ -18,6 +18,7 @@ pub const CHUNK: usize = 64 * 1024;
 pub const WRITE_CHUNK: usize = 384 * 1024;
 pub const READ_CHUNK: usize = 256 * 1024;
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
+const STORAGE: u64 = 128 * 1024 * 1024;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -88,6 +89,13 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
         CREATE TABLE IF NOT EXISTS chat_attachment_chunks(id TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,pos));").map_err(db_err)
 }
+/// The bytes that all chats together can still store.
+pub(super) fn free(db: &Connection) -> io::Result<u64> {
+    let sql = "SELECT coalesce(sum(size),0) FROM chat_attachments";
+    let used: u64 = db.query_row(sql, [], |r| r.get(0)).map_err(db_err)?;
+    Ok(STORAGE.saturating_sub(used))
+}
+
 /// Makes room for one file in the caller's transaction.
 fn reserve(
     tx: &Connection,
@@ -123,7 +131,7 @@ fn reserve(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(db_err)?;
-    if bytes + size > 128 * 1024 * 1024 || count >= 4096 {
+    if bytes + size > STORAGE || count >= 4096 {
         return Err(invalid(
             "Attachment storage is full. Remove an attachment or abort an upload.",
         ));
