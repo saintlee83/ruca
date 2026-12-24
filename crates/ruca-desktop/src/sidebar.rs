@@ -99,7 +99,7 @@ impl FormatterFields {
 
     /// The formatter the fields ask for, with the program as it is on disk now.
     // shortcut: arguments and patterns are split at spaces, give them quoting when one needs a space.
-    fn chosen(&self) -> io::Result<Option<Formatter>> {
+    pub(crate) fn chosen(&self) -> io::Result<Option<Formatter>> {
         let words = |text: &str| {
             text.split_whitespace()
                 .map(str::to_owned)
@@ -4613,11 +4613,9 @@ impl Desktop {
         project: &Project,
         name: &str,
         base: &str,
-        formatter: Option<&FormatterFields>,
+        formatter: Option<Option<Formatter>>,
         presets: &[(String, String)],
     ) -> io::Result<()> {
-        // Checked before anything is written: a refused program changes nothing.
-        let formatter = formatter.map(FormatterFields::chosen).transpose()?;
         if project.kind == ProjectKind::Git {
             let settings = self.store.repo_settings(&project.path)?;
             let stored = settings.sparse_presets;

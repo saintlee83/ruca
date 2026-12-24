@@ -1,7 +1,12 @@
 //! Saves a project's settings page. The other pages save each change at once; this one waits
 //! for Save, or for being left, as its fields are checked together.
-use crate::{Desktop, Page, Project, sidebar::ProjectPage, state::Settings};
-use std::io;
+use crate::{
+    Desktop, Page, Project,
+    sidebar::{FormatterFields, ProjectPage},
+    state::Settings,
+};
+use ruca_workspace::formatter::Formatter;
+use std::{io, path::Path};
 
 #[cfg(test)]
 mod tests;
@@ -79,6 +84,22 @@ impl Desktop {
         let formatter =
             (asked || page.saved.as_ref().is_none_or(edited)).then_some(&page.formatter);
         let chosen = formatter.is_some();
+        let formatter = formatter.map(FormatterFields::chosen).transpose()?;
+        if !asked && let Some(Some(now)) = &formatter {
+            // The same words can mean another program by now.
+            let stored = self.store.formatter(&page.project.path)?;
+            let same = |f: &Formatter| (&f.program, &f.sha256) == (&now.program, &now.sha256);
+            let typed = page.formatter.program.trim();
+            let kept = page.saved.as_ref().is_some_and(|s| s.2[0].trim() == typed)
+                || stored
+                    .as_ref()
+                    .is_some_and(|f| f.program == Path::new(typed));
+            if kept && !stored.as_ref().is_some_and(same) {
+                return Err(io::Error::other(
+                    "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.",
+                ));
+            }
+        }
         self.save_project(
             &page.project,
             &page.name,
