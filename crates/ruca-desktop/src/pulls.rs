@@ -178,6 +178,8 @@ pub(super) struct Pulls {
     on_return: crate::github_refresh::OnReturn,
     pub path: PathBuf,
     rows: Vec<Row>,
+    /// Changes shows only the first page of the open pull requests.
+    more: bool,
     order: table::Order,
     quiet: bool,
     badges: badges::Page,
@@ -210,7 +212,7 @@ enum Read {
 }
 
 enum Reply {
-    List(String, Vec<PullRequest>),
+    List(pull_details::Open),
     Tasks(Page),
     Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
@@ -409,7 +411,7 @@ impl Pulls {
         self.pending = Some(Job::start(ctx, move || match read {
             Read::List => match request {
                 Some((query, page)) => query.read(&path, page).map(Reply::Tasks),
-                None => pull_details::list(&path).map(|(repo, rows)| Reply::List(repo, rows)),
+                None => pull_details::list(&path).map(Reply::List),
             },
             Read::Pull(number) | Read::ReturnToPull(number) => {
                 pull_details::Header::read(&path, number, repo.as_deref())
@@ -517,11 +519,13 @@ impl Pulls {
             self.quiet = false;
             ctx.request_repaint();
             match reply {
-                Ok(Reply::List(repo, rows)) => {
-                    self.rows = rows
+                Ok(Reply::List(open)) => {
+                    self.more = open.more;
+                    self.rows = open
+                        .rows
                         .into_iter()
                         .map(|pull| Row {
-                            repo: Some(repo.clone()),
+                            repo: Some(open.repo.clone()),
                             ..Row::from(pull)
                         })
                         .collect()
@@ -876,6 +880,13 @@ impl Pulls {
                                 selection = Some((row.number, false));
                             }
                         }
+                        if self.more && self.search.is_none() {
+                            ui.add_space(8.0);
+                            ui.weak(format!(
+                                "Only the first {} open pull requests are shown. Find the others in Tasks.",
+                                self.rows.len()
+                            ));
+                        }
                     });
             });
         if let Some((n, checks)) = selection {
@@ -905,6 +916,28 @@ mod tests {
             ..Default::default()
         };
         assert!(merging.park().is_some_and(|pulls| pulls.pending.is_some()));
+    }
+
+    #[test]
+    fn a_list_that_is_only_the_first_page_says_so() {
+        use egui_kittest::kittest::Queryable;
+        let row = serde_json::json!({"number": 2, "title":"Save", "user":{"login":"ada"}});
+        let mut ui = egui_kittest::Harness::builder().build_ui_state(
+            |ui, pane: &mut Pulls| {
+                pane.show(ui, true, None);
+            },
+            Pulls {
+                rows: vec![Row::task(&row).unwrap()],
+                more: true,
+                ..Default::default()
+            },
+        );
+        ui.run_steps(2);
+        let note = "Only the first 1 open pull requests are shown. Find the others in Tasks.";
+        ui.get_by_label(note);
+        ui.state_mut().more = false;
+        ui.run_steps(2);
+        assert!(ui.query_by_label(note).is_none());
     }
 
     #[test]
