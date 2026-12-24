@@ -59,7 +59,7 @@ pub mod vault;
 pub mod vault_titles;
 use super::*;
 use ruca_terminal::agents::installed;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 
 const TURN_WORKER: &str = "__orca_chat_turn_v1";
 
@@ -1157,16 +1157,18 @@ impl Chats {
             &self.store.root.join(sid.to_string()),
         )?;
         let mut copilot = None;
+        let mut open_code_1 = false;
         match provider {
             Provider::Copilot => copilot = Some(copilot::command(&mut cmd)?),
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
+                open_code_1 =
+                    opencode::command(&exe, &mut cmd, Path::new("."), previous.as_deref())?;
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
-                context.open_code(&exe);
+                context.open_code(&exe, open_code_1);
                 if let Some(files) = &files {
                     files.add_args(&mut cmd, "--file");
                 }
@@ -1561,6 +1563,12 @@ impl Chats {
             return Err(stopped::died());
         }
         parsed?;
+        if open_code_1
+            && !(status.success() && completed)
+            && let Some(error) = opencode::ended(&stderr)
+        {
+            return Err(error);
+        }
         if !status.success() && !over {
             return Err(io::Error::other(format!(
                 "{} exited with {status}: {}",
