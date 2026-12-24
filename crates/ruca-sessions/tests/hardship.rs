@@ -55,13 +55,19 @@ fn a_damaged_session_does_not_hide_the_others() -> io::Result<()> {
     fs::write(place(0).join("session.sqlite3"), [b'?'; 4096])?;
     fs::write(place(1).join("session.sqlite3"), "")?;
     fs::remove_file(place(2).join("session.sqlite3"))?;
-    let listed: Vec<_> = store.list()?.iter().map(|info| info.id).collect();
-    assert_eq!(listed, [ids[3]]);
-    assert_eq!(store.list_for_desktop(|_| true)?.len(), 1);
+    let state = |at: usize| -> io::Result<State> {
+        let rows = store.list_for_desktop(|_| true)?;
+        assert_eq!(rows.len(), 4);
+        Ok(rows.iter().find(|row| row.0.id == ids[at]).unwrap().0.state)
+    };
+    for at in 0..3 {
+        assert_eq!(state(at)?, State::Failed);
+    }
+    assert_eq!(state(3)?, State::Exited);
     // While its worker lives, what it runs must not be taken for ended.
     let owner = fs::File::open(place(0).join("owner.lock"))?;
     owner.lock()?;
-    assert!(store.list().is_err());
+    assert_eq!(state(0)?, State::Running);
     Ok(())
 }
 
@@ -82,23 +88,26 @@ fn an_ended_session_is_not_read_again_and_one_nobody_asks_for_not_at_all() -> io
     drop(session);
     let place = profile.join("sessions").join(id.to_string());
     assert_eq!(store.list()?.len(), 1);
-    // From here on a look into its database is an error.
+    // From here on a look into its database finds a record that cannot be read.
     let db = Connection::open(place.join("session.sqlite3")).unwrap();
     db.execute("UPDATE session SET state='unread'", []).unwrap();
-    assert_eq!(store.list()?[0].id, id);
+    assert_eq!(store.list()?[0].state, State::Exited);
     assert_eq!(store.clone().list_for_desktop(|_| true)?.len(), 1);
     assert!(store.list_for_desktop(|_| false)?.is_empty());
 
     let fresh = Store::at(&profile)?;
-    assert!(fresh.list().is_err());
+    let unread = |asked: bool| -> io::Result<Vec<State>> {
+        let rows = fresh.list_for_desktop(|other| asked && other == id)?;
+        Ok(rows.into_iter().map(|row| row.0.state).collect())
+    };
     // Its worker could still be about to take a young one.
-    assert!(fresh.list_for_desktop(|_| false).is_err());
+    assert_eq!(unread(false)?, [State::Failed]);
     age(&place.join("owner.lock"))?;
-    assert!(fresh.list_for_desktop(|_| false)?.is_empty());
-    assert!(fresh.list_for_desktop(|other| other == id).is_err());
+    assert!(unread(false)?.is_empty());
+    assert_eq!(unread(true)?, [State::Failed]);
     let owner = fs::File::open(place.join("owner.lock"))?;
     owner.lock()?;
-    assert!(fresh.list_for_desktop(|_| false).is_err());
+    assert_eq!(unread(false)?, [State::Running]);
     Ok(())
 }
 
