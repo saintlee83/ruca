@@ -35,6 +35,7 @@ pub mod mcp_servers;
 pub mod memory;
 pub mod model_list;
 mod opencode;
+mod opencode_server;
 mod opened_pulls;
 pub mod options;
 mod paired;
@@ -1169,6 +1170,7 @@ impl Chats {
         )?;
         let mut copilot = None;
         let mut open_code_1 = false;
+        let mut password = None;
         let mut tools = match look {
             [] => self.tools_of_turn(sid)?,
             _ => Default::default(),
@@ -1183,16 +1185,21 @@ impl Chats {
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
-                open_code_1 =
-                    opencode::command(&agent, &mut cmd, Path::new("."), previous.as_deref())?;
-                if let Some(model) = &options.model {
-                    cmd.arg("--model").arg(model);
+                open_code_1 = opencode::is_first(&agent)?;
+                context.open_code(&agent, open_code_1);
+                if open_code_1 && asks {
+                    password = Some(opencode_server::command(&mut cmd));
+                } else {
+                    let (cwd, previous) = (Path::new("."), previous.as_deref());
+                    opencode::command(&agent, &mut cmd, open_code_1, cwd, previous)?;
+                    if let Some(model) = &options.model {
+                        cmd.arg("--model").arg(model);
+                    }
+                    if let Some(files) = &files {
+                        files.add_args(&mut cmd, "--file");
+                    }
                 }
                 tools.open_code(&mut cmd, open_code_1)?;
-                context.open_code(&agent, open_code_1);
-                if let Some(files) = &files {
-                    files.add_args(&mut cmd, "--file");
-                }
             }
             Provider::Codex => {
                 cmd.arg("exec");
@@ -1318,7 +1325,7 @@ impl Chats {
         let claude = (provider == Provider::Claude)
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
-        let (mut input, mut events) = pipes.unwrap_or_else(|| {
+        let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
                 BufReader::new(child.stdout.take().unwrap()),
@@ -1385,6 +1392,34 @@ impl Chats {
                 };
             }
         };
+        let mut open_code_server = None;
+        let mut events: Box<dyn BufRead> = if let Some(password) = password {
+            let paths = files.as_ref().map_or(&[][..], |files| files.paths());
+            let started = opencode_server::message(&prompt, paths, options.model.as_deref())
+                .and_then(|message| {
+                    let server = (events.into_inner(), password);
+                    let turn = (info.id, sid);
+                    let previous = previous.as_deref();
+                    opencode_server::Server::start(&self.store, turn, server, previous, &message)
+                });
+            match started {
+                Ok((server, events)) => {
+                    open_code_server = Some(server);
+                    Box::new(BufReader::new(events))
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    child.wait()?;
+                    let stderr = diagnostics.join().unwrap_or_default();
+                    return Err(match stderr.trim() {
+                        "" => error,
+                        said => io::Error::other(format!("{error} ({said})")),
+                    });
+                }
+            }
+        } else {
+            Box::new(events)
+        };
         let mut server = None;
         let (asker, writing) = if let Some((thread, early)) = served {
             let (mut started, writing) = codex_server::Server::start(
@@ -1414,6 +1449,8 @@ impl Chats {
             let (asker, writing) =
                 asks::Asker::start(self.store.clone(), turn, (full_access, plan), input, prompt);
             (Some(asker), writing)
+        } else if open_code_server.is_some() {
+            (None, thread::spawn(|| Ok(())))
         } else {
             let writing = thread::spawn(move || input.write_all(prompt.as_bytes()));
             (None, writing)
@@ -1614,9 +1651,13 @@ impl Chats {
         }
         // Claude waits for its input to end.
         drop(asker);
-        let over = server.is_some_and(|server| server.over);
+        let mut over = server.is_some_and(|server| server.over);
         if over {
             codex_server::end(&mut child);
+        }
+        if let Some(server) = open_code_server {
+            over = server.end(&mut child);
+            completed |= over && server.denied();
         }
         let (status, cut) = stopped::end(&mut child, &parsed)?;
         let stderr = diagnostics.join().unwrap_or_default();

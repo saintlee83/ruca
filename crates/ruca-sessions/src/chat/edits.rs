@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::fmt::Write as _;
 
 mod opencode;
-pub(super) use opencode::opencode;
+pub(super) use opencode::{hunks, opencode};
 
 /// The most of an edit's diff that is kept.
 const PATCH_LIMIT: usize = 8 * 1024;

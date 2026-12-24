@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """OpenCode 1.19.6 as far as chats use it. It knows neither --standalone nor api."""
+import base64
 import json
 import os
+import queue
+import signal
 import stat
+import subprocess
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 here = Path(__file__).parent.parent
@@ -28,6 +35,210 @@ def say(text):
     sys.stdout.write(text)
 
 
+def keep(name, value):
+    with (here / name).open("a") as file:
+        file.write(json.dumps(value) + "\n")
+
+
+class Server(BaseHTTPRequestHandler):
+    """`opencode serve` as far as a turn that can ask uses it. The message says what happens."""
+
+    protocol_version = "HTTP/1.1"
+    events = queue.Queue()
+    waiting = {}
+    shells = []
+
+    def log_message(self, *_):
+        pass
+
+    def allowed(self):
+        key = "opencode:" + os.environ["OPENCODE_SERVER_PASSWORD"]
+        sent = "Basic " + base64.b64encode(key.encode()).decode()
+        if len(key) > 40 and self.headers["authorization"] == sent:
+            return True
+        self.answer(401)
+        return False
+
+    def answer(self, status, value=None):
+        body = b"" if value is None else json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        self.send_response(200)
+        self.send_header("transfer-encoding", "chunked")
+        self.end_headers()
+        self.chunk('event: x\n: a remark\ndata: {"type":"server.connected","properties":{}}\n\n')
+        while True:
+            self.chunk("data: " + json.dumps(self.events.get()) + "\n\n")
+
+    def chunk(self, text):
+        # One event can come in several pieces.
+        for part in [text[:9], text[9:]]:
+            data = part.encode()
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or "null")
+        if not self.allowed():
+            return
+        _, kind, id, *what = (self.path + "/").split("/")
+        if self.path == "/session":
+            keep("created", body)
+            self.answer(200, {"id": native})
+        elif what[:1] == ["prompt_async"]:
+            if id != native or (here / "missing").exists():
+                return self.answer(404, {"data": {"message": "Session not found"}})
+            keep("sent", body)
+            self.answer(204)
+            threading.Thread(target=turn, args=[body["parts"][-1]["text"]], daemon=True).start()
+        elif what[:1] == ["abort"]:
+            keep("aborts", id)
+            # Longer than a stop gives a program that did not ask for time.
+            time.sleep(0.5)
+            for shell in self.shells:
+                os.killpg(shell, signal.SIGKILL)
+            error = {"name": "MessageAbortedError", "data": {"message": "Aborted"}}
+            tell("session.error", error=error)
+            self.answer(200, True)
+        else:
+            keep("replies", [id, body])
+            if id not in self.waiting:
+                return self.answer(404)
+            settle(id, body.get("reply", "reject"), body.get("message"))
+            self.answer(200, True)
+
+
+def tell(kind, session=native, **properties):
+    Server.events.put({"type": kind, "properties": {"sessionID": session, **properties}})
+
+
+def part(kind, session=native, **more):
+    more = {"type": kind, "sessionID": session, "messageID": "msg_1", **more}
+    tell("message.part.updated", session, part=more)
+
+
+def call(id, tool, status, session=native, **state):
+    part("tool", session, tool=tool, callID=id, state={"status": status, "input": {}, **state})
+
+
+def ask(id, permission, patterns, metadata, session=native, **more):
+    Server.waiting[id] = (session, queue.Queue())
+    more = {"permission": permission, "patterns": patterns, "metadata": metadata, **more}
+    tell("permission.asked", session, id=id, always=["*"], **more)
+    return Server.waiting[id][1]
+
+
+def settle(id, reply, message=None):
+    session, answer = Server.waiting.pop(id)
+    tell("permission.replied", session, requestID=id, reply=reply)
+    answer.put(reply if reply == "once" or message else "end")
+    if reply == "reject":
+        for other in [k for k, v in Server.waiting.items() if v[0] == session]:
+            settle(other, reply)
+
+
+def await_file(name):
+    while not (here / name).exists():
+        time.sleep(0.02)
+
+
+def finish(reason="stop"):
+    if reason == "stop":
+        part("step-start")
+        part("text", id="prt_a", text="do", time={"start": 1})
+        part("text", id="prt_a", text="done", time={"start": 1, "end": 2})
+    part("step-finish", reason=reason, tokens={"input": 1, "output": 1})
+    tell("session.idle")
+
+
+def turn(prompt):
+    child = "ses_child"
+    of = {"tool": {"messageID": "msg_1", "callID": "c1"}}
+    if prompt == "fail":
+        said = "fixture failure\n    at inner (/$bunfs/root/chunk.js:1:2)"
+        return tell("session.error", error={"name": "UnknownError", "data": {"message": said}})
+    if "First question." in prompt or prompt == "continue":
+        part("text", id="prt_u", text=prompt)
+        for line in recording.splitlines():
+            line = json.loads(line)
+            tell("message.part.updated", part=line["part"])
+        tell("invented.event", part=7)
+        part("invented")
+        return tell("session.idle")
+    part("step-start")
+    if prompt == "command":
+        call("c1", "bash", "pending")
+        answer = ask("per_1", "bash", ["rm -r build"], {"command": "rm -r build"}, **of)
+        # The real one can tell the call after the request.
+        time.sleep(0.2)
+        call("c1", "bash", "running", input={"command": "rm -r build", "workdir": "/w"})
+        answer = answer.get()
+        call("c1", "bash", "completed" if answer == "once" else "error", output="", error="no")
+        finish("tool-calls" if answer == "end" else "stop")
+    elif prompt == "subagent":
+        tell("session.created", child, info={"id": child, "parentID": native})
+        call("c1", "webfetch", "running", child, input={"url": "http://a.test/"})
+        ask("per_1", "webfetch", ["http://a.test/"], {}, child, **of).get()
+        # What it says and its end are not the turn's.
+        part("text", child, id="prt_c", text="aside", time={"end": 2})
+        tell("session.idle", child)
+        finish()
+    elif prompt == "two":
+        call("c1", "edit", "running", input={"filePath": "/w/a", "oldString": "one", "newString": "two"})
+        diff = "--- /w/a\n+++ /w/a\n@@ -1,1 +1,1 @@\n-one\n+two\n"
+        first = ask("per_a", "edit", ["a"], {"filepath": "/w/a", "diff": diff}, **of)
+        ask("per_b", "external_directory", ["/out/*"], {"command": "ls /out"})
+        finish("stop" if first.get() == "once" else "tool-calls")
+    elif prompt == "unclear":
+        answers = [
+            ask("per_1", "odd", ["*"], {}),
+            ask("per_2", "bash", ["ls"], {"command": "ls"}, "ses_stranger"),
+        ]
+        Server.waiting["que_1"] = (native, queue.Queue())
+        answers.append(Server.waiting["que_1"][1])
+        tell("question.asked", id="que_1", questions=[])
+        for answer in answers:
+            answer.get()
+        finish()
+    elif prompt == "unanswerable":
+        tell("other.asked", id="oth_1")
+    else:
+        if prompt == "stop":
+            # As the real one starts a command: in a group of its own.
+            shell = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            Server.shells.append(shell.pid)
+            (here / "shell").write_text(str(shell.pid))
+        (here / "pid").write_text(str(os.getpid()))
+        answer = ask("per_1", "read", [".env"], {"path": "/w/.env"})
+        if prompt == "stranger":
+            await_file("go")
+            settle("per_1", "once")
+        elif prompt == "withdrawn":
+            await_file("go")
+            settle("per_1", "reject", "gone")
+            finish()
+        elif prompt == "crash":
+            await_file("go")
+            os._exit(3)
+        elif prompt == "final":
+            await_file("go")
+            finish()
+
+
+def serve():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    address = "http://127.0.0.1:%d" % server.server_address[1]
+    (here / "address").write_text(address)
+    print("a plugin's own words")
+    print("opencode server listening on " + address, flush=True)
+    server.serve_forever()
+
+
 if "PWD" in os.environ:
     refuse("it would work in PWD, not in its folder")
 if args == ["--version"]:
@@ -42,6 +253,8 @@ if args == ["models", "local", "--verbose"]:
     for name, size in [("m10", 5), ("m1", 100000)]:
         say(f"local/{name}\n" + json.dumps({"id": name, "limit": {"context": size}}, indent=2) + "\n")
     sys.exit()
+if args == ["serve", "--hostname", "127.0.0.1", "--port", "0"]:
+    serve()
 if args[:3] != ["run", "--format", "json"]:
     refuse("opencode run [message..]")
 prompt = sys.stdin.read()

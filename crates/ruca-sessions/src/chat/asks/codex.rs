@@ -3,7 +3,7 @@
 //! the `changes` its item named. A yes grants only what the card shows, and only for this once or
 //! for the turn: what Codex offers for the whole session or for good is not taken. The desk that
 //! waits for the answers also sends the user's messages into the turn, and serves the agents of
-//! `asks/acp.rs`.
+//! `asks/acp.rs` and `asks/opencode.rs`.
 use super::*;
 use crate::chat::images::ImageFiles;
 use std::collections::HashMap;
@@ -91,6 +91,7 @@ pub(super) fn read(request: &Value) -> Result<Wants, &'static str> {
         }
         Some(QUESTIONS) => return questions(&params["questions"]),
         Some(acp::METHOD) => return acp::read(request),
+        Some(opencode::METHOD | opencode::QUESTION) => return opencode::read(request),
         Some(ELICITATION) => return Err("Ruca cannot show what an MCP server asks for yet"),
         _ => return Err("Ruca does not know this kind of request"),
     };
@@ -218,6 +219,7 @@ pub(super) fn refusal(request: &Value) -> Value {
         Some(PERMISSIONS) => json!({"permissions":{},"scope":"turn"}),
         Some(QUESTIONS) => json!({"answers":{}}),
         Some(acp::METHOD) => acp::refusal(request),
+        Some(opencode::METHOD | opencode::QUESTION) => opencode::refusal(),
         Some(ELICITATION) => json!({"action":"decline","content":null,"_meta":null}),
         _ => json!({"error":{"code":-32601,"message":"Ruca does not support this request"}}),
     }
@@ -227,6 +229,9 @@ pub(super) fn refusal(request: &Value) -> Value {
 pub(super) fn decision(request: &Value, answer: &Answer) -> Value {
     if request["method"] == acp::METHOD {
         return acp::decision(request, answer);
+    }
+    if request["method"] == opencode::METHOD {
+        return opencode::decision(request, answer);
     }
     let wants = read(request).ok();
     let Some(wants) = wants.filter(|wants| wants.said(answer).is_some()) else {
@@ -427,8 +432,8 @@ impl Desk {
                         if let Some(chats) = &chats {
                             let _ = chats.close_ask(gone.item);
                         }
-                        // Codex settled it itself; the others wait for an answer still.
-                        if self.provider != Provider::Codex {
+                        // These settled it themselves; the others wait for an answer still.
+                        if !matches!(self.provider, Provider::Codex | Provider::OpenCode) {
                             let _ = self.respond(&gone.id, &acp::cancelled());
                         }
                     }
@@ -520,6 +525,7 @@ impl Chats {
         let agent = match provider {
             Provider::Copilot => "Copilot",
             Provider::Gemini => "Gemini",
+            Provider::OpenCode => "OpenCode",
             _ => "Codex",
         };
         self.db
