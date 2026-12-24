@@ -767,6 +767,56 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_that_cannot_be_attached_again_is_named_and_the_others_come_back() -> io::Result<()> {
+        use crate::state::{SavedTab, SavedTabs};
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let good = terminal(&app, &path)?.id();
+        let ended = terminal(&app, &path)?.id();
+        let running = terminal(&app, &path)?.id();
+        let file = |id: Uuid, name| {
+            let sessions = root.path().join("state/sessions");
+            sessions.join(id.to_string()).join(name)
+        };
+        let change = |id, sql: &str| {
+            rusqlite::Connection::open(file(id, "session.sqlite3"))
+                .and_then(|db| db.execute_batch(sql))
+                .map_err(io::Error::other)
+        };
+        change(ended, "UPDATE session SET rows=0")?;
+        let saved = SavedTabs {
+            tabs: [good, ended]
+                .map(|id| SavedTab::Terminal(Split::Leaf(id)))
+                .into(),
+            ..Default::default()
+        };
+        let key: String = path.to_str().unwrap().into();
+        app.saved.workspaces.insert(key, saved);
+        // A session that is not in the strip must not cost the user the strip either.
+        change(running, "UPDATE session SET state='running',stop=0")?;
+        let owner = std::fs::File::open(file(running, "owner.lock"))?;
+        owner.try_lock().map_err(io::Error::other)?;
+        for broken in [ended, running] {
+            change(broken, "UPDATE session SET rows=0")?;
+            app.benches.remove(&path);
+            app.error = None;
+            app.restore_sessions(&path)?;
+            let shown: Vec<_> = app.benches[&path]
+                .terminals()
+                .flat_map(|split| split.leaves())
+                .map(|pane| pane.id())
+                .collect();
+            assert!(shown.contains(&good) && !shown.contains(&broken));
+            let error = app.error.take().unwrap_or_default();
+            assert!(error.contains(&broken.to_string()), "{error:?}");
+            assert!(app.sessions.open(broken).is_ok());
+            // The first one is well again for the next round.
+            change(broken, "UPDATE session SET rows=24")?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn old_profiles_and_missing_active_panes_fall_back_to_the_first_survivor() -> io::Result<()> {
         use crate::state::{SavedTab, SavedTabs};
         let root = tempfile::tempdir()?;

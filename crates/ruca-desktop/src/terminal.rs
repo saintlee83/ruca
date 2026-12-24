@@ -767,6 +767,11 @@ impl Terminal {
                 }
             });
         }
+        if let Some(unsaved) = &self.session.unsaved {
+            let text = format!("{unsaved}. The program goes on. Free some disk space.");
+            let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
+            ui.add(egui::Label::new(text).truncate());
+        }
         let font = theme::terminal_font(ui.ctx());
         let colors = terminal_colors(ui);
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);

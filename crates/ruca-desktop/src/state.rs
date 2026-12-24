@@ -341,6 +341,9 @@ pub struct Settings {
     pub terminal_application: String,
     /// Orca's Terminal shell: a program in place of the default shell, and its arguments.
     pub terminal_shell: String,
+    /// The program typed before Default shell was chosen, for a change back.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unused_shell: String,
     pub shell_arguments: String,
     /// Orca's terminal interaction: OSC 52 clipboard writes, Right-click to paste, and the
     /// characters that end a word.
@@ -610,6 +613,7 @@ impl Default for Settings {
             middle_click: "open".to_owned(),
             terminal_application: String::new(),
             terminal_shell: String::new(),
+            unused_shell: String::new(),
             shell_arguments: String::new(),
             osc52_clipboard: true,
             right_click_paste: false,

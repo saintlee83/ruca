@@ -136,6 +136,11 @@ impl Editor {
         Ok(())
     }
 
+    pub(crate) fn changed(&self, settings: &crate::state::Settings, project: &Project) -> bool {
+        let saved = settings.mark(&project.path);
+        self.pending.is_some() || self.mark != saved.cloned().unwrap_or_default()
+    }
+
     pub(crate) fn apply(&self, settings: &mut crate::state::Settings, project: &Project) {
         let key = project.path.to_string_lossy().into_owned();
         let mut value = self.mark.clone();

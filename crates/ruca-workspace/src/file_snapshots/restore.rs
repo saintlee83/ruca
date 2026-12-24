@@ -126,6 +126,9 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
     Ok((at, bits))
 }
 
+/// By now files are only half in their places, so what is left of the time doesn't count.
+const LOOKUP: Duration = Duration::from_secs(5);
+
 /// Puts the file, or link, that is below `from` in its place, whole or not at all.
 fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
     let (dir, allowed) = enter(dir, path, from)?;
@@ -143,7 +146,7 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
         } else {
             let mut from = File::open(from)?;
             let mut to = create(&dir, &new)?;
-            if access::open_to_others(&to) {
+            if access::open_to_others(&to, Instant::now() + LOOKUP) {
                 return Err(invalid(RULED));
             }
             io::copy(&mut from, &mut to)?;
