@@ -150,7 +150,7 @@ impl Store {
                 nested.insert(project.path.clone());
             }
             if project.path.try_exists()? {
-                for row in workspaces(project)? {
+                for row in workspaces_around(project, path)? {
                     if row.path != path && row.path.starts_with(path) {
                         nested.insert(row.path);
                     }
@@ -214,7 +214,7 @@ impl Store {
                 "Choose a linked Git worktree outside protected directories",
             ));
         }
-        let mut rows: Vec<_> = workspaces(p)?
+        let mut rows: Vec<_> = workspaces_around(p, &path)?
             .into_iter()
             .filter(|w| w.path.starts_with(&path))
             .collect();
@@ -326,6 +326,20 @@ impl Store {
             c.selected = None;
         }
     }
+}
+
+/// A removal of `path` must not take along a worktree that no plan can name.
+fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace>> {
+    let (rows, unnamed) = git::checkouts(project)?;
+    if let Some(inner) = unnamed.iter().find(|inner| inner.starts_with(path)) {
+        return Err(invalid(format!(
+            "{} contains the worktree {}, whose path is not valid UTF-8. Move that one with \
+             `git worktree move` first.",
+            path.display(),
+            inner.display()
+        )));
+    }
+    Ok(rows)
 }
 
 fn locked(path: &Path) -> io::Result<bool> {
