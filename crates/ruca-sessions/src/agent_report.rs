@@ -122,11 +122,13 @@ pub fn has_script(profile: &Path) -> bool {
 }
 
 /// Why Ruca cannot follow this agent in a terminal.
-pub(crate) const UNTOLD: &str = "Ruca cannot tell when this agent is done in a terminal. Only Claude Code, Codex and OpenCode say it.";
+pub(crate) const UNTOLD: &str =
+    "Ruca runs an automation in a terminal only with Claude Code, Codex or OpenCode.";
 
-/// Whether this agent ever says its state in a terminal.
+/// Whether this agent says its state in a terminal reliably enough for an automation to wait
+/// for its end. An agent whose hooks nobody has tried live does not belong here.
 pub(crate) fn tells(agent: &str) -> bool {
-    agent == TERMINAL_AGENT || AGENTS.contains(&agent)
+    matches!(agent, "claude" | "codex" | "opencode")
 }
 
 /// Why nobody would hear in this profile that the agent is done in a terminal, if so.
