@@ -85,17 +85,23 @@ pub(super) fn resolve_base(project: &Project, name: &str) -> io::Result<String> 
             .output()?,
     )
     .map_err(|_| invalid("Invalid Git ref name"))?;
-    let out = git::checked(
-        git::git(&project.path)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{name}^{{commit}}"),
-            ])
-            .output()?,
-    )?;
-    Ok(git::git_line(&out)?.to_owned())
+    let out = git::git(&project.path)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ])
+        .output()?;
+    // All Git says of a name it does not know, or of HEAD before the first commit.
+    if out.stderr.trim_ascii() == b"fatal: Needed a single revision" {
+        return Err(invalid(if name == "HEAD" {
+            "This repository has no commit yet. Make its first commit, then try again.".to_owned()
+        } else {
+            format!("No branch, tag or commit is named {name}")
+        }));
+    }
+    Ok(git::git_line(&git::checked(out)?)?.to_owned())
 }
 
 fn preset_name(name: &str) -> io::Result<&str> {
