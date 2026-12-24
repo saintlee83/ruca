@@ -87,6 +87,8 @@ pub struct Page {
     pub message: String,
     pub url: String,
     pub host: String,
+    /// The server says it is done there, so it need not be opened. Only Claude tells.
+    pub completed: bool,
 }
 
 /// Reads the `params` of MCP's `elicitation/create`, or says why it is refused.
@@ -97,15 +99,15 @@ pub(super) fn read(server: &Value, params: &Value) -> Result<Wants, &'static str
         return Err(LARGE);
     }
     match params["mode"].as_str() {
-        Some("url") => page(server, message, &params["url"]),
-        Some("form") => form(server, message, &params["requestedSchema"]),
-        None if params["mode"].is_null() => form(server, message, &params["requestedSchema"]),
+        Some("url") => page(server, message, params),
+        Some("form") => form(server, message, params),
+        None if params["mode"].is_null() => form(server, message, params),
         _ => Err("Ruca does not know this kind of request from an MCP server"),
     }
 }
 
-fn page(server: String, message: String, url: &Value) -> Result<Wants, &'static str> {
-    let url = url.as_str().and_then(|url| Url::parse(url).ok());
+fn page(server: String, message: String, params: &Value) -> Result<Wants, &'static str> {
+    let url = params["url"].as_str().and_then(|url| Url::parse(url).ok());
     let url = url.ok_or("the MCP server gave no address that can be opened")?;
     let here = match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
@@ -129,10 +131,12 @@ fn page(server: String, message: String, url: &Value) -> Result<Wants, &'static 
         message,
         host: url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
         url: url.into(),
+        completed: params["completed"] == true,
     }))
 }
 
-fn form(server: String, message: String, schema: &Value) -> Result<Wants, &'static str> {
+fn form(server: String, message: String, params: &Value) -> Result<Wants, &'static str> {
+    let schema = &params["requestedSchema"];
     let known = [
         "$schema",
         "type",
@@ -154,8 +158,13 @@ fn form(server: String, message: String, schema: &Value) -> Result<Wants, &'stat
     if required.iter().any(|key| !properties.contains_key(key)) {
         return Err(UNKNOWN);
     }
+    // The server's own order, where the agent tells it: a JSON object here has none.
+    let order = params["propertyOrder"].as_array();
+    let place = |key: &String| order.and_then(|all| all.iter().position(|one| one == key));
+    let mut properties: Vec<_> = properties.iter().collect();
+    properties.sort_by_key(|(key, _)| place(key).unwrap_or(usize::MAX));
     let fields = properties
-        .iter()
+        .into_iter()
         .map(|(key, about)| field(key, about, required.contains(key)))
         .collect::<Result<_, _>>()?;
     Ok(Wants::Form(Form {
@@ -518,6 +527,12 @@ pub(super) fn said(wants: &Wants, answer: &Answer) -> Option<String> {
             return Some(format!(
                 "You answered the form of the MCP server {}",
                 form.server
+            ));
+        }
+        (Wants::Page(page), Answer::Once) if page.completed => {
+            return Some(format!(
+                "You went on with the MCP server {}, which was done with {}",
+                page.server, page.host
             ));
         }
         (Wants::Page(page), Answer::Once) => {

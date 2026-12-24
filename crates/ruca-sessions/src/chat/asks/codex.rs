@@ -641,8 +641,14 @@ impl Desk {
 }
 
 impl Chats {
-    fn note_refused(&self, turn: (Uuid, Uuid), provider: Provider, why: &str) -> io::Result<()> {
+    pub(super) fn note_refused(
+        &self,
+        turn: (Uuid, Uuid),
+        provider: Provider,
+        why: &str,
+    ) -> io::Result<()> {
         let agent = match provider {
+            Provider::Claude => "Claude",
             Provider::Copilot => "Copilot",
             Provider::Gemini => "Gemini",
             Provider::OpenCode => "OpenCode",
