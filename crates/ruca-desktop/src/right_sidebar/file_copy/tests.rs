@@ -566,3 +566,46 @@ fn explorer_wayland_cancelled_fingerprint_never_reads_the_clipboard() {
     drop(TextFingerprint::request(&ctx));
     capture_requested_text(&ctx, || panic!("cancelled read"));
 }
+
+#[test]
+fn files_dropped_from_the_system_are_copied_in_off_the_ui_thread() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("alpha.rs"), "theirs")?;
+    fs::write(outside.join("new.txt"), "new")?;
+    let at = h
+        .get_all_by_label("target")
+        .find(|n| n.rect().left() > 1000.)
+        .unwrap()
+        .rect()
+        .center();
+    let drop = |h: &mut Window, names: &[&str]| {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.step();
+        h.input_mut().dropped_files = names
+            .iter()
+            .map(|name| egui::DroppedFile {
+                path: Some(outside.join(name)),
+                ..Default::default()
+            })
+            .collect();
+        h.step();
+        assert!(h.state().file_copy.pasting());
+        finish(h);
+    };
+    drop(&mut h, &["alpha.rs", "new.txt"]);
+    assert_eq!(h.state().error, None);
+    assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+    assert_eq!(fs::read_to_string(dir.join("target/new.txt"))?, "new");
+    assert_eq!(fs::read_to_string(dir.join("alpha.rs"))?, "alpha");
+    fs::write(outside.join("alpha.rs"), "later")?;
+    drop(&mut h, &["alpha.rs"]);
+    assert_eq!(
+        h.state().error.as_deref(),
+        Some("alpha.rs is already there.")
+    );
+    assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "theirs");
+    Ok(())
+}

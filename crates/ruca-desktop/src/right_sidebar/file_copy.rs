@@ -154,6 +154,43 @@ impl Desktop {
         Ok(())
     }
 
+    /// Copies in what was dropped from the system, in the place of a paste: it is waited for
+    /// before the window closes. One that cannot be copied does not hold back the others.
+    pub(super) fn import_entries(
+        &mut self,
+        ctx: &Context,
+        workspace: &Path,
+        sources: Vec<PathBuf>,
+        folder: PathBuf,
+    ) -> io::Result<()> {
+        if self.file_copy.pasting() {
+            return Err(io::Error::other(
+                "Other files are still being copied. Drop these again when they are there.",
+            ));
+        }
+        let root = workspace.to_owned();
+        let worker = std::thread::Builder::new()
+            .name("explorer-import".into())
+            .spawn(move || {
+                let (mut copied, mut failed) = (vec![], Ok(()));
+                for source in sources {
+                    match crate::explorer::import(&root, &source, &folder) {
+                        Ok(path) => copied.push(path),
+                        Err(e) => failed = Err(e),
+                    }
+                }
+                failed.map(|()| copied)
+            })?;
+        self.file_copy.pending = Some(Pending {
+            workspace: workspace.to_owned(),
+            selection: self.tree_selection.clone(),
+            anchor: self.tree_anchor.clone(),
+            worker,
+        });
+        ctx.request_repaint_after(POLL);
+        Ok(())
+    }
+
     pub(crate) fn poll_file_paste(&mut self, ctx: &Context) {
         if (self.file_copy.window_only.is_some() || self.file_copy.preparing.is_some())
             && ctx.input(|input| {

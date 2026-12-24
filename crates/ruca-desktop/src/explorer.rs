@@ -96,6 +96,47 @@ fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Orca's import of a file or folder dropped from the system: copied into `folder` of the
+/// workspace under its own name, never over something already there. Links inside a
+/// folder copied are left out. The copy shows only once it is whole.
+pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let plain = folder
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    let name = source.file_name().filter(|_| plain);
+    let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
+    let into = workspace.join(folder);
+    // A folder copied into itself would copy its own copy, over and over.
+    if let (Ok(from), Ok(into)) = (source.canonicalize(), into.canonicalize())
+        && into.starts_with(&from)
+    {
+        return Err(io::Error::other("A folder cannot be copied into itself."));
+    }
+    let shown = name.to_string_lossy();
+    let kind = source.symlink_metadata()?.file_type();
+    if !kind.is_file() && !kind.is_dir() {
+        return Err(io::Error::other(format!(
+            "{shown} is a link or a special file, which cannot be copied in."
+        )));
+    }
+    let taken = || io::Error::other(format!("{shown} is already there."));
+    let target = into.join(name);
+    if target.symlink_metadata().is_ok() {
+        return Err(taken());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".ruca-import-")
+        .tempdir_in(&into)?;
+    let copy = stage.path().join(name);
+    copy_in(source, &copy)
+        .map_err(|e| io::Error::new(e.kind(), format!("{shown} was not copied in: {e}")))?;
+    ruca_workspace::rename_new(&copy, &target).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => taken(),
+        _ => e,
+    })?;
+    Ok(folder.join(name))
+}
+
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
 /// a repository, or without Git, there are none.
 fn git_marks(workspace: &Path) -> BTreeMap<PathBuf, char> {
@@ -277,34 +318,6 @@ impl Explorer {
             self.folders.insert(directory, folder);
         }
         Ok(())
-    }
-
-    /// Orca's import of a file or folder dropped from the system: copied into `folder` of the
-    /// workspace under its own name, never over something already there. Links inside a
-    /// folder copied are left out.
-    pub fn import(&mut self, source: &Path, folder: &Path) -> io::Result<PathBuf> {
-        let plain = folder
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)));
-        let name = source.file_name().filter(|_| plain);
-        let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
-        let target = self.path.join(folder).join(name);
-        // A folder copied into itself would copy its own copy, over and over.
-        if let (Ok(from), Ok(into)) = (source.canonicalize(), self.path.join(folder).canonicalize())
-            && into.starts_with(&from)
-        {
-            return Err(io::Error::other("A folder cannot be copied into itself."));
-        }
-        if target.symlink_metadata().is_ok() {
-            return Err(io::Error::other(format!(
-                "{} is already there.",
-                name.to_string_lossy()
-            )));
-        }
-        copy_in(source, &target)?;
-        let listing = self.read(folder)?;
-        self.folders.insert(folder.to_owned(), listing);
-        Ok(folder.join(name))
     }
 
     /// Lists the next page of a large folder.
@@ -709,21 +722,35 @@ mod tests {
         fs::create_dir_all(outside.join("kit/inner"))?;
         fs::write(outside.join("kit/inner/a.txt"), "a")?;
         fs::write(outside.join("note.md"), "n")?;
-        let mut e = Explorer::open(&root)?;
         assert_eq!(
-            e.import(&outside.join("kit"), Path::new("docs"))?,
+            import(&root, &outside.join("kit"), Path::new("docs"))?,
             Path::new("docs/kit")
         );
         assert_eq!(fs::read_to_string(root.join("docs/kit/inner/a.txt"))?, "a");
-        e.import(&outside.join("note.md"), Path::new(""))?;
-        assert!(e.import(&outside.join("note.md"), Path::new("")).is_err());
-        assert!(
-            e.import(&outside.join("note.md"), Path::new("../x"))
-                .is_err()
-        );
+        import(&root, &outside.join("note.md"), Path::new(""))?;
+        assert!(import(&root, &outside.join("note.md"), Path::new("")).is_err());
+        assert!(import(&root, &outside.join("note.md"), Path::new("../x")).is_err());
         // A folder dropped into itself is refused before anything is made.
-        assert!(e.import(&root.join("docs"), Path::new("docs/kit")).is_err());
+        assert!(import(&root, &root.join("docs"), Path::new("docs/kit")).is_err());
         assert!(!root.join("docs/kit/docs").exists());
+        // A link says it was left, and a copy that fails half-way leaves nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::os::unix::fs::symlink("note.md", outside.join("link"))?;
+            assert!(import(&root, &outside.join("link"), Path::new("")).is_err());
+            let locked = outside.join("kit/locked");
+            fs::write(&locked, "")?;
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0))?;
+            if fs::File::open(&locked).is_err() {
+                assert!(import(&root, &outside.join("kit"), Path::new("")).is_err());
+            }
+        }
+        let mut left: Vec<_> = fs::read_dir(&root)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<_>>()?;
+        left.sort();
+        assert_eq!(left, ["docs", "note.md"]);
         Ok(())
     }
 

@@ -1134,16 +1134,12 @@ impl Desktop {
             .is_some_and(|pos| panel.contains(pos));
         if !landed.is_empty()
             && over
-            && let Some(explorer) = &mut self.explorer
+            && let Some(explorer) = &self.explorer
         {
             let folder = hovered_folder.unwrap_or_else(|| explorer.display_root().to_owned());
-            for source in landed {
-                if let Err(e) = explorer.import(&source, &folder) {
-                    self.error = Some(e.to_string());
-                }
+            if let Err(e) = self.import_entries(ui.ctx(), &workspace, landed, folder) {
+                self.error = Some(e.to_string());
             }
-            self.review.invalidate();
-            self.invalidate_explorer_search();
         }
         self.tree_keys(ui, &order);
         if let Some(done) = renamed
