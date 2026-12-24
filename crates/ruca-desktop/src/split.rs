@@ -945,7 +945,7 @@ fn header(
                     None => rest,
                 }
                 .on_hover_text(format!("Edit pane title: {title}"));
-                if bar.double_clicked() || focused.has_focus() && focused.clicked() {
+                if bar.double_clicked() || crate::app_menu::by_key(&focused) {
                     terminal.naming = Some(title.clone());
                 }
                 crate::focus::menu_key(&focused, egui::Popup::default_response_id(&bar));

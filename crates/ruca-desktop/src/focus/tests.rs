@@ -137,6 +137,17 @@ fn shift_f10_opens_the_menu_of_the_widget_with_the_focus() {
 }
 
 #[test]
+fn shift_f10_on_a_widget_without_a_menu_leaves_nothing_open() {
+    let mut h = harness(vec!["a"]);
+    h.get_by_label("Delete…").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(focused(&h), "Delete…");
+}
+
+#[test]
 fn the_row_after_a_deleted_one_has_the_focus_and_the_pointer_moves_none() {
     let mut h = harness(vec!["a", "b", "c"]);
     h.get_by_label("b").focus();
