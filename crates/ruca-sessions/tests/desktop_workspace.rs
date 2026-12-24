@@ -52,5 +52,13 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     );
     assert_eq!(desktop.cwd, folder.canonicalize()?);
     assert_eq!(reopened.list()?[0].cwd, desktop.cwd);
+    // A placement that cannot be read costs only the placement.
+    let file = home.join(format!("sessions/{}/session.sqlite3", info.id));
+    rusqlite::Connection::open(file)
+        .and_then(|db| db.execute("UPDATE session SET desktop_workspace=x'7b'", []))
+        .unwrap();
+    let store = Store::at(&home)?;
+    assert_eq!(store.list()?[0].cwd, desktop.cwd);
+    assert!(store.list_for_desktop(|_| true)?[0].1.is_none());
     Ok(())
 }

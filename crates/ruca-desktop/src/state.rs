@@ -732,14 +732,19 @@ impl<'de> Deserialize<'de> for SavedTab {
 }
 
 impl SavedTabs {
-    /// Puts a tab this version does not show back in its place among the ones it does.
+    /// Puts a tab this version does not show back in its place among the ones it does, or as near
+    /// to it as leaves it pinned or not.
     pub(crate) fn keep_unknown(&mut self, at: usize, pinned: bool, tab: SavedTab) {
-        let at = at.min(self.tabs.len());
+        let at = if pinned {
+            at.min(self.pinned)
+        } else {
+            at.max(self.pinned).min(self.tabs.len())
+        };
         if self.front >= at && self.front < self.tabs.len() {
             self.front += 1;
         }
         self.side = self.side.map(|side| side + usize::from(side >= at));
-        self.pinned += usize::from(at < self.pinned || pinned && at == self.pinned);
+        self.pinned += usize::from(pinned);
         self.tabs.insert(at, tab);
     }
 }

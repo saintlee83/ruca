@@ -261,6 +261,15 @@ fn a_tab_of_a_newer_ruca_stays_in_its_place_unseen() -> io::Result<()> {
     for (name, value) in strip.as_object().unwrap() {
         assert_eq!(&written[name], value, "{name}");
     }
+    // It stays pinned when the tab pinned before it goes.
+    let tabs = older.benches.get_mut(&path).unwrap();
+    assert_eq!(tabs.pinned, 1);
+    tabs.list.remove(0);
+    (tabs.pinned, tabs.side, tabs.front) = (0, None, 0);
+    tabs.settle_groups();
+    let written = save(&mut older)?;
+    let strip = serde_json::json!([hologram, "Browser", "Orbit"]);
+    assert_eq!((&written["tabs"], &written["pinned"]), (&strip, &1.into()));
     // With its neighbours closed the rest still holds together.
     let tabs = older.benches.get_mut(&path).unwrap();
     (tabs.list, tabs.side) = (vec![], None);

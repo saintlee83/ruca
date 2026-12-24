@@ -380,9 +380,13 @@ impl Store {
             }
             let read = self
                 .open(id)
-                .and_then(|session| Ok((session.info()?, session.desktop_workspace()?)));
-            let row = read.unwrap_or_else(|e| (Info::unreadable(id, &entry.path(), &e), None));
-            if matches!(row.0.state, State::Exited | State::Stopped) {
+                .and_then(|session| Ok((session.info()?, session.desktop_workspace())));
+            let (info, owner) =
+                read.unwrap_or_else(|e| (Info::unreadable(id, &entry.path(), &e), Ok(None)));
+            // Where the desktop shows it is no reason to call the session itself unreadable.
+            let whole = owner.is_ok();
+            let row = (info, owner.unwrap_or_default());
+            if whole && matches!(row.0.state, State::Exited | State::Stopped) {
                 self.ended().insert(id, row.clone());
             }
             result.push(row);
