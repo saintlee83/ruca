@@ -200,6 +200,13 @@ impl ForceDelete {
         matches!(self.step, Step::Deleting(..))
     }
 
+    /// Lets a deletion that has begun end, when no frame will come any more.
+    pub(super) fn finish(&self) {
+        if let Step::Deleting(job, _) = &self.step {
+            job.settle(std::time::Duration::MAX);
+        }
+    }
+
     /// Whether the button has its place. It has from the start, or it would appear under a
     /// pointer that is about to press Close.
     pub(super) fn offered(&self) -> bool {

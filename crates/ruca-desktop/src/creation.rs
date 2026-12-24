@@ -124,6 +124,13 @@ impl Desktop {
                     source.resolve(&store, &target, base.as_deref(), refresh, &notices)?
                 };
                 progress.begin(Phase::CheckingOut, &notices)?;
+                // The workspace directory of the settings, or the project's folder in it, may
+                // not be there yet.
+                if let Some(parent) = path.as_deref().and_then(std::path::Path::parent) {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        std::io::Error::new(e.kind(), format!("{}: {e}", parent.display()))
+                    })?;
+                }
                 let workspace = if existing {
                     store.create_worktree_on_branch(
                         &target,
@@ -345,6 +352,41 @@ impl Desktop {
             argv: job.argv,
             title: job.title,
         })));
+    }
+
+    /// Whether a window that was asked to close waits for the checkout Git has begun: without
+    /// Ruca, Git takes it back and leaves the branch. Nothing is launched then. When closing is
+    /// `requested` a second time, it does not wait.
+    pub(crate) fn finishes_checkout(&mut self, ctx: &egui::Context, requested: bool) -> bool {
+        let waited = matches!(
+            self.next,
+            Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+        );
+        let Some(job) = &self.creation else {
+            return false;
+        };
+        if job.progress.before_checkout() || !(requested || waited) {
+            return false;
+        }
+        if requested && waited {
+            return false;
+        }
+        job.progress.cancel();
+        // It is taken in as a cancelled one, without opening it over what waits.
+        let next = self.next.take();
+        self.finish_creation(ctx);
+        self.next = next;
+        self.creation.is_some()
+    }
+
+    /// The same when no frame will come any more.
+    pub(crate) fn end_creation(&self) {
+        if let Some(job) = &self.creation {
+            job.progress.cancel();
+            if !job.progress.before_checkout() {
+                job.result.settle(std::time::Duration::from_secs(30));
+            }
+        }
     }
 
     fn recover_launch_draft(&self, ctx: &egui::Context) {
