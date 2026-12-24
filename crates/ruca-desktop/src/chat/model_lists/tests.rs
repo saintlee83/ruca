@@ -60,6 +60,7 @@ fn source(provider: Provider) -> Source {
         provider,
         program: None,
         bound: None,
+        effort_of: None,
     }
 }
 
@@ -111,5 +112,69 @@ fn a_failing_agent_leaves_the_built_in_models() -> io::Result<()> {
     h.get_by_label("Use “claude-next”").click();
     h.run_steps(4);
     assert_eq!(h.state().model.as_deref(), Some("claude-next"));
+    Ok(())
+}
+
+#[test]
+fn copilot_s_models_and_efforts_are_offered_and_kept_for_the_chat() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let sessions = Store::at(&root.join("state"))?;
+    let mut stand_in = agent(&root.join("copilot"), "")?;
+    fs::write(
+        &stand_in.executable,
+        include_bytes!("../../../../ruca-sessions/tests/fixtures/copilot.py"),
+    )?;
+    let home = root.join("home");
+    fs::create_dir(&home)?;
+    stand_in.env = vec![
+        ("COPILOT_HOME".into(), home.to_str().unwrap().into()),
+        ("KEEPS_SESSIONS".into(), "1".into()),
+    ];
+    let mut h = window(&sessions, root, Provider::Copilot, stand_in);
+    let effort = |h: &Window| {
+        h.query_by_role_and_label(Role::ComboBox, "Reasoning effort")
+            .map(|picker| picker.value().unwrap())
+    };
+    assert_eq!(effort(&h), None);
+    open(&mut h);
+    h.get_by_label("Asking the agent for its models…");
+    wait(&mut h, |h| h.query_by_label("Deep").is_some());
+    h.get_by_label("Deep").click();
+    h.run_steps(4);
+    assert_eq!(h.state().model.as_deref(), Some("deep"));
+    // Its first session is removed in the background, and the stand-in always has the same ID.
+    wait(&mut h, |_| {
+        !home.join("session-state").read_dir().unwrap().any(|_| true)
+    });
+    assert_eq!(effort(&h).as_deref(), Some("Reasoning effort"));
+    h.get_by_role_and_label(Role::ComboBox, "Reasoning effort")
+        .click();
+    wait(&mut h, |h| h.query_by_label("High").is_some());
+    h.get_by_label("High").click();
+    h.run_steps(4);
+    assert_eq!(effort(&h).as_deref(), Some("Effort · High"));
+
+    // In a conversation both are stored, and read again.
+    let chats = sessions.chats()?;
+    let id = chats.create(root, Provider::Copilot)?;
+    let chat = h.state_mut();
+    chat.current = Some(id);
+    chat.change_model(
+        &sessions,
+        Provider::Copilot,
+        Some(Some("deep".into())),
+        None,
+    )?;
+    chat.change_model(
+        &sessions,
+        Provider::Copilot,
+        None,
+        Some(Some("high".into())),
+    )?;
+    let mut reopened = Chat::of(id);
+    reopened.load(&sessions, root)?;
+    assert_eq!(reopened.model.as_deref(), Some("deep"));
+    assert_eq!(reopened.reasoning.effort.as_deref(), Some("high"));
     Ok(())
 }

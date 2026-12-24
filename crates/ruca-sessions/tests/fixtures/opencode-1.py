@@ -317,7 +317,7 @@ def turn(prompt):
         tell("other.asked", id="oth_1")
     else:
         if prompt == "stop":
-            # As the real one starts a command: in a group of its own.
+            # As the real one starts a command: in a session of its own.
             shell = subprocess.Popen(["sleep", "300"], start_new_session=True)
             Server.shells.append(shell.pid)
             (here / "shell").write_text(str(shell.pid))

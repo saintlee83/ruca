@@ -584,7 +584,10 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
     assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
-    assert!(pin(&f.at("")).is_err());
+    let root = crate::canonical_path(f.root.path()).unwrap();
+    symlink(&root, root.join("way")).unwrap();
+    assert!(pin(&root.join("moved")).is_ok());
+    assert!(pin(&root.join("work")).is_err() && pin(&root.join("way/moved")).is_err());
 
     // Nor does the snapshot take the permissions of what is there.
     let notes = moved.join("notes");
@@ -657,20 +660,38 @@ fn what_has_access_rules_is_left_alone() {
 }
 
 #[test]
-fn a_profile_in_the_workspace_has_to_be_ignored() {
+fn a_profile_in_the_workspace_keeps_no_snapshots() {
+    let f = Fixture::new();
+    f.write(".gitignore", "/own/");
+    let snapshots = Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
+    let error = snapshots.err().unwrap();
+    assert!(error.to_string().contains("own data"), "{error}");
+}
+
+#[test]
+fn git_data_that_other_accounts_can_change_gives_no_snapshot() {
     let f = Fixture::new();
     f.write("file", "one");
-    let open = || Snapshots::open(&f.at("own/profile"), &f.at(""), soon());
-    let error = open().err().unwrap();
-    assert!(error.to_string().contains("does not ignore"), "{error}");
-    f.write(".gitignore", "/own/");
-    let name = Uuid::new_v4();
-    open().unwrap().take(name).unwrap();
-    f.write("file", "two");
-    let snapshots = open().unwrap();
-    let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
-    assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    f.git(&["worktree", "add", "-q", "../linked"]);
+    let linked = f.root.path().join("linked");
+    let open = |folder: &Path| Snapshots::open(&f.root.path().join("profile"), folder, soon());
+    for (folder, path) in [
+        (f.at(""), ".git"),
+        (f.at(""), ".git/index"),
+        (linked.clone(), ".git"),
+        (linked.clone(), "../work/.git/worktrees/linked"),
+        (linked, "../work/.git/worktrees/linked/index"),
+    ] {
+        drop(open(&folder).unwrap());
+        let path = folder.join(path);
+        let usual = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        let error = open(&folder).err().unwrap();
+        assert!(error.to_string().contains("Git data"), "{path:?} {error}");
+        fs::set_permissions(&path, usual).unwrap();
+    }
 }
 
 #[test]
@@ -729,8 +750,8 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     use std::os::unix::fs::{MetadataExt, chown};
     let f = Fixture::new();
     let rights = |path: &str| {
-        let Rights { mode, group } = Rights::of(&fs::metadata(f.at(path)).unwrap());
-        (mode, group)
+        let rights = Rights::of(&File::open(f.at(path)).unwrap()).unwrap();
+        (rights.mode, rights.group)
     };
     let set = |path: &str, mode| {
         fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
@@ -746,8 +767,12 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     ] {
         f.write("foreign", "one");
         let file = File::open(f.at("foreign")).unwrap();
-        let group = foreign;
-        Rights { mode, group }.give(&file).unwrap();
+        let given = Rights {
+            mode,
+            group: foreign,
+            downloaded: false,
+        };
+        given.give(&file).unwrap();
         assert_eq!(rights("foreign").0, left, "{mode:o}");
     }
     fs::remove_file(f.at("foreign")).unwrap();
@@ -790,4 +815,111 @@ fn rights_of_a_group_are_not_given_to_another_one() {
     chown(f.at("folder"), None, Some(usual)).unwrap();
     f.restore(name);
     assert_eq!(rights("folder/gone").0, 0o600);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_download_that_comes_back_is_still_marked_as_one() {
+    const MARK: &str = "com.apple.quarantine";
+    let f = Fixture::new();
+    for path in ["own", "gone", "changed", "app/tool"] {
+        f.write(path, "one");
+    }
+    let marked = ["gone", "changed", "app", "app/tool"];
+    for path in marked {
+        xattr::set(f.at(path), MARK, b"0083;00000001;Safari;").unwrap();
+    }
+    let name = f.take();
+    for path in ["own", "gone", "changed"] {
+        fs::remove_file(f.at(path)).unwrap();
+    }
+    fs::remove_dir_all(f.at("app")).unwrap();
+    f.write("changed", "two");
+    f.restore(name);
+    let is_marked = |path: &str| xattr::get(f.at(path), MARK).unwrap().is_some();
+    assert!(marked.into_iter().all(is_marked) && !is_marked("own"));
+
+    // Also when the files go back to what they were before a restore.
+    fs::write(f.at("gone"), "two").unwrap();
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    snapshots.restore(name, &plan).unwrap().undo().unwrap();
+    assert_eq!(fs::read_to_string(f.at("gone")).unwrap(), "two");
+    assert!(is_marked("gone"));
+}
+
+#[test]
+fn nothing_is_kept_where_the_profile_lets_another_account_in() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    fs::create_dir_all(f.root.path().join("profile")).unwrap();
+    access::tests::admit(&f.root.path().join("profile"));
+    assert!(
+        f.open()
+            .err()
+            .is_some_and(|e| e.to_string().contains("Ruca's own data"))
+    );
+}
+
+#[test]
+fn an_object_that_another_account_could_replace_is_not_borrowed() {
+    let f = Fixture::new();
+    f.write("file", "one");
+    f.git(&["add", "file"]);
+    f.git(&["commit", "-qm", "One"]);
+    let object = |text: &str| {
+        f.write("other", text);
+        let id = f.git(&["hash-object", "-w", "other"]);
+        fs::remove_file(f.at("other")).unwrap();
+        let id = git::git_line(&id).unwrap();
+        f.at(&format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let (one, bad) = (object("one"), object("bad"));
+    let late = access::keeps_others_out(&f.at(".git/objects"), Instant::now());
+    assert!(late.is_err_and(|e| e.kind() == ErrorKind::TimedOut));
+    let borrows = || {
+        let store = fs::read_dir(f.root.path().join("profile").join(FOLDER)).unwrap();
+        let store = store.flatten().map(|entry| entry.path());
+        let mut lists = store.map(|at| fs::read(at.join("git/objects/info/alternates")).unwrap());
+        !lists.next().unwrap().is_empty()
+    };
+    f.take();
+    assert!(borrows());
+
+    // As in a repository that a group shares: only the folder of this one object is open.
+    let folder = one.parent().unwrap();
+    let mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o777);
+    let name = f.take();
+    assert!(!borrows());
+    fs::remove_file(&one).unwrap();
+    fs::copy(&bad, &one).unwrap();
+    f.write("file", "two");
+    f.restore(name);
+    assert_eq!(fs::read(f.at("file")).unwrap(), b"one");
+
+    mode(0o755);
+    f.open().unwrap();
+    assert!(borrows());
+
+    let alone = || access::keeps_others_out(&f.at(".git/objects"), soon()).unwrap();
+    // Git goes on from there to a repository that nobody looked at.
+    f.write(".git/objects/info/alternates", "/elsewhere\n");
+    assert!(!alone());
+    fs::remove_file(f.at(".git/objects/info/alternates")).unwrap();
+    // macOS gives this one to every home folder.
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("/bin/chmod");
+        command.args(["+a", "everyone deny delete"]).arg(f.at(""));
+        assert!(command.status().unwrap().success());
+    }
+    assert!(alone());
+    // Rules let an account in that the mode does not show, on the object and above it.
+    access::tests::admit(&one);
+    assert!(!alone());
+    fs::remove_file(&one).unwrap();
+    assert!(alone());
+    access::tests::admit(&f.at(".git"));
+    assert!(!alone());
 }

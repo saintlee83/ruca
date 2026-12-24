@@ -105,14 +105,14 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
     let mut private = cap_std::fs::DirBuilder::new();
     cap_std::fs::DirBuilderExt::mode(&mut private, 0o700);
     let file = |dir: &Dir| dir.try_clone().map(Dir::into_std_file);
-    let mut bits = allowed(&file(&at)?, Rights::of(&from.metadata()?))?;
+    let mut bits = allowed(&file(&at)?, Rights::of(&File::open(from)?)?)?;
     for folder in parents(path) {
         let made = match at.create_dir_with(name(folder), &private) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
             done => done.map(|()| true)?,
         };
         at = step(&at, folder)?;
-        let mut then = Rights::of(&from.join(local(folder)).metadata()?);
+        let mut then = Rights::of(&File::open(from.join(local(folder)))?)?;
         let file = file(&at)?;
         if made {
             use std::os::unix::fs::MetadataExt;
@@ -147,7 +147,7 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
                 return Err(invalid(RULED));
             }
             io::copy(&mut from, &mut to)?;
-            let mut rights = Rights::of(&from.metadata()?);
+            let mut rights = Rights::of(&from)?;
             rights.mode &= allowed;
             rights.give(&to)?;
         }
@@ -239,9 +239,13 @@ impl Snapshots {
                     let end = entry.iter().position(|byte| *byte == b' ')?;
                     let (rights, path) = (entry.get(..end)?, entry.get(end + 1..)?);
                     let (mode, group) = std::str::from_utf8(rights).ok()?.split_at_checked(3)?;
-                    let mode = u32::from_str_radix(mode, 8).ok()?;
-                    let group = group.parse().ok()?;
-                    Some((path, Rights { mode, group }))
+                    let plain = group.trim_end_matches('d');
+                    let rights = Rights {
+                        mode: u32::from_str_radix(mode, 8).ok()?,
+                        group: plain.parse().ok()?,
+                        downloaded: plain != group,
+                    };
+                    Some((path, rights))
                 })
                 .collect()
         });
@@ -297,10 +301,9 @@ impl Snapshots {
                     && meta.is_file()
                 {
                     use cap_std::fs::MetadataExt as _;
-                    let group = meta.gid();
                     now = meta.mode();
-                    let mode = rights.mode_in(group);
-                    rights = Rights { mode, group };
+                    rights.mode = rights.mode_in(meta.gid());
+                    rights.group = meta.gid();
                 }
                 let runs = if kind == "100755" {
                     (now & 0o444) >> 2
@@ -340,10 +343,10 @@ impl Snapshots {
                 let mut from = from.open_with(name, &options)?.into_std();
                 let mut to = create(&copies, at)?;
                 io::copy(&mut from, &mut to)?;
-                Rights::of(&from.metadata()?).give(&to)?;
+                Rights::of(&from)?.give(&to)?;
             }
             for (folder, dir) in std::iter::once(ROOT).chain(parents(&change.path)).zip(&way) {
-                let rights = Rights::of(&dir.try_clone()?.into_std_file().metadata()?);
+                let rights = Rights::of(&dir.try_clone()?.into_std_file())?;
                 admit(&to.join(local(folder)), rights)?;
             }
         }
