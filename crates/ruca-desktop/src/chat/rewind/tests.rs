@@ -1,0 +1,247 @@
+use crate::chat::{Chat, Provider, Store, Uuid};
+use eframe::egui;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const THREAD: &str = "5f0c1f8e-52b8-4a0a-8f5c-0f3e7f1f5a11";
+
+type Window = Harness<'static, Chat>;
+
+struct Fixture {
+    root: tempfile::TempDir,
+    sessions: Store,
+    id: Uuid,
+    db: rusqlite::Connection,
+}
+
+impl Fixture {
+    fn new(provider: Provider) -> io::Result<Self> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("profile");
+        let sessions = Store::at(&profile)?;
+        let id = sessions.chats()?.create(root.path(), provider)?;
+        let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3")).unwrap();
+        let fixture = Self {
+            root,
+            sessions,
+            id,
+            db,
+        };
+        fs::create_dir_all(fixture.kept())?;
+        for prompt in ["First question", "Second question", "Third question"] {
+            fixture.turn(prompt, "completed", &[])?;
+        }
+        Ok(fixture)
+    }
+
+    fn kept(&self) -> PathBuf {
+        self.root.path().join("claude/projects/here")
+    }
+
+    /// A turn, and the last message of it on Claude's disk.
+    fn turn(&self, prompt: &str, state: &str, images: &[Uuid]) -> io::Result<()> {
+        let (session, message) = (Uuid::new_v4(), Uuid::new_v4());
+        let images = serde_json::to_string(images)?;
+        let home = serde_json::to_vec(self.root.path().join("claude").as_os_str())?;
+        self.db.execute(
+            "INSERT INTO turns(chat,session,state,prompt,answer,created,image_ids) VALUES(?,?,?,?,'An answer',1,?)",
+            rusqlite::params![self.id.to_string(), session.to_string(), state, prompt, images],
+        ).unwrap();
+        self.db
+            .execute(
+                "INSERT INTO chat_turn_ends VALUES(?,?,?,?)",
+                rusqlite::params![session.to_string(), THREAD, message.to_string(), home],
+            )
+            .unwrap();
+        let file = self.kept().join(format!("{THREAD}.jsonl"));
+        let mut lines = fs::read_to_string(&file).unwrap_or_default();
+        lines += &format!("{{\"uuid\":\"{message}\"}}\n");
+        fs::write(file, lines)
+    }
+
+    fn window(&self) -> Window {
+        let mut chat = Chat::of(self.id);
+        chat.providers = Some(vec![Provider::Claude, Provider::Codex]);
+        let (sessions, cwd) = (self.sessions.clone(), self.root.path().to_owned());
+        let mut width = "comfortable".to_owned();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000., 860.))
+            .build_ui_state(
+                move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+                chat,
+            );
+        h.run_steps(4);
+        h
+    }
+
+    fn said(&self) -> io::Result<Vec<String>> {
+        let turns = self.sessions.chats()?.history(self.id, None, 100)?;
+        Ok(turns.into_iter().map(|turn| turn.prompt).collect())
+    }
+}
+
+fn press(h: &mut Window, at: egui::Pos2, button: egui::PointerButton) {
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+fn click(h: &mut Window, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    press(h, at, egui::PointerButton::Primary);
+}
+
+fn menu(h: &mut Window, message: &str) {
+    let at = h.get_by_label(message).rect().center();
+    press(h, at, egui::PointerButton::Secondary);
+}
+
+fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ready(h) {
+        h.run_steps(2);
+        assert!(Instant::now() < until, "the chat did not settle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+
+fn ask(h: &mut Window, message: &str) {
+    menu(h, message);
+    click(h, "Rewind to here");
+    wait(h, |h| h.query_by_label("Checking this chat…").is_none());
+    h.get_by_label("Rewind to here?");
+}
+
+fn picture(root: &Path) -> io::Result<Vec<u8>> {
+    let path = root.join("a.png");
+    image::RgbaImage::new(8, 8).save(&path).unwrap();
+    fs::read(path)
+}
+
+#[test]
+fn the_message_returns_to_the_composer_after_the_user_agreed() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let bytes = picture(f.root.path())?;
+    let chats = f.sessions.chats()?;
+    let image = chats.attachment_start(f.id, "a.png", bytes.len() as u64, None)?;
+    chats.attachment_append(f.id, image.id, 0, &bytes)?;
+    chats.attachment_commit(f.id, image.id)?;
+    f.db.execute(
+        "UPDATE turns SET image_ids=? WHERE prompt='Second question'",
+        [serde_json::to_string(&[image.id])?],
+    )
+    .unwrap();
+    let mut h = f.window();
+    h.state_mut().prompt = "A draft".to_owned();
+    h.run_steps(2);
+
+    ask(&mut h, "Second question");
+    h.get_by_label("Discard this message and everything after it. The message returns to the composer so you can edit and resend it.");
+    h.get_by_label(
+        "1 later message and the agent's work shown with them leave this chat for good.",
+    );
+    h.get_by_label("File changes on disk are kept.");
+    click(&mut h, "Cancel");
+    assert!(h.query_by_label("Rewind to here?").is_none());
+    assert_eq!(f.said()?.len(), 3);
+    assert_eq!(h.state().composer(), "A draft");
+
+    ask(&mut h, "Second question");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(f.said()?, ["First question"]);
+    assert_eq!(h.state().composer(), "A draft\n\nSecond question");
+    assert_eq!(h.state().pictures.count(), 1);
+    assert!(h.state().pictures.ready());
+    wait(&mut h, |h| h.query_by_label("First question").is_some());
+    assert!(h.query_by_label("Third question").is_none());
+    // Nothing was sent by going back.
+    assert!(h.state().pending.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_chat_left_meanwhile_gets_its_message_as_a_draft() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let mut h = f.window();
+    ask(&mut h, "Third question");
+    // The reply can only come once this is over.
+    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let attach = |h: &Window| {
+        h.get_by_label("Attach images")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!attach(&h));
+    click(&mut h, "Rewind");
+    assert!(h.state().rewind.waiting());
+    // More pictures now could leave no room for those of the message.
+    assert!(attach(&h));
+    let other = Uuid::new_v4();
+    let previous = h.state_mut().current.replace(other);
+    h.state_mut().switch_draft(previous);
+    h.state_mut().prompt = "Elsewhere".to_owned();
+    f.db.execute_batch("COMMIT").unwrap();
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().composer(), "Elsewhere");
+    let previous = h.state_mut().current.replace(f.id);
+    h.state_mut().switch_draft(previous);
+    assert_eq!(h.state().composer(), "Third question");
+    Ok(())
+}
+
+#[test]
+fn a_chat_that_went_on_or_works_or_is_not_claude_s_is_left_alone() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let mut h = f.window();
+    ask(&mut h, "Second question");
+    // Another window sends a message while the question is open.
+    f.turn("From elsewhere", "completed", &[])?;
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("went on since"), "{error}");
+    assert_eq!(f.said()?.len(), 4);
+    assert_eq!(h.state().composer(), "");
+
+    fs::remove_dir_all(f.kept())?;
+    ask(&mut h, "Second question");
+    assert!(h.query_by_label("Rewind").is_none());
+    click(&mut h, "Cancel");
+
+    f.db.execute(
+        "UPDATE turns SET state='running',created=unixepoch()*1000 WHERE prompt='From elsewhere'",
+        [],
+    )
+    .unwrap();
+    h.state_mut().updated = None;
+    wait(&mut h, |h| h.state().answering());
+    menu(&mut h, "Second question");
+    let item = h.get_by_label("Rewind to here");
+    assert!(item.accesskit_node().is_disabled());
+
+    let f = Fixture::new(Provider::Codex)?;
+    let mut h = f.window();
+    menu(&mut h, "Second question");
+    // In the toolbar and in the menu.
+    assert_eq!(h.query_all_by_label("Find in chat").count(), 2);
+    assert!(h.query_by_label("Rewind to here").is_none());
+    Ok(())
+}

@@ -63,7 +63,11 @@ pub(super) fn status(db: &Connection) -> io::Result<Value> {
             .map_err(db_err)?;
     } else if enabled {
         due = db
-            .query_row("SELECT count(DISTINCT chat) FROM turns", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(DISTINCT chat) FROM turns WHERE chat!=''",
+                [],
+                |r| r.get(0),
+            )
             .map_err(db_err)?;
     }
     Ok(

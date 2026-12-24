@@ -1,0 +1,316 @@
+//! Rewind to here through the detached worker, with an offline Claude that has sessions on disk.
+#![cfg(unix)]
+use ruca_sessions::{
+    Store, Uuid,
+    chat::{Chats, Provider, Turn, rewind::Rewind},
+};
+use rusqlite::Connection;
+use std::{
+    env, fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Runs `name` again as a process of its own, whose environment the worker inherits.
+fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {
+    if env::var_os("RUCA_REWIND_FIXTURE").is_some() {
+        return test(&Chat::new()?);
+    }
+    let root = tempfile::tempdir()?;
+    let dir = root.path().canonicalize()?;
+    let claude = dir.join("claude");
+    fs::write(&claude, include_bytes!("fixtures/rewind-provider.py"))?;
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    let path = env::join_paths(
+        std::iter::once(dir.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(env::current_exe()?)
+        .env("RUCA_REWIND_FIXTURE", "1")
+        .env("HOME", &dir)
+        .env("CLAUDE_CONFIG_DIR", dir.join("kept"))
+        .env("RUCA_HOME", dir.join("profile"))
+        .env("PATH", path)
+        .current_dir(&dir)
+        .args(["--exact", name, "--nocapture"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+struct Chat {
+    dir: PathBuf,
+    id: Uuid,
+}
+
+impl Chat {
+    fn new() -> io::Result<Self> {
+        let dir = env::current_dir()?;
+        let id = Store::at(&dir.join("profile"))?
+            .chats()?
+            .create(&dir, Provider::Claude)?;
+        Ok(Self { dir, id })
+    }
+
+    /// Opened again each time, as another window or a restarted Ruca would.
+    fn chats(&self) -> io::Result<Chats> {
+        Store::at(&self.dir.join("profile"))?.chats()
+    }
+
+    fn start(&self, prompt: &str) -> io::Result<u64> {
+        let worker = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        self.chats()?.attended().send(self.id, prompt, worker)
+    }
+
+    fn until(&self, ready: impl Fn(&Turn) -> bool) -> io::Result<Turn> {
+        let end = Instant::now() + Duration::from_secs(90);
+        loop {
+            let turn = self.chats()?.history(self.id, None, 1)?.pop().unwrap();
+            if ready(&turn) {
+                return Ok(turn);
+            }
+            assert!(Instant::now() < end, "still waiting: {turn:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn send(&self, prompt: &str) -> io::Result<Turn> {
+        self.start(prompt)?;
+        self.until(|turn| !["queued", "running"].contains(&&*turn.state))
+    }
+
+    fn turns(&self) -> io::Result<Vec<Turn>> {
+        self.chats()?.history(self.id, None, 100)
+    }
+
+    fn said(&self) -> io::Result<Vec<String>> {
+        Ok(self.turns()?.into_iter().map(|turn| turn.prompt).collect())
+    }
+
+    fn thread(&self) -> io::Result<Option<String>> {
+        self.chats()?.thread(self.id)
+    }
+
+    fn review(&self, turn: &Turn) -> io::Result<Rewind> {
+        self.chats()?.review_rewind(self.id, turn.number)
+    }
+
+    fn rewind(&self, turn: &Turn) -> io::Result<()> {
+        self.chats()?.rewind(&self.review(turn)?)
+    }
+
+    fn refused(&self, turn: &Turn, why: &str) -> io::Result<()> {
+        let before = (serde_json::to_string(&self.turns()?)?, self.thread()?);
+        let said = self.review(turn).unwrap_err().to_string();
+        assert!(said.contains(why), "{said}");
+        let after = (serde_json::to_string(&self.turns()?)?, self.thread()?);
+        assert_eq!(before, after);
+        Ok(())
+    }
+
+    /// What the last Claude was told of the conversation it goes on with.
+    fn resumed(&self) -> io::Result<Vec<String>> {
+        let all = fs::read_to_string(self.dir.join("argv.jsonl"))?;
+        let args: Vec<String> = serde_json::from_str(all.lines().last().unwrap())?;
+        let at = args.iter().position(|arg| arg == "--resume");
+        Ok(at.map_or_else(Vec::new, |at| args[at..].to_vec()))
+    }
+
+    fn session(&self, thread: &str) -> PathBuf {
+        self.dir.join(format!("kept/projects/here/{thread}.jsonl"))
+    }
+}
+
+#[test]
+fn the_agent_goes_on_from_before_the_message_and_keeps_its_own_history() -> io::Result<()> {
+    alone(
+        "the_agent_goes_on_from_before_the_message_and_keeps_its_own_history",
+        |chat| {
+            let one = chat.send("one")?;
+            let two = chat.send("two")?;
+            let three = chat.send("three")?;
+            let four = chat.send("four")?;
+            assert_eq!(four.answer, "one two three four");
+            let first = chat.thread()?.unwrap();
+            let kept = fs::read(chat.session(&first))?;
+            let shown = chat.review(&three)?;
+            assert_eq!((shown.prompt.as_str(), shown.later), ("three", 1));
+            assert!(!shown.starts_over());
+
+            chat.chats()?.rewind(&shown)?;
+            // Going back alone starts no agent.
+            let argv = || fs::read_to_string(chat.dir.join("argv.jsonl"));
+            assert_eq!(argv()?.lines().count(), 4);
+            assert_eq!(
+                serde_json::to_string(&chat.turns()?)?,
+                serde_json::to_string(&[&one, &two])?
+            );
+            assert_eq!(chat.thread()?, None);
+
+            let again = chat.send("again")?;
+            assert_eq!(again.answer, "one two again");
+            // The number of a turn that is gone names no other one.
+            assert!(again.number > four.number);
+            let resumed = chat.resumed()?;
+            assert_eq!(resumed[..3], ["--resume", &first, "--resume-session-at"]);
+            assert_eq!(resumed[4..], ["--fork-session"]);
+            let fork = chat.thread()?.unwrap();
+            assert_ne!(fork, first);
+            assert_eq!(fs::read(chat.session(&first))?, kept);
+
+            assert_eq!(chat.send("more")?.answer, "one two again more");
+            assert_eq!(chat.resumed()?, ["--resume", &fork]);
+
+            // Back beyond the fork, into the first session again.
+            chat.rewind(&two)?;
+            assert_eq!(chat.send("other")?.answer, "one other");
+            assert_eq!(chat.resumed()?[1], first);
+            assert_eq!(chat.said()?, ["one", "other"]);
+
+            let shown = chat.review(&one)?;
+            assert!(shown.starts_over());
+            chat.chats()?.rewind(&shown)?;
+            assert!(chat.turns()?.is_empty());
+            assert_eq!(chat.send("new")?.answer, "new");
+            assert!(chat.resumed()?.is_empty());
+            // Seven completed turns went, and their tokens were spent.
+            let usage = chat.chats()?.workspace_usage(&chat.dir, 1, None, false)?;
+            assert_eq!(usage.buckets[0].completed_turns, 8);
+            assert_eq!(usage.buckets[0].output_tokens, Some(16));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_turn_that_cannot_start_leaves_the_way_back_open() -> io::Result<()> {
+    alone(
+        "a_turn_that_cannot_start_leaves_the_way_back_open",
+        |chat| {
+            chat.send("one")?;
+            let two = chat.send("two")?;
+            let first = chat.thread()?.unwrap();
+            chat.rewind(&two)?;
+            fs::write(chat.dir.join("broken"), "")?;
+            let failed = chat.send("again")?;
+            assert_eq!(failed.state, "failed");
+            assert_eq!(chat.thread()?, None);
+            fs::remove_file(chat.dir.join("broken"))?;
+            // The next one forks at the same place.
+            assert_eq!(chat.send("once more")?.answer, "one once more");
+            assert_eq!(chat.resumed()?[1], first);
+            // And the failed message itself can be taken back.
+            chat.rewind(&failed)?;
+            assert_eq!(chat.said()?, ["one"]);
+            assert_eq!(chat.send("better")?.answer, "one better");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_chat_that_works_waits_or_went_on_stays_as_it_is() -> io::Result<()> {
+    alone(
+        "a_chat_that_works_waits_or_went_on_stays_as_it_is",
+        |chat| {
+            let one = chat.send("one")?;
+            let two = chat.send("two")?;
+            let shown = chat.review(&two)?;
+            chat.start("wait")?;
+            let db = Connection::open(chat.dir.join("profile/sessions/chats.sqlite3")).unwrap();
+            let reached = "SELECT EXISTS(SELECT 1 FROM chat_turn_ends WHERE session=?)";
+            chat.until(|turn| {
+                db.query_row(reached, [turn.session.to_string()], |r| r.get(0))
+                    .unwrap()
+            })?;
+            chat.refused(&two, "Claude is working")?;
+            let refused = chat.chats()?.rewind(&shown).unwrap_err().to_string();
+            assert!(refused.contains("Claude is working"), "{refused}");
+            chat.chats()?.cancel(chat.id)?;
+            chat.until(|turn| turn.state != "running")?;
+            // Another window sent a message since the question.
+            let refused = chat.chats()?.rewind(&shown).unwrap_err().to_string();
+            assert!(refused.contains("went on since"), "{refused}");
+            assert_eq!(chat.said()?, ["one", "two", "wait"]);
+            // A turn the user stopped is a place to go on from too.
+            let after = chat.send("after")?;
+            chat.rewind(&after)?;
+            assert_eq!(chat.send("then")?.answer, "one two wait then");
+
+            let chats = chat.chats()?;
+            let queued = chats.queue_add(chat.id, "later".into())?;
+            chat.refused(&two, "queued messages")?;
+            chats.queue_edit(chat.id, queued.id, queued.revision, None)?;
+            chat.review(&two)?;
+
+            // A summary knows what came after the messages before it.
+            let summary = chat.send("summarize")?;
+            let last = chat.send("last")?;
+            chat.refused(&summary, "has summarized")?;
+            chat.review(&last)?;
+            // The session these two were in was forked before that, and has no summary.
+            chat.review(&two)?;
+            chat.review(&one)?;
+            fs::remove_dir_all(chat.dir.join("kept"))?;
+            chat.refused(&last, "no longer has the place")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn clearing_a_chat_that_waits_for_its_fork_starts_over() -> io::Result<()> {
+    alone(
+        "clearing_a_chat_that_waits_for_its_fork_starts_over",
+        |chat| {
+            let one = chat.send("one")?;
+            let two = chat.send("two")?;
+            let clear = |version: &str| {
+                let chats = chat.chats()?;
+                chats.clear_chat_context(chat.id, version, Uuid::new_v4())
+            };
+            let version = || Ok::<_, io::Error>(chat.chats()?.chat_context(chat.id)?.version);
+            chat.rewind(&two)?;
+            let shown = version()?.unwrap();
+            // Another window's message used the fork meanwhile.
+            let again = chat.send("again")?;
+            let fork = chat.thread()?;
+            assert!(clear(&shown).is_err());
+            assert_eq!(chat.thread()?, fork);
+
+            // And one that could not start leaves it, for another last turn.
+            chat.rewind(&again)?;
+            let shown = version()?.unwrap();
+            fs::write(chat.dir.join("broken"), "")?;
+            chat.send("failed")?;
+            fs::remove_file(chat.dir.join("broken"))?;
+            assert!(clear(&shown).is_err());
+            assert!(chat.chats()?.pending_fork(chat.id)?.is_some());
+
+            clear(&version()?.unwrap())?;
+            assert_eq!(chat.said()?, ["one", "failed"]);
+            assert_eq!(version()?, None);
+            let fresh = chat.send("fresh")?;
+            assert_eq!(fresh.answer, "fresh");
+            assert!(chat.resumed()?.is_empty());
+
+            // Back to just after the clear, where there is no context either.
+            assert!(chat.review(&fresh)?.starts_over());
+            chat.rewind(&fresh)?;
+            assert_eq!(version()?, None);
+            assert_eq!(chat.send("other")?.answer, "other");
+            chat.rewind(&one)?;
+            assert!(chat.turns()?.is_empty());
+            assert_eq!(version()?, None);
+            Ok(())
+        },
+    )
+}

@@ -1,0 +1,436 @@
+//! Orca's Rewind to here: a Claude chat goes back to just before one of the user's messages.
+//!
+//! Going back only changes the chat database and starts no agent. The chat then waits without a
+//! session of its own, and `chat_rewinds` says where its next turn forks Claude's earlier one.
+//! Claude's session is only read, never written to, and a turn that could not start leaves the
+//! fork for the next one to make.
+use super::{Chats, Provider, Uuid, accounts, bots::inbox, context_usage, db_err, invalid, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde_json::Value;
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    io::{self, BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// `chat_turn_ends`: the last message of a turn in Claude's session, and the folder Claude keeps
+/// that in. `chat_rewinds`: the session the chat's next turn forks, and the message it ends with.
+/// `chat_rewound_turns`: turns that are gone, whose tokens were spent all the same.
+pub(super) fn schema(db: &Connection) -> io::Result<()> {
+    // An earlier Ruca knows no fork and starts a new session, which then is the chat's.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_turn_ends(
+            session TEXT PRIMARY KEY,thread TEXT NOT NULL,message TEXT NOT NULL,home BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS chat_rewinds(
+            chat TEXT PRIMARY KEY,thread TEXT NOT NULL,message TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS chat_rewound_turns(
+            session TEXT PRIMARY KEY,chat TEXT NOT NULL,created INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS chat_rewind_done AFTER UPDATE OF thread ON chats
+            WHEN NEW.thread IS NOT NULL
+         BEGIN DELETE FROM chat_rewinds WHERE chat=NEW.id; END;",
+    )
+    .map_err(db_err)
+}
+
+/// The turns of chat ?1 that go, from ?2 on.
+const TURNS: &str = "(SELECT session FROM turns WHERE chat=?1 AND number>=?2)";
+/// Those and what they asked.
+const ASKED: &str = "(SELECT session FROM turns WHERE chat=?1 AND number>=?2
+    UNION SELECT item FROM chat_asks WHERE session IN
+        (SELECT session FROM turns WHERE chat=?1 AND number>=?2))";
+/// Every table that names a turn, by the column that does, and which rows go with it. The turns
+/// themselves go last. What stays is listed in the tests, with why.
+const GOES: &[(&str, &str, &str)] = &[
+    ("chat_plans", "id", ASKED),
+    ("chat_asks", "session", TURNS),
+    ("chat_ask_turns", "session", TURNS),
+    ("chat_steers", "session", TURNS),
+    ("chat_steer_turns", "session", TURNS),
+    ("chat_questions", "session", TURNS),
+    ("chat_question_turns", "session", TURNS),
+    ("chat_tool_approvals", "session", TURNS),
+    ("chat_approval_turns", "session", TURNS),
+    ("chat_usage_limits", "session", TURNS),
+    ("stopped_turns", "session", TURNS),
+    ("chat_turn_ends", "session", TURNS),
+    ("chat_mcp_servers", "turn", TURNS),
+    ("turns", "session", TURNS),
+];
+/// The pictures of those turns that no earlier one has too.
+const PICTURES: &str = "(WITH used(number,id) AS (
+        SELECT t.number,i.value FROM turns t,json_each(t.image_ids) i WHERE t.chat=?1
+        UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
+            json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
+    SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
+
+/// A place in one of Claude's sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Point {
+    thread: String,
+    message: String,
+    home: PathBuf,
+}
+
+/// What going back takes away, as the user was shown it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewind {
+    pub chat: Uuid,
+    /// The turn of the message that returns to the composer, with its text and pictures.
+    pub turn: u64,
+    pub prompt: String,
+    pub images: Vec<Uuid>,
+    /// The user's messages after it.
+    pub later: u64,
+    /// Pictures of those.
+    pub pictures: u64,
+    /// Where Claude goes on from. None when the next message starts a new session.
+    from: Option<Point>,
+    /// The chat's last turn, and how it ended.
+    last: (u64, String, String),
+}
+
+impl Rewind {
+    pub fn starts_over(&self) -> bool {
+        self.from.is_none()
+    }
+}
+
+/// Where the Claude started by `cmd` keeps its sessions.
+pub(super) fn claude_home(cmd: &Command, cwd: &Path) -> Option<PathBuf> {
+    let set = cmd
+        .get_envs()
+        .find(|(name, _)| *name == "CLAUDE_CONFIG_DIR");
+    let dir = match set {
+        Some((_, value)) => value.map(OsString::from),
+        None => env::var_os("CLAUDE_CONFIG_DIR"),
+    };
+    match dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => Some(cwd.join(dir)),
+        None => Some(dirs::home_dir()?.join(".claude")),
+    }
+}
+
+/// Makes sure that Claude's session still has the message, and has not been summarized since:
+/// a fork can start from a summary, which would tell the agent what came later.
+fn check_session(point: &Point) -> io::Result<()> {
+    let name = format!("{}.jsonl", point.thread);
+    let here = format!("\"uuid\":\"{}\"", point.message);
+    let folders = fs::read_dir(point.home.join("projects"))
+        .into_iter()
+        .flatten();
+    for folder in folders.flatten() {
+        let Ok(file) = File::open(folder.path().join(&name)) else {
+            continue;
+        };
+        let mut file = BufReader::new(file);
+        let (mut line, mut found) = (Vec::new(), false);
+        while file.read_until(b'\n', &mut line)? > 0 {
+            let text = String::from_utf8_lossy(&line);
+            if found && text.contains("\"subtype\":\"compact_boundary\"") {
+                return Err(invalid(
+                    "Claude has summarized this conversation since that message, so it can't forget what came after. Choose a later message, or start a new chat.",
+                ));
+            }
+            found |= text.contains(&here);
+            line.clear();
+        }
+        if found {
+            return Ok(());
+        }
+    }
+    Err(invalid(
+        "Claude's own record of this conversation no longer has the place before that message. Choose another message, or start a new chat.",
+    ))
+}
+
+impl Chats {
+    /// Keeps how far Claude's session has come with this turn, by a message of its output.
+    pub(super) fn turn_reached(
+        &self,
+        turn: Uuid,
+        event: &Value,
+        home: Option<&Path>,
+    ) -> io::Result<()> {
+        let id = |name: &str| {
+            let id = event[name].as_str()?.parse::<Uuid>().ok()?;
+            Some(id.to_string())
+        };
+        if !matches!(event["type"].as_str(), Some("assistant" | "user"))
+            || !event["parent_tool_use_id"].is_null()
+        {
+            return Ok(());
+        }
+        let (Some(thread), Some(message), Some(home)) = (id("session_id"), id("uuid"), home) else {
+            return Ok(());
+        };
+        self.db
+            .execute(
+                "INSERT INTO chat_turn_ends(session,thread,message,home) VALUES(?,?,?,?)
+                 ON CONFLICT(session) DO UPDATE SET thread=excluded.thread,
+                    message=excluded.message,home=excluded.home",
+                params![
+                    turn.to_string(),
+                    thread,
+                    message,
+                    serde_json::to_vec(home.as_os_str())?
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The session the chat's next turn forks, and the message the fork ends with.
+    pub fn pending_fork(&self, chat: Uuid) -> io::Result<Option<(String, String)>> {
+        self.db
+            .query_row(
+                "SELECT thread,message FROM chat_rewinds WHERE chat=?",
+                [chat.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// How Claude is told which conversation it goes on with.
+    pub(super) fn claude_resume(
+        &self,
+        chat: Uuid,
+        previous: Option<&str>,
+    ) -> io::Result<Vec<String>> {
+        if let Some(thread) = previous {
+            return Ok(vec!["--resume".into(), thread.into()]);
+        }
+        Ok(self
+            .pending_fork(chat)?
+            .map_or_else(Vec::new, |(thread, message)| {
+                vec![
+                    "--resume".into(),
+                    thread,
+                    "--resume-session-at".into(),
+                    message,
+                    "--fork-session".into(),
+                ]
+            }))
+    }
+
+    /// Where Claude's conversation was before the turn. None where it had none to go on with.
+    fn before_turn(&self, chat: &str, turn: u64) -> io::Result<Option<Point>> {
+        let before: Option<(u64, String)> = self
+            .db
+            .query_row(
+                "SELECT number,session FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT 1",
+                params![chat, turn],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((number, session)) = before else {
+            return Ok(None);
+        };
+        if inbox::has(&self.db, "chat_context_clears")?
+            && self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_context_clears WHERE chat=? AND after_turn=?)",
+                    params![chat, number],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?
+        {
+            return Ok(None);
+        }
+        let point: Option<(String, String, Vec<u8>)> = self
+            .db
+            .query_row(
+                "SELECT thread,message,home FROM chat_turn_ends WHERE session=?",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((thread, message, home)) = point else {
+            return Err(invalid(
+                "Ruca has no record of where Claude was before this message: the turn before it ran in an earlier Ruca, or ended before Claude answered. Choose another message.",
+            ));
+        };
+        let home = serde_json::from_slice::<OsString>(&home)?.into();
+        Ok(Some(Point {
+            thread,
+            message,
+            home,
+        }))
+    }
+
+    fn rewind_in_snapshot(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
+        let info = self.info(chat)?;
+        let key = chat.to_string();
+        if info.provider != Provider::Claude || info.imported.is_some() || self.managed(chat)? {
+            return Err(invalid("This chat can't go back to an earlier message."));
+        }
+        if info.account.is_some_and(|account| !account.active) {
+            return Err(accounts::revoked());
+        }
+        let has = |sql: &str| {
+            self.db
+                .query_row(sql, [&key], |r| r.get::<_, bool>(0))
+                .map_err(db_err)
+        };
+        if has("SELECT EXISTS(SELECT 1 FROM turns WHERE chat=? AND state IN ('queued','running'))")?
+        {
+            return Err(invalid(
+                "Claude is working in this chat. Wait until it is done or stop it, then try again.",
+            ));
+        }
+        if has("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE chat=?)")?
+            || !self.pending_queue_recoveries(chat)?.is_empty()
+        {
+            return Err(invalid(
+                "Send or delete the queued messages first, then try again.",
+            ));
+        }
+        if self.linked_cli(chat, &info.cwd)? {
+            return Err(invalid(
+                "This chat is open in a terminal. Close it there first, then try again.",
+            ));
+        }
+        let gone = || invalid("This message is no longer in the chat.");
+        let (prompt, images): (String, String) = self
+            .db
+            .query_row(
+                "SELECT prompt,image_ids FROM turns WHERE chat=? AND number=?",
+                params![key, turn],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(gone)?;
+        let images: Vec<Uuid> = serde_json::from_str(&images)?;
+        let last = self
+            .db
+            .query_row(
+                "SELECT number,session,state FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
+                [&key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(db_err)?;
+        let later = self
+            .db
+            .query_row(
+                "SELECT count(*)-1+coalesce(sum((SELECT count(*) FROM json_each(steps) s
+                    WHERE json_extract(s.value,'$.steer') IS NOT NULL)),0)
+                 FROM turns WHERE chat=? AND number>=?",
+                params![key, turn],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let pictures: u64 = self
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM {PICTURES} WHERE id NOT IN (SELECT value FROM json_each(?3))"),
+                params![key, turn, serde_json::to_string(&images)?],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(Rewind {
+            chat,
+            turn,
+            prompt,
+            images,
+            later,
+            pictures,
+            from: self.before_turn(&key, turn)?,
+            last,
+        })
+    }
+
+    /// What going back to just before this message takes away, or why the chat can't.
+    pub fn review_rewind(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
+        self.reconcile(chat)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let rewind = self.rewind_in_snapshot(chat, turn)?;
+        tx.commit().map_err(db_err)?;
+        rewind.from.as_ref().map_or(Ok(()), check_session)?;
+        Ok(rewind)
+    }
+
+    /// Goes back as the user was `shown`, all of it or nothing.
+    pub fn rewind(&self, shown: &Rewind) -> io::Result<()> {
+        self.reconcile(shown.chat)?;
+        shown.from.as_ref().map_or(Ok(()), check_session)?;
+        // No terminal takes the conversation up meanwhile.
+        self.store.with_starts_paused(|| {
+            let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+                .map_err(db_err)?;
+            if self.rewind_in_snapshot(shown.chat, shown.turn)? != *shown {
+                return Err(invalid(
+                    "This chat went on since you were asked. Nothing was changed. Check it, then try again.",
+                ));
+            }
+            let key = shown.chat.to_string();
+            let run = |sql: &str| {
+                tx.execute(sql, params![key, shown.turn])
+                    .map_err(db_err)
+                    .map(|_| ())
+            };
+            let highest = || {
+                tx.query_row("SELECT coalesce(max(number),0) FROM turns", [], |r| {
+                    r.get::<_, u64>(0)
+                })
+                .map_err(db_err)
+            };
+            run(&format!(
+                "DELETE FROM chat_attachment_chunks WHERE id IN {PICTURES}"
+            ))?;
+            run(&format!(
+                "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {PICTURES}"
+            ))?;
+            run("INSERT INTO chat_rewound_turns(session,chat,created)
+                 SELECT session,chat,created FROM turns WHERE chat=?1 AND number>=?2 AND state='completed'")?;
+            if inbox::has(&tx, "chat_context_clears")? {
+                run("DELETE FROM chat_context_clears WHERE chat=?1 AND after_turn>=?2")?;
+            }
+            run("UPDATE chat_prompt_cache SET compacted=NULL WHERE chat=?1 AND compacted>=?2")?;
+            let top = highest()?;
+            for (table, column, what) in GOES {
+                if inbox::has(&tx, table)? {
+                    run(&format!("DELETE FROM {table} WHERE {column} IN {what}"))?;
+                }
+            }
+            if highest()? < top {
+                // SQLite would give the number to the next turn of any chat, and receipts and
+                // other windows still know it as the one that is gone.
+                tx.execute(
+                    "INSERT INTO turns(number,chat,session,prompt,state,created) VALUES(?,'',?,'','rewound',0)",
+                    params![top, Uuid::new_v4().to_string()],
+                )
+                .map_err(db_err)?;
+            }
+            tx.execute(
+                "DELETE FROM turns WHERE chat='' AND number<(SELECT max(number) FROM turns)",
+                [],
+            )
+            .map_err(db_err)?;
+            context_usage::forget(&tx, &key)?;
+            for sql in [
+                "UPDATE chats SET thread=NULL WHERE id=?",
+                "DELETE FROM chat_rewinds WHERE chat=?",
+            ] {
+                tx.execute(sql, [&key]).map_err(db_err)?;
+            }
+            if let Some(from) = &shown.from {
+                tx.execute(
+                    "INSERT INTO chat_rewinds(chat,thread,message) VALUES(?,?,?)",
+                    params![key, from.thread, from.message],
+                )
+                .map_err(db_err)?;
+            }
+            tx.commit().map_err(db_err)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
