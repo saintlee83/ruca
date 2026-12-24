@@ -79,6 +79,11 @@ fn a_conversation_goes_on_in_the_same_session_in_the_mode_chosen() {
         ("Read", "a.rs")
     );
     assert_eq!(step.output.as_deref(), Some("seen"));
+    let [shot] = step.returned[..] else {
+        panic!("{step:?}")
+    };
+    let (name, kind, _) = chats.attachment_preview(chat, shot, u64::MAX).unwrap();
+    assert_eq!((&*name, kind), ("Tool image.png", "image/png"));
 
     assert!(chats.set_permission(chat, Some("accept-edits")).is_err());
     chats.set_permission(chat, Some("full-access")).unwrap();

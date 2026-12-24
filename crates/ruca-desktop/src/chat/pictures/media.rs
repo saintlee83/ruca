@@ -10,7 +10,7 @@ use egui::{Context, Id, TextureHandle, Ui};
 use local::Kind;
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Turn, attachments::Attachment},
+    chat::{Turn, attachments::Attachment, steps::Step},
 };
 use std::{
     collections::HashMap,
@@ -65,7 +65,7 @@ fn mentioned(
     };
     if message.1 {
         named(&turn.answer)
-            || super::viewed(&turn.steps)
+            || super::viewed(super::every(&turn.steps))
                 .iter()
                 .any(|name| local::relative(files.path, name).as_deref() == Some(path))
     } else {
@@ -483,24 +483,24 @@ impl Pictures {
         &mut self,
         ui: &mut Ui,
         scope: Option<Scope<'_>>,
-        turn: &Turn,
-        steps: std::ops::Range<usize>,
+        // The turn, and the place of the first step in it.
+        (turn, at): (Uuid, usize),
+        steps: &[Step],
     ) {
         let Some((scope, files)) = scope.and_then(|scope| Some((scope, scope.files?))) else {
             return;
         };
-        let paths: Vec<_> = super::viewed(&turn.steps[steps.clone()])
+        let paths: Vec<_> = super::viewed(steps)
             .into_iter()
             .filter_map(|name| local::relative(files.path, name))
             .collect();
         if paths.is_empty() {
             return;
         }
-        ui.push_id(("viewed", turn.session, steps.start), |ui| {
+        ui.push_id(("viewed", turn, at), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for path in paths {
-                    self.media
-                        .local_image(ui, scope, (turn.session, true), path);
+                    self.media.local_image(ui, scope, (turn, true), path);
                 }
             })
         });

@@ -113,8 +113,25 @@ fn made(steps: &[Step]) -> Vec<Uuid> {
     steps.iter().filter_map(|step| step.image).collect()
 }
 
+/// These steps and those of the subagents among them.
+fn every(steps: &[Step]) -> Vec<&Step> {
+    let mut all = vec![];
+    for step in steps {
+        all.push(step);
+        if let Some(agent) = &step.agent {
+            all.extend(every(&agent.steps));
+        }
+    }
+    all
+}
+
+/// The rows of kept pictures that can stand below one step.
+fn rows(step: &Step) -> [Vec<Uuid>; 2] {
+    [step.returned.clone(), step.image.into_iter().collect()]
+}
+
 /// The pictures the agent opened in these steps, each once, as far as it could.
-fn viewed(steps: &[Step]) -> Vec<&str> {
+fn viewed<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Vec<&'a str> {
     let mut paths = vec![];
     for step in steps {
         if let Some(path) = step.viewed.as_deref()
@@ -135,6 +152,7 @@ fn images(turn: &ruca_sessions::chat::Turn) -> impl Iterator<Item = Vec<Uuid>> {
     std::iter::once(turn.image_attachments.clone())
         .chain(steers.map(|steer| steer.images.clone()))
         .chain(pieces.map(made))
+        .chain(every(&turn.steps).into_iter().flat_map(rows))
 }
 
 impl Pictures {
@@ -482,9 +500,33 @@ impl Pictures {
         if let Some(scope) = scope {
             let ids = made(&turn.steps[steps.clone()]);
             ui.push_id(("made", turn.session, steps.start), |ui| {
-                let turn = Some((turn.session, true));
+                let turn = Some((turn.session, Some("generated image")));
                 self.saved_row(ui, scope.sessions, Some(scope.owner), &ids, "", turn);
             });
+        }
+    }
+
+    /// The pictures of one step, below it: what its tool gave back, and `inside` a subagent what
+    /// that made or opened too. The turn's own of those stand below all its steps.
+    pub fn of_step(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        turn: Uuid,
+        step: &Step,
+        inside: bool,
+    ) {
+        let Some(scope) = scope else {
+            return;
+        };
+        let mut row = |ui: &mut Ui, ids: &[Uuid], kind| {
+            let turn = Some((turn, Some(kind)));
+            self.saved_row(ui, scope.sessions, Some(scope.owner), ids, "", turn);
+        };
+        row(ui, &step.returned, "tool image");
+        if inside {
+            row(ui, step.image.as_slice(), "generated image");
+            self.viewed(ui, Some(scope), (turn, 0), std::slice::from_ref(step));
         }
     }
 
@@ -495,19 +537,17 @@ impl Pictures {
         chat: Option<Uuid>,
         ids: &[Uuid],
         prompt: &str,
-        // The turn, and whether it is the agent that shows them.
-        turn: Option<(Uuid, bool)>,
+        // The turn, and what the pictures are called if it is the agent that shows them.
+        turn: Option<(Uuid, Option<&str>)>,
     ) {
+        let kind = turn.and_then(|turn| turn.1).unwrap_or("image");
+        let turn = turn.map(|(turn, kind)| (turn, kind.is_some()));
         let size = if turn.is_some() { 88. } else { 40. };
         let Some(chat) = chat.filter(|_| !ids.is_empty()) else {
             return;
         };
         ui.horizontal_wrapped(|ui| {
             for (index, &id) in ids.iter().enumerate() {
-                let kind = match turn {
-                    Some((_, true)) => "generated image",
-                    _ => "image",
-                };
                 let (rect, response) = tile(ui, size, &format!("Open {kind} {}", index + 1));
                 if !ui.is_rect_visible(rect) {
                     continue;

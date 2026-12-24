@@ -2188,7 +2188,7 @@ impl Chat {
                                                     assets.map(|s| s.owner),
                                                     &t.image_attachments,
                                                     &t.prompt,
-                                                    Some((t.session, false)),
+                                                    Some((t.session, None)),
                                                 );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
@@ -2318,10 +2318,14 @@ impl Chat {
                                             cards: &mut self.edit_cards,
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
+                                            pictures: &mut self.pictures,
+                                            assets,
                                         };
                                         let shown = piece.steps.clone();
                                         steps.part(ui, &t.steps, shown, &mut vec![], running);
-                                        self.pictures.viewed(ui, assets, t, piece.steps.clone());
+                                        let at = (t.session, piece.steps.start);
+                                        let shown = &t.steps[piece.steps.clone()];
+                                        self.pictures.viewed(ui, assets, at, shown);
                                     }
                                     self.pictures.made(ui, assets, t, piece.steps.clone());
                                     let Some(step) = piece.steer else { break };

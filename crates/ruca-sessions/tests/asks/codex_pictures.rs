@@ -31,10 +31,12 @@ fn a_picture_codex_makes_is_kept_with_its_step_and_one_it_opens_is_named() -> io
             assert_eq!(&kept, png.get_ref());
             assert_eq!(opened.action, "Viewed image");
             assert_eq!(opened.viewed.as_deref(), Some("/work/a b.png"));
-            // A subagent's picture is named only.
+            // A subagent's picture is kept as well.
             let inner = &helper.agent.as_ref().unwrap().steps[0];
-            assert_eq!(inner.action, "Image generated: preview unavailable");
-            assert_eq!(chats.attachments(f.id)?.len(), 1);
+            assert_eq!(inner.action, "Generated image");
+            let (_, _, kept) = chats.attachment_preview(f.id, inner.image.unwrap(), u64::MAX)?;
+            assert_eq!(&kept, png.get_ref());
+            assert_eq!(chats.attachments(f.id)?.len(), 2);
             Ok(())
         },
     )

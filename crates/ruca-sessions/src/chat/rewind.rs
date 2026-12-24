@@ -78,9 +78,10 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
-/// The pictures the agent made in those turns.
-const MADE: &str = "(SELECT json_extract(s.value,'$.image') FROM turns t,json_each(t.steps) s
-    WHERE t.chat=?1 AND t.number>=?2)";
+/// The pictures the agent and its tools made in those turns, those of its subagents among them.
+const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
+    WHERE t.chat=?1 AND t.number>=?2 AND s.type='text'
+        AND (s.key='image' OR s.path LIKE '%.returned'))";
 
 /// A place in one of the agent's sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]

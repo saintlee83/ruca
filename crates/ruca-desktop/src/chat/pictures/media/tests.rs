@@ -576,3 +576,58 @@ fn pictures_the_agent_made_and_opened_stand_with_its_turn_and_in_the_gallery() -
     assert!(f.pictures(&h).viewer.is_none());
     Ok(())
 }
+
+#[test]
+fn pictures_of_tools_and_subagents_stand_below_their_steps() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let png = |width| raster(image::ImageFormat::Png, width, 16);
+    let shot = f.store(f.owner, "Tool image.png", &png(32))?;
+    let inner = f.store(f.owner, "Tool image.png", &png(33))?;
+    let drawn = f.store(f.owner, "Generated image.png", &png(34))?;
+    fs::write(f.path.join("seen.png"), png(35))?;
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, png(36))?;
+    let viewed = |path: &Path| serde_json::json!({"action":"Viewed image","target":"seen","ended_ms":1,"viewed":path});
+    let steps = serde_json::json!([
+        {"action":"Called","target":"shot","returned":[shot]},
+        {"action":"Called","target":"late","withheld":"Image not shown: too many"},
+        {"action":"Started agent","target":"Look","agent":{"name":"Look","prompt":{"text":""},
+            "state":"completed","answer":{"text":"Done"},"calls":4,"steps":[
+                {"action":"Called","target":"shot","returned":[inner]},
+                {"action":"Generated image","target":"","image":drawn},
+                viewed(&f.path.join("seen.png")), viewed(&outside)]}}]);
+    let turn = f.add("look", "Here it is", &[]);
+    f.db.execute(
+        "UPDATE turns SET steps=?,finished=2 WHERE session=?",
+        [steps.to_string(), turn.to_string()],
+    )
+    .unwrap();
+    f.mount(&mut h, false);
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Worked for").is_some()
+    });
+    assert!(f.pictures(&h).media.visible.is_empty());
+    h.get_by_label_contains("Worked for").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    h.get_by_label("Image not shown: too many");
+    // A subagent's stand in its row only.
+    h.get_by_label_contains("Look, ").click();
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 4);
+    assert_eq!(h.query_all_by_label("Open tool image 1").count(), 2);
+    assert_eq!(h.query_all_by_label_contains("Open image").count(), 1);
+    h.get_by_label("Open image seen.png").click();
+    h.run_steps(4);
+    h.get_by_label("Image 4 of 4");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("seen.png   ·").is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Generated image.png   ·")
+            .is_some()
+    });
+    h.get_by_label("Previous image").click();
+    wait(&mut h, |h| h.query_by_label_contains("33 × 16").is_some());
+    Ok(())
+}
