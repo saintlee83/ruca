@@ -5,6 +5,8 @@
 //! says which files there are, and lends its objects, so that what Git has already is not kept
 //! twice. An object it no longer has makes a snapshot unavailable, and is noticed before a file
 //! is touched.
+//!
+//! Only what no other account can change is kept and put back: see `access.rs`.
 use crate::{comparison, git, index::activity, invalid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
@@ -38,7 +40,7 @@ const UNFINISHED: &str = ".unfinished";
 const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 pub const GONE: &str = "The file snapshot for this message is no longer available.";
 const LINK: &str = "120000";
-const RULED: &str = "This folder has access rules for other accounts, which Rewind can't keep. Use the chat alone, or restore the files with Git.";
+const RULED: &str = "Other accounts can change this folder or have access rules of their own there, so Rewind can't restore its files safely. Use the chat alone, or restore the files with Git.";
 
 /// A folder's snapshots, for one caller at a time.
 pub struct Snapshots {
@@ -70,7 +72,7 @@ pub struct Plan {
     now: String,
     changes: Vec<Change>,
     /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
-    /// repository of their own, or with access rules.
+    /// repository of their own, or open to other accounts.
     pub left: usize,
     /// The files from before a rewind that Ruca was ended in.
     pub unfinished: Option<PathBuf>,
@@ -113,21 +115,13 @@ fn joined<'a>(paths: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     list
 }
 
-#[cfg(unix)]
-fn local(path: &[u8]) -> io::Result<&Path> {
+fn local(path: &[u8]) -> &Path {
     use std::os::unix::ffi::OsStrExt;
-    Ok(Path::new(std::ffi::OsStr::from_bytes(path)))
+    Path::new(std::ffi::OsStr::from_bytes(path))
 }
 
-#[cfg(not(unix))]
-fn local(path: &[u8]) -> io::Result<&Path> {
-    std::str::from_utf8(path)
-        .map(Path::new)
-        .map_err(|_| invalid("A file name can't be read"))
-}
-
-fn name(path: &[u8]) -> io::Result<&Path> {
-    Ok(local(path)?.file_name().unwrap_or_default().as_ref())
+fn name(path: &[u8]) -> &Path {
+    local(path).file_name().unwrap_or_default().as_ref()
 }
 
 /// The workspace itself, where the others are named from it.
@@ -197,25 +191,15 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
     Ok(bytes)
 }
 
-#[cfg(unix)]
 fn mode(meta: &fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o777
 }
 
-#[cfg(not(unix))]
-fn mode(meta: &fs::Metadata) -> u32 {
-    if meta.is_dir() { 0o755 } else { 0o644 }
-}
-
 fn directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
     let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(path)
+    builder.mode(0o700).recursive(true).create(path)
 }
 
 fn lock(place: &Path, until: Instant) -> io::Result<File> {
@@ -261,13 +245,7 @@ fn pin(folder: &Path) -> io::Result<Dir> {
     Ok(Dir::from_std_file(opened))
 }
 
-#[cfg(windows)]
-fn pin(folder: &Path) -> io::Result<Dir> {
-    Dir::open_ambient_dir(folder, cap_std::ambient_authority())
-}
-
 /// Opens a folder in the one it is in, which leads through no link.
-#[cfg(unix)]
 fn folder_in(dir: &Dir, name: &Path) -> io::Result<Dir> {
     use rustix::fs::{Mode, OFlags, openat};
     // What cap-std opens on Linux only leads on, and can't be asked for its access rules.
@@ -276,14 +254,8 @@ fn folder_in(dir: &Dir, name: &Path) -> io::Result<Dir> {
     Ok(Dir::from_std_file(opened.into()))
 }
 
-#[cfg(not(unix))]
-fn folder_in(dir: &Dir, name: &Path) -> io::Result<Dir> {
-    cap_fs_ext::DirExt::open_dir_nofollow(dir, name)
-}
-
 /// Git in this folder, wherever its path leads by now.
-#[cfg(unix)]
-fn git_in(dir: &Dir, _: &Path) -> io::Result<Command> {
+fn git_in(dir: &Dir) -> io::Result<Command> {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
     let mut command = comparison::command(Path::new("."));
     let dir = dir.try_clone()?.into_std_file();
@@ -295,11 +267,6 @@ fn git_in(dir: &Dir, _: &Path) -> io::Result<Command> {
         })
     };
     Ok(command)
-}
-
-#[cfg(not(unix))]
-fn git_in(_: &Dir, folder: &Path) -> io::Result<Command> {
-    Ok(comparison::command(folder))
 }
 
 /// The store of this very folder. Another one that got its path has none of the snapshots.
@@ -322,7 +289,7 @@ impl Walk<'_> {
     }
 
     fn enter(&mut self, folder: &[u8]) -> io::Result<Found> {
-        let (at, name) = (self.at(), name(folder)?);
+        let (at, name) = (self.at(), name(folder));
         let dir = match folder_in(at, name) {
             Ok(dir) => dir,
             Err(e) => {
@@ -336,7 +303,7 @@ impl Walk<'_> {
         };
         let repository = dir.symlink_metadata(".git").is_ok();
         let dir = dir.into_std_file();
-        if repository || access::ruled(&dir) {
+        if repository || access::open_to_others(&dir) {
             return Ok(Found::Leave);
         }
         let mode = mode(&dir.metadata()?);
@@ -366,7 +333,7 @@ impl Walk<'_> {
                 return Ok(found);
             }
         }
-        let (at, name) = (self.at(), name(path)?);
+        let (at, name) = (self.at(), name(path));
         let gone =
             |e: &io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
         let meta = match at.symlink_metadata(name) {
@@ -382,8 +349,7 @@ impl Walk<'_> {
                 Found::Gone
             });
         }
-        // Windows lets only some users make links.
-        if cfg!(unix) && meta.is_symlink() {
+        if meta.is_symlink() {
             return Ok(Found::Take(meta.len(), 0o755));
         }
         if !meta.is_file() {
@@ -397,11 +363,13 @@ impl Walk<'_> {
         let meta = file.metadata()?;
         let mode = mode(&meta);
         let small = meta.is_file() && meta.len() <= FILE_LIMIT;
-        Ok(if small && mode & 0o444 != 0 && !access::ruled(&file) {
-            Found::Take(meta.len(), mode)
-        } else {
-            Found::Leave
-        })
+        Ok(
+            if small && mode & 0o444 != 0 && !access::open_to_others(&file) {
+                Found::Take(meta.len(), mode)
+            } else {
+                Found::Leave
+            },
+        )
     }
 }
 
@@ -415,7 +383,7 @@ impl Snapshots {
         }
         let dir = pin(&folder)?;
         let ignored = |path: &Path| -> io::Result<bool> {
-            let mut git = git_in(&dir, &folder)?;
+            let mut git = git_in(&dir)?;
             git.args(["check-ignore", "-q"]).arg(path);
             Ok(output(&mut git, &[], until)?.1)
         };
@@ -423,7 +391,6 @@ impl Snapshots {
             return Err(invalid("Git ignores this folder."));
         }
         directory(profile)?;
-        // Git on Windows does not take the long form of a path that a profile can come in.
         let profile = crate::canonical_path(profile)?;
         // A snapshot would keep the snapshots, and change what the next one finds.
         if let Ok(inside) = profile.strip_prefix(&folder)
@@ -434,7 +401,7 @@ impl Snapshots {
             ));
         }
         let said = run(
-            git_in(&dir, &folder)?.args([
+            git_in(&dir)?.args([
                 "rev-parse",
                 "--show-toplevel",
                 "--git-path",
@@ -504,19 +471,16 @@ impl Snapshots {
 
     /// Git with Ruca's own repository and none of the user's settings.
     fn own(&self) -> io::Result<Command> {
-        let mut command = git_in(&self.dir, &self.folder)?;
+        let mut command = git_in(&self.dir)?;
         command
             .env("GIT_DIR", self.place.join("git"))
             // The one it runs in.
             .env("GIT_WORK_TREE", ".")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env_remove("GIT_CONFIG_PARAMETERS")
             .env_remove("GIT_CONFIG_COUNT")
-            .args(["-c", "core.ignoreStat=false", "-c", "core.longPaths=true"])
+            .args(["-c", "core.ignoreStat=false"])
             .args(["-c", "gc.auto=2000", "-c", "gc.pruneExpire=1.hour.ago"]);
         Ok(command)
     }
@@ -534,12 +498,12 @@ impl Snapshots {
     /// say: three octal digits and the path for each such file or folder.
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let root = self.dir.try_clone()?.into_std_file();
-        if access::ruled(&root) {
+        if access::open_to_others(&root) {
             return Err(invalid(RULED));
         }
         let list = |args: &[&str]| {
             run(
-                git_in(&self.dir, &self.folder)?
+                git_in(&self.dir)?
                     .args(["ls-files", "-z", "--exclude-standard"])
                     .args(args),
                 &[],
@@ -637,7 +601,7 @@ impl Snapshots {
         let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
-            git_in(&self.dir, &self.folder)?.args([
+            git_in(&self.dir)?.args([
                 "ls-files",
                 "-z",
                 "--others",
@@ -745,8 +709,8 @@ impl Snapshots {
         changes.retain(|c| {
             let in_the_way = |folder: &[u8]| {
                 !goes.contains(folder)
-                    && local(folder)
-                        .and_then(|folder| dir.symlink_metadata(folder))
+                    && dir
+                        .symlink_metadata(local(folder))
                         .is_ok_and(|meta| !meta.is_dir())
             };
             c.then.is_none() || !covered(&now_left, &c.path) && !parents(&c.path).any(in_the_way)
@@ -823,5 +787,5 @@ impl Snapshots {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

@@ -489,7 +489,6 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         ("private", 0o700),
         ("private/open", 0o755),
         ("group", 0o750),
-        ("shared", 0o775),
         ("plain", 0o755),
         ("swapped", 0o700),
         ("half", 0o750),
@@ -505,9 +504,7 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
     let name = f.take();
 
     set("fixed", 0o755);
-    for path in [
-        "private", "group", "shared", "plain", "swapped", "half", "fixed",
-    ] {
+    for path in ["private", "group", "plain", "swapped", "half", "fixed"] {
         fs::remove_dir_all(f.at(path)).unwrap();
     }
     // Someone else made these again, open to all.
@@ -524,7 +521,6 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         ("private", 0o700, 0o644),
         ("private/open", 0o755, 0o644),
         ("group", 0o750, 0o644),
-        ("shared", 0o775, 0o644),
         ("plain", 0o755, 0o644),
         ("swapped", 0o755, 0o600),
         ("half", 0o755, 0o640),
@@ -676,4 +672,40 @@ fn a_profile_in_the_workspace_has_to_be_ignored() {
     let plan = snapshots.plan(name).unwrap();
     snapshots.restore(name, &plan).unwrap().finish();
     assert_eq!(fs::read_to_string(f.at("file")).unwrap(), "one");
+}
+
+#[test]
+fn what_other_accounts_can_change_is_left_alone() {
+    let f = Fixture::new();
+    let set = |path: &str, mode| {
+        fs::set_permissions(f.at(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for path in ["file", "shared/deep/file", "later/file"] {
+        f.write(path, "one");
+    }
+    set("shared", 0o777);
+    let name = f.take();
+    for path in ["file", "shared/deep/file", "shared/new", "later/file"] {
+        f.write(path, "two");
+    }
+    set("later", 0o777);
+    let plan = f.plan(name);
+    assert_eq!((plan.put_back(), plan.deleted(), plan.left), (1, 0, 1));
+    f.restore(name);
+    let read = |path: &str| fs::read_to_string(f.at(path)).unwrap();
+    let now = ["file", "shared/deep/file", "shared/new", "later/file"].map(read);
+    assert_eq!(now, ["one", "two", "two", "two"]);
+
+    f.write("file", "three");
+    let plan = f.plan(name);
+    set("", 0o777);
+    let snapshots = f.open().unwrap();
+    for error in [
+        snapshots.plan(name).err().unwrap(),
+        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.take(Uuid::new_v4()).err().unwrap(),
+    ] {
+        assert!(error.to_string().contains("can change"), "{error}");
+    }
+    assert_eq!(read("file"), "three");
 }

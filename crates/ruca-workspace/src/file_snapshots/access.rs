@@ -1,5 +1,7 @@
-//! Rules about who may open a file, beside its permission bits. Git keeps none of them, and a
-//! file could be read by others without them. So what has some is neither kept nor touched.
+//! What other accounts may do, beyond a file's own permission bits. Git keeps no access rules, so
+//! a file could be read by others without them. And in a folder that another account can change,
+//! it can put something else in a file's place between two looks. So what is open like that is
+//! neither kept nor touched.
 use super::*;
 
 /// Opens a file to look at it, with no more access than that takes.
@@ -7,17 +9,35 @@ pub(super) fn open(dir: &Dir, name: &Path) -> io::Result<File> {
     use cap_std::fs::OpenOptionsExt;
     let mut options = cap_std::fs::OpenOptions::new();
     options.follow(FollowSymlinks::No);
-    #[cfg(unix)]
     // Something else can be in its place by now, and make a plain open wait.
     options.read(true).custom_flags(libc::O_NONBLOCK);
-    #[cfg(windows)]
-    options.access_mode(windows_sys::Win32::Storage::FileSystem::READ_CONTROL);
     Ok(dir.open_with(name, &options)?.into_std())
+}
+
+/// Whether another account could put something in the place of what is in a folder with this
+/// owner, group and mode.
+fn shared(owner: u32, group: u32, mode: u32, me: u32) -> bool {
+    // Most Linux systems give each account a group of its own, with the same number.
+    let own_group = cfg!(target_os = "linux") && group == me;
+    let others = if own_group { 0o002 } else { 0o022 };
+    (owner != me && owner != 0) || mode & others != 0
+}
+
+/// Whether this file or folder has access rules, or is a folder that another account can change.
+/// Also if nobody can say.
+pub(super) fn open_to_others(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = file.metadata() else {
+        return true;
+    };
+    // SAFETY: only asks for a number.
+    let me = unsafe { libc::geteuid() };
+    meta.is_dir() && shared(meta.uid(), meta.gid(), meta.mode(), me) || ruled(file)
 }
 
 /// Whether this file or folder has rules of its own. Also if nobody can say.
 #[cfg(target_os = "linux")]
-pub(super) fn ruled(file: &File) -> bool {
+fn ruled(file: &File) -> bool {
     use xattr::FileExt;
     // The second is for what is made in a folder.
     ["system.posix_acl_access", "system.posix_acl_default"]
@@ -29,7 +49,7 @@ pub(super) fn ruled(file: &File) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn ruled(file: &File) -> bool {
+fn ruled(file: &File) -> bool {
     use std::ffi::{c_int, c_uint, c_void};
     use std::os::fd::AsRawFd;
 
@@ -55,13 +75,6 @@ pub(super) fn ruled(file: &File) -> bool {
         acl_free(rules);
         found
     }
-}
-
-/// On Windows every file has rules, and nearly always only those of its folder. Those a new file
-/// gets again.
-#[cfg(windows)]
-pub(super) fn ruled(file: &File) -> bool {
-    crate::file_metadata::has_own_rules(file).unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -100,13 +113,20 @@ pub(super) mod tests {
         assert!(status.unwrap().success());
     }
 
-    #[cfg(windows)]
-    pub fn admit(path: &Path) {
-        let mut command = Command::new("icacls");
-        // Everyone, in any language.
-        let args = ["/grant", "*S-1-1-0:R"];
-        let status = command.arg(path).args(args).stdout(Stdio::null()).status();
-        assert!(status.unwrap().success());
+    #[test]
+    fn a_folder_that_only_its_owner_and_root_can_change_is_not_shared() {
+        let mine = |mode| shared(501, 20, mode, 501);
+        assert_eq!([0o700, 0o755, 0o500].map(mine), [false; 3]);
+        // Also with the bit that keeps others from deleting there.
+        assert_eq!([0o775, 0o757, 0o777, 0o1777].map(mine), [true; 4]);
+        assert!(!shared(0, 0, 0o755, 501));
+        assert!(shared(502, 20, 0o755, 501));
+        assert_eq!(
+            shared(1000, 1000, 0o775, 1000),
+            !cfg!(target_os = "linux"),
+            "an account's own group"
+        );
+        assert!(shared(1000, 1000, 0o777, 1000));
     }
 
     #[test]
@@ -129,6 +149,6 @@ pub(super) mod tests {
         admit(&folder);
         assert_eq!(state(), [true, true]);
         let made = restore::create(&inner, Path::new("made")).unwrap();
-        assert_eq!(ruled(&made.into_std()), cfg!(unix));
+        assert!(ruled(&made.into_std()));
     }
 }
