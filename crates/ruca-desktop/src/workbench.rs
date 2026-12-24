@@ -1222,6 +1222,9 @@ impl Desktop {
                 (theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0)
             };
             ui.add_space(room + 12.0);
+            if !list {
+                self.app_menu_in_row(ui);
+            }
             ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
             if self.page == Page::Tasks && self.tasks.source == crate::issues::Source::GitHub {
                 self.project_tasks.picker(
@@ -1301,6 +1304,7 @@ impl Desktop {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if left && !self.sidebar_open {
                     ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 8.0);
+                    self.app_menu_in_row(ui);
                     let tip = shortcuts::tip(
                         ui.ctx(),
                         &self.settings.shortcuts,
@@ -3663,6 +3667,7 @@ impl Desktop {
             || self.plus_target.is_some()
             || matches!(self.next, Some(Navigation::CloseFile { .. }))
             || ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.app_menu.is_open(ctx)
             // The keys pressed next are a command's new ones, not a command.
             || self.rebinding.is_some()
         {

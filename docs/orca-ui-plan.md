@@ -604,7 +604,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 A follow-up review identified these app-wide behaviors outside the original feature areas. They can be scheduled between earlier phases.
 
-- ◐ [M] Add native application, Edit, View, Window and Help menus — `mac_menu.rs` — macOS has native app, Edit, View, Window and Help menus. Platform menu parity, reload and extra update channels are pending.
+- ◐ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo entries, reload and extra update channels are pending.
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.
