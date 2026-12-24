@@ -5,7 +5,7 @@ use ruca_sessions::{
     Store, Uuid,
     chat::{
         Chats, Provider, Turn,
-        asks::{Answer, Ask, Picked, Wants},
+        asks::{Answer, Ask, Picked, Wants, form::Entry},
         mcp_servers::Status,
     },
 };
@@ -287,6 +287,110 @@ fn files_permissions_and_questions_say_all_and_get_what_was_chosen() -> io::Resu
             Ok(())
         },
     )
+}
+
+#[test]
+fn what_an_mcp_server_asks_is_answered_once_and_not_kept() -> io::Result<()> {
+    alone(
+        "what_an_mcp_server_asks_is_answered_once_and_not_kept",
+        |f| {
+            f.send("mcp")?;
+            let ask = f.waiting()?;
+            let Some(Wants::Form(form)) = &ask.waiting else {
+                panic!("{ask:?}")
+            };
+            assert_eq!((&*form.server, &*form.message), ("docs", "Name?"));
+            let activity = f.chats()?.activity_snapshot(f.id, &f.dir)?;
+            assert!(activity.is_some_and(|activity| activity.asking));
+            let filled = |token: &str| {
+                let fields = form.fields.iter();
+                let entries = fields.map(|field| match field.name() {
+                    "token" => Entry::Typed(token.into()),
+                    _ => field.start.clone(),
+                });
+                Answer::Filled(entries.collect())
+            };
+            let error = f.chats()?.answer_ask(f.id, ask.item, &filled("zq"));
+            assert!(!error.unwrap_err().to_string().contains("zq"));
+            assert!(f.lines("replies").is_empty());
+            f.answer(&filled("quince-7731"))?;
+            assert!(!f.chats()?.answer_ask(f.id, ask.item, &filled("other"))?);
+
+            let next = |last: Uuid| {
+                f.until(|chats| {
+                    let next = chats.asks(f.id, None)?.pop();
+                    Ok(next.filter(|next| next.item != last))
+                })
+            };
+            let page = next(ask.item)?;
+            assert!(matches!(&page.waiting, Some(Wants::Page(page)) if page.host == "a.example"));
+            f.answer(&Answer::Once)?;
+            let tool = next(page.item)?;
+            assert_eq!(
+                rows(&tool),
+                [
+                    ("path", "/a"),
+                    ("the server says of this tool", "Wipes a folder")
+                ]
+            );
+            f.answer(&Answer::Once)?;
+            next(tool.item)?;
+            f.answer(&Answer::Deny(None))?;
+            assert_eq!(f.settled()?.state, "completed");
+            let replies = f.lines("replies");
+            let content = json!({"token":"quince-7731","sure":true});
+            for (reply, (action, content)) in replies.iter().zip([
+                ("accept", content),
+                ("accept", Value::Null),
+                ("accept", Value::Null),
+                ("decline", Value::Null),
+                ("decline", Value::Null),
+            ]) {
+                assert_eq!(reply["result"]["action"], action, "{replies:?}");
+                assert_eq!(reply["result"]["content"], content, "{replies:?}");
+            }
+            assert_eq!(replies.len(), 5);
+            assert_eq!(
+                f.said()?,
+                [
+                    "You answered the form of the MCP server docs",
+                    "You opened a.example for the MCP server docs",
+                    "You allowed wipe of the MCP server docs",
+                    "You denied wipe of the MCP server docs",
+                    "Ruca refused a request from Codex: it asks for a tool of an MCP server that Codex did not say it would use",
+                ]
+            );
+            let file = f.dir.join("profile/sessions/chats.sqlite3");
+            let db = rusqlite::Connection::open(&file).unwrap();
+            let sql = "SELECT count(*) FROM chat_asks WHERE answer IS NOT NULL";
+            assert_eq!(db.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap(), 0);
+            db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+            let kept = fs::read(&file)?;
+            assert!(!kept.windows(11).any(|part| part == b"quince-7731"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn a_form_goes_away_with_the_call_that_asked_for_it() -> io::Result<()> {
+    alone("a_form_goes_away_with_the_call_that_asked_for_it", |f| {
+        f.send("mcp-withdrawn")?;
+        let ask = f.waiting()?;
+        fs::write(f.dir.join("withdraw"), "")?;
+        // The turn still runs.
+        f.until(|chats| Ok(chats.asks(f.id, None)?.is_empty().then_some(())))?;
+        assert!(!f.chats()?.answer_ask(f.id, ask.item, &Answer::Dismiss)?);
+        fs::write(f.dir.join("gone"), "")?;
+        assert_eq!(f.settled()?.state, "completed");
+        assert!(f.lines("replies").is_empty() && f.lines("late").is_empty());
+        assert_eq!(
+            f.said()?,
+            ["Ended without an answer: a request from the MCP server docs"]
+        );
+        Ok(())
+    })
 }
 
 #[test]

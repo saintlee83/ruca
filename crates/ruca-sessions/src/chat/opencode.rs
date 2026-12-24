@@ -10,19 +10,25 @@ pub(super) fn session_id(id: &str) -> bool {
     })
 }
 
-/// Whether it says it is OpenCode 1. The name does not tell: both are installed as `opencode`.
-fn is_first(agent: &Agent) -> io::Result<bool> {
-    Ok(copilot::ask_version(&mut agent.command())?.is_some_and(|version| version.0 < 2))
+/// Whether it says it is OpenCode 1, and whether its server speaks as `opencode_server` expects.
+/// The name does not tell: both are installed as `opencode`.
+pub(super) fn is_first(agent: &Agent) -> io::Result<(bool, bool)> {
+    let version = copilot::ask_version(&mut agent.command())?;
+    // An earlier server names the session of a message part elsewhere, and the first ones take
+    // no password.
+    Ok(version.map_or((false, false), |version| {
+        (version.0 < 2, version.0 < 2 && version >= (1, 4, 0))
+    }))
 }
 
-/// Completes the command that sends a turn. Whether it is for OpenCode 1.
+/// Completes the command that sends a turn, to OpenCode 1 if `first`.
 pub(super) fn command(
     agent: &Agent,
     cmd: &mut Command,
+    first: bool,
     cwd: &Path,
     previous: Option<&str>,
-) -> io::Result<bool> {
-    let first = is_first(agent)?;
+) -> io::Result<()> {
     if !first && let Some(id) = previous {
         // OpenCode 2 creates a session when --session names an unknown ID. Check the local
         // session metadata before handing the CLI a prompt meant for an existing conversation.
@@ -40,7 +46,7 @@ pub(super) fn command(
     if let Some(id) = previous {
         cmd.args(["--session", id]);
     }
-    Ok(first)
+    Ok(())
 }
 
 /// Why OpenCode 1 ended without an answer, when it said so only in its diagnostics.

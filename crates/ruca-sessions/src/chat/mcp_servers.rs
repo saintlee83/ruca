@@ -1,7 +1,7 @@
 //! The MCP servers of a chat's latest turn, as its agent reported them. Claude lists them all when
 //! a turn starts. Codex tells of each as it connects where it runs as an app-server; `codex exec`
 //! only names the server of a tool it calls. The other agents say nothing of theirs.
-use super::{Chats, Connection, Provider, Uuid, db_err, params};
+use super::{Chats, Connection, Provider, Uuid, bots::own_tools::launch::scrub, db_err, params};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,6 +50,8 @@ pub(super) struct Tracker<'a> {
     chat: Uuid,
     turn: Uuid,
     servers: Vec<Server>,
+    /// Tools of the chat's bot that this turn started without.
+    left_out: Vec<Server>,
 }
 
 impl<'a> Tracker<'a> {
@@ -59,14 +61,27 @@ impl<'a> Tracker<'a> {
             chat,
             turn,
             servers: vec![],
+            left_out: vec![],
+        }
+    }
+
+    pub fn leave_out(&mut self, servers: Vec<Server>) {
+        self.left_out = servers;
+        if !self.left_out.is_empty() {
+            self.store();
         }
     }
 
     /// Best effort: a report that cannot be kept must not fail the turn.
     pub fn observe(&mut self, provider: Provider, e: &Value) {
-        if self.takes(provider, e)
-            && let Ok(servers) = serde_json::to_string(&self.servers)
-        {
+        if self.takes(provider, e) {
+            self.store();
+        }
+    }
+
+    fn store(&self) {
+        let servers: Vec<_> = self.servers.iter().chain(&self.left_out).collect();
+        if let Ok(servers) = serde_json::to_string(&servers) {
             let _ = self.db.execute(
                 "INSERT OR REPLACE INTO chat_mcp_servers(chat,turn,servers) VALUES(?,?,?)",
                 params![self.chat.to_string(), self.turn.to_string(), servers],
@@ -144,7 +159,7 @@ fn claude(told: &[Value], tools: &Value) -> Vec<Server> {
         Some(Server {
             source: told["source"].as_str().and_then(|s| line(s, NAME)),
             tools: tools.filter(|_| status == Status::Connected),
-            error: told["error"].as_str().and_then(|e| line(e, ERROR)),
+            error: told["error"].as_str().and_then(|e| line(&scrub(e), ERROR)),
             ..named(&told["name"], status)?
         })
     });
@@ -184,7 +199,7 @@ fn codex(told: &Value) -> Option<Server> {
         _ => Status::Unknown,
     };
     Some(Server {
-        error: error.and_then(|e| line(e, ERROR)),
+        error: error.and_then(|e| line(&scrub(e), ERROR)),
         ..named(&told["name"], status)?
     })
 }

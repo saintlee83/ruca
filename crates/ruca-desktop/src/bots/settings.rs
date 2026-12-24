@@ -88,7 +88,8 @@ impl Desktop {
                     prefs.skip_intro = false;
                 }
             }
-            let memories = &mut self.bot_list.panel.memories;
+            let panel = &mut self.bot_list.panel;
+            let (memories, tools) = (&mut panel.memories, &mut panel.tools);
             for item in &self.bot_list.rows {
                 let bot = &item.bot;
                 ui.push_id(bot.id, |ui| {
@@ -139,6 +140,15 @@ impl Desktop {
                                 memory.show(ui.ctx(), &self.sessions, bot.id);
                             }
                         }
+                        let tools = tools.entry(bot.id).or_default();
+                        let label = if tools.open { "Hide tools" } else { "Tools" };
+                        if controls::ghost_button(ui, true, label).clicked() {
+                            if tools.open {
+                                tools.open = false;
+                            } else {
+                                tools.show(ui.ctx(), &self.sessions, bot);
+                            }
+                        }
                         let hidden = self.settings.hidden_bots.contains(&bot.id.to_string());
                         if controls::ghost_button(
                             ui,
@@ -168,6 +178,9 @@ impl Desktop {
                     });
                     if let Some(memory) = memories.get_mut(&bot.id).filter(|memory| memory.open) {
                         memory.ui(ui, &self.sessions, bot.id, agent.as_ref());
+                    }
+                    if let Some(tools) = tools.get_mut(&bot.id).filter(|tools| tools.open) {
+                        tools.ui(ui, &self.sessions, bot);
                     }
                 });
             }

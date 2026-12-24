@@ -416,7 +416,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         if ruca_workspace::index::activity::closed(self.root.parent().unwrap(), &cwd)? {
-            return Err(io::Error::other("This folder is being deleted"));
+            return Err(io::Error::other(
+                "This folder is being deleted, or its files are being put back. Try again in a moment",
+            ));
         }
         let claim = approval.map(|a| a.fingerprint(&cwd, argv)).transpose()?;
         if let Some(claim) = &claim
@@ -926,6 +928,13 @@ impl Session {
         Ok(())
     }
 
+    /// A stop waits a moment for this session's program to end by itself.
+    fn ends_itself(&self) -> io::Result<()> {
+        self.db
+            .execute_batch("CREATE TABLE IF NOT EXISTS ends_itself(id INTEGER)")
+            .map_err(db_err)
+    }
+
     fn stop_requested(&self) -> io::Result<bool> {
         self.db
             .query_row("SELECT stop FROM session WHERE id=1", [], |row| row.get(0))
@@ -959,6 +968,7 @@ fn detach(command: &mut Command) {
 pub fn run_worker_if_requested() -> bool {
     chat::run_turn_if_requested()
         || chat::schedule::precheck::run_if_requested()
+        || chat::bots::own_tools::launch::run_if_requested()
         || run_pty_worker_if_requested()
 }
 

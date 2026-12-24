@@ -1,0 +1,150 @@
+//! A bot's tools in the real Settings page, on scratch profiles. No agent starts.
+use super::*;
+use crate::bots::tests::{Window, setup, wait};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
+use ruca_sessions::Uuid;
+
+#[track_caller]
+fn shown(h: &mut Window, label: &str) {
+    wait(h, |h| h.query_by_label(label).is_some());
+}
+
+#[track_caller]
+fn click(h: &mut Window, label: &str) {
+    wait(h, |h| {
+        h.query_by_role_and_label(Role::Button, label).is_some()
+    });
+    h.get_by_role_and_label(Role::Button, label)
+        .click_accesskit();
+    h.run_steps(3);
+}
+
+#[track_caller]
+fn retype(h: &mut Window, label: &str, text: &str) {
+    wait(h, |h| {
+        h.query_by_role_and_label(Role::TextInput, label).is_some()
+    });
+    h.get_by_role_and_label(Role::TextInput, label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+fn open(h: &mut Window, bot: Uuid) -> Bot {
+    let ctx = h.ctx.clone();
+    let bot = h.state().sessions.chats().unwrap().bot(bot).unwrap();
+    let app = h.state_mut();
+    app.open_settings(&ctx, Some(crate::settings::Pane::Bots));
+    let tools = app.bot_list.panel.tools.entry(bot.id).or_default();
+    tools.show(&ctx, &app.sessions, &bot);
+    shown(h, "Hide tools");
+    bot
+}
+
+fn disabled(h: &Window, label: &str) -> bool {
+    let node = h.get_by_role_and_label(Role::Button, label);
+    node.accesskit_node().is_disabled()
+}
+
+#[test]
+fn a_tool_is_added_edited_and_removed_after_a_question() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, alpha, _, one, two) = setup(root.path())?;
+    // The project's own settings for Codex, which this bot uses.
+    fs::create_dir(alpha.join(".codex"))?;
+    let own = "[mcp_servers.notes]\nurl = \"https://example.com\"\n";
+    fs::write(alpha.join(".codex/config.toml"), own)?;
+    let chats = h.state().sessions.chats()?;
+    open(&mut h, one);
+    shown(&mut h, "No tools yet.");
+    click(&mut h, "Add a tool");
+    retype(&mut h, "Server name", "notes");
+    let url = "https://mcp.example.com/mcp";
+    retype(&mut h, "Server URL", url);
+    shown(
+        &mut h,
+        "A tool named notes already exists. Choose another name.",
+    );
+    assert!(disabled(&h, "Add"));
+    click(&mut h, "Use notes-2");
+    click(&mut h, "+ Add header");
+    retype(&mut h, "Header 1 name", "X-Key");
+    let from = "Header 1 environment variable";
+    retype(&mut h, from, "sk-pasted");
+    assert!(disabled(&h, "Add"));
+    retype(&mut h, from, "BOT_TOOL_TEST_NOT_SET");
+    shown(&mut h, &not_set("BOT_TOOL_TEST_NOT_SET"));
+    click(&mut h, "Add");
+    wait(&mut h, |h| h.query_by_label("Edit notes-2").is_some());
+    let row = Secret {
+        key: "X-Key".into(),
+        variable: "BOT_TOOL_TEST_NOT_SET".into(),
+    };
+    let saved = Tool {
+        name: "notes-2".into(),
+        server: Server::Url {
+            url: url.into(),
+            headers: vec![row],
+        },
+    };
+    assert_eq!(chats.bot_tools(one)?, [saved]);
+    assert!(chats.bot_tools(two)?.is_empty());
+
+    click(&mut h, "Edit notes-2");
+    h.get_by_label("Run a command").click_accesskit();
+    h.run_steps(3);
+    retype(&mut h, "Executable", "npx");
+    click(&mut h, "+ Add argument");
+    retype(&mut h, "Argument 1", " -y \"a\"");
+    click(&mut h, "+ Add argument");
+    click(&mut h, "Save changes");
+    wait(&mut h, |h| h.query_by_label("npx").is_some());
+    let saved = Tool {
+        name: "notes-2".into(),
+        server: Server::Command {
+            command: "npx".into(),
+            args: vec![" -y \"a\"".into(), String::new()],
+            env: vec![],
+        },
+    };
+    assert_eq!(chats.bot_tools(one)?, std::slice::from_ref(&saved));
+
+    click(&mut h, "Remove… notes-2");
+    shown(
+        &mut h,
+        "Zebra can no longer use notes-2. You can add it again any time.",
+    );
+    click(&mut h, "Cancel");
+    assert_eq!(chats.bot_tools(one)?, [saved]);
+    click(&mut h, "Remove… notes-2");
+    click(&mut h, "Remove");
+    shown(&mut h, "No tools yet.");
+    assert!(chats.bot_tools(one)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_agent_that_takes_none_says_so() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, alpha, ..) = setup(root.path())?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Gem".into(),
+        purpose: "Test".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let chats = h.state().sessions.chats()?;
+    let bot = chats.register_bot(&alpha, Provider::Gemini, role)?;
+    h.state_mut().bot_list.invalidate();
+    open(&mut h, bot);
+    shown(
+        &mut h,
+        "Gemini cannot be given tools for one bot. Gem starts without them.",
+    );
+    assert!(h.query_by_label("Add a tool").is_none());
+    Ok(())
+}

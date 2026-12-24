@@ -1,0 +1,317 @@
+//! Putting a snapshot back. Every file it replaces or deletes is copied first, and goes back when
+//! something fails on the way.
+use super::*;
+
+/// The files as they are on disk, by what other names could reach them: on some systems a name in
+/// other letters is the same file.
+pub(super) struct OtherNames(BTreeSet<Vec<u8>>);
+
+#[cfg(unix)]
+fn known_by(dir: &Dir, path: &[u8]) -> Option<Vec<u8>> {
+    use cap_std::fs::MetadataExt;
+    let meta = dir.symlink_metadata(local(path).ok()?).ok()?;
+    // Hard links are files of their own here.
+    (meta.nlink() == 1).then(|| format!("{}:{}", meta.dev(), meta.ino()).into())
+}
+
+#[cfg(not(unix))]
+fn known_by(dir: &Dir, path: &[u8]) -> Option<Vec<u8>> {
+    let path = local(path).ok()?;
+    dir.symlink_metadata(path).ok()?;
+    Some(path.to_str()?.to_lowercase().into())
+}
+
+impl OtherNames {
+    pub fn of<'a>(dir: &Dir, paths: impl Iterator<Item = &'a [u8]>) -> Self {
+        Self(paths.filter_map(|path| known_by(dir, path)).collect())
+    }
+
+    pub fn has(&self, dir: &Dir, path: &[u8]) -> bool {
+        known_by(dir, path).is_some_and(|name| self.0.contains(&name))
+    }
+}
+
+/// Makes sure that the way to a file leads through no link.
+fn check_parents(dir: &Dir, path: &[u8]) -> io::Result<()> {
+    for folder in parents(path) {
+        match dir.symlink_metadata(local(folder)?) {
+            Ok(meta) if meta.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "{} is no longer a folder",
+                    String::from_utf8_lossy(folder)
+                )));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
+    check_parents(dir, path)?;
+    let at = local(path)?;
+    // Not the file that was meant: undoing comes here for one that never got into its place.
+    if dir.symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    match dir.remove_file(at) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => (),
+    }
+    // Git knows no empty folders. One that holds something stays.
+    let mut folders: Vec<_> = parents(path).collect();
+    while let Some(folder) = folders.pop() {
+        if dir.remove_dir(local(folder)?).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Puts the file, or link, at `from` in this place, whole or not at all.
+fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
+    check_parents(dir, path)?;
+    let at = local(path)?;
+    let folder = at.parent().unwrap_or(Path::new(""));
+    if !folder.as_os_str().is_empty() {
+        dir.create_dir_all(folder)?;
+    }
+    if dir.symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
+        return Err(invalid(
+            "a folder with other files is in its place. Move that folder first",
+        ));
+    }
+    let new = folder.join(format!(".ruca-{}", Uuid::new_v4()));
+    let written = (|| {
+        if kind == LINK {
+            #[cfg(unix)]
+            dir.symlink_contents(fs::read_link(from)?, &new)?;
+        } else {
+            let mut from = File::open(from)?;
+            let mut to = dir.create(&new)?;
+            io::copy(&mut from, &mut to)?;
+            let permissions = from.metadata()?.permissions();
+            to.set_permissions(cap_std::fs::Permissions::from_std(permissions))?;
+        }
+        dir.rename(&new, dir, at)
+    })();
+    if written.is_err() {
+        let _ = dir.remove_file(&new);
+    }
+    written
+}
+
+/// Deletes first, since a file can be where a folder was.
+fn apply(dir: &Dir, changes: &[Change], from: &Path, all: bool) -> io::Result<()> {
+    let mut failed = Ok(());
+    for puts in [false, true] {
+        for change in changes.iter().filter(|c| c.then.is_some() == puts) {
+            let done = match &change.then {
+                None => delete(dir, &change.path),
+                Some((kind, _)) => {
+                    local(&change.path).and_then(|at| put(dir, &change.path, kind, &from.join(at)))
+                }
+            };
+            if let Err(e) = done
+                && failed.is_ok()
+            {
+                let path = String::from_utf8_lossy(&change.path);
+                failed = Err(io::Error::new(e.kind(), format!("{path}: {e}")));
+                if !all {
+                    return failed;
+                }
+            }
+        }
+    }
+    failed
+}
+
+/// The files are back. Until this is finished, they can still be as they were before.
+pub struct Restored<'a> {
+    snapshots: &'a Snapshots,
+    changes: Vec<Change>,
+    before: PathBuf,
+}
+
+impl Restored<'_> {
+    /// Leaves the files as they were before the snapshot was put back.
+    pub fn undo(self) -> io::Result<()> {
+        let back: Vec<_> = self
+            .changes
+            .into_iter()
+            .map(|c| Change {
+                path: c.path,
+                now: c.then,
+                then: c.now,
+            })
+            .collect();
+        let undone = self
+            .snapshots
+            .dir()
+            .and_then(|dir| apply(&dir, &back, &self.before, true));
+        match undone {
+            Ok(()) => {
+                let _ = fs::remove_dir_all(&self.before);
+                Ok(())
+            }
+            Err(e) => Err(io::Error::other(format!(
+                "Not all files could be put back as they were ({e}). Copies of them are in {}.",
+                self.before.display()
+            ))),
+        }
+    }
+
+    /// Where the replaced and deleted files stay for 30 days, if there were any.
+    pub fn finish(self) -> Option<PathBuf> {
+        if self.changes.iter().all(|c| c.now.is_none()) {
+            let _ = fs::remove_dir_all(&self.before);
+            return None;
+        }
+        let kept = self.before.with_extension("");
+        Some(match fs::rename(&self.before, &kept) {
+            Ok(()) => kept,
+            Err(_) => self.before,
+        })
+    }
+}
+
+impl Snapshots {
+    /// The new content of every file, ready to be moved into its place.
+    fn stage(&self, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
+        let mut ids = String::new();
+        let puts: Vec<_> = changes
+            .iter()
+            .filter_map(|c| Some((&c.path, c.then.as_ref()?)))
+            .collect();
+        for (_, (_, id)) in &puts {
+            ids += id;
+            ids.push('\n');
+        }
+        let (contents, _) = output(
+            self.own().args(["cat-file", "--batch"]),
+            ids.as_bytes(),
+            self.until,
+        )?;
+        let mut contents = BufReader::new(contents);
+        for (path, (kind, id)) in puts {
+            let mut head = String::new();
+            contents.read_line(&mut head)?;
+            let size = head
+                .trim_end()
+                .strip_prefix(&format!("{id} blob "))
+                .and_then(|size| size.parse::<u64>().ok())
+                .ok_or_else(|| invalid(GONE))?;
+            let at = local(path)?;
+            let new = to.join(at);
+            directory(new.parent().unwrap())?;
+            let mut content = contents.by_ref().take(size);
+            if kind == LINK {
+                #[cfg(unix)]
+                {
+                    let mut target = vec![];
+                    content.read_to_end(&mut target)?;
+                    std::os::unix::fs::symlink(local(&target)?, &new)?;
+                }
+            } else {
+                let mut file = File::create(&new)?;
+                if io::copy(&mut content, &mut file)? != size {
+                    return Err(ErrorKind::UnexpectedEof.into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut mode = file.metadata()?.permissions().mode();
+                    // Who else may read it is not in the snapshot, so the file of now says it.
+                    if let Ok(now) = dir.symlink_metadata(at)
+                        && now.is_file()
+                    {
+                        use cap_std::fs::PermissionsExt;
+                        mode = now.permissions().mode();
+                    }
+                    mode &= !0o111;
+                    if kind == "100755" {
+                        mode |= (mode & 0o444) >> 2;
+                    }
+                    file.set_permissions(fs::Permissions::from_mode(mode))?;
+                }
+            }
+            contents.read_exact(&mut [0])?;
+        }
+        #[cfg(not(unix))]
+        let _ = dir;
+        Ok(())
+    }
+
+    /// Copies of the files that get replaced or deleted.
+    fn copy(&self, dir: &Dir, changes: &[Change], to: &Path) -> io::Result<()> {
+        let copies = Dir::open_ambient_dir(to, cap_std::ambient_authority())?;
+        for change in changes {
+            let Some((kind, _)) = &change.now else {
+                continue;
+            };
+            let at = local(&change.path)?;
+            check_parents(dir, &change.path)?;
+            directory(to.join(at).parent().unwrap())?;
+            if kind == LINK {
+                #[cfg(unix)]
+                copies.symlink_contents(dir.read_link_contents(at)?, at)?;
+            } else {
+                dir.copy(at, &copies, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the snapshot back as `shown`, all of it or nothing.
+    pub fn restore(&self, name: Uuid, shown: &Plan) -> io::Result<Restored<'_>> {
+        let dir = self.dir()?;
+        let staged = self.place.join("staged");
+        match fs::remove_dir_all(&staged) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => directory(&staged)?,
+        }
+        let folder = self.folder.file_name().unwrap_or_default();
+        // A dot of its own name would be taken for the ending.
+        let folder = folder.to_string_lossy().replace('.', "-");
+        let before = self
+            .place
+            .join("before")
+            .join(format!("{folder}-{}{UNFINISHED}", Uuid::new_v4()));
+        directory(&before)?;
+        let ready = (|| {
+            self.stage(&dir, &shown.changes, &staged)?;
+            self.copy(&dir, &shown.changes, &before)
+        })();
+        // Also when that failed, since a file that is gone is a reason.
+        let same = self.plan(name).map(|now| now.same(shown));
+        let ready = match same {
+            Ok(false) => Err(invalid(
+                "The files in this workspace changed since you were asked. Nothing was changed. Choose Rewind to here again to see what it would do now.",
+            )),
+            Ok(true) => ready,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = ready {
+            let _ = fs::remove_dir_all(&before);
+            let _ = fs::remove_dir_all(&staged);
+            return Err(e);
+        }
+        let applied = apply(&dir, &shown.changes, &staged, false);
+        let _ = fs::remove_dir_all(&staged);
+        let restored = Restored {
+            snapshots: self,
+            changes: shown.changes.clone(),
+            before,
+        };
+        let Err(e) = applied else {
+            return Ok(restored);
+        };
+        let failed = format!("The files could not be put back ({e}).");
+        Err(io::Error::other(match restored.undo() {
+            Ok(()) => format!("{failed} Nothing was changed."),
+            Err(undo) => format!("{failed} {undo}"),
+        }))
+    }
+}
