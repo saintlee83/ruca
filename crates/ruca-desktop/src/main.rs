@@ -3347,20 +3347,28 @@ impl Desktop {
             return;
         }
         if self.watched != self.workspace {
-            // Asked once per workspace: one that cannot be watched is refreshed by hand.
             self.watched.clone_from(&self.workspace);
             self.watch = self
                 .workspace
                 .as_ref()
-                .and_then(|root| watch::Watch::start(ctx, root).ok());
+                .map(|root| watch::Watch::start(ctx, root));
+        }
+        let root = self.workspace.as_deref();
+        if let Some(watch) = &mut self.watch {
+            watch.look(ctx, || {
+                let explorer = self.explorer.iter().flat_map(|e| e.shown());
+                explorer.chain(self.pictures.keys().cloned()).collect()
+            });
+        }
+        for (_, watch) in self.folder_tools.watches(root) {
+            watch.look(ctx, Vec::new);
         }
         let outer = self.watch.as_ref();
-        let attached = self.folder_tools.watches(self.workspace.as_deref());
         // At most once a second, however many files change.
         let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
         if !wait.is_zero() {
             if outer.is_some_and(watch::Watch::pending)
-                || attached.clone().any(|(_, watch)| watch.pending())
+                || self.folder_tools.watches(root).any(|(_, w)| w.pending())
             {
                 ctx.request_repaint_after(wait);
             }
@@ -3368,6 +3376,7 @@ impl Desktop {
         }
         // Drain every flag even when one edit was observed by several watchers.
         let workspace_changed = outer.is_some_and(watch::Watch::take);
+        let attached = self.folder_tools.watches(root);
         let changed: Vec<_> = attached.filter(|(_, watch)| watch.take()).collect();
         if workspace_changed || !changed.is_empty() {
             self.watched_at = std::time::Instant::now();

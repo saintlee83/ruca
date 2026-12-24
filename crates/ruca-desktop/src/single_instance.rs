@@ -7,17 +7,23 @@ use crate::{
 };
 #[cfg(windows)]
 use ruca_sessions::desktop::WINDOW;
-use ruca_sessions::desktop::{ANSWER_LIMIT, prepare};
+use ruca_sessions::desktop::{ANSWER_LIMIT, LAUNCH, prepare};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 const REQUEST_LIMIT: u64 = 64 * 1024;
+/// How often the folder is looked at for a request.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +35,9 @@ struct Request {
 pub(crate) struct Instance {
     _lock: fs::File,
     pub(crate) requests: PathBuf,
-    watch: Option<Watch>,
+    /// The folder holds a request, or may from before this window looked.
+    waiting: Arc<AtomicBool>,
+    pub(crate) watch: Option<Watch>,
     pub(crate) commands: Box<cli_requests::Requests>,
     opening: VecDeque<Open>,
 }
@@ -74,6 +82,7 @@ pub(crate) fn claim(
                 return Ok(Claim::Owner(Instance {
                     _lock: lock,
                     requests,
+                    waiting: Arc::new(AtomicBool::new(true)),
                     watch: None,
                     commands: Default::default(),
                     opening: VecDeque::new(),
@@ -129,7 +138,7 @@ fn send(requests: &Path, open: Option<Open>) -> io::Result<PathBuf> {
     }
     let mut partial = tempfile::NamedTempFile::new_in(requests)?;
     partial.write_all(&bytes)?;
-    let path = requests.join(format!("{}.json", ruca_sessions::Uuid::new_v4()));
+    let path = requests.join(format!("{}.{LAUNCH}", ruca_sessions::Uuid::new_v4()));
     partial.persist_noclobber(&path)?;
     Ok(path)
 }
@@ -161,9 +170,27 @@ impl Instance {
         }
     }
 
-    /// Wake the window for later launches, also while it is idle or hidden.
+    /// Wake the window for requests, also while it is idle or hidden. A thread looks at the
+    /// folder, as a busy macOS tells of a new file many seconds late and Linux can refuse to
+    /// tell at all. The watch stays for a hidden window, whose timers macOS may stretch.
     pub(crate) fn listen(&mut self, ctx: &egui::Context) {
-        self.watch = Watch::start(ctx, &self.requests).ok();
+        self.watch = Some(Watch::start(ctx, &self.requests));
+        let waiting = Arc::downgrade(&self.waiting);
+        let (requests, ctx) = (self.requests.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(LOOK_EVERY);
+                // The window is gone.
+                let Some(waiting) = waiting.upgrade() else {
+                    return;
+                };
+                // Said again until the window took it, so no request is forgotten.
+                if ruca_sessions::desktop::waiting(&requests) {
+                    waiting.store(true, Ordering::Relaxed);
+                    ctx.request_repaint();
+                }
+            }
+        });
         self.commands.waiting = true;
         // Requests can already be waiting from before the watch.
         self.accept();
@@ -175,7 +202,7 @@ impl Instance {
         for entry in fs::read_dir(&self.requests).into_iter().flatten().flatten() {
             let path = entry.path();
             let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || path.extension().is_none_or(|e| e != "json") {
+            if !meta.is_file() || path.extension().is_none_or(|e| e != LAUNCH) {
                 continue;
             }
             // Its launch was killed: a live one would have withdrawn it by now.
@@ -214,14 +241,8 @@ impl Desktop {
             ctx.request_repaint();
             return;
         }
-        let look = match &instance.watch {
-            Some(watch) => watch.take(),
-            None => {
-                // The system refused a watch, for example at its inotify limit.
-                ctx.request_repaint_after(Duration::from_millis(500));
-                true
-            }
-        };
+        let told = instance.watch.as_ref().is_some_and(Watch::take);
+        let look = instance.waiting.swap(false, Ordering::Relaxed) || told;
         instance.commands.waiting |= look;
         if look && instance.accept() {
             bring_forward(ctx);

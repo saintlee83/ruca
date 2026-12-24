@@ -10,6 +10,8 @@ use std::{
 };
 
 const SHORT: Duration = Duration::from_millis(300);
+/// For a launch that a window on a busy machine answers.
+const LONG: Duration = Duration::from_secs(60);
 
 fn owned(claim: Claim) -> Option<Instance> {
     match claim {
@@ -29,6 +31,15 @@ fn waiting(profile: &Path) -> usize {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|e| e == "json"))
         .count()
+}
+
+/// Have the window wait for requests as on a system that never tells of a new file.
+fn listen_untold(h: &mut egui_kittest::Harness<'_, Desktop>, profile: &Path) -> io::Result<()> {
+    let mut instance = owner(profile)?;
+    instance.listen(&h.ctx);
+    instance.watch = None;
+    h.state_mut().instance = Some(instance);
+    Ok(())
 }
 
 /// Answer until `launch` has ended, as the window does on each wake.
@@ -195,15 +206,13 @@ fn a_later_launch_raises_the_window_and_opens_its_folder() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
     let profile = h.state().store.profile_dir().to_owned();
-    let mut instance = owner(&profile)?;
-    instance.listen(&h.ctx);
-    h.state_mut().instance = Some(instance);
+    listen_untold(&mut h, &profile)?;
     h.state_mut().page = Page::Settings;
     let folder = ruca_workspace::canonical_path(root.path())?.join("second");
     fs::create_dir(&folder)?;
     let open = Open::Path(folder.clone());
-    let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
-    // Only the watch wakes an idle window: `accept` is not called directly here.
+    let launch = thread::spawn(move || claim(&profile, Some(&open), LONG, false));
+    // The window finds the request itself: `accept` is not called directly here.
     let mut raised = false;
     while !launch.is_finished() {
         h.run_steps(1);
@@ -340,9 +349,7 @@ fn a_later_launch_hands_over_a_file_and_a_link() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
     let profile = h.state().store.profile_dir().to_owned();
-    let mut instance = owner(&profile)?;
-    instance.listen(&h.ctx);
-    h.state_mut().instance = Some(instance);
+    listen_untold(&mut h, &profile)?;
     let folder = h.state().workspace.clone().unwrap();
     fs::write(folder.join("later.md"), "# Later")?;
     for (open, shown) in [
@@ -350,8 +357,8 @@ fn a_later_launch_hands_over_a_file_and_a_link() -> io::Result<()> {
         (Open::argument("ruca://x\u{202e}<b>".as_ref()), false),
     ] {
         let profile = profile.clone();
-        let launch = thread::spawn(move || claim(&profile, Some(&open), ANSWER_LIMIT, false));
-        let until = Instant::now() + Duration::from_secs(60);
+        let launch = thread::spawn(move || claim(&profile, Some(&open), LONG, false));
+        let until = Instant::now() + 2 * LONG;
         let done = |h: &egui_kittest::Harness<'_, Desktop>| match shown {
             true => {
                 matches!(h.state().front_tab(), Some(crate::Tab::File(p)) if p == Path::new("later.md"))
