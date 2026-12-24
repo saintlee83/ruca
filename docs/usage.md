@@ -68,7 +68,7 @@ ruca terminal set-pane-title --title "Tests"
 ruca terminal close --terminal "$RUCA_TERMINAL_HANDLE"
 ```
 
-`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned.
+`ruca open` starts the app without taking the focus. The other commands need it to be running. A tab opens behind the one you use unless you add `--focus`. Without `--terminal`, a command acts on the pane last used in the workspace that contains the current directory. `terminal close` refuses a terminal that is still working or whose tab is pinned. The terminal commands also reach a workspace you have not opened since Ruca started. They do not open it or start an ended program again. An archived workspace has to be restored first.
 
 For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](../BUILD.md) · [CLI commands](../crates/ruca-cli/README.md)
 
@@ -163,12 +163,12 @@ Pick a model and, for supported Codex conversations, a reasoning effort. **Chat 
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
-In **Ask for approval** and **Accept edits**, an MCP server that Codex uses can ask you for something. A card over the composer names the server and waits for you, also when you close the window and come back.
+An MCP server that Claude or Codex uses can ask you for something while the agent works on a message from the desktop. With Codex this needs **Ask for approval** or **Accept edits**; with Claude any mode does. A card over the composer names the server and waits for you, also when you close the window and come back.
 
 - **A form** shows the server's fields with their limits. **Submit** sends it once every field fits. Ruca does not keep what you entered in the chat, but the server gets it, so do not enter passwords or keys.
-- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer.
+- **A page** shows the site and the full address. Your browser opens it only when you choose **Open page**. Ruca offers only `https` addresses, and `http` ones on this computer. If a server tells Claude that the page is done before you opened it, the card says so and offers **Continue** instead.
 
-**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends or the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call.
+**Decline** tells the server no. **Dismiss** closes the card without a decision. The card also goes away when the server's tool ends, when the server takes the request back from Claude, or when the turn is over. If Ruca cannot show a request in full, it declines it and the chat says why. When Codex itself wants to use a server's tool, the card asks you to **Allow** or **Deny** that one call. Nobody can answer in a turn that was started another way, such as by a bot or an automation, so Claude tells the server there that the request was cancelled.
 
 In the same Claude turns a subagent that is running has a **Stop** button, in its row and in the list of running subagents. It stops that subagent only: the turn and the other subagents go on, and so do background subagents that the stopped one had started.
 
