@@ -203,7 +203,7 @@ mod tests {
         )?;
         let listed = || -> Vec<String> {
             let found = super::super::listing(Some(&home), None);
-            found.into_iter().map(|skill| skill.name).collect()
+            found.skills.into_iter().map(|skill| skill.name).collect()
         };
         assert_eq!(listed(), ["more", "one", "usual"]);
         // One path need not be in a list.

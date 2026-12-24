@@ -168,7 +168,11 @@ pub fn file(store: &Store, action: FileAction, json: bool) -> io::Result<()> {
         FileAction::Diff { target, staged } => (target, Some(staged), None, None),
     };
     let (worktree, path) = target.find(store)?;
-    let mut opened = json!({"worktree": worktree, "relativePath": path, "opened": true});
+    let mut opened = json!({
+        "worktree": worktree.to_string_lossy(),
+        "relativePath": path.to_string_lossy(),
+        "opened": true,
+    });
     let focus = target.focus;
     let done = ask(
         store,
