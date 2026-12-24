@@ -101,6 +101,11 @@ fn a_hook_reports_its_own_terminal_and_ends_with_the_agent() -> io::Result<()> {
     let file = session.directory.join(REPORT);
     let line = format!("working {} claude\n", agent.0.id());
     assert_eq!(fs::read_to_string(&file)?, line);
+    let line = format!("{} \n", agent.0.id());
+    assert_eq!(
+        fs::read_to_string(session.directory.join(CONVERSATION))?,
+        line
+    );
     assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
     // A window opened later knows the state, but it is no news.
     let mut later = Reports::default();
@@ -168,7 +173,10 @@ fn copilot_waits_only_when_it_asks_the_user() -> io::Result<()> {
         report.state
     };
     let notice = |kind: &str| {
-        format!(r#"{{"hook_event_name":"Notification","notification_type":"{kind}"}}"#)
+        let id = Uuid::new_v4();
+        format!(
+            r#"{{"session_id":"{id}","hook_event_name":"Notification","notification_type":"{kind}"}}"#
+        )
     };
     // A release that ignores the matcher runs the hook for these too.
     assert_eq!(said(State::Working, "{}"), State::Working);
@@ -189,6 +197,75 @@ fn copilot_waits_only_when_it_asks_the_user() -> io::Result<()> {
     let error = |recoverable| format!(r#"{{"error":{{}},"recoverable":{recoverable}}}"#);
     assert_eq!(said(State::Done, &error(true)), State::Working);
     assert_eq!(said(State::Done, &error(false)), State::Done);
+    agent.kill();
+    Ok(())
+}
+
+#[test]
+fn a_hook_names_the_conversation_the_user_has_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().canonicalize()?;
+    let session = session(&profile)?;
+    set_script(&profile, true)?;
+    let mut agent = Agent::start(&profile, &session)?;
+    let mut reports = Reports::default();
+    let [first, second, foreign] = [(); 3].map(|()| Uuid::new_v4());
+    let open = |reports: &Reports| reports.current().and_then(|report| report.conversation);
+    // As claude 2.1.358 writes them.
+    let event = |id: Uuid, rest: &str| {
+        format!(r#"{{"session_id":"{id}","transcript_path":"/p/{id}.jsonl","cwd":"/p",{rest}}}"#)
+    };
+    let start = r#""hook_event_name":"SessionStart","source":"startup""#;
+    agent.runs(State::Idle, &event(first, start));
+    reports.poll(&session);
+    assert_eq!(
+        (state(&reports), open(&reports)),
+        (Some(State::Idle), Some(first))
+    );
+    // The end of a turn is still its end, and what a tool was given is not the agent's.
+    let input = format!(r#""tool_input":{{"session_id":"{foreign}"}}"#);
+    agent.runs(State::Working, &event(first, &input));
+    agent.runs(State::Done, &event(first, r#""background_tasks":[]"#));
+    reports.poll(&session);
+    assert_eq!(
+        (state(&reports), open(&reports)),
+        (Some(State::Done), Some(first))
+    );
+    // A subagent's question comes with the user's conversation.
+    agent.runs(State::Waiting, &event(first, r#""agent_id":"a1""#));
+    reports.poll(&session);
+    assert_eq!(
+        (state(&reports), open(&reports)),
+        (Some(State::Waiting), Some(first))
+    );
+    let clear = r#""hook_event_name":"SessionStart","source":"clear""#;
+    agent.runs(State::Idle, &event(second, clear));
+    reports.poll(&session);
+    assert_eq!(open(&reports), Some(second));
+    // One opened later hears of it too.
+    let mut later = Reports::default();
+    later.poll(&session);
+    assert_eq!(open(&later), Some(second));
+    // What names another process, or no ID, changes nothing.
+    let file = session.directory.join(CONVERSATION);
+    let pid = agent.0.id();
+    for text in [
+        format!("1 {foreign}\n"),
+        format!("{pid} {foreign}"),
+        format!("{pid} ../{foreign}\n"),
+        String::new(),
+    ] {
+        fs::write(&file, text)?;
+        fs::write(
+            session.directory.join(REPORT),
+            format!("done {pid} claude\n"),
+        )?;
+        assert_eq!(reports.poll(&session), Some(true));
+        assert_eq!(open(&reports), Some(second));
+        let mut later = Reports::default();
+        later.poll(&session);
+        assert_eq!(open(&later), None);
+    }
     agent.kill();
     Ok(())
 }

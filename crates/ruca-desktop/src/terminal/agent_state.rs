@@ -2,6 +2,7 @@
 
 use super::Terminal;
 use ruca_sessions::{
+    Uuid,
     agent_report::{Reports, State, TERMINAL_AGENT},
     resources,
 };
@@ -128,6 +129,16 @@ impl Terminal {
         self.agent()
             .or(by_hand.map(|_| TERMINAL_AGENT))
             .or(reported.map(|report| report.agent))
+    }
+
+    /// The conversation Claude Code says it has open here. One that another agent runs is not
+    /// the pane's.
+    pub(super) fn told_conversation(&self) -> Option<Uuid> {
+        let report = self.reported.reports.current()?;
+        let own = self.agent().is_none_or(|agent| agent == report.agent);
+        report
+            .conversation
+            .filter(|_| own && report.agent == "claude" && self.reported.on && !self.ended)
     }
 
     pub(crate) fn follow_agent(&mut self, on: bool) {

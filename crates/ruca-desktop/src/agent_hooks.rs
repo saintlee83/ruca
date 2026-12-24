@@ -300,11 +300,11 @@ impl Desktop {
                 "Show when agents are working, waiting or done. For this Ruca adds its own \
                  entries to the hooks in {claude}/settings.json and {gemini}/settings.json, and \
                  a file of its own, {copilot}/hooks/ruca.json. In Ruca’s terminals they tell \
-                 Ruca what Claude Code, Gemini and Copilot are doing, and never what you or \
-                 they wrote. Elsewhere they do nothing. Turning this off removes them for every \
-                 Ruca profile. OpenCode started in a new terminal gets a plugin of Ruca’s that \
-                 does the same, without a change to its config. Codex says it by itself, also \
-                 with this off."
+                 Ruca what Claude Code, Gemini and Copilot are doing and in which conversation, \
+                 never what you or they wrote. Elsewhere they do nothing. Turning this off \
+                 removes them for every Ruca profile. OpenCode started in a new terminal gets a \
+                 plugin of Ruca’s that does the same, without a config change. Codex says it by \
+                 itself, also with this off."
             ),
         );
         if let Some(problem) = &self.agent_hooks.problem {
