@@ -35,7 +35,6 @@ fn readable(raw: Value, reads: &dyn Fn(Value) -> bool) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::*;
 
     #[test]
     fn a_value_this_version_cannot_read_costs_no_other_setting() -> io::Result<()> {

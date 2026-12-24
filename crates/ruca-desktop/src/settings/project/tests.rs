@@ -183,6 +183,7 @@ fn a_page_left_while_it_is_saved_keeps_what_was_typed_last() -> io::Result<()> {
     let mark = serde_json::from_value(serde_json::json!({"glyph": " A"}))?;
     h.state_mut().settings.project_marks.insert(key, mark);
     open(&mut h, &project);
+    page(&mut h).name = "Spaced".into();
     h.state_mut().leave_project_page(&ctx);
     project_saved(&mut h);
 
