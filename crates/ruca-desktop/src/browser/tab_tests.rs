@@ -290,3 +290,26 @@ fn browser_settings_returns_to_the_tab_that_opened_it() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_closed_link_tab_loads_its_web_address_again_and_gives_up_a_preview() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("page.html");
+    std::fs::write(&file, "<p>page</p>")?;
+    let ctx = egui::Context::default();
+    let mut browser = Browser::default();
+    let url = "https://links.example/a";
+    browser.restore(url);
+    // Its page was loaded before the tab closed. `embed` ends a closed tab on every frame.
+    browser.page.wanted = None;
+    browser.end();
+    browser.end();
+    assert_eq!(browser.page.wanted.as_ref().map(Url::as_str), Some(url));
+    browser.open_file(root.path(), &file, &ctx)?;
+    assert!(browser.wants_front());
+    browser.end();
+    assert!(browser.address().is_none() && browser.local_root.is_none());
+    assert!(browser.url.is_empty() && browser.page.wanted.is_none());
+    Ok(())
+}

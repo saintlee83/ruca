@@ -252,8 +252,15 @@ fn is_local(url: &Url, rewritten: bool) -> bool {
 fn may_visit(target: &str, local: bool) -> bool {
     match Url::parse(target) {
         Ok(url) if is_local(&url, cfg!(windows)) => local,
-        _ => !local && address(target).is_ok(),
+        _ => !local && (address(target).is_ok() || inline(target)),
     }
+}
+
+/// Whether `target` is a document a web page made itself, as the frames it writes are.
+// shortcut: a frame's `data:` address stays refused, as wry does not say whether a frame asks and
+// a page that goes there would keep the address of the one that sent it.
+fn inline(target: &str) -> bool {
+    matches!(target, "about:blank" | "about:srcdoc") || target.starts_with("blob:")
 }
 
 /// Whether the page in view has to make way for a view of its own before `url` loads, which
@@ -278,10 +285,16 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
         _ => (host, false),
     };
     let scheme = !port && host.contains(':') && !host.starts_with('[');
-    if input.is_empty() || input.contains("://") || scheme {
+    let spaced = input.contains(char::is_whitespace);
+    let link = input
+        .split_once("://")
+        .is_some_and(|(name, _)| !name.contains([' ', ':']));
+    // `TypeError: x is not a function` and `site:example.org words` are searches. What could
+    // hold a password is not.
+    let words = spaced && !input.contains('@') && !input.to_ascii_lowercase().starts_with("data:");
+    if input.is_empty() || link || scheme && !words {
         return address(input);
     }
-    let spaced = input.contains(char::is_whitespace);
     let local = matches!(name, "localhost" | "0.0.0.0")
         || name.starts_with('[')
         || name.ends_with(".localhost")
@@ -292,10 +305,13 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
             .rsplit('.')
             .next()
             .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()));
-    // `intranet/docs`: a single name with a path still navigates.
+    // `intranet/docs`: a single name with a path still navigates. `why?` and `24/7` are words.
+    let rest = &input[host.len()..];
+    let path = name.contains(|c: char| c.is_ascii_alphabetic())
+        && (rest.starts_with('/') || rest.len() > 1);
     let named = !name.is_empty()
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && (input.len() > host.len() || port);
+        && (path || port);
     if !spaced && (local || named) {
         return address(&format!("http://{input}"));
     }
@@ -438,6 +454,8 @@ pub(crate) struct Page {
     /// The zoom the view was last given.
     zoom: Option<f64>,
     fit: zoom::Fit,
+    /// The first load was stopped or became a download, and the view shows nothing.
+    empty: bool,
 }
 
 /// What the page reports: a link that asked for a window, or an address starting or done
@@ -465,10 +483,14 @@ enum Told {
     Icon(u64, Option<String>),
     Dialog(dialogs::Asked),
     Found(u64, Option<bool>),
+    /// The address of the view changed, with or without a load.
+    Moved(String),
     Failed {
         url: Option<String>,
         domain: String,
         code: isize,
+        /// The address the view goes on showing.
+        shown: Option<String>,
     },
     Crashed,
 }
@@ -521,6 +543,7 @@ impl Page {
                 self.fit = Default::default();
                 self.uploads = Default::default();
                 self.dialogs = Default::default();
+                self.empty = false;
             }
             let local = url.scheme() == LOCAL;
             match (&self.view, place) {
@@ -613,7 +636,9 @@ impl Pages {
             }
             #[cfg(target_os = "macos")]
             {
-                browser.annotate.notes = self.notes.remove(&id).unwrap_or_default();
+                browser
+                    .annotate
+                    .bring_back(self.notes.remove(&id).unwrap_or_default());
             }
             browser
         })
@@ -662,8 +687,7 @@ impl Pages {
         if let Some(url) = &browser.committed
             && url.scheme() == LOCAL
         {
-            let name = unescaped(url.path_segments()?.next_back()?)?;
-            return Some(format!("{name} · Preview"));
+            return preview_name(url);
         }
         #[cfg(target_os = "macos")]
         if let Some(title) = &browser.title {
@@ -685,10 +709,11 @@ impl Pages {
     }
 
     pub fn close(&mut self, id: Uuid) {
-        if let Some(browser) = self.open.remove(&id)
-            && let Some(url) = browser.saved_address()
-        {
-            self.closed.insert(id, url.to_owned());
+        if let Some(browser) = self.open.remove(&id) {
+            if let Some(url) = browser.saved_address() {
+                self.closed.insert(id, url.to_owned());
+            }
+            // A preview's address does not come back, but what the user wrote on it does.
             #[cfg(target_os = "macos")]
             {
                 let mut annotate = browser.annotate;
@@ -862,7 +887,6 @@ impl Browser {
             self.pending = None;
             self.failure = None;
             self.find.changed_page();
-            self.title = None;
             self.error = None;
             self.page.wanted = Some(url.clone());
         }
@@ -907,23 +931,7 @@ impl Browser {
         // What is left here came to a tab out of view.
         self.downloads.poll(|event| downloads::notice(ctx, event));
         if !open {
-            // A closed tab ends its page, sound and all.
-            // A link opened late in this frame can still be waiting to reveal
-            // the workspace browser on the next frame.
-            if !self.reveal {
-                self.local_root = None;
-                self.page.wanted = None;
-            }
-            self.page = Page {
-                wanted: self.page.wanted.take(),
-                ..Page::default()
-            };
-            self.loading = false;
-            self.failure = None;
-            self.find = Default::default();
-            self.annotate.left_page();
-            self.title = None;
-            self.pending = None;
+            self.end();
             return;
         }
         let drawn = self.page.place.take();
@@ -961,6 +969,30 @@ impl Browser {
         if let (Some(native), Some(view)) = (&mut self.page.native, &self.page.view) {
             native.keys(view, place.is_some(), self.find.open);
         }
+    }
+
+    /// A closed tab ends its page, sound and all. Its web address loads when it is reopened.
+    #[cfg(target_os = "macos")]
+    fn end(&mut self) {
+        // A link opened late in this frame can still be waiting to reveal
+        // the workspace browser on the next frame.
+        if !self.reveal {
+            if self.local_root.take().is_some() {
+                self.committed = None;
+                self.url.clear();
+            }
+            self.page.wanted = self.saved_address().and_then(|url| address(url).ok());
+        }
+        self.page = Page {
+            wanted: self.page.wanted.take(),
+            ..Page::default()
+        };
+        self.loading = false;
+        self.failure = None;
+        self.find = Default::default();
+        self.annotate.left_page();
+        self.title = None;
+        self.pending = None;
     }
 
     #[cfg(target_os = "macos")]
@@ -1398,6 +1430,21 @@ fn select_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
     }
 }
 
+/// What a preview of the page at the local address `url` is called.
+fn preview_name(url: &Url) -> Option<String> {
+    let name = unescaped(url.path_segments()?.next_back()?)?;
+    Some(format!("{name} · Preview"))
+}
+
+/// The title of a window that shows `url`: the site, as a page could give itself any name.
+fn window_title(url: &Url) -> String {
+    let preview = is_local(url, cfg!(windows)).then(|| preview_name(url));
+    let name = preview
+        .flatten()
+        .unwrap_or_else(|| url.origin().ascii_serialization());
+    format!("ruca Browser — {name}")
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = String::new();
     let mut start = io::stdin().lock().take(2 * 8194);
@@ -1415,21 +1462,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title(format!(
-            "ruca Browser — {}",
-            url.origin().ascii_serialization()
-        ))
+        .with_title(window_title(&url))
         .build(&events)?;
     let proxy = events.create_proxy();
     // The app lists the downloads. Once it is gone, or its tab, none start.
     let tell = |event| downloads::ask(&event, io::stdout().lock(), io::stdin().lock());
     let local = url.scheme() == LOCAL;
     let (starts, ends) = downloads::handlers(local, ruca_workspace::downloads_dir(), tell);
+    #[cfg(target_os = "macos")]
+    let sheets = std::rc::Rc::new(dialogs::native::Sheets::default());
+    #[cfg(target_os = "macos")]
+    let asking = sheets.clone();
     let builder = private(&url, root, starts, ends)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_on_page_load_handler(move |_, s| {
-            if let Ok(u) = address(&s) {
-                let _ = proxy.send_event(u.origin().ascii_serialization());
+        .with_on_page_load_handler(move |event, s| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, wry::PageLoadEvent::Started) {
+                sheets.new_page();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = event;
+            if let Ok(u) = Url::parse(&s)
+                && may_visit(&s, local)
+                && !inline(&s)
+            {
+                let _ = proxy.send_event(window_title(&u));
             }
         });
     #[cfg(target_os = "linux")]
@@ -1444,11 +1501,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if url.scheme() == LOCAL {
         without_peers(&webview);
     }
+    #[cfg(target_os = "macos")]
+    let asked = dialogs::native::RucaBrowserDialogs::install(&webview, move |view, asked| {
+        asking.ask(view, asked);
+    });
     events.run(move |event, _, flow| {
         let _ = &webview;
+        // WebKit holds its delegate weakly.
+        #[cfg(target_os = "macos")]
+        let _ = &asked;
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(origin) => window.set_title(&format!("ruca Browser — {origin}")),
+            Event::UserEvent(title) => window.set_title(&title),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -1584,6 +1648,24 @@ mod tests {
         assert!(!may_visit(&format!("file://{}", outside.display()), local));
         assert!(may_visit("https://example.org/", web));
         assert!(!may_visit(page.as_str(), web));
+        // A web page's own frames have no web address. A local page still has no frames.
+        for made in [
+            "about:blank",
+            "about:srcdoc",
+            "blob:https://example.org/12b96204",
+        ] {
+            assert!(may_visit(made, web) && !may_visit(made, local), "{made}");
+        }
+        for other in ["about:config", "data:text/html,hi", "javascript:alert(1)"] {
+            assert!(!may_visit(other, web), "{other}");
+        }
+        // A window of its own is named by the file or the site, not by a page's own words.
+        assert_eq!(window_title(&page), "ruca Browser — my page.html · Preview");
+        let site = Url::parse("https://example.org:8443/a?b").unwrap();
+        assert_eq!(
+            window_title(&site),
+            "ruca Browser — https://example.org:8443"
+        );
 
         // The bar shows a local page's own address, which is read as it is while its
         // workspace is served and is nothing a user may type otherwise.
@@ -1664,6 +1746,28 @@ mod tests {
             "https://www.google.com/search?q=a+%26+b"
         );
         assert!(typed("", "google").is_err());
+        for words in [
+            "TypeError: x is not a function",
+            "error: failed at https://example.org/a",
+            "site:https://example.org hooks",
+            "why?",
+            "c#",
+            "24/7",
+        ] {
+            let query = typed(words, "duckduckgo").unwrap();
+            assert_eq!(query.host_str(), Some("duckduckgo.com"), "{words}");
+            let asked = query.query_pairs().next().unwrap().1.into_owned();
+            assert_eq!(asked, words);
+        }
+        assert_eq!(at("intranet?q=1"), "http://intranet/?q=1");
+        assert_eq!(at("https://example.org/a b"), "https://example.org/a%20b");
+        for kept in [
+            "https://test:my pwd@example.org",
+            "postgres:me:my pwd@example.org",
+            "data:text/html, hi there",
+        ] {
+            assert!(typed(kept, "google").is_err(), "{kept}");
+        }
     }
 }
 
