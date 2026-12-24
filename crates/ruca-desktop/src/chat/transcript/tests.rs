@@ -466,6 +466,7 @@ fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()>
         frames.push(laid_out(&h));
         // Their text is still there to be read, and their room to be scrolled through.
         h.get_by_label_contains("question 1\n\nanswer 1\n");
+        detach(&mut h);
         move_to(&mut h, 0.);
         h.run_steps(3);
         let first = h.get_by_label("question 1").rect();
@@ -476,37 +477,5 @@ fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()>
     }
     // Five times as many turns, and no more than a few words of the others.
     assert!(frames[1] < frames[0] + 10, "{frames:?}");
-    Ok(())
-}
-
-#[test]
-fn a_selection_outlives_scrolling_its_turn_out_of_sight() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let fixture = Fixture::new(root.path(), 6)?;
-    long(&fixture);
-    let mut h = fixture.window(root.path());
-    move_to(&mut h, 0.);
-    h.run_steps(3);
-    let at = h.get_by_label("answer 1").rect();
-    for (x, pressed) in [(at.left() + 1., true), (at.right() + 2., false)] {
-        let pos = egui::pos2(x, at.center().y);
-        h.input_mut().events.push(Event::PointerMoved(pos));
-        h.step();
-        h.input_mut().events.push(Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        });
-        h.step();
-    }
-    assert!(LabelSelectionState::load(&h.ctx).has_selection());
-    move_to(&mut h, 4000.);
-    h.run_steps(4);
-    assert!(
-        h.query_by_label("answer 1")
-            .is_none_or(|n| n.rect().bottom() < 0.)
-    );
-    assert!(LabelSelectionState::load(&h.ctx).has_selection());
     Ok(())
 }

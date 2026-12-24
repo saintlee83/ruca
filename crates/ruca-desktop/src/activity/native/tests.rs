@@ -385,6 +385,19 @@ fn threads_out_of_sight_are_not_laid_out() -> io::Result<()> {
         assert_eq!(h.state().threads().len(), threads);
         h.get_by_label("Select Thread 0");
         frames.push(h.ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+        // The bell's count goes on with the list closed, and only looks at what is unread.
+        let app = h.state_mut();
+        app.activity_view = false;
+        app.inbox.native.rows.get_mut(&ids[0]).unwrap().unseen = true;
+        assert_eq!(app.threads().iter().filter(|t| t.unread).count(), 1);
+        LOOKUPS.set(0);
+        assert_eq!(app.unread_threads(), 1);
+        assert_eq!(LOOKUPS.get(), 1);
+        // A card goes through the chats of its own workspace alone.
+        let own = app.workspace.clone().unwrap();
+        LOOKUPS.set(0);
+        assert_eq!(app.native_threads(Some(&own)).count(), 0);
+        assert_eq!(LOOKUPS.get(), 0);
     }
     assert!(frames[1] < frames[0] + 10, "{frames:?}");
     Ok(())

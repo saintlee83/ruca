@@ -24,6 +24,18 @@ impl DiffView {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The file whose header stands on `line` of the patch.
+pub(super) fn at(files: &[File], line: usize) -> Option<&File> {
+    #[cfg(test)]
+    LOOKUPS.set(LOOKUPS.get() + 1);
+    files.iter().find(|(header, ..)| *header == line)
+}
+
 pub(super) fn preview(previews: Option<&Path>, path: &str) -> Option<(Icon, &'static str)> {
     let root = previews?;
     let preview = preview_of(Path::new(path))?;

@@ -397,8 +397,13 @@ fn the_inventory_keeps_split_panes_distinct_and_end_only_targets_the_confirmed_i
         second: Box::new(Split::Leaf(second)),
     });
     app.benches.insert(path.clone(), Tabs::new(vec![split], 0));
+    // A workspace without a terminal costs nothing, however many there are.
+    app.benches
+        .insert(root.path().join("quiet"), Tabs::new(vec![Tab::Browser], 0));
+    SEARCHES.set(0);
     let rows = app.resource_inventory();
     assert_eq!(rows.len(), 2);
+    assert_eq!(SEARCHES.get(), 1);
     // The worker records the canonical launch path, including Windows'
     // extended-length prefix. The UI's workspace key is deliberately separate.
     assert_eq!(rows[1].target.cwd, path.join("sub").canonicalize()?);

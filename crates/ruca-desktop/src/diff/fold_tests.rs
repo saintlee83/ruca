@@ -228,3 +228,11 @@ fn compact_display_ids_never_allow_a_different_blob_to_inherit_a_check() {
         assert!(after.viewed.is_empty() && after.folded.is_empty());
     }
 }
+
+#[test]
+fn only_rows_in_view_look_for_the_file_they_head() {
+    let mut h = window(&A.repeat(100), false);
+    header::LOOKUPS.set(0);
+    h.step();
+    assert!((1..60).contains(&header::LOOKUPS.get()));
+}

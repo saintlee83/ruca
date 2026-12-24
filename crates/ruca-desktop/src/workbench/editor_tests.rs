@@ -132,6 +132,9 @@ fn find_and_replace_stay_with_each_visible_editor() -> io::Result<()> {
     command(&mut h, Key::F);
     type_text(&mut h, "abc");
     h.get_by_label("2 found");
+    find::SEARCHES.set(0);
+    h.step();
+    assert_eq!(find::SEARCHES.get(), 1, "one search a frame");
     h.state_mut().find.as_mut().unwrap().replacement = "first".into();
 
     click_source(&mut h, "b.txt");

@@ -134,6 +134,11 @@ impl super::Inbox {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Desktop {
     fn current_chat_id(&self) -> Option<Uuid> {
         if self.page != Page::Workbench {
@@ -150,6 +155,8 @@ impl Desktop {
     }
 
     pub(crate) fn chat_index(&self, workspace: &Path, chat: Uuid) -> Option<usize> {
+        #[cfg(test)]
+        LOOKUPS.set(LOOKUPS.get() + 1);
         let tabs = self.benches.get(workspace)?;
         let matches = |tab: &Tab| match tab {
             Tab::Conversation(id, _) => *id == chat,
@@ -296,12 +303,22 @@ impl Desktop {
         ids.sort_unstable();
         ids.dedup();
         ids.into_iter().filter_map(move |id| {
+            #[cfg(test)]
+            LOOKUPS.set(LOOKUPS.get() + 1);
             let chat = rows.get(&id)?;
             if scope.is_some_and(|path| path != chat.workspace) {
                 return None;
             }
             Some((id, self.chat_index(&chat.workspace, id)?, chat))
         })
+    }
+
+    /// The badge asks on every frame, so a chat's tab is only looked up when it is unread.
+    pub(super) fn unread_chats(&self) -> usize {
+        let rows = self.inbox.native.rows.iter();
+        rows.filter(|(id, chat)| self.inbox.chat_unread(**id, chat))
+            .filter(|(id, chat)| self.chat_index(&chat.workspace, **id).is_some())
+            .count()
     }
 
     pub(crate) fn native_session_marks(&self, workspace: &Path) -> (bool, bool) {

@@ -3081,6 +3081,8 @@ impl Desktop {
         let mut closed = false;
         if let Some(find) = &mut view.find {
             let now = find.found(&doc.text);
+            let asked = |find: &find::Find| (find.query.clone(), find.case, find.word, find.regex);
+            let before = asked(find);
             let step = find.bar(
                 ui,
                 &now,
@@ -3107,7 +3109,12 @@ impl Desktop {
                 Some(Step::Close) => closed = true,
                 None => {}
             }
-            found = find.found(&doc.text);
+            // A search through a large file is slow: not twice for the same question.
+            found = if edited || asked(find) != before {
+                find.found(&doc.text)
+            } else {
+                now
+            };
         }
         let current = view.find.as_ref().and_then(|find| find.current.clone());
         if closed {

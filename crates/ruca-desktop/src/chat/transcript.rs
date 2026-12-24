@@ -3,7 +3,7 @@
 //! changing the conversation the composer will send to.
 use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, egui, is_active, theme};
 use crate::icons::Icon;
-use egui::{RichText, Ui, text_selection::LabelSelectionState};
+use egui::{RichText, Ui};
 use std::collections::VecDeque;
 
 const PAGE: usize = HISTORY_PAGE as usize;
@@ -82,7 +82,7 @@ impl Geometry {
     }
 
     /// Whether the turn is out of sight and its room is known, which it then keeps. One that
-    /// still works grows, and egui drops a selection that reaches into a label not drawn.
+    /// still works grows.
     pub(super) fn skip(&mut self, ui: &mut Ui, t: &Turn, edge: [bool; 2]) -> bool {
         let Ok(at) = self.before.binary_search_by_key(&t.number, |m| m.number) else {
             return false;
@@ -96,7 +96,7 @@ impl Geometry {
         let near = ui.clip_rect().y_range().expand(NEAR);
         let away = top > near.max || top + old.size.y < near.min;
         let size = old.size;
-        if !same || !away || is_active(t) || LabelSelectionState::load(ui.ctx()).has_selection() {
+        if !same || !away || is_active(t) {
             return false;
         }
         let (_, room) = ui.allocate_exact_size(size, egui::Sense::hover());

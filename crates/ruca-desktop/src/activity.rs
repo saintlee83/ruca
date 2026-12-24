@@ -106,7 +106,17 @@ impl Desktop {
 
     /// How many threads hold something unread, for the bell's badge.
     pub(crate) fn unread_threads(&self) -> usize {
-        self.threads().iter().filter(|t| t.unread).count()
+        let terminals = self
+            .benches
+            .values()
+            .flat_map(|tabs| &tabs.list)
+            .filter_map(|tab| match tab {
+                Tab::Terminal(split) => Some(split.leaves()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|t| t.running_agent().is_some() && self.inbox.unread(t));
+        terminals.count() + self.unread_chats()
     }
 
     /// The Activity list, in the sidebar's place for the projects.
