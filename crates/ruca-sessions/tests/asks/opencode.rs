@@ -1,5 +1,5 @@
 //! OpenCode 1 over its server.
-use super::*;
+use super::{subagent_tree::tree, *};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -367,4 +367,77 @@ fn a_turn_ends_with_its_requests_and_its_server() -> io::Result<()> {
         );
         Ok(())
     })
+}
+
+#[test]
+fn subagents_show_what_they_do_and_one_is_stopped_alone() -> io::Result<()> {
+    opencode(
+        "subagents_show_what_they_do_and_one_is_stopped_alone",
+        |f| {
+            start(f)?;
+            fs::write(f.dir.join("busy"), "")?;
+            f.send("agents")?;
+            let ask = f.waiting(1)?.remove(0);
+            assert!(ask.subagent);
+            let working = f.chats()?.history(f.id, None, 1)?.pop().unwrap();
+            assert_eq!(
+                tree(&working.steps),
+                [
+                    "Look: Working, 2 calls, 110 tokens",
+                    "  a first",
+                    "  Ran make a",
+                    "  Dig: Completed, 1 calls, 110 tokens = Dug",
+                    "    c first",
+                    "    Ran make c",
+                    "Fetch: Working, 1 calls, 110 tokens",
+                    "  b first",
+                    "  Ran make b",
+                ]
+            );
+            assert_eq!(
+                working.steps[0].agent.as_ref().unwrap().prompt.text,
+                "Look well"
+            );
+            let chats = f.chats()?;
+            assert!(!chats.stop_subagent(f.id, working.session, "prt_c9")?);
+            assert!(chats.stop_subagent(f.id, working.session, "c2")?);
+            let refused = f.until(|chats| {
+                let stops = chats.subagent_stops(f.id)?.unwrap();
+                Ok(stops.asked.get("c2").cloned().flatten())
+            })?;
+            assert!(refused.starts_with("OpenCode did not stop it."));
+            fs::remove_file(f.dir.join("busy"))?;
+            assert!(chats.stop_subagent(f.id, working.session, "c2")?);
+            // Its request goes with it. The turn and the other one go on.
+            f.until(|chats| Ok(chats.asks(f.id, None)?.is_empty().then_some(())))?;
+            assert!(!f.answer(&ask, &Answer::Once)?);
+            let turn = f.until(|chats| {
+                let turn = chats.history(f.id, None, 1)?.pop().unwrap();
+                let late = tree(&turn.steps).iter().any(|line| line.contains("a.test"));
+                Ok(late.then_some(turn))
+            })?;
+            assert_eq!(turn.state, "running");
+            assert_eq!(
+                tree(&turn.steps)[6..],
+                [
+                    "Fetch: Stopped, 2 calls, 110 tokens",
+                    "  b first",
+                    "  Ran make b",
+                    "  Fetched http://a.test/",
+                ]
+            );
+            assert!(tree(&turn.steps)[0].starts_with("Look: Working"));
+            assert_eq!(f.lines("aborts"), ["ses_b", "ses_b"]);
+            fs::write(f.dir.join("go"), "")?;
+            let turn = f.settled()?;
+            assert_eq!((&*turn.state, &*turn.answer), ("completed", "done"));
+            let told = tree(&turn.steps);
+            assert_eq!(told[0], "Look: Completed, 2 calls, 110 tokens = Seen");
+            assert_eq!(told[10], "Later: Completed, 1 calls, 110 tokens = Late");
+            assert_eq!(told.len(), 13);
+            assert!(turn.steps.iter().all(|step| step.ended_ms.is_some()));
+            assert!(f.lines("replies").is_empty());
+            Ok(())
+        },
+    )
 }

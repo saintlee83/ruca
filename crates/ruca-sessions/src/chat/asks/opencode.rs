@@ -158,6 +158,8 @@ pub(in crate::chat) struct Asker {
     calls: HashMap<String, Value>,
     /// Requests whose call is not known yet.
     held: Vec<(Instant, Value)>,
+    /// The requests of subagents that were passed on, with their sessions.
+    passed: Vec<(Value, Value)>,
     allowed: Allowed,
 }
 
@@ -175,11 +177,12 @@ impl Asker {
             sessions: vec![session.to_owned()],
             calls: HashMap::new(),
             held: vec![],
+            passed: vec![],
             allowed,
         }
     }
 
-    fn known(&self, id: &Value) -> bool {
+    pub fn known(&self, id: &Value) -> bool {
         self.sessions.iter().any(|session| *id == **session)
     }
 
@@ -242,6 +245,15 @@ impl Asker {
                     .retain(|(_, request)| request["params"]["id"] != *id);
                 let _ = self.said.send(Said::Withdrawn(id.clone()));
             }
+            // OpenCode does not take back what a subagent asked that was stopped.
+            "session.idle" if self.known(&told["sessionID"]) => {
+                let of = &told["sessionID"];
+                self.held
+                    .retain(|(_, request)| request["params"]["sessionID"] != *of);
+                for (_, id) in self.passed.extract_if(.., |(session, _)| session == of) {
+                    let _ = self.said.send(Said::Withdrawn(id));
+                }
+            }
             "question.replied" | "question.rejected" => {
                 let _ = self.said.send(Said::Withdrawn(told["requestID"].clone()));
             }
@@ -268,6 +280,9 @@ impl Asker {
             }
             request["call"] = call.cloned().unwrap_or_default();
             let id = request["params"]["id"].clone();
+            if !request["agent_id"].is_null() {
+                self.passed.push((request["agent_id"].clone(), id.clone()));
+            }
             // It fails only once the turn is over.
             let _ = self.said.send(Said::Asked(id, request));
         }
@@ -288,6 +303,9 @@ struct Replies {
 impl Write for Replies {
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         let frame: Value = serde_json::from_slice(line)?;
+        if let Some(subagent) = frame["stop"].as_str() {
+            return self.api.stop(subagent).map(|()| line.len());
+        }
         let (id, reply) = (frame["id"].as_str().unwrap_or_default(), &frame["result"]);
         if reply["reply"] == "once" {
             let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);

@@ -48,10 +48,10 @@ pub(super) fn now_ms() -> u64 {
 
 /// Orca's words for how a background command stands, for a step that is one.
 pub(super) fn background(step: &Step) -> Option<String> {
-    let kind = if step.action == "Monitor" {
-        "Background monitor"
-    } else {
-        "Background command"
+    let kind = match step.action.as_str() {
+        "Monitor" => "Background monitor",
+        "Workflow" => "Background workflow",
+        _ => "Background command",
     };
     let state = match step.background.as_ref()?.state {
         State::Working => "working",

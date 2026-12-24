@@ -67,6 +67,25 @@ fn a_call_is_one_line_from_its_start_to_its_result() {
 }
 
 #[test]
+fn the_pictures_a_call_showed_last_are_taken_when_it_ends() {
+    let shown = |data: &[&str]| -> Value {
+        let part = |data| json!({"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": data}});
+        data.iter().map(part).collect()
+    };
+    let mut updates = vec![
+        (1, call("1", "other", "Take a shot", &[])),
+        (2, done("1", "in_progress", shown(&["QQ=="]))),
+        (3, done("1", "in_progress", shown(&["QQ==", "Qg=="]))),
+    ];
+    assert!(told(&updates)[0].gave.is_empty());
+    updates.push((
+        4,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "completed"}),
+    ));
+    assert_eq!(told(&updates)[0].gave, ["QQ==", "Qg=="]);
+}
+
+#[test]
 fn an_edit_shows_its_lines_once_it_landed() {
     let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
     let new = old.replace("line 10\n", "ten\n");

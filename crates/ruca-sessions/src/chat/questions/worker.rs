@@ -5,7 +5,8 @@ use super::{
     params, protocol, thread,
 };
 use crate::chat::{
-    Conversation, RESULT_LIMIT, context_usage, limits, mcp_servers, rewind, steps, stopped, usage,
+    Conversation, RESULT_LIMIT, codex_server::FRAME_LIMIT, context_usage, limits, mcp_servers,
+    rewind, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -57,16 +58,16 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
         line.clear();
         reader
             .by_ref()
-            .take(4 * RESULT_LIMIT as u64 + 1)
+            .take(FRAME_LIMIT as u64 + 1)
             .read_until(b'\n', &mut line)?;
         if line.is_empty() {
             return Err(disconnected());
         }
-        if line.len() > 4 * RESULT_LIMIT {
-            return Err(invalid("Claude frame exceeds 4 MiB"));
+        if line.len() > FRAME_LIMIT {
+            return Err(invalid("Claude frame exceeds 32 MiB"));
         }
         if !line.iter().all(u8::is_ascii_whitespace) {
-            return Ok(serde_json::from_slice(&line)?);
+            return Ok(wire::parse(&line)?);
         }
     }
 }
@@ -341,13 +342,7 @@ impl Turn<'_> {
                 _ => {}
             }
             if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
-                self.chats
-                    .db
-                    .execute(
-                        "UPDATE turns SET steps=? WHERE session=?",
-                        params![serde_json::to_string(&taken)?, self.sid.to_string()],
-                    )
-                    .map_err(db_err)?;
+                self.chats.store_steps(self.sid, &mut taken)?;
             }
         }
     }

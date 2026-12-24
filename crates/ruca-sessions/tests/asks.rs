@@ -26,6 +26,8 @@ mod queues;
 mod steers;
 #[path = "asks/stops.rs"]
 mod stops;
+#[path = "asks/words.rs"]
+mod words;
 
 /// Runs `name` again as a process of its own, whose environment the worker inherits.
 fn alone(name: &str, test: fn(&Chat) -> io::Result<()>) -> io::Result<()> {

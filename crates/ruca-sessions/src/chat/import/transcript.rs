@@ -45,7 +45,7 @@ fn lines(bytes: &[u8], mut read: impl FnMut(&Value) -> io::Result<()>) -> io::Re
         if line.len() > MAX_RECORD {
             return Err(invalid("transcript line exceeds 4 MiB"));
         }
-        let v: Value = serde_json::from_slice(line).map_err(|_| {
+        let v = wire::parse(line).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("invalid JSON on transcript line {}", index + 1),
@@ -236,7 +236,7 @@ fn add_gemini(a: &mut Archive, m: Message) -> io::Result<()> {
 
 fn gemini(a: &mut Archive, bytes: &[u8], document: bool) -> io::Result<()> {
     if document {
-        let obj: Value = serde_json::from_slice(bytes)?;
+        let obj = wire::parse(bytes)?;
         identity(a, &obj["sessionId"])?;
         a.created = obj.get("startTime").map(timestamp).transpose()?;
         for row in obj["messages"]

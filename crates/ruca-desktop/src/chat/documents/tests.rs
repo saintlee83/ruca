@@ -764,7 +764,20 @@ fn a_reply_can_be_only_an_attached_paste() -> io::Result<()> {
     chat.pick_reply(turn, None);
     let long = "x".repeat(LONG_PASTE);
     paste(&mut h, &f, &long);
-    f.submit(&mut h);
+    // A send that failed is tried again without a word typed.
+    let ctx = h.ctx.clone();
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.pending = Some(crate::chat::Pending {
+        conversation: Some(f.id),
+        typed: Some(String::new()),
+        reply: None,
+        request: Job::start(&ctx, || Err(io::Error::other("refused"))),
+    });
+    wait(&mut h, |h| f.chat(h).pending.is_none());
+    h.get_by_label("Retry").click();
+    wait(&mut h, |h| {
+        f.chat(h).pending.is_none() && f.chat(h).documents.is_empty()
+    });
     let sent = &f.queued()?[0].prompt;
     assert!(sent.starts_with("> Replying to"), "{}", &sent[..60]);
     assert!(sent.ends_with(&format!("\n> held\n\nAttachment: Pasted text\n{long}")));

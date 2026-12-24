@@ -19,7 +19,9 @@ use std::{
 };
 
 mod codex;
+mod files;
 pub(super) use codex::TOO_OLD;
+pub use files::Files;
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
 /// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
@@ -38,6 +40,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             WHEN NEW.thread IS NOT NULL
          BEGIN DELETE FROM chat_rewinds WHERE chat=NEW.id; END;",
     )
+    .and_then(|()| db.execute_batch(files::TABLE))
     .map_err(db_err)
 }
 
@@ -56,6 +59,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_steers", "session", TURNS),
     ("chat_steer_turns", "session", TURNS),
     ("chat_subagent_stops", "session", TURNS),
+    ("chat_dock_cleared", "session", TURNS),
     ("chat_questions", "session", TURNS),
     ("chat_question_turns", "session", TURNS),
     ("chat_tool_approvals", "session", TURNS),
@@ -64,6 +68,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("stopped_turns", "session", TURNS),
     ("chat_send_now", "session", TURNS),
     ("chat_turn_ends", "session", TURNS),
+    ("chat_file_snapshots", "session", TURNS),
     ("chat_mcp_servers", "turn", TURNS),
     ("turns", "session", TURNS),
 ];
@@ -73,6 +78,10 @@ const PICTURES: &str = "(WITH used(number,id) AS (
         UNION SELECT t.number,i.value FROM turns t,json_each(t.steps) s,
             json_each(s.value,'$.steer.images') i WHERE t.chat=?1)
     SELECT id FROM used WHERE number>=?2 EXCEPT SELECT id FROM used WHERE number<?2)";
+/// The pictures the agent and its tools made in those turns, those of its subagents among them.
+const MADE: &str = "(SELECT s.atom FROM turns t,json_tree(t.steps) s
+    WHERE t.chat=?1 AND t.number>=?2 AND s.type='text'
+        AND (s.key='image' OR s.path LIKE '%.returned'))";
 
 /// A place in one of the agent's sessions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +135,12 @@ fn gone(agent: Provider) -> io::Error {
     invalid(&format!(
         "{agent:?}'s own record of this conversation no longer has the place before that message. Choose another message, or start a new chat."
     ))
+}
+
+fn went_on() -> io::Error {
+    invalid(
+        "This chat went on since you were asked. Nothing was changed. Check it, then try again.",
+    )
 }
 
 /// Makes sure that the agent's session still has the place, and that Claude has not summarized it
@@ -405,9 +420,7 @@ impl Chats {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
                 .map_err(db_err)?;
             if self.rewind_in_snapshot(shown.chat, shown.turn)? != *shown {
-                return Err(invalid(
-                    "This chat went on since you were asked. Nothing was changed. Check it, then try again.",
-                ));
+                return Err(went_on());
             }
             let key = shown.chat.to_string();
             let run = |sql: &str| {
@@ -421,12 +434,14 @@ impl Chats {
                 })
                 .map_err(db_err)
             };
-            run(&format!(
-                "DELETE FROM chat_attachment_chunks WHERE id IN {PICTURES}"
-            ))?;
-            run(&format!(
-                "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {PICTURES}"
-            ))?;
+            for pictures in [PICTURES, MADE] {
+                run(&format!(
+                    "DELETE FROM chat_attachment_chunks WHERE id IN {pictures}"
+                ))?;
+                run(&format!(
+                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {pictures}"
+                ))?;
+            }
             run("INSERT INTO chat_rewound_turns(session,chat,created)
                  SELECT session,chat,created FROM turns WHERE chat=?1 AND number>=?2 AND state='completed'")?;
             if inbox::has(&tx, "chat_context_clears")? {

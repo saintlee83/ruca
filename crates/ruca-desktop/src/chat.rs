@@ -50,7 +50,7 @@ mod pictures;
 mod plan;
 mod queue;
 mod reply;
-mod rewind;
+pub(crate) mod rewind;
 pub(crate) mod room;
 pub(crate) mod shell_variables;
 mod steers;
@@ -109,7 +109,8 @@ pub(crate) struct Workspace<'a> {
 
 struct Pending {
     conversation: Option<Uuid>,
-    typed: bool,
+    /// The draft that is sent, unless it is a message from the queue.
+    typed: Option<String>,
     reply: Option<Uuid>,
     request: Job<Uuid>,
 }
@@ -416,11 +417,18 @@ impl Chat {
                 let out = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&root)
-                    .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+                    .args([
+                        "ls-files",
+                        "-z",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                    ])
                     .stderr(std::process::Stdio::null())
                     .output()?;
                 let listed = String::from_utf8_lossy(&out.stdout);
-                Ok(listed.lines().take(50_000).map(str::to_owned).collect())
+                let files = listed.split_terminator('\0').take(50_000);
+                Ok(files.map(str::to_owned).collect())
             });
             self.files = Some((cwd.to_owned(), Some(job), vec![]));
         }
@@ -833,7 +841,7 @@ impl Chat {
                 Ok(id) => {
                     self.sent = Some(id);
                     self.replies.sent(sent.reply);
-                    if sent.typed {
+                    if sent.typed.is_some() {
                         self.pictures
                             .sent(sent.conversation, self.current == sent.conversation);
                         self.documents
@@ -848,20 +856,25 @@ impl Chat {
                             self.plan.new_chat = false;
                         }
                         self.restarts = false;
-                        if sent.typed {
+                        if let Some(typed) = &sent.typed {
                             self.goal_mode = false;
-                            self.prompt.clear();
+                            // Other panes can add to the draft while it is sent.
+                            let added = self.prompt.strip_prefix(typed.as_str());
+                            self.prompt = added.unwrap_or_default().trim_start().to_owned();
                             self.recovery = Default::default();
+                            if !self.prompt.is_empty() {
+                                self.recovery.injected();
+                            }
                         }
                         self.error = None;
                         if self.before.is_some()
-                            || (sent.typed
+                            || (sent.typed.is_some()
                                 && self.behavior.scroll_on_send
                                 && !self.transcript.follows())
                         {
                             self.go_latest();
                         }
-                    } else if sent.typed {
+                    } else if sent.typed.is_some() {
                         self.drafts.remove(&sent.conversation);
                     }
                 }
@@ -948,16 +961,20 @@ impl Chat {
         {
             self.updated = None;
         }
+        let mut fresh = false;
         if self
             .updated
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
         {
             self.updated = Some(Instant::now());
+            fresh = true;
             if let Err(e) = self.load(sessions, cwd) {
                 self.queue_state = Default::default();
                 self.error = Some(e.to_string());
             }
         }
+        self.subagents
+            .refresh(ui.ctx(), sessions, self.current, fresh);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
         // written to: a long paste goes back into the draft.
         if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
@@ -1224,6 +1241,7 @@ impl Chat {
             None
         };
         let mut send = false;
+        let mut sendable = false;
         // Whether the turn can take what is written, and whether it is to.
         let steers = queues && !self.goal_mode && self.steerable().is_some();
         let mut steer = steers;
@@ -1701,6 +1719,7 @@ impl Chat {
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
+                            sendable = ready;
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
@@ -2075,7 +2094,7 @@ impl Chat {
                     area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
-                let dock = subagents::dock::running(&self.turns, &self.subagents);
+                let dock = subagents::dock::rows(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
                     let origin = ui.max_rect().top();
@@ -2169,7 +2188,7 @@ impl Chat {
                                                     assets.map(|s| s.owner),
                                                     &t.image_attachments,
                                                     &t.prompt,
-                                                    Some(t.session),
+                                                    Some((t.session, None)),
                                                 );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
@@ -2299,10 +2318,16 @@ impl Chat {
                                             cards: &mut self.edit_cards,
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
+                                            pictures: &mut self.pictures,
+                                            assets,
                                         };
                                         let shown = piece.steps.clone();
                                         steps.part(ui, &t.steps, shown, &mut vec![], running);
+                                        let at = (t.session, piece.steps.start);
+                                        let shown = &t.steps[piece.steps.clone()];
+                                        self.pictures.viewed(ui, assets, at, shown);
                                     }
+                                    self.pictures.made(ui, assets, t, piece.steps.clone());
                                     let Some(step) = piece.steer else { break };
                                     if !piece.answer.is_empty() {
                                         let message = message::Message::new(
@@ -2552,6 +2577,14 @@ impl Chat {
                     geometry
                 });
                 subagents::dock::show(ui, dock, shown.inner_rect, &mut self.subagents);
+                if let Some(chat) = self.subagents.chat.take() {
+                    self.bot_cards.open = Some(chat);
+                }
+                if let Some(turn) = self.subagents.leads_to()
+                    && !(self.turns.iter()).any(|t| t.number == turn && is_active(t))
+                {
+                    self.unfolded.insert(turn);
+                }
                 if self.transcript.finish(
                     ui,
                     sessions,
@@ -2567,6 +2600,13 @@ impl Chat {
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
             });
+        if let Some(turn) = self.subagents.leads_to()
+            && !self.turns.iter().any(|t| t.number == turn)
+        {
+            self.before = Some(turn.saturating_add(1));
+            self.transcript.reset();
+            self.updated = None;
+        }
 
         self.pictures.finish(ui);
 
@@ -2594,7 +2634,10 @@ impl Chat {
             self.error = Some(e.to_string());
         }
         if let Some(id) = self.current
-            && let Err(error) = self.subagents.stop(sessions, id)
+            && let Err(error) =
+                self.subagents
+                    .stop(sessions, id)
+                    .and(self.subagents.clear(ui.ctx(), sessions, id))
         {
             self.error = Some(error.to_string());
         }
@@ -2611,7 +2654,7 @@ impl Chat {
             // A message sent by hand is still in the composer: it goes again.
             send = !restored
                 && self.queued.is_empty()
-                && !self.prompt.trim().is_empty()
+                && (sendable || !self.prompt.trim().is_empty())
                 && !submitting;
         }
         if let Some((number, agent)) = reply_to {
@@ -2699,7 +2742,7 @@ impl Chat {
             let sessions = sessions.clone();
             self.pending = Some(Pending {
                 conversation: Some(chat),
-                typed: false,
+                typed: None,
                 reply: None,
                 request: Job::start(ui.ctx(), move || {
                     let worker = std::env::current_exe()?;
@@ -2758,7 +2801,7 @@ impl Chat {
             let receipt = self.recovery.ticket();
             self.pending = Some(Pending {
                 conversation: current,
-                typed: true,
+                typed: Some(self.prompt.clone()),
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
@@ -3053,6 +3096,8 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
         "Ran" | "Monitor" => Icon::Terminal,
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
+        "Workflow" => Icon::Bot,
+        action if action.contains("image") => Icon::named("FileImage"),
         ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
         _ => Icon::File,
     };
@@ -3140,7 +3185,9 @@ fn take_mention(prompt: &mut String, file: &str) {
     if let Some(query) = mention_query(prompt) {
         let cut = prompt.len() - query.len() - 1;
         prompt.truncate(cut);
-        prompt.push_str(&format!("@{file} "));
+        let mention = documents::mention(Path::new(file));
+        prompt.push_str(&mention.unwrap_or_else(|| format!("@{file}")));
+        prompt.push(' ');
     }
 }
 
@@ -3445,6 +3492,33 @@ mod tests {
         let mut prompt = "look at @ma".to_owned();
         take_mention(&mut prompt, "src/main.rs");
         assert_eq!(prompt, "look at @src/main.rs ");
+    }
+
+    #[test]
+    fn a_file_with_any_name_can_be_mentioned() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let name = "문서/release notes.md";
+        std::fs::create_dir(root.path().join("문서"))?;
+        std::fs::write(root.path().join(name), "")?;
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        let ctx = egui::Context::default();
+        let mut chat = Chat::default();
+        let until = Instant::now() + Duration::from_secs(30);
+        while chat.files(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(chat.files(root.path(), &ctx), [name]);
+        let mut prompt = "read @rel".to_owned();
+        take_mention(&mut prompt, name);
+        assert_eq!(prompt, format!("read @\"{name}\" "));
+        assert_eq!(mention_query(&prompt), None);
+        Ok(())
     }
 
     #[test]

@@ -4,10 +4,11 @@
 use super::{
     Chats, Command, Conversation, Provider, RESULT_LIMIT, Stdio, Uuid,
     asks::acp::Asker,
+    codex_server::FRAME_LIMIT,
     db_err,
     edits::{Edit, Kind, Outcome},
     images::Message,
-    invalid, params, steps, subagents,
+    invalid, params, steps, subagents, wire,
 };
 use serde_json::{Value, json};
 use std::{
@@ -16,9 +17,6 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-
-// A replayed prompt can carry the images of an earlier turn.
-const FRAME_LIMIT: usize = 12 * 1024 * 1024;
 
 pub(super) type Version = (u64, u64, u64);
 /// Before this, sessions over the protocol ran without an organization's managed settings.
@@ -99,9 +97,9 @@ impl<W: Write, R: BufRead> Peer<W, R> {
             return Err(invalid("Copilot ended before it answered"));
         }
         if line.len() > FRAME_LIMIT {
-            return Err(invalid("A Copilot message exceeds 12 MiB"));
+            return Err(invalid("A Copilot message exceeds 32 MiB"));
         }
-        let frame: Value = serde_json::from_slice(&line)?;
+        let frame = wire::parse(&line)?;
         if frame["jsonrpc"] != "2.0" {
             return Err(invalid("Copilot sent an invalid message"));
         }
@@ -307,7 +305,8 @@ fn tool(kept: &mut Vec<steps::Step>, update: &Value, now: u64) -> bool {
     let (text, exit) = result(update);
     let failed = failed || exit.is_some_and(|code| code != 0);
     let reply = subagents::reply(&Value::Null, &text);
-    let answer = (id.to_owned(), text, failed, Outcome::Unsaid, reply);
+    let said = (text, steps::pictures(&update["content"]));
+    let answer = (id.to_owned(), said, failed, Outcome::Unsaid, reply);
     steps::answer(kept, vec![answer], now);
     kept[at].exit = exit;
     if failed {
@@ -496,11 +495,11 @@ impl Chats {
             }
             Ok(())
         };
-        let store = |column: &str, value: &str| {
+        let store = |answer: &str| {
             self.db
                 .execute(
-                    &format!("UPDATE turns SET {column}=? WHERE session=?"),
-                    params![value, sid.to_string()],
+                    "UPDATE turns SET answer=? WHERE session=?",
+                    params![answer, sid.to_string()],
                 )
                 .map_err(db_err)
         };
@@ -541,7 +540,7 @@ impl Chats {
                     answer.push_str(gap);
                     answer.push_str(text);
                     if last_update.is_none_or(|at| at.elapsed() >= Duration::from_millis(200)) {
-                        store("answer", &answer)?;
+                        store(&answer)?;
                         last_update = Some(Instant::now());
                     }
                 }
@@ -550,7 +549,7 @@ impl Chats {
                     save(&mut saved)?;
                     apart = true;
                     if tool(&mut taken, update, crate::now()) {
-                        store("steps", &serde_json::to_string(&taken)?)?;
+                        self.store_steps(sid, &mut taken)?;
                     }
                 }
                 "config_option_update" if enforced == Some("off") => {
@@ -565,7 +564,7 @@ impl Chats {
             }
             Ok(())
         });
-        store("answer", &answer)?;
+        store(&answer)?;
         let result = outcome?;
         save(&mut saved)?;
         match result["stopReason"].as_str() {
