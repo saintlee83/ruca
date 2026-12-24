@@ -174,6 +174,7 @@ impl Chats {
             let first = rows[0].0.parse().map_err(io::Error::other)?;
             Self::move_in(&tx, chat, item, *revision, Some(first))?;
         }
+        super::upcoming::keep_times(&tx, chat)?;
         // What the stopped turn has not read comes back to the queue, but behind this message.
         tx.execute(
             "UPDATE chat_prompts SET created=min(created,s.first-1)
