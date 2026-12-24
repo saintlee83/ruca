@@ -10,6 +10,8 @@ pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;
 mod links;
+#[cfg(all(test, unix))]
+mod live;
 pub(crate) mod preview;
 mod prompt_title;
 mod search;
@@ -547,7 +549,7 @@ impl Terminal {
     /// that just went quiet, out of sight.
     pub fn poll(&mut self) -> bool {
         self.finish_image();
-        match self.session.status() {
+        match self.follow() {
             Ok(exit) => self.ended = exit.is_some(),
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -581,6 +583,40 @@ impl Terminal {
         self.working = working;
         self.unseen |= finished;
         news
+    }
+
+    /// Reads new output and keeps the selection on the text it was made on.
+    fn follow(&mut self) -> io::Result<Option<String>> {
+        let place = |s: &Screen| {
+            // The row at the top of the pane, counted from the first one printed.
+            let top = s.scrolled_rows().checked_sub(s.scrollback());
+            (s.size(), s.alternate_screen(), top)
+        };
+        let before = self.session.with_screen(place);
+        let status = self.session.status();
+        let after = self.session.with_screen(place);
+        if before != after
+            && let Some(((from, a), (to, b))) = self.selection.take()
+            && (before.0, before.1) == (after.0, after.1)
+            && let Some(up) = after
+                .2
+                .zip(before.2)
+                .and_then(|(now, was)| now.checked_sub(was))
+            && let Ok(up) = u16::try_from(up)
+            && let Some(from) = from.checked_sub(up)
+        {
+            self.selection = Some(((from, a), (to - up, b)));
+        }
+        status
+    }
+
+    /// OSC 52: what a program copies goes to the clipboard, when the settings allow it.
+    pub(crate) fn copy_for_program(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.session.take_clipboard()
+            && theme::terminal_prefs(ctx).osc52
+        {
+            ctx.copy_text(text);
+        }
     }
 
     /// Finds out whether the program works, for a pane attached only to act on it: `poll` tells
@@ -663,7 +699,7 @@ impl Terminal {
             self.attention = false;
         }
         let mut exited = None;
-        let running = match self.session.status() {
+        let running = match self.follow() {
             Ok(Some(exit)) => {
                 exited = Some(exit);
                 false
@@ -832,12 +868,7 @@ impl Terminal {
                 ui.ctx().copy_text(text);
             }
         }
-        // OSC 52: what a program copies goes to the clipboard, when the settings allow it.
-        if let Some(text) = self.session.take_clipboard()
-            && prefs.osc52
-        {
-            ui.ctx().copy_text(text);
-        }
+        self.copy_for_program(ui.ctx());
         // A program that asks for the kitty keyboard flags hears them.
         if let Some(answer) = self.session.take_kitty_query()
             && let Err(err) = self.session.send(&answer)

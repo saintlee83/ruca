@@ -2309,6 +2309,7 @@ impl Desktop {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     terminal.follow_agent(self.settings.agent_status_hooks);
                     let finished = terminal.poll();
+                    terminal.copy_for_program(ctx);
                     terminal.follow_title(ctx);
                     if let Some(output) = terminal.last_output()
                         && output > since_output

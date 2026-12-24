@@ -234,21 +234,24 @@ impl Attachment {
             NonZeroU16::new(s.cols).ok_or_else(|| io::Error::other("invalid saved columns"))?,
         );
         let changed = self.parser.screen().size() != size;
-        let scroll = self.parser.screen().scrollback();
-        self.parser.screen_mut().set_scrollback(0);
         if changed {
+            let scroll = self.parser.screen().scrollback();
             self.parser.set_size(size.0, size.1);
+            self.parser.screen_mut().set_scrollback(scroll);
         }
         if first != self.position {
             // Output is missing, and with it perhaps the answer.
             self.parser.callbacks_mut().7 = None;
         }
         replay(&mut self.parser, first, &bytes, &resets);
-        if self.revision == u64::MAX
-            && let Some((_, new)) = &mut self.parser.callbacks_mut().7
-        {
-            // Said before this window followed the session.
-            *new = false;
+        if self.revision == u64::MAX {
+            // Said, rung and copied before this window followed the session.
+            let past = self.parser.callbacks_mut();
+            if let Some((_, new)) = &mut past.7 {
+                *new = false;
+            }
+            past.1 = 0;
+            past.3 = None;
         }
         self.reset_at = s.reset_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
@@ -259,7 +262,6 @@ impl Attachment {
         {
             self.parser.process(&s.bytes);
         }
-        self.parser.screen_mut().set_scrollback(scroll);
         self.owner_keyboard = s.keyboard_flags;
         // Live owners answer in the PTY reader. Never type a historical query
         // answer on attach, and never duplicate a worker's reply.
@@ -860,8 +862,6 @@ mod tests {
     }
 
     #[test]
-    fn every_kept_line_is_read_in_order_and_the_view_stays() {
-    #[test]
     fn a_snapshot_alone_continues_a_full_screen_program_with_a_status_line() {
         let n = |size| NonZeroU16::new(size).unwrap();
         let make = || Parser::new_with_callbacks(n(5), n(16), 24, Titles::default());
@@ -915,6 +915,8 @@ mod tests {
         assert!(parser.screen().contents().starts_with("X─┐"));
     }
 
+    #[test]
+    fn every_kept_line_is_read_in_order_and_the_view_stays() {
         let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
         let mut parser = Parser::new(size(3), size(10), 100);
         let output: String = (1..=8).map(|n| format!("line {n}\r\n")).collect();
