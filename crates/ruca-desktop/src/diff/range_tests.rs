@@ -384,3 +384,91 @@ fn a_note_being_written_moves_with_its_unchanged_file_and_no_other() {
         assert!(h.query_by_label("Add note").is_none());
     }
 }
+
+#[test]
+fn a_note_with_text_stays_through_clicks_folds_and_tab_changes_until_it_is_cancelled() {
+    for split in [false, true] {
+        let mut h = window(PATCH, split);
+        let (from, to) = (line(&h, 21), line(&h, 23));
+        drag(&mut h, from, to);
+        text(&mut h, "half");
+        let outside = pos2(700., 700.);
+        pointer(&mut h, outside, true, PointerButton::Primary);
+        pointer(&mut h, outside, false, PointerButton::Primary);
+        h.get_by_label("demo.rs:21-23");
+        // Escape for something else is not for the note.
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        h.get_by_label("demo.rs:21-23");
+        h.state_mut().view.fold(0, true);
+        h.run_steps(2);
+        h.state_mut().view.fold(0, false);
+        h.run_steps(2);
+        // Another tab is shown for a while.
+        let shown = std::mem::replace(&mut h.state_mut().view, DiffView::new(String::new()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Add note").is_none());
+        h.state_mut().view = shown;
+        h.run_steps(3);
+        text(&mut h, " done");
+        h.get_by_label("Add note").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Add note").is_none());
+        let note = &h.state().saved[0];
+        assert_eq!((note.start_line, note.line), (Some(21), 23));
+        assert_eq!(note.text, "half done");
+
+        let (from, to) = (line(&h, 21), line(&h, 23));
+        drag(&mut h, from, to);
+        pointer(&mut h, outside, true, PointerButton::Primary);
+        pointer(&mut h, outside, false, PointerButton::Primary);
+        assert!(h.query_by_label("Add note").is_none());
+        drag(&mut h, from, to);
+        text(&mut h, "no");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Add note").is_none());
+        assert_eq!(h.state().saved.len(), 1);
+    }
+}
+
+#[test]
+fn a_note_with_text_follows_its_lines_when_the_file_changes() {
+    let moved = PATCH
+        .replace("+20,5", "+20,6")
+        .replace("+new first", "+inserted\n+new first");
+    let gone = PATCH.replace("new second", "newer");
+    for (patch, lines) in [(moved, (Some(22), 24)), (gone, (Some(21), 23))] {
+        let mut h = window(PATCH, false);
+        let (from, to) = (line(&h, 21), line(&h, 23));
+        drag(&mut h, from, to);
+        text(&mut h, "mind this");
+        let mut next = DiffView::new(patch);
+        next.notes = true;
+        next.restore_sections(&h.state().view, false, false);
+        h.state_mut().view = next;
+        h.run_steps(3);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let note = &h.state().saved[0];
+        assert_eq!((note.start_line, note.line), lines);
+        assert_eq!(note.text, "mind this");
+    }
+}
+
+#[test]
+fn a_file_with_conflicts_has_its_own_section_and_takes_notes() {
+    let conflict = "diff --cc both.rs\nindex 1,2..0\n--- a/both.rs\n+++ b/both.rs\n@@@ -1,2 -1,2 +1,4 @@@\n  kept\n++<<<<<<< HEAD\n +ours\n+ theirs\n";
+    let mut h = window(&format!("{PATCH}{conflict}{OTHER}"), false);
+    let names: Vec<_> = (h.state().view.files.iter())
+        .map(|(_, name, added, _)| (name.as_str(), *added))
+        .collect();
+    assert_eq!(names, [("demo.rs", 4), ("both.rs", 3), ("next", 1)]);
+    let at = h.get_by_label("Add note on both.rs:3").rect().center();
+    drag(&mut h, at, at);
+    text(&mut h, "take ours");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let note = &h.state().saved[0];
+    assert_eq!((note.path.as_str(), note.line), ("both.rs", 3));
+}

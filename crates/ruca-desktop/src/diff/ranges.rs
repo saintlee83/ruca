@@ -30,10 +30,10 @@ fn index(text: &str, kinds: &[Line], files: &[File]) -> Vec<Option<Point>> {
         }
         match kind {
             Line::Hunk => {
+                // A combined hunk names one old range for each parent.
                 hunk = line
                     .split(' ')
-                    .nth(2)
-                    .and_then(|range| range.strip_prefix('+'))
+                    .find_map(|range| range.strip_prefix('+'))
                     .and_then(|range| range.split(',').next()?.parse::<u32>().ok())
                     .filter(|&number| number > 0)
                     .map(|number| (at, number));
@@ -48,7 +48,7 @@ fn index(text: &str, kinds: &[Line], files: &[File]) -> Vec<Option<Point>> {
                     *number = number.saturating_add(1);
                 }
             }
-            Line::Meta if line.starts_with("diff --git ") => hunk = None,
+            Line::Meta if line.starts_with("diff --") => hunk = None,
             _ => {}
         }
     }
@@ -318,6 +318,7 @@ impl Draft {
     pub fn show(&mut self, ui: &Ui) -> (bool, bool) {
         let mut open = true;
         let mut save = false;
+        let mut cancel = false;
         egui::Popup::new(self.id, ui.ctx().clone(), self.at, ui.layer_id())
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -330,16 +331,23 @@ impl Draft {
                 }
                 let edit = self.editor.show(ui, self.id.with("body"), f32::INFINITY);
                 let submit = edit == Edit::Submit;
+                cancel = edit == Edit::Cancel;
                 ui.horizontal(|ui| {
                     let ready = !self.editor.composing && !self.editor.text.trim().is_empty();
                     save = (controls::primary_button(ui, ready, "Add note").clicked() || submit)
                         && ready;
-                    if controls::ghost_button(ui, true, "Cancel").clicked() || save {
+                    cancel |= controls::ghost_button(ui, true, "Cancel").clicked();
+                    if cancel || save {
                         ui.close();
                     }
                 });
             });
-        (open, save)
+        // Like Orca, a click elsewhere only closes a note without text.
+        (open || (!save && !cancel && self.typed()), save)
+    }
+
+    fn typed(&self) -> bool {
+        !self.editor.text.trim().is_empty()
     }
 }
 
@@ -354,11 +362,19 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Ends a selection. A note with text stays until it is added or cancelled.
     pub fn reset(&mut self) {
         self.drag = None;
         self.secondary = None;
-        self.selected = None;
-        self.draft = None;
+        if !self.noting() {
+            self.selected = None;
+            self.draft = None;
+        }
+    }
+
+    /// Whether a note being written has text to lose.
+    pub fn noting(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::typed)
     }
 
     /// The first line the note being written is on.
@@ -374,6 +390,44 @@ impl State {
             first: span.first - from + to,
             last: span.last - from + to,
         });
+    }
+
+    /// Takes over a note with text from another patch. It moves with its lines while they
+    /// are in the same file exactly once, and otherwise keeps the place it was written for.
+    pub fn carry(&mut self, old: &Self, before: &str, text: &str, kinds: &[Line], files: &[File]) {
+        if !old.noting() {
+            return;
+        }
+        self.draft.clone_from(&old.draft);
+        self.frame = old.frame;
+        let (Some(draft), Some(span)) = (&old.draft, old.selected) else {
+            return;
+        };
+        let count = span.last - span.first + 1;
+        let quoted: Vec<_> = before.lines().skip(span.first).take(count).collect();
+        let lines: Vec<_> = text.lines().collect();
+        let Some(file) = files.iter().position(|file| file.1 == draft.note.path) else {
+            return;
+        };
+        let end = files.get(file + 1).map_or(lines.len(), |next| next.0);
+        let section = &lines[files[file].0..end];
+        let mut found = (section.windows(count).enumerate()).filter(|(_, lines)| *lines == quoted);
+        let (Some((at, _)), None) = (found.next(), found.next()) else {
+            return;
+        };
+        let first = files[file].0 + at;
+        let span = Span {
+            first,
+            last: first + count - 1,
+        };
+        self.points = index(text, kinds, files);
+        if let Some(place) = self.target(span, text, kinds, files)
+            && let Some(draft) = &mut self.draft
+        {
+            draft.note.start_line = place.start_line;
+            draft.note.line = place.line;
+            self.selected = Some(span);
+        }
     }
 
     fn target(&self, span: Span, text: &str, kinds: &[Line], files: &[File]) -> Option<Note> {
@@ -394,7 +448,7 @@ impl State {
                     .rev()
                     .find(|file| file.0 <= span.first)
                     .map(|file| file.1.as_str());
-                let header = text.lines().nth(span.first)?.starts_with("diff --git ");
+                let header = text.lines().nth(span.first)?.starts_with("diff --");
                 let (path, line) = if header {
                     (literal?.to_owned(), 0)
                 } else {
@@ -437,6 +491,9 @@ impl State {
         let frame = ui.ctx().cumulative_frame_nr();
         if self.frame.is_some_and(|old| frame.saturating_sub(old) > 1) || !active {
             self.reset();
+            if let Some(draft) = &mut self.draft {
+                draft.editor.first_frame = true;
+            }
         }
         self.frame = Some(frame);
     }
@@ -448,7 +505,9 @@ impl State {
         self.drag = None;
         self.secondary = None;
         if let Some(draft) = &mut self.draft {
-            draft.editor.first_frame = true;
+            // Someone typing elsewhere meanwhile keeps the keyboard.
+            let field = draft.id.with("body");
+            draft.editor.first_frame |= ui.memory(|m| m.has_focus(field));
         } else {
             self.selected = None;
         }
