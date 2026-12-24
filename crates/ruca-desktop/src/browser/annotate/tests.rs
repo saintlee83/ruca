@@ -250,6 +250,79 @@ fn notes_outlive_a_tab_switch_and_a_closed_tab_and_go_stale_with_the_page() -> i
 }
 
 #[test]
+fn a_reopened_tab_types_into_one_note_at_a_time() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate, grab or draw");
+    note(&mut h, &tx, &path, id, "Before");
+    let pages = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
+    pages.close(id);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let page = &mut pages.open(id).page;
+    page.wanted = None;
+    page.told = Some(rx);
+    h.run_steps(3);
+    let page = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
+    let page = &mut page.open(id).page;
+    page.shown = page.place;
+    click(&mut h, "Annotate, grab or draw");
+    note(&mut h, &tx, &path, id, "After");
+    let ids: Vec<_> = annotate(&mut h, &path, id)
+        .notes
+        .iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    click(&mut h, "Comment of note 2");
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(2);
+    let notes = &annotate(&mut h, &path, id).notes;
+    assert_eq!(notes[0].comment, "Before");
+    assert!(notes[1].comment.contains('!'));
+    Ok(())
+}
+
+#[test]
+fn notes_on_a_preview_outlive_its_refresh_and_its_closed_tab() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    let file = path.join("page.html");
+    std::fs::write(&file, "<p>page</p>")?;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_page(&file, &ctx);
+    h.run_steps(3);
+    let Some(&Tab::BrowserPage(id)) = h.state().front_tab() else {
+        panic!("no preview")
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let browser = tabs.browser_pages.open(id);
+    browser.viewport = Some((320.0, 568.0));
+    browser.page.wanted = None;
+    browser.page.told = Some(rx);
+    browser.page.shown = browser.page.place;
+    click(&mut h, "Annotate, grab or draw");
+    note(&mut h, &tx, &path, id, "Wider");
+    h.state_mut().open_page(&file, &ctx);
+    h.run_steps(3);
+    assert!(matches!(h.state().front_tab(), Some(Tab::BrowserPage(same)) if *same == id));
+    let pages = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
+    let browser = pages.open(id);
+    // The file is read anew, below the notes that were made on it.
+    assert!(browser.page.wanted.is_some());
+    assert_eq!(browser.viewport, Some((320.0, 568.0)));
+    assert!(browser.annotate.notes[0].stale);
+    pages.close(id);
+    let browser = pages.open(id);
+    assert!(browser.address().is_none() && browser.local_root.is_none());
+    assert_eq!(browser.annotate.notes[0].comment, "Wider");
+    Ok(())
+}
+
+#[test]
 fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;

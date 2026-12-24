@@ -72,7 +72,7 @@ impl Details {
         detail
     }
 
-    fn new(at: usize) -> Self {
+    pub(super) fn new(at: usize) -> Self {
         Self {
             at,
             remote: Remote::Origin,
