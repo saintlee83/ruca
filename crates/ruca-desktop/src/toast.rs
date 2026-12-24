@@ -357,7 +357,10 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
     let read = ctx
         .pointer_hover_pos()
         .is_some_and(|at| stack.response.rect.contains(at))
-        || focused.is_some_and(|id| ctx.read_response(id).is_some_and(|r| r.layer_id == layer));
+        // `read_response` would take the focus from what is pressed.
+        || focused.is_some_and(|id| {
+            ctx.viewport(|v| v.this_pass.widgets.get(id).is_some_and(|w| w.layer_id == layer))
+        });
     if read {
         let passed = ctx.input(|i| f64::from(i.unstable_dt));
         ctx.data_mut(|d| {
