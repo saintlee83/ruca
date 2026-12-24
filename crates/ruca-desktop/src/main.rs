@@ -3545,6 +3545,8 @@ impl Desktop {
         self.finish_provision();
         self.poll_plugins(ctx);
         self.load_appearance();
+        #[cfg(target_os = "macos")]
+        browser::zoom::set_default(ctx, self.settings.browser_default_zoom);
         if std::mem::take(&mut self.fullscreen_pending) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }

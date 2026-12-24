@@ -44,6 +44,37 @@ def steered():
     return said["uuid"]
 
 
+def task(name, status):
+    """An agent's end, as Claude 2.1.358 tells it: a stopped one only has what it was started for."""
+    emit(type="system", subtype="task_notification", task_id=f"task-{name}", tool_use_id=name,
+         status=status, summary=name if status == "stopped" else f"report {name}")
+
+
+def behind(*names):
+    emit(type="system", subtype="background_tasks_changed", tasks=[
+        {"task_id": f"task-{name}", "task_type": "local_agent"} for name in names])
+
+
+def launch(name):
+    emit(type="assistant", parent_tool_use_id=None, message={"content": [
+        {"type": "tool_use", "id": name, "name": "Agent",
+         "input": {"description": name, "prompt": "Look"}}]})
+    emit(type="system", subtype="task_started", task_id=f"task-{name}", tool_use_id=name,
+         task_type="local_agent")
+    emit(type="user", parent_tool_use_id=None, tool_use_result={"status": "async_launched"},
+         message={"content": [{"type": "tool_result", "tool_use_id": name, "content": "Started"}]})
+
+
+def stopping():
+    """The next request to stop an agent, and what answers it."""
+    said = json.loads(sys.stdin.readline())
+    assert said["type"] == "control_request", said
+    with open("stops.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(said["request"]) + "\n")
+    return lambda **more: emit(type="control_response", response={
+        "subtype": "success", "request_id": said["request_id"], "response": {}, **more})
+
+
 def reply():
     line = sys.stdin.readline()
     if not line:
@@ -187,6 +218,25 @@ elif mode == "steer-plan":
     assert reply()["response"]["behavior"] == "deny"
     ask(2, "ExitPlanMode", {"plan": "# Plan 2"}, requires_user_interaction=True)
     assert reply()["response"]["behavior"] == "allow"
+elif mode in ("steer-agents", "agents-old"):
+    launch("a")
+    launch("b")
+    behind("a", "b")
+    finish("started")
+    if mode == "agents-old":
+        assert sys.stdin.read() == ""
+    else:
+        stopping()(subtype="error", error="busy")
+        # Claude says this also of an agent it does not know.
+        stopping()()
+        answer = stopping()
+        task("a", "stopped")
+        behind("b")
+        answer()
+        while not Path("go").exists():
+            time.sleep(0.01)
+    task("b", "completed")
+    behind()
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
 finish("done")

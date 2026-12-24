@@ -243,6 +243,7 @@ impl Browser {
                 Told::Started(url) | Told::Finished(url) => {
                     self.page.hover.clear();
                     self.loading = !finished;
+                    self.page.fit.loaded();
                     self.pending = None;
                     self.failure = None;
                     if let Some(accepted) = self.reported_url(&url) {
