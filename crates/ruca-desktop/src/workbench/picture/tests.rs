@@ -596,6 +596,8 @@ fn markdown_picture_bytes_survive_unrelated_writes_and_leave_with_the_preview() 
     };
     let first = uri(&h, "one.gif");
     let second = uri(&h, "two.webp");
+    // Nobody may tell of a change in one, so the window looks at them.
+    assert!(h.state().files_on_screen().contains(&dir.join("two.webp")));
     fs::write(dir.join("build.log"), "updated")?;
     h.state_mut().refresh_pictures(&ctx);
     assert_eq!(h.state().md_images.len(), 2);

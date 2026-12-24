@@ -537,3 +537,46 @@ fn server_pat_pins_context_uses_offset_pages_and_classic_mutation_fields() {
     assert!(api.image_url("15", "../x").is_err());
     server.join().unwrap();
 }
+
+#[test]
+fn an_empty_cloud_list_is_only_believed_from_a_signed_in_account() {
+    let empty = || {
+        let fields: Vec<_> =
+            "summary status assignee reporter updated project priority labels issuetype duedate"
+                .split(' ')
+                .collect();
+        let jql = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
+        write(
+            "POST",
+            "/rest/api/3/search/jql",
+            json!({"jql":jql,"maxResults":7,"fields":fields}),
+            200,
+            json!({"isLast":true,"issues":[]}),
+        )
+    };
+    let myself = |status, reply| Step {
+        status,
+        ..get("/rest/api/3/myself", reply)
+    };
+    let expired = || {
+        let text = "Client must be authenticated to access this resource.";
+        myself(401, json!({"errorMessages":[text]}))
+    };
+    let none = || {
+        get(
+            "/rest/api/3/project/search?startAt=0&maxResults=100",
+            json!({"startAt":0,"values":[],"isLast":true}),
+        )
+    };
+    let (api, job) = fake(None, vec![empty(), expired(), none(), expired()]);
+    for filter in [Filter::Assigned, Filter::All] {
+        let error = api.list(filter, 7, None).unwrap_err().to_string();
+        assert!(error.contains("HTTP 401"), "{error}");
+    }
+    job.join().unwrap();
+    let account = json!({"accountId":"owner","active":true});
+    let (api, job) = fake(None, vec![empty(), myself(200, account)]);
+    let page = api.list(Filter::Assigned, 7, None).unwrap();
+    assert_eq!(page["issues"], json!([]));
+    job.join().unwrap();
+}

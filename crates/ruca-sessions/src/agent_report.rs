@@ -20,7 +20,7 @@ use std::{
 use uuid::Uuid;
 
 /// The agents whose hooks report.
-pub const AGENTS: &[&str] = &["claude", "opencode"];
+pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", "opencode"];
 
 const SCRIPTS: &str = "agent-hooks";
 const SCRIPT: &str = "status.sh";
@@ -41,19 +41,24 @@ const LIMIT: u64 = 128;
 /// when the turn ends: its end starts the next turn, so that the agent is not done. And whether
 /// an error ended the turn. Quotes in a text are escaped there, so that no text looks like it.
 /// And the ID of the conversation, which a subagent's event shares: the first one, as a tool's
-/// input after it can hold another.
+/// input after it can hold another. An error Copilot goes on after does not end its turn, and of
+/// what it calls a notification or a tool only some ask the user.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done, and in which conversation. It keeps nothing else, prints nothing and
 # always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"session_id":"[0-9a-fA-F-]{36}"|"agent_id":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"')
+found=$(LC_ALL=C command -p grep -oE '"session_id":"[0-9a-fA-F-]{36}"|"agent_id":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
 file=$file/agent-report
 state=$2
+case "$1 $state $found" in
+  *'"toolName"'* | *'"notification_type"'*) ;;
+  'copilot waiting '*) exit 0 ;;
+esac
 case $found in
   *'"agent_id":'*)
     if [ "$state" = waiting ]; then
@@ -65,6 +70,7 @@ case $found in
     ;;
   *StopFailure*) [ "$state" = done ] && state=failed ;;
   *'"type":"subagent"'*) [ "$state" = done ] && state=working ;;
+  *'"recoverable"'*) [ "$1 $state" = 'copilot done' ] && state=working ;;
 esac
 # First, so that whoever reads the report finds the conversation it is of.
 id=${found#*'"session_id":"'}

@@ -22,6 +22,8 @@ const LIMIT: u64 = 2 * 1024 * 1024;
 // A window from before these commands reads only `.json`. It leaves them to time out.
 const COMMAND: &str = "command";
 const REPLY: &str = "reply";
+/// What a later launch leaves, read by the window itself.
+pub const LAUNCH: &str = "json";
 /// The native window, for the one platform that does not redraw a minimized one.
 #[cfg(windows)]
 pub const WINDOW: &str = "window";
@@ -162,6 +164,17 @@ pub fn ask(profile: &Path, command: &Command, limit: Duration) -> io::Result<Don
     }
 }
 
+/// Whether a command or a later launch waits. Cheap enough to ask several times a second.
+pub fn waiting(requests: &Path) -> bool {
+    let mut entries = fs::read_dir(requests).into_iter().flatten().flatten();
+    entries.any(|entry| {
+        let name = PathBuf::from(entry.file_name());
+        name.extension()
+            .is_some_and(|e| e == COMMAND || e == LAUNCH)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+    })
+}
+
 /// Take the oldest waiting command, for the window to carry out and [`answer`].
 pub fn accept(requests: &Path) -> Option<(Uuid, io::Result<Command>)> {
     let mut waiting = Vec::new();
@@ -268,7 +281,11 @@ mod tests {
             Err("It is busy.".to_owned()),
         ] {
             let asked = profile.clone();
+            assert!(!waiting(&requests), "the lock is no request");
             let caller = thread::spawn(move || ask(&asked, &Command::Show, ANSWER_LIMIT));
+            while !waiting(&requests) {
+                thread::sleep(Duration::from_millis(5));
+            }
             let (id, command) = loop {
                 if let Some(taken) = accept(&requests) {
                     break taken;
@@ -278,6 +295,7 @@ mod tests {
             assert_eq!(command?, Command::Show);
             assert!(accept(&requests).is_none(), "taken twice");
             answer(&requests, id, &reply)?;
+            assert!(!waiting(&requests), "a reply is for the sender");
             let heard = caller.join().unwrap().map_err(|e| e.to_string());
             assert_eq!(heard, reply);
             assert_eq!(files(&requests), 0);
