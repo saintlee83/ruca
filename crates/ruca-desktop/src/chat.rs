@@ -583,6 +583,7 @@ impl Chat {
         self.asks = Default::default();
         self.owner = None;
         self.plan.chat = None;
+        self.rewind.offered = false;
         self.mcp = Default::default();
     }
 
@@ -678,6 +679,7 @@ impl Chat {
             self.goal = options.goal;
             self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
+            self.rewind.offered = chats.rewinds(id)?;
             self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
