@@ -281,12 +281,16 @@ impl View {
                         !self.truncated && !data.truncated && view.matches_patch(&data.text)
                     });
                 if !same {
+                    let old = self.patch.take().and_then(Result::ok);
                     self.patch = Some(result.map(|data| {
                         self.truncated = data.truncated;
                         let mut view = DiffView::for_file(data.text, &self.target.path);
                         view.notes = true;
                         if matches!(self.target.source, Source::Unstaged | Source::Untracked) {
                             view.previews = Some(workspace.to_owned());
+                        }
+                        if let Some(old) = &old {
+                            view.carry_note(old);
                         }
                         view
                     }));
