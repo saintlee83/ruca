@@ -566,6 +566,15 @@ fn sizes_come_after_the_checks_and_sort_the_list() -> io::Result<()> {
     choose(&mut h, &["large", "gone"]);
     assert!(says(&h, "4 MB reclaimable, not all could be measured"));
 
+    // A workspace of unknown age is not the newest.
+    let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
+    pick.order = Order::Newest;
+    let unknown = pick.rows.iter_mut().find(|row| row.title == "gone");
+    unknown.unwrap().at = None;
+    pick.rows.sort_by_key(|row| row.at.unwrap_or(u64::MAX));
+    h.run_steps(2);
+    assert!(top(&h, "gone") > top(&h, "large").max(top(&h, "topic")));
+
     // The rows are there before their sizes.
     let pick = h.state_mut().cleanup.pick.as_mut().unwrap();
     for row in pick.rows.iter_mut().filter(|row| row.title != "large") {
