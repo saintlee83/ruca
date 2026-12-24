@@ -77,6 +77,8 @@ impl Chats {
             if let Some(program) = program {
                 cmd.envs(program.env.iter().map(|(name, value)| (name, value)));
             }
+            // OpenCode 1 takes it for its folder, whatever folder it is started in.
+            cmd.env_remove("PWD");
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             #[cfg(windows)]
