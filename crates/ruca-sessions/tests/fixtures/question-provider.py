@@ -98,8 +98,9 @@ ask = {"type": "control_request", "request_id": "card-1",
        "request": {"subtype": "can_use_tool", "tool_use_id": "toolu_123",
                    "tool_name": "AskUserQuestion", "input": card,
                    "decision_reason": "provider-private-sentinel"}}
+words = [{"type": "text", "text": "I'll ask first."}] if mode == "words" else []
 emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
-      "message": {"role": "assistant", "content": [{"type": "tool_use",
+      "message": {"role": "assistant", "content": words + [{"type": "tool_use",
       "id": "toolu_123", "name": "AskUserQuestion", "input": card}],
       "model": "claude-opus-5-5", "usage": usage(5000)}})
 if mode == "unrelated":
