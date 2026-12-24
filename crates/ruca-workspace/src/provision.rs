@@ -20,15 +20,15 @@ pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 const POLL: Duration = Duration::from_millis(20);
 
-fn uninterrupted() -> io::Result<()> {
-    if INTERRUPTED.load(Ordering::Relaxed) {
+fn uninterrupted(stop: &AtomicBool) -> io::Result<()> {
+    if stop.load(Ordering::Relaxed) {
         return Err(io::Error::other("Interrupted. No project was created."));
     }
     Ok(())
 }
 
-/// Runs Git to its end, or until [`INTERRUPTED`].
-fn run(git: &mut Command) -> io::Result<Vec<u8>> {
+/// Runs Git to its end, or until `stop` is set.
+fn run(git: &mut Command, stop: &AtomicBool) -> io::Result<Vec<u8>> {
     // Files, so that a helper that outlives Git cannot hold up the end as it would with pipes.
     let (mut stdout, mut stderr) = (tempfile::tempfile()?, tempfile::tempfile()?);
     let mut child = git
@@ -39,13 +39,13 @@ fn run(git: &mut Command) -> io::Result<Vec<u8>> {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if INTERRUPTED.load(Ordering::Relaxed) {
-            break stop(&mut child)?;
+        if stop.load(Ordering::Relaxed) {
+            break end(&mut child)?;
         }
         std::thread::sleep(POLL);
     };
     // Ctrl+C reaches Git as well, which can end first.
-    uninterrupted()?;
+    uninterrupted(stop)?;
     let read = |file: &mut fs::File| -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         file.rewind()?;
@@ -59,7 +59,7 @@ fn run(git: &mut Command) -> io::Result<Vec<u8>> {
     })
 }
 
-fn stop(child: &mut Child) -> io::Result<std::process::ExitStatus> {
+fn end(child: &mut Child) -> io::Result<std::process::ExitStatus> {
     // On this signal Git stops its helpers too.
     #[cfg(unix)]
     {
@@ -170,8 +170,19 @@ impl Store {
         kind: ProjectKind,
         source: Option<&str>,
     ) -> io::Result<Project> {
+        self.provision_until(target, kind, source, &INTERRUPTED)
+    }
+
+    /// The same, until `stop` is set, which ends only this one as [`INTERRUPTED`] ends all others.
+    pub fn provision_until(
+        &self,
+        target: &Path,
+        kind: ProjectKind,
+        source: Option<&str>,
+        stop: &AtomicBool,
+    ) -> io::Result<Project> {
         let source = source.map(|s| clone_source(s, kind)).transpose()?;
-        self.provision_from(target, kind, source)
+        self.provision_from(target, kind, source, stop)
     }
 
     fn provision_from(
@@ -179,6 +190,7 @@ impl Store {
         target: &Path,
         kind: ProjectKind,
         source: Option<OsString>,
+        stop: &AtomicBool,
     ) -> io::Result<Project> {
         let (target, saved) = self.plan_project_target(target, source.as_deref())?;
         if let Some(project) = saved {
@@ -189,15 +201,18 @@ impl Store {
             .prefix(".ruca-project-")
             .tempdir_in(parent)?;
         let prepared = if let Some(source) = &source {
-            run(git::git(parent)
-                .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .args(["clone", "--no-local", "--"])
-                .arg(source)
-                .arg(temp.path()))
+            run(
+                git::git(parent)
+                    .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .args(["clone", "--no-local", "--"])
+                    .arg(source)
+                    .arg(temp.path()),
+                stop,
+            )
             .map(drop)
         } else if kind == ProjectKind::Git {
-            initialize_git(temp.path(), false)
+            initialize_git(temp.path(), false, stop)
         } else {
             Ok(())
         };
@@ -212,7 +227,7 @@ impl Store {
             }
             let project = Project::local(target.clone(), kind)?;
             // It can have waited for the catalog.
-            uninterrupted()?;
+            uninterrupted(stop)?;
             rename_new(temp.path(), &target)?;
             let _ = temp.keep();
             published = true;
@@ -240,7 +255,7 @@ impl Store {
     }
 }
 
-fn initialize_git(path: &Path, paired: bool) -> io::Result<()> {
+fn initialize_git(path: &Path, paired: bool, stop: &AtomicBool) -> io::Result<()> {
     let command = || {
         let mut git = git::git(path);
         if paired {
@@ -266,9 +281,12 @@ fn initialize_git(path: &Path, paired: bool) -> io::Result<()> {
     if paired {
         init.arg("--template=");
     }
-    run(&mut init).map_err(|e| prepared::failure(e, paired, false))?;
-    run(command().args(["commit", "--allow-empty", "-m", "Initial commit"]))
-        .map_err(|e| prepared::failure(e, paired, true))?;
+    run(&mut init, stop).map_err(|e| prepared::failure(e, paired, false))?;
+    run(
+        command().args(["commit", "--allow-empty", "-m", "Initial commit"]),
+        stop,
+    )
+    .map_err(|e| prepared::failure(e, paired, true))?;
     Ok(())
 }
 

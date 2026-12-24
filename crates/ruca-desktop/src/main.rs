@@ -49,6 +49,7 @@ mod open_files;
 mod picker;
 mod plugins;
 mod ports;
+mod provision;
 mod pulls;
 mod rail;
 mod recipes;
@@ -1161,7 +1162,7 @@ struct Desktop {
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
     /// A repository being cloned or created.
-    provision: Option<job::Job<Project>>,
+    provision: Option<provision::Provision>,
     catalog_recovery: catalog_recovery::Recovery,
     error: Option<String>,
 }
@@ -2203,48 +2204,6 @@ impl Desktop {
                     self.select_workspace(root);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-    }
-
-    /// Clones `url` under `parent`, or creates an empty repository called `name` there without
-    /// one. The dialog stays, with why, while another is being set up: its result would be lost.
-    fn start_provision(&mut self, ctx: &egui::Context, parent: String, name: String, url: String) {
-        if self.provision.is_some() {
-            self.error = Some(
-                "Another repository is still being set up. Try again once it is there.".to_owned(),
-            );
-            return;
-        }
-        let store = self.store.clone();
-        self.provision = Some(job::Job::start(ctx, move || {
-            let (name, source) = match clone_name(&url) {
-                Some(name) => (name, Some(url.trim())),
-                None if url.trim().is_empty() => (name.trim(), None),
-                None => return Err(io::Error::other("The URL does not name a repository.")),
-            };
-            let parent = match parent.trim() {
-                "" => {
-                    let parent = store.default_create_parent()?;
-                    std::fs::create_dir_all(&parent)?;
-                    parent
-                }
-                parent => PathBuf::from(parent),
-            };
-            store.provision(&parent.join(name), ProjectKind::Git, source)
-        }));
-        self.error = None;
-        self.form = None;
-    }
-
-    fn finish_provision(&mut self) {
-        let Some(result) = self.provision.as_ref().and_then(|job| job.poll()) else {
-            return;
-        };
-        self.provision = None;
-        match result {
-            // Opened the way an added folder is, once unsaved edits allow it.
-            Ok(project) => self.next = Some(Navigation::AddProject(project.path)),
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -3811,6 +3770,7 @@ impl eframe::App for Desktop {
         self.cleanup.finish();
         self.finish_deletion();
         self.end_creation();
+        self.end_provision();
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();

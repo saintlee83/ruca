@@ -394,6 +394,41 @@ fn a_checkout_git_could_not_fill_leaves_no_branch_in_the_way_of_the_next_try() -
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn one_clone_is_cancelled_without_the_others() -> io::Result<()> {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let clones = temp.path().join("clones");
+    fs::create_dir(&clones)?;
+    // It takes the connection and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("https://{}/demo.git", server.local_addr()?);
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let clone = scope.spawn(|| {
+            store.provision_until(&clones.join("demo"), ProjectKind::Git, Some(&url), &cancel)
+        });
+        let limit = Instant::now() + Duration::from_secs(60);
+        while fs::read_dir(&clones).unwrap().next().is_none() {
+            assert!(Instant::now() < limit, "the clone never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+        cancel.store(true, Ordering::Relaxed);
+        let error = clone.join().unwrap().unwrap_err().to_string();
+        assert!(error.contains("No project was created"), "{error}");
+    });
+    assert!(fs::read_dir(&clones)?.next().is_none());
+    let source = project.path.to_str().unwrap();
+    store.provision(&clones.join("copy"), ProjectKind::Git, Some(source))?;
+    assert!(clones.join("copy/file").exists());
+    Ok(())
+}
+
 #[test]
 fn a_base_git_does_not_know_and_a_repository_without_a_commit_are_said_plainly() -> io::Result<()> {
     let temp = tempdir()?;
