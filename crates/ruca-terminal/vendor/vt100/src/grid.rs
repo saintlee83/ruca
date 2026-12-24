@@ -618,11 +618,38 @@ impl Grid {
         );
         if self.origin_mode {
             contents.push_str("\x1b[?6h");
-            crate::term::MoveTo::new(Pos {
-                row: self.pos.row.saturating_sub(self.scroll_top),
+            let mut pos = Pos {
+                row: self.pos.row,
                 col: self.pos.col.min(self.size.cols() - 1),
+            };
+            // Only drawing takes the cursor past the last column, where the
+            // next character wraps.
+            let past = (self.pos.col > pos.col && self.in_scroll_region())
+                .then(|| {
+                    if self.drawing_cell(pos)?.is_wide_continuation() {
+                        pos.col -= 1;
+                    }
+                    self.drawing_cell(pos)
+                })
+                .flatten();
+            crate::term::MoveTo::new(Pos {
+                row: pos.row.saturating_sub(self.scroll_top),
+                ..pos
             })
             .write_buf(contents);
+            if let Some(cell) = past {
+                cell.attrs().write_escape_code_diff(contents, &attrs);
+                if cell.has_contents() {
+                    contents.push_str(cell.contents());
+                } else {
+                    contents.push(' ');
+                    crate::term::SaveCursor.write_buf(contents);
+                    crate::term::Backspace.write_buf(contents);
+                    crate::term::EraseChar::new(1).write_buf(contents);
+                    crate::term::RestoreCursor.write_buf(contents);
+                }
+                attrs.write_escape_code_diff(contents, cell.attrs());
+            }
         } else {
             crate::term::ClearAttrs.write_buf(contents);
             self.write_cursor_position_formatted(contents, None, None);
