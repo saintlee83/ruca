@@ -501,12 +501,16 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
     // An unused bot can still be removed, and takes its settings along.
     let unused = chats.register_bot(root.path(), Provider::Codex, chats.bot(bot)?.role)?;
     chats.pause_bot(unused, true)?;
+    chats.set_tidy_up(unused, true)?;
+    chats.set_look_focus(unused, "open questions")?;
     let review = chats.review_bot_removal(unused)?;
     assert!(review.empty && chats.remove_empty_bot(unused, &review.revision)?);
     let left: u64 = chats
         .db
         .query_row(
-            "SELECT count(*) FROM bot_settings WHERE bot=?",
+            "SELECT (SELECT count(*) FROM bot_settings WHERE bot=?1)
+                +(SELECT count(*) FROM bot_tidy_ups WHERE bot=?1)
+                +(SELECT count(*) FROM bot_look_focus WHERE bot=?1)",
             [unused.to_string()],
             |r| r.get(0),
         )
