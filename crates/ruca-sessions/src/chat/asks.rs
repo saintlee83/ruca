@@ -1,6 +1,6 @@
 //! What an agent asks while a turn runs that the user sent from the desktop: leave to use a tool,
-//! or its questions. Claude's are here, Codex's in [`codex`]. The worker writes each request down
-//! and waits, however long it takes; any window of the profile can answer it, also one opened
+//! or its questions. Claude's are here, Codex's in `asks/codex.rs`. The worker writes each request
+//! down and waits, however long it takes; any window of the profile can answer it, also one opened
 //! later. Without an answer nothing runs. [`super::questions`] is the narrower way for remote
 //! callers.
 use super::{
