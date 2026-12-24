@@ -63,6 +63,15 @@ impl Desktop {
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
+    /// The agents of the card: which conversation, whose, and what it is doing.
+    pub(crate) fn open_agents(
+        &self,
+        workspace: &Path,
+    ) -> impl Iterator<Item = (ThreadKey, &'static str, &'static str)> + use<> {
+        let agents = self.card_agents(workspace).into_iter();
+        agents.map(|line| (line.key, line.agent, line.status))
+    }
+
     pub(super) fn copy_agent_reference(
         &self,
         ctx: &egui::Context,

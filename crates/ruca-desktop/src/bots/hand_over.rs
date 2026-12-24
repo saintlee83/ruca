@@ -1,10 +1,18 @@
 //! Hand to bot…: gives a workspace to a bot, in a new chat of that bot. Unlike Orca, the
-//! workspace stays where it is, and agents already in it are not told.
-use super::{Bot, Desktop, Uuid, Visit, catalog::Listed, controls, egui, theme};
-use crate::job::Job;
+//! workspace stays where it is. The bot is told which agents are open there; they are not told.
+use super::{
+    Bot, Desktop, HOME, Uuid, Visit, catalog::Listed, controls, egui, theme,
+    visit::set_start_permission,
+};
+use crate::{activity::ThreadKey, job::Job, onboarding::named};
 use egui::RichText;
-use ruca_sessions::chat::{Chats, Provider};
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc};
+use ruca_sessions::chat::Chats;
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const GOAL_LIMIT: usize = 4000;
 
@@ -23,21 +31,87 @@ pub(super) struct HandOver {
     send: Send,
 }
 
+enum Asked {
+    Close,
+    NewBot,
+    /// The bot picked, and the message as the dialog showed it.
+    Send(Box<Bot>, io::Result<String>),
+}
+
+/// A branch's kind of change, which says nothing about what a bot is for.
+const KINDS: [&str; 13] = [
+    "fix", "feat", "feature", "chore", "refactor", "docs", "test", "perf", "build", "ci", "wip",
+    "hotfix", "bugfix",
+];
+
+fn words(name: &str) -> Vec<&str> {
+    let last = name.rsplit('/').find(|part| !part.is_empty());
+    last.unwrap_or(name)
+        .split(|c: char| matches!(c, '-' | '_' | '.') || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// "fix-relay-reconnect" becomes "Relay Reconnect", as in Orca.
+fn suggested_name(workspace: &str) -> String {
+    let mut words = words(workspace);
+    if words.len() > 1 && KINDS.contains(&words[0].to_lowercase().as_str()) {
+        words.remove(0);
+    }
+    let name: Vec<_> = words.into_iter().map(named).collect();
+    name.join(" ").chars().take(64).collect()
+}
+
+/// The first line of the workspace's note, or else its branch in words.
+fn suggested_purpose(note: Option<&str>, branch: Option<&str>) -> String {
+    let note = note.and_then(|note| note.lines().map(str::trim).find(|line| !line.is_empty()));
+    let purpose = note.map_or_else(
+        || named(&words(branch.unwrap_or_default()).join(" ")),
+        str::to_owned,
+    );
+    purpose.chars().take(200).collect()
+}
+
+/// The agents by name and state only: a tab's title can hold a terminal's own text.
+fn listed(agents: &[(&'static str, &'static str)]) -> String {
+    let agents: Vec<_> = agents
+        .iter()
+        .map(|(agent, status)| format!("{} ({})", named(agent), status.to_lowercase()))
+        .collect();
+    agents.join(", ")
+}
+
 /// What the bot is told, after Orca's own words.
-fn message(path: &str, name: &str, goal: &str) -> io::Result<String> {
+fn message(
+    path: &Path,
+    name: &str,
+    goal: &str,
+    agents: &[(&'static str, &'static str)],
+) -> io::Result<String> {
+    let path = path.to_str().unwrap_or("\0");
     if path.chars().any(char::is_control) {
         return Err(io::Error::other(
             "This workspace’s folder name cannot be passed on to a bot.",
         ));
     }
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (team, count) = match agents.len() {
+        0 => ("It has no agents open.".to_owned(), String::new()),
+        count => (
+            format!(
+                "Agents open in it: {}. They go on by themselves, may change its files, and do not know about you. Do not stop them or type into their terminals; ask your owner if you need something from them.",
+                listed(agents)
+            ),
+            format!(" ({count} {})", if count == 1 { "agent" } else { "agents" }),
+        ),
+    };
     let lead = format!(
-        "[Your owner handed you the workspace {name}. Its path is {path}; use full paths under it when pointing at its files (relative paths resolve against your home folder).]"
+        "[Your owner handed you the workspace {name}. Its path is {path}; use full paths under it when pointing at its files (relative paths resolve against your home folder). {team}]"
     );
     let goal = goal.trim();
     Ok(if goal.is_empty() {
         format!(
-            "{lead}\n\nYour owner gave no goal for it yet. Run no commands. Reply with exactly this one line and nothing else, then wait: \"I've taken over {name}. What should I do with it?\""
+            "{lead}\n\nYour owner gave no goal for it yet. Run no commands. Reply with exactly this one line and nothing else, then wait: \"I've taken over {name}{count}. What should I do with it?\""
         )
     } else {
         format!(
@@ -51,26 +125,30 @@ fn message(path: &str, name: &str, goal: &str) -> io::Result<String> {
 fn deliver(
     chats: &Chats,
     bot: &Bot,
+    workspace: &Path,
     request: Uuid,
     message: &str,
     permission: Option<&str>,
     send: &Send,
 ) -> io::Result<Uuid> {
-    let current = chats.bot(bot.id)?;
+    let current = chats.bot(bot.id).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other("This bot was deleted. Pick another one."),
+        _ => error,
+    })?;
     if current.cwd != bot.cwd {
         return Err(io::Error::other("This bot’s folder has moved."));
+    }
+    if !workspace.is_dir() {
+        return Err(io::Error::other(
+            "This workspace’s folder is no longer there.",
+        ));
     }
     // Named, as an unnamed blank chat can be given to another request before this one sends.
     let chat = chats.open_bot_thread(bot.id, &format!("Hand-over {request}"))?;
     if !chats.history(chat, None, 1)?.is_empty() {
         return Ok(chat);
     }
-    if bot.provider != Provider::OpenCode
-        && let Some(mode) = current.settings.permission.as_deref().or(permission)
-        && ruca_sessions::chat::options::permissions(bot.provider).contains(&mode)
-    {
-        chats.set_permission(chat, Some(mode))?;
-    }
+    set_start_permission(chats, &current, chat, permission)?;
     send(chats, chat, message)?;
     Ok(chat)
 }
@@ -89,25 +167,37 @@ impl HandOver {
         }
     }
 
-    /// The dialog; the bot picked when Hand over is clicked, and whether to close.
-    fn show(&mut self, ctx: &egui::Context, bots: &[&Listed]) -> (Option<Bot>, bool) {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        bots: &[&Listed],
+        agents: &[(&'static str, &'static str)],
+    ) -> Option<Asked> {
         let p = theme::palette(ctx);
         let busy = self.job.is_some();
-        let mut chosen = None;
+        let mut asked = None;
         let modal = egui::Modal::new(egui::Id::new("hand-to-bot"))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 420.));
                 let title = format!("Hand {} to a bot", self.name);
                 ui.label(RichText::new(title).size(16.).strong());
-                ui.weak("The bot works on it from a new chat in the bot’s own folder. Agents already open here keep running on their own.");
+                ui.weak("The bot works on it from a new chat in the bot’s own folder.");
+                ui.weak(match agents {
+                    [] => "No agents are open in it.".to_owned(),
+                    _ => format!(
+                        "Agents open in it: {}. They go on by themselves; the bot is told about them.",
+                        listed(agents)
+                    ),
+                });
                 ui.add_space(4.);
-                if bots.is_empty() {
-                    ui.label("There are no bots yet. Create one under Bots first.");
+                let new = controls::ghost_button(ui, !busy, "New bot…");
+                if new.on_hover_text("Set one up for this workspace").clicked() {
+                    asked = Some(Asked::NewBot);
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("hand-to-bot-list")
-                    .max_height((ctx.screen_rect().height() - 320.).clamp(90., 280.))
+                    .max_height((ctx.screen_rect().height() - 410.).clamp(90., 280.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         for row in bots {
@@ -120,7 +210,11 @@ impl HandOver {
                                 self.picked = Some(row.bot.id);
                             }
                             ui.indent(row.bot.id, |ui| {
-                                let detail = RichText::new(row.description()).weak().size(12.);
+                                let mut detail = row.description();
+                                if row.bot.paused {
+                                    detail.insert_str(0, "Paused · ");
+                                }
+                                let detail = RichText::new(detail).weak().size(12.);
                                 ui.add(egui::Label::new(detail).truncate());
                             });
                         }
@@ -135,6 +229,15 @@ impl HandOver {
                         .desired_width(f32::INFINITY),
                 )
                 .labelled_by(caption.id);
+                let message = message(&self.path, &self.name, &self.goal, agents);
+                if let Ok(message) = &message {
+                    ui.collapsing("What the bot is told", |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("hand-to-bot-message")
+                            .max_height((ctx.screen_rect().height() - 410.).clamp(60., 130.))
+                            .show(ui, |ui| ui.weak(message));
+                    });
+                }
                 if let Some(error) = &self.error {
                     ui.colored_label(p.destructive, error);
                 }
@@ -143,14 +246,17 @@ impl HandOver {
                     let bot = bots.iter().find(|row| Some(row.bot.id) == self.picked);
                     let label = if busy { "Handing over…" } else { "Hand over" };
                     if controls::primary_button(ui, !busy && bot.is_some(), label).clicked() {
-                        chosen = bot.map(|row| row.bot.clone());
+                        asked = bot.map(|row| Asked::Send(Box::new(row.bot.clone()), message));
                     }
                     if controls::ghost_button(ui, !busy, "Cancel").clicked() {
                         ui.close();
                     }
                 });
             });
-        (chosen, !busy && modal.should_close())
+        if !busy && modal.should_close() {
+            return Some(Asked::Close);
+        }
+        asked
     }
 }
 
@@ -164,7 +270,50 @@ impl Desktop {
         self.bot_list.hand_over = Some(HandOver::new(path, name, send));
     }
 
+    /// Opens the New bot dialog over a hand-over, which waits for it unseen.
+    fn new_bot_for(&mut self, path: PathBuf, name: &str, agents: &[(&'static str, &'static str)]) {
+        let providers = self.bot_providers();
+        let agent = agents
+            .iter()
+            .filter_map(|(agent, _)| crate::chat::provider_of(agent))
+            .find(|provider| providers.contains(provider));
+        self.create_bot(agent);
+        let purpose = self.projects.iter().find_map(|project| {
+            let (workspaces, metadata) = self.listed(project);
+            let workspace = workspaces.iter().find(|w| w.path == path)?;
+            let note = metadata.get(&path).map(|meta| meta.comment.as_str());
+            Some(suggested_purpose(note, workspace.branch.as_deref()))
+        });
+        if let Some(draft) = &mut self.new_bot {
+            draft.name = suggested_name(name);
+            draft.purpose = purpose.unwrap_or_default();
+            // An agent may be allowed to write only in its own folder.
+            draft.folder = path;
+        }
+    }
+
+    /// Picks the bot just made in the waiting hand-over, if there is one.
+    pub(super) fn made_for_hand_over(&mut self, bot: Uuid) -> bool {
+        let Some(dialog) = &mut self.bot_list.hand_over else {
+            return false;
+        };
+        dialog.picked = Some(bot);
+        // Its Home starts as if the bot had been opened after it was made.
+        let home = self.sessions.chats().and_then(|chats| {
+            let home = chats.open_bot_thread(bot, HOME)?;
+            let permission = self.settings.bots.permission.mode();
+            set_start_permission(&chats, &chats.bot(bot)?, home, permission)
+        });
+        if let Err(error) = home {
+            self.error = Some(error.to_string());
+        }
+        true
+    }
+
     pub(super) fn hand_over_dialog(&mut self, ctx: &egui::Context) {
+        if self.new_bot.is_some() {
+            return;
+        }
         let Some(mut dialog) = self.bot_list.hand_over.take() else {
             return;
         };
@@ -185,31 +334,43 @@ impl Desktop {
                 }
             }
         }
+        self.bot_list.refresh(ctx, &self.sessions);
         let bots: Vec<_> = self.bot_list.visible(&self.settings).collect();
-        let (chosen, close) = dialog.show(ctx, &bots);
-        if close {
-            return;
-        }
-        if let Some(bot) = chosen {
-            dialog.error = None;
-            // Its chat opens afterwards, so its folder has to be one Ruca can show.
-            let ready = self.bot_owner(&bot.cwd).and_then(|_| {
-                let path = dialog.path.to_str().unwrap_or("\0");
-                message(path, &dialog.name, &dialog.goal)
-            });
-            match ready {
-                Ok(message) => {
-                    let request = *dialog.requests.entry(bot.id).or_insert_with(Uuid::new_v4);
-                    let (sessions, send) = (self.sessions.clone(), dialog.send.clone());
-                    let permission = self.settings.bots.permission.mode();
-                    let to = bot.clone();
-                    let job = Job::start(ctx, move || {
-                        let chats = sessions.chats()?;
-                        deliver(&chats, &to, request, &message, permission, &send)
-                    });
-                    dialog.job = Some((bot, job));
+        let picked = bots.iter().find(|row| Some(row.bot.id) == dialog.picked);
+        let agents: Vec<_> = self
+            .open_agents(&dialog.path)
+            // The bot's own chats are not other agents to it.
+            .filter(|(key, ..)| {
+                !picked.is_some_and(|row| {
+                    let mut own = row.entries.iter();
+                    own.any(|entry| *key == ThreadKey::Chat(entry.session_id))
+                })
+            })
+            .map(|(_, agent, status)| (agent, status))
+            .collect();
+        match dialog.show(ctx, &bots, &agents) {
+            None => {}
+            Some(Asked::Close) => return,
+            Some(Asked::NewBot) => self.new_bot_for(dialog.path.clone(), &dialog.name, &agents),
+            Some(Asked::Send(bot, message)) => {
+                dialog.error = None;
+                // Its chat opens afterwards, so its folder has to be one Ruca can show.
+                match self.bot_owner(&bot.cwd).and(message) {
+                    Ok(message) => {
+                        let request = *dialog.requests.entry(bot.id).or_insert_with(Uuid::new_v4);
+                        let (sessions, send) = (self.sessions.clone(), dialog.send.clone());
+                        let permission = self.settings.bots.permission.mode();
+                        let (to, workspace) = (bot.clone(), dialog.path.clone());
+                        let job = Job::start(ctx, move || {
+                            let chats = sessions.chats()?;
+                            deliver(
+                                &chats, &to, &workspace, request, &message, permission, &send,
+                            )
+                        });
+                        dialog.job = Some((*bot, job));
+                    }
+                    Err(error) => dialog.error = Some(error.to_string()),
                 }
-                Err(error) => dialog.error = Some(error.to_string()),
             }
         }
         self.bot_list.hand_over = Some(dialog);
