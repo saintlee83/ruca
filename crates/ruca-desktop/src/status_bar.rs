@@ -16,7 +16,7 @@ const SEGMENTS: [(&str, &str); 4] = [
     ("awake", "Keep computer awake"),
 ];
 
-fn megabytes(bytes: u64) -> String {
+pub(crate) fn megabytes(bytes: u64) -> String {
     match bytes / (1024 * 1024) {
         mb if mb >= 1024 => format!("{:.1} GB", mb as f64 / 1024.0),
         mb => format!("{mb} MB"),
@@ -224,16 +224,11 @@ const AWAKE: [(&str, &str, &str); 3] = [
 ];
 
 impl Desktop {
-    /// Orca's coffee cup: the keep-awake mode, and the system sleep held off when it asks.
+    /// Orca's coffee cup: the keep-awake mode, and whether it holds now.
     fn awake_segment(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
-        let working = self.benches.values().any(|tabs| {
-            tabs.terminals()
-                .any(|split| split.leaves().iter().any(|terminal| terminal.working))
-        });
+        let wanted = self.wants_awake();
         let mode = self.settings.keep_awake.clone();
-        let wanted = mode == "on" || (mode == "auto" && working);
-        self.hold_awake(wanted);
         let tooltip = match (mode.as_str(), wanted) {
             ("on", _) => "Keep computer awake: On",
             ("auto", true) => "Keep computer awake: Active",
@@ -268,16 +263,30 @@ impl Desktop {
         });
     }
 
+    /// Whether the mode asks for it now: an agent works in a terminal or a chat alike.
+    pub(crate) fn wants_awake(&self) -> bool {
+        match self.settings.keep_awake.as_str() {
+            "on" => true,
+            "auto" => self.benches.keys().any(|path| self.session_marks(path).0),
+            _ => false,
+        }
+    }
+
     /// Holds system sleep off with macOS's caffeinate while `wanted`, and lets it go after.
-    fn hold_awake(&mut self, wanted: bool) {
-        // A test never holds the machine awake.
-        if cfg!(test) || !cfg!(target_os = "macos") {
+    pub(crate) fn hold_awake(&mut self, wanted: bool) {
+        if !cfg!(target_os = "macos") {
             return;
         }
+        // A test never holds the machine awake.
+        let program = if cfg!(test) {
+            "/usr/bin/true"
+        } else {
+            "/usr/bin/caffeinate"
+        };
         match (&mut self.awake, wanted) {
             (None, true) => {
                 // Bound to this process, so the hold ends with the app even if it is killed.
-                self.awake = std::process::Command::new("/usr/bin/caffeinate")
+                self.awake = std::process::Command::new(program)
                     .args(["-i", "-s", "-w", &std::process::id().to_string()])
                     .spawn()
                     .ok();
@@ -294,6 +303,24 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keep_awake_follows_its_setting_while_the_status_bar_is_hidden() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = crate::Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
+        app.settings.status_bar = false;
+        app.settings.keep_awake = "on".into();
+        let mut h = egui_kittest::Harness::builder()
+            .build_state(|ctx, app: &mut crate::Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(2);
+        assert!(h.state().awake.is_some());
+        h.state_mut().settings.keep_awake = "off".into();
+        h.run_steps(2);
+        assert!(h.state().awake.is_none());
+        Ok(())
+    }
+
     #[test]
     fn memory_reads_in_megabytes_until_it_takes_gigabytes() {
         assert_eq!(super::megabytes(0), "0 MB");

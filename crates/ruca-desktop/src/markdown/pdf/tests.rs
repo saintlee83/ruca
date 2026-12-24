@@ -31,3 +31,86 @@ fn the_page_holds_its_pictures_and_keeps_html_as_text() {
     assert!(page.contains("<table>") && page.contains("markdown-alert-tip"));
     assert!(!source(text, false).html(|_| None).contains("owner"));
 }
+
+#[test]
+fn code_has_the_colors_of_its_language_and_stays_text() {
+    let page = |text: &str| source(text, false).html(|_| None);
+    let block = |text: &str| {
+        let page = page(text);
+        let from = page.find("<pre>").unwrap();
+        page[from..page.find("</pre>").unwrap()].to_owned()
+    };
+    // The words of a block as they print, without the pieces they are in.
+    let words = |html: &str| {
+        let tags = regex::Regex::new("<[^>]*>").unwrap();
+        tags.replace_all(html, "").into_owned()
+    };
+    for (language, code) in [
+        ("rust", "// why\nfn main() { let a = 1; }\n"),
+        ("rust,ignore", "fn main() {}\n"),
+        ("Python", "def f(a):\n    return 'x'\n"),
+        ("ts", "const a: string = 'x'\n"),
+        ("json", "{\"a\": [1, null]}\n"),
+        ("sh", "if true; then echo hi; fi\n"),
+    ] {
+        let html = block(&format!("```{language}\n{code}```\n"));
+        let colors: std::collections::HashSet<_> = html
+            .split("color:#")
+            .skip(1)
+            .map(|rest| &rest[..6])
+            .collect();
+        assert!(colors.len() > 1, "{language}: {html}");
+        let mut plain = String::new();
+        push_html(&mut plain, [Event::Text(code.into())].into_iter());
+        assert_eq!(words(&html), plain, "{language}");
+    }
+    // Nothing to color by.
+    for fence in [
+        "```no-such-language\n<b>&\n```",
+        "```\n<b>&\n```",
+        "    <b>&",
+    ] {
+        let html = block(fence);
+        assert!(!html.contains("<span"), "{html}");
+        assert!(html.contains("&lt;b&gt;&amp;"), "{html}");
+    }
+    // Neither the code nor the name of its language can leave its place in the page.
+    let hostile = "</span></code></pre><script>alert(1)</script><img src=x onerror=alert(1)>";
+    for language in ["html", "js", "\"><script>alert(1)</script>", "none"] {
+        let page = page(&format!("```{language}\n{hostile}\n// \"{hostile}\n```\n"));
+        assert!(
+            !page.contains("<script") && !page.contains("<img"),
+            "{page}"
+        );
+        assert_eq!(page.matches("</pre>").count(), 1, "{page}");
+        let open = page.matches("<span").count();
+        assert_eq!(page.matches("</span>").count(), open);
+        assert_eq!(open > 0, matches!(language, "html" | "js"), "{language}");
+    }
+}
+
+#[test]
+fn code_past_the_editor_s_limit_stays_plain() {
+    let long = "let a = 1;\n".repeat(crate::workbench::HIGHLIGHT_LIMIT / 11 + 1);
+    let page = source(
+        &format!("```rs\n{long}```\n\n```rs\nlet b = 2;\n```\n"),
+        false,
+    );
+    let page = page.html(|_| None);
+    let (first, second) = page.split_once("</pre>").unwrap();
+    assert!(!first.contains("<span") && first.contains("let a = 1;"));
+    assert!(second.contains("<span"));
+}
+
+#[test]
+fn only_links_to_pages_and_mail_stay_links() {
+    let text = "[a](https://x.example/) [b](JavaScript:alert(1)) [c](file:///etc/hosts) [d](other.md) <me@x.example> [e](<java\tscript:alert(1)>)";
+    let page = source(text, false).html(|_| None);
+    let links: Vec<_> = page
+        .split("href=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let mail = "mailto:me@x.example";
+    assert_eq!(links, ["https://x.example/", "", "", "other.md", mail, ""]);
+}

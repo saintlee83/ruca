@@ -1,6 +1,6 @@
 use super::*;
-use crate::settings::Pane;
-use egui_kittest::kittest::Queryable;
+use crate::{Desktop, settings::Pane};
+use egui_kittest::{Harness, kittest::Queryable};
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
     process::Command,
@@ -222,8 +222,44 @@ fn the_home_folder_and_those_around_it_are_never_trusted() -> io::Result<()> {
         f.start("home", &[agent]);
         f.start("", &[agent]);
     }
+    // A file system root is above every home.
+    f.store.add(Path::new("/"))?;
+    f.start_in("/", "/", &f.argv(&["claude"]));
+    f.start_in("/", "/", &f.argv(&["codex"]));
     assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE);
     assert!(!f.codex.exists());
+    Ok(())
+}
+
+#[test]
+fn a_project_that_lets_agents_ask_is_not_trusted_nor_are_its_worktrees() -> io::Result<()> {
+    let f = Fixture::new()?;
+    for project in ["repo", "plain"] {
+        f.store.set_agents_ask_trust(&f.root.join(project), true)?;
+    }
+    // Another process, or the next start, reads the same answer.
+    let f = Fixture {
+        store: Store::new(f.root.join("state")),
+        ..f
+    };
+    for folder in ["repo", "tree", "plain"] {
+        f.start(folder, &["claude"]);
+        f.start(folder, &["codex"]);
+        let waits = crate::after_setup("make", f.argv(&["claude"]));
+        f.start_in(folder, folder, &waits);
+    }
+    assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE);
+    assert!(!f.codex.exists());
+    // Each project has its own answer, and its worktrees follow it.
+    f.store.set_agents_ask_trust(&f.root.join("repo"), false)?;
+    for folder in ["tree", "plain"] {
+        f.start(folder, &["claude"]);
+    }
+    assert_eq!(f.trusted()?, [f.root.join("tree")]);
+    // What the agent trusts already stays.
+    f.store.set_agents_ask_trust(&f.root.join("repo"), true)?;
+    f.start("tree", &["claude"]);
+    assert_eq!(f.trusted()?, [f.root.join("tree")]);
     Ok(())
 }
 
@@ -272,32 +308,40 @@ fn a_config_in_use_or_not_a_plain_file_is_left_alone() -> io::Result<()> {
     Ok(())
 }
 
+/// A window whose terminals end before they run anything, as the test program cannot be one.
+fn window(f: &Fixture) -> io::Result<Harness<'static, Desktop>> {
+    let mut h = crate::tests::window(&f.root)?;
+    let sessions = f.root.join("sessions");
+    h.state_mut().sessions = ruca_sessions::Store::at(&sessions)?;
+    fs::remove_dir_all(&sessions)?;
+    fs::write(&sessions, "")?;
+    h.state_mut().page = crate::Page::Settings;
+    Ok(h)
+}
+
+fn start_claude(h: &mut Harness<'_, Desktop>, f: &Fixture) {
+    let (ctx, argv) = (h.ctx.clone(), f.argv(&["claude"]));
+    h.state_mut()
+        .start_terminal(&ctx, f.root.join("project"), argv, None);
+    let until = Instant::now() + Duration::from_secs(90);
+    while !h.state().session_starts.is_empty() {
+        assert!(Instant::now() < until, "it never ended");
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    assert!(h.state().error.is_some(), "a terminal started");
+}
+
 #[test]
 fn starting_an_agent_in_a_terminal_trusts_its_folder_unless_turned_off() -> io::Result<()> {
     let f = Fixture::new()?;
-    let mut h = crate::tests::window(&f.root)?;
-    let app = h.state_mut();
-    // The test program cannot run a terminal: no session gets further than its start.
-    let sessions = f.root.join("sessions");
-    app.sessions = ruca_sessions::Store::at(&sessions)?;
-    fs::remove_dir_all(&sessions)?;
-    fs::write(&sessions, "")?;
-    app.page = crate::Page::Settings;
-    app.settings_pane = Pane::Agents;
+    let mut h = window(&f)?;
+    h.state_mut().settings_pane = Pane::Agents;
     h.run_steps(2);
     let mut start = |on: bool| {
         h.get_by_label("Automatically trust folders for agents");
         assert_eq!(h.state().settings.agent_workspace_trust, on);
-        let (ctx, argv) = (h.ctx.clone(), f.argv(&["claude"]));
-        h.state_mut()
-            .start_terminal(&ctx, f.root.join("project"), argv, None);
-        let until = Instant::now() + Duration::from_secs(90);
-        while !h.state().session_starts.is_empty() {
-            assert!(Instant::now() < until, "it never ended");
-            std::thread::sleep(Duration::from_millis(10));
-            h.run_steps(1);
-        }
-        assert!(h.state().error.is_some(), "a terminal started");
+        start_claude(&mut h, &f);
         h.get_by_label("Automatically trust folders for agents")
             .click();
         h.run_steps(2);
@@ -306,7 +350,40 @@ fn starting_an_agent_in_a_terminal_trusts_its_folder_unless_turned_off() -> io::
     start(true);
     assert_eq!(f.trusted()?, [f.root.join("project")]);
     fs::write(&f.claude, CLAUDE)?;
+    // Off wins over a project that is trusted.
     start(false);
     assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE);
+    Ok(())
+}
+
+#[test]
+fn a_project_s_settings_choose_whether_its_agents_ask() -> io::Result<()> {
+    const OFF: &str = "Folder trust is turned off in Agents settings, so agents always ask.";
+    let f = Fixture::new()?;
+    let mut h = window(&f)?;
+    h.set_size(egui::vec2(1200.0, 3000.0));
+    let project = h.state().store.get(&f.root.join("project"))?;
+    // Opened again each time: the page shows what was saved.
+    let choose = |h: &mut Harness<'_, Desktop>, label: &str| {
+        let page = h.state().project_page(project.clone());
+        h.state_mut().settings_project = Some(page);
+        h.run_steps(3);
+        h.get_by_label("Agent folder trust");
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().error, None);
+    };
+    choose(&mut h, "Let agents ask");
+    assert!(h.query_by_label(OFF).is_none());
+    assert!(Store::new(f.root.join("state")).agents_ask_trust(&project.path)?);
+    start_claude(&mut h, &f);
+    assert_eq!(fs::read_to_string(&f.claude)?, CLAUDE);
+    h.state_mut().error = None;
+    choose(&mut h, "Trust project");
+    start_claude(&mut h, &f);
+    assert_eq!(f.trusted()?, [f.root.join("project")]);
+    h.state_mut().settings.agent_workspace_trust = false;
+    h.run_steps(2);
+    h.get_by_label(OFF);
     Ok(())
 }
