@@ -63,6 +63,8 @@ pub struct Terminal {
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
+    /// The conversation the agent last said it has open.
+    told: Option<ruca_sessions::Uuid>,
     /// Set while the program still has the conversation its command named.
     conversation: bool,
     typed: session_title::Typed,
@@ -289,6 +291,7 @@ impl Terminal {
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
+            told: None,
             conversation: false,
             typed: Default::default(),
             prompt: None,

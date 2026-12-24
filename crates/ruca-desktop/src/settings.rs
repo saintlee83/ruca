@@ -864,6 +864,13 @@ impl Desktop {
             });
         }
         let config = page.mcp.show(ui, &mcp_root);
+        #[cfg(unix)]
+        let mut trust = None;
+        #[cfg(unix)]
+        group(ui, "Agent folder trust", |ui| {
+            let on = self.settings.agent_workspace_trust;
+            trust = crate::agent_hooks::trust::project_setting(ui, on, page.agents_ask_trust);
+        });
         group(ui, "Danger Zone", |ui| {
             quiet(
                 ui,
@@ -880,6 +887,16 @@ impl Desktop {
                 Ok(settings) => {
                     page.shared = settings.symlink_paths;
                     page.adding.clear();
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        #[cfg(unix)]
+        if let Some(ask) = trust {
+            match self.store.set_agents_ask_trust(&page.project.path, ask) {
+                Ok(()) => {
+                    page.agents_ask_trust = ask;
                     self.error = None;
                 }
                 Err(e) => self.error = Some(e.to_string()),
