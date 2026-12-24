@@ -222,9 +222,15 @@ impl Linear {
         let id = valid_id(input["id"].as_str().unwrap_or(""))?;
         let matches = |record: &Value| record["id"] == id && verify(record);
         let result = self
-            .query(write.0, json!({"input":input}), write.1)
+            .query(write.0, json!({"input":&input}), write.1)
             .and_then(|reply| {
-                if reply["success"] == true && matches(&reply[write.2]) {
+                let mut row = reply[write.2].clone();
+                // Linear rewrites Markdown, so the new description can come back spelled
+                // differently.
+                if input["description"].is_string() && row["description"].is_string() {
+                    row["description"] = input["description"].clone();
+                }
+                if reply["success"] == true && matches(&row) {
                     Ok(reply[write.2].clone())
                 } else {
                     Err(invalid("unexpected create response"))

@@ -285,6 +285,28 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
+    /// Drops what can be read again and keeps a draft and an unanswered create.
+    pub(super) fn park(self) -> Option<Self> {
+        let creation = self.creation.park()?;
+        Some(Self {
+            creation,
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn drafting(summary: &str) -> Self {
+        Self {
+            creation: create::Dialog::drafting(summary),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn draft_title(&self) -> &str {
+        self.creation.draft_title()
+    }
+
     fn apply(&mut self) {
         self.draft.project = self.draft.project.trim().to_ascii_uppercase();
         self.applied = self.draft.clone();
