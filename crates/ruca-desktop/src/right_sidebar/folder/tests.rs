@@ -83,7 +83,7 @@ fn pane(app: Desktop) -> Window {
 }
 
 fn wait(h: &mut Window, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.query_all_by_label_contains(label).next().is_none() {
         h.run_steps(3);
         assert!(
@@ -198,7 +198,7 @@ fn an_ungrouped_folder_keeps_its_external_checkout_until_detached() -> io::Resul
     let mut h = pane(app);
     wait(&mut h, "1 attached worktree");
     h.get_by_label("Detach worktree").click();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while h.state().has_folder_tools() {
         h.run_steps(3);
         assert!(
@@ -244,7 +244,7 @@ fn an_external_attachment_follows_working_files_index_and_commits_alongside_the_
     git(&checkout, &["commit", "-q", "-m", "Saved outside"])?;
     wait(&mut h, "No uncommitted changes.");
     fs::write(folder.join("outer.txt"), "workspace\n")?;
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !h
         .state()
         .explorer

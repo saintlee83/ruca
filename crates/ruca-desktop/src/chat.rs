@@ -10,7 +10,7 @@ use ruca_sessions::{
         bots::Bot,
         context_usage::ContextUsage,
         options::{permissions, takes_model},
-        queued::Queued,
+        queued::{self, Queued},
         steps,
     },
 };
@@ -50,6 +50,7 @@ mod queue;
 mod reply;
 pub(crate) mod room;
 pub(crate) mod shell_variables;
+mod steers;
 pub(crate) mod stopped;
 mod subagents;
 mod tabs;
@@ -171,7 +172,7 @@ pub(super) struct Chat {
     behavior: behavior::Behavior,
     /// Orca's transcript: the long prompts unfolded, Jump to latest asked, and the turn
     /// Scroll to top goes to.
-    long_prompts: std::collections::HashSet<u64>,
+    long_prompts: std::collections::HashSet<(u64, usize)>,
     jump_latest: bool,
     scroll_target: Option<u64>,
     find: find::Find,
@@ -624,6 +625,8 @@ impl Chat {
             self.loaded = true;
         }
         if let Some(id) = self.current {
+            // Read before the turns: a message read by then stands in its turn as well.
+            let steers = chats.steers(id)?;
             let fresh = chats.history(id, self.before, HISTORY_PAGE + 1)?;
             let recent = if self.before.is_some() {
                 Some(chats.history(id, None, HISTORY_PAGE)?)
@@ -649,6 +652,8 @@ impl Chat {
             }
             self.owner = chats.bot_of_chat(id)?;
             self.queued = self.queue_state.update(chats.queue_review(id)?, active);
+            self.queue_state.steers = steers;
+            self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
@@ -741,8 +746,9 @@ impl Chat {
         self.jump_latest = true;
     }
 
-    /// Keeps the composer's prompt for after the turn that is running.
-    fn enqueue(&mut self, sessions: &Store) -> io::Result<()> {
+    /// Keeps the composer's prompt for after the turn that is running, or puts it into the turn
+    /// `steer`.
+    fn enqueue(&mut self, sessions: &Store, steer: Option<Uuid>) -> io::Result<()> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
@@ -754,7 +760,13 @@ impl Chat {
             chats.set_plan_mode(chat, plan)?;
         }
         let queued = chats.queue_add(chat, prompt)?;
-        self.queued.push(queued);
+        // It stays queued if the turn cannot take it any more.
+        if !steer.is_some_and(|turn| {
+            let steered = chats.steer(chat, queued.id, queued.revision, turn);
+            steered.unwrap_or(false)
+        }) {
+            self.queued.push(queued);
+        }
         self.updated = None;
         self.replies.sent(token);
         self.recovery.clear();
@@ -1194,6 +1206,9 @@ impl Chat {
             None
         };
         let mut send = false;
+        // Whether the turn can take what is written, and whether it is to.
+        let steers = queues && !self.goal_mode && self.steerable().is_some();
+        let mut steer = steers;
         let mut restored = false;
         let mut continue_turn = false;
         let mut open_find = false;
@@ -1666,7 +1681,14 @@ impl Chat {
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
-                            send = ready && submit;
+                            send = ready && submit.is_some();
+                            let chord = submit == Some(composer::Submit::Chord);
+                            steer &= chord == self.behavior.queue_follow_ups;
+                            if chord && queues && replyable && !submitting && !has_text
+                                && self.pictures.is_empty() && self.documents.is_empty()
+                            {
+                                queue_action = queue_action.take().or(self.steer_first());
+                            }
                             // Orca's bottom row: attach and permissions on the left, the
                             // model and the round send button on the right.
                             ui.allocate_ui_with_layout(
@@ -1792,10 +1814,20 @@ impl Chat {
                                                 stop = true;
                                             }
                                         } else {
-                                            let label = if queues { "Queue" } else { "Send" };
-                                            send |= round_button(ui, Icon::ArrowUp, label, ready)
-                                                .on_hover_text(composer::hint(ui.ctx(), queues))
-                                                .clicked();
+                                            let holds = self.behavior.queue_follow_ups;
+                                            let (label, enter, chord) = match (queues, steers) {
+                                                (false, _) => ("Send", "send", "send"),
+                                                (true, false) => ("Queue", "queue", "queue"),
+                                                _ if holds => ("Queue", "queue", "steer"),
+                                                _ => ("Steer", "steer", "queue"),
+                                            };
+                                            if round_button(ui, Icon::ArrowUp, label, ready)
+                                                .on_hover_text(composer::hint(ui.ctx(), enter, chord))
+                                                .clicked()
+                                            {
+                                                send = true;
+                                                steer = steers && !holds;
+                                            }
                                         }
                                         ui.add_space(6.0);
                                         if let Some(usage) = self.context {
@@ -1963,21 +1995,23 @@ impl Chat {
                         .id_salt("your-messages-list")
                         .show(ui, |ui| {
                             for t in &self.turns {
-                                let (_, body) = Quote::split(&t.prompt);
-                                if self.automation_runs.sent(t.number)
-                                    || !body.to_lowercase().contains(&wanted)
-                                {
-                                    continue;
-                                }
-                                any = true;
-                                let first = body.lines().next().unwrap_or_default();
-                                let short: String = first.chars().take(60).collect();
-                                if ui
-                                    .selectable_label(false, short)
-                                    .on_hover_text(body)
-                                    .clicked()
-                                {
-                                    self.scroll_target = Some(t.number);
+                                for (index, text) in steers::said(t).enumerate() {
+                                    let (_, body) = Quote::split(text);
+                                    if index == 0 && self.automation_runs.sent(t.number)
+                                        || !body.to_lowercase().contains(&wanted)
+                                    {
+                                        continue;
+                                    }
+                                    any = true;
+                                    let first = body.lines().next().unwrap_or_default();
+                                    let short: String = first.chars().take(60).collect();
+                                    if ui
+                                        .selectable_label(false, short)
+                                        .on_hover_text(body)
+                                        .clicked()
+                                    {
+                                        self.scroll_target = Some(t.number);
+                                    }
                                 }
                             }
                         });
@@ -2084,7 +2118,7 @@ impl Chat {
                                 }
                                 // The prompt sits in a bubble at the trailing edge; the answer is plain text.
                                 // Orca folds a long prompt to its start.
-                                let searching = self.find.expand(t.number);
+                                let searching = self.find.expand(t.number, 0);
                                 // Find can select words inside the saved quote itself.
                                 let (quote, body) = if searching {
                                     (None, t.prompt.as_str())
@@ -2093,7 +2127,8 @@ impl Chat {
                                 };
                                 let folded = folded(body);
                                 let long = folded.is_some();
-                                let unfolded = searching || self.long_prompts.contains(&t.number);
+                                let unfolded =
+                                    searching || self.long_prompts.contains(&(t.number, 0));
                                 let shown_prompt = folded
                                     .filter(|_| !unfolded)
                                     .unwrap_or_else(|| body.to_owned());
@@ -2122,6 +2157,7 @@ impl Chat {
                                                 let message = self.find.message(
                                                     ui,
                                                     t.number,
+                                                    0,
                                                     find::Body::Prompt(&shown_prompt),
                                                     |ui| {
                                                         ui.label(
@@ -2206,21 +2242,27 @@ impl Chat {
                                             });
                                         });
                                 });
-                                if toggle_prompt && !self.long_prompts.remove(&t.number) {
-                                    self.long_prompts.insert(t.number);
+                                if toggle_prompt && !self.long_prompts.remove(&(t.number, 0)) {
+                                    self.long_prompts.insert((t.number, 0));
                                 }
                                 if new == Some(t.number) {
                                     transcript::marker(ui);
                                 }
                                 let running = t.state == "running" || t.state == "queued";
+                                let mut open = false;
                                 if !t.steps.is_empty() || t.finished_ms.is_some() {
-                                    let open = running || self.unfolded.contains(&t.number);
+                                    open = running || self.unfolded.contains(&t.number);
                                     if worked(ui, t, open).clicked()
                                         && !running
                                         && !self.unfolded.remove(&t.number)
                                     {
                                         self.unfolded.insert(t.number);
                                     }
+                                }
+                                // A message that went into the turn stands where the agent read it,
+                                // also while the steps are folded.
+                                let pieces = steers::pieces(&t.steps, &t.answer);
+                                for (index, piece) in pieces.iter().enumerate() {
                                     if open {
                                         let mut steps = subagents::Steps {
                                             turn: t,
@@ -2232,18 +2274,75 @@ impl Chat {
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
                                         };
-                                        steps.show(ui, &t.steps, &mut vec![], running);
-                                        // The store keeps a turn's first steps only.
-                                        if t.steps.len() >= steps::LIMIT {
-                                            ui.label(
-                                                RichText::new("Later steps are not shown.")
-                                                    .size(12.0)
-                                                    .color(p.muted_foreground),
-                                            );
+                                        let shown = piece.steps.clone();
+                                        steps.part(ui, &t.steps, shown, &mut vec![], running);
+                                    }
+                                    let Some(step) = piece.steer else { break };
+                                    if !piece.answer.is_empty() {
+                                        let message = message::Message::new(
+                                            (t.session, index),
+                                            style.leading,
+                                            p,
+                                            cwd,
+                                            self.behavior.link_previews,
+                                        );
+                                        let answer = self.find.message(
+                                            ui,
+                                            t.number,
+                                            steers::answer_part(index),
+                                            find::Body::Reply(piece.answer, &message),
+                                            |ui| message.show(ui, &mut self.markdown, piece.answer),
+                                        );
+                                        self.replies.reveal(ui, t.number, true, answer.rect);
+                                        let files = assets.and_then(|scope| scope.files);
+                                        let (_, find) = reply::menu(
+                                            ui,
+                                            &answer,
+                                            piece.answer,
+                                            false,
+                                            Some(&message),
+                                            files,
+                                        );
+                                        open_find |= find;
+                                        if let Some(action) = message.file() {
+                                            self.file_action = Some(action);
                                         }
                                     }
+                                    let fate = if step.failed {
+                                        steers::Fate::Unknown
+                                    } else {
+                                        steers::Fate::Read(step.started_ms)
+                                    };
+                                    let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
+                                    open_find |= steers::Bubble {
+                                        turn: t,
+                                        sessions,
+                                        assets,
+                                        leading: style.leading,
+                                        now: &local_now,
+                                        find: &mut self.find,
+                                        pictures: &mut self.pictures,
+                                        unfolded: &mut self.long_prompts,
+                                    }
+                                    .show(
+                                        ui,
+                                        steers::answer_part(index) + 1,
+                                        &step.target,
+                                        images,
+                                        fate,
+                                    );
                                 }
-                                if !t.answer.is_empty() {
+                                // The store keeps a turn's first steps only.
+                                if open && t.steps.len() >= steps::LIMIT {
+                                    ui.label(
+                                        RichText::new("Later steps are not shown.")
+                                            .size(12.0)
+                                            .color(p.muted_foreground),
+                                    );
+                                }
+                                let answer_part = steers::answer_part(pieces.len() - 1);
+                                let rest = pieces.last().map_or("", |piece| piece.answer);
+                                if !rest.is_empty() {
                                     let message = message::Message::new(
                                         t.session,
                                         style.leading,
@@ -2254,8 +2353,9 @@ impl Chat {
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
-                                        find::Body::Reply(&t.answer, &message),
-                                        |ui| message.show(ui, &mut self.markdown, &t.answer),
+                                        answer_part,
+                                        find::Body::Reply(rest, &message),
+                                        |ui| message.show(ui, &mut self.markdown, rest),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     if !running {
@@ -2320,6 +2420,33 @@ impl Chat {
                                                 scroll_to_turn = Some(t.number);
                                             }
                                         });
+                                    }
+                                }
+                                if running && last == Some(t.number) {
+                                    for (index, steer) in self.queue_state.steers.iter().enumerate()
+                                    {
+                                        let id = Some(steer.id.to_string());
+                                        if t.steps.iter().any(|step| step.id == id) {
+                                            continue;
+                                        }
+                                        open_find |= steers::Bubble {
+                                            turn: t,
+                                            sessions,
+                                            assets,
+                                            leading: style.leading,
+                                            now: &local_now,
+                                            find: &mut self.find,
+                                            pictures: &mut self.pictures,
+                                            unfolded: &mut self.long_prompts,
+                                        }
+                                        .show(
+                                            ui,
+                                            // Find does not know those that are not read yet.
+                                            usize::MAX - index,
+                                            &steer.prompt,
+                                            &steer.image_attachments,
+                                            steers::Fate::Waiting,
+                                        );
                                     }
                                 }
                                 if !running && workspace.changed_files {
@@ -2510,8 +2637,17 @@ impl Chat {
         }
         // The next messages queued here are the user's own.
         self.held &= self.updated.is_none() || !self.queued.is_empty();
+        // The turn that is to take the message, and why it waits for the turn's end instead.
+        let mut steer = self.steerable().filter(|_| send && steer);
+        if let Some(turn) = steer
+            && let Some(why) = queued::waits(&self.prompt, self.plan.chat == Some(true), turn.plan)
+        {
+            crate::toast::info(ui.ctx(), format!("{why}."));
+            steer = None;
+        }
+        let steer = steer.map(|turn| turn.session);
         if send && queues && self.pictures.is_empty() && self.documents.is_empty() {
-            self.error = self.enqueue(sessions).err().map(|e| e.to_string());
+            self.error = self.enqueue(sessions, steer).err().map(|e| e.to_string());
         } else if !active
             && !send
             && !self.stalled
@@ -2626,7 +2762,7 @@ impl Chat {
                     if let Some(goal) = goal {
                         chats.options(id, None, Some(Some(goal)))?;
                     }
-                    pictures::deliver(
+                    let queued = pictures::deliver(
                         &chats,
                         id,
                         prompt,
@@ -2634,6 +2770,10 @@ impl Chat {
                         queues,
                         &std::env::current_exe()?,
                     )?;
+                    if let (Some(queued), Some(turn)) = (queued, steer) {
+                        // It stays queued if the turn cannot take it any more.
+                        let _ = chats.steer(id, queued.id, queued.revision, turn);
+                    }
                     if let Some(receipt) = receipt {
                         receipt.accepted();
                     }
@@ -3350,17 +3490,17 @@ mod tests {
             ..Default::default()
         };
         // Without a conversation there is no queue: the prompt stays in the composer.
-        assert!(chat.enqueue(&sessions).is_err());
+        assert!(chat.enqueue(&sessions, None).is_err());
         assert_eq!(chat.prompt, "first");
 
         chat.current = Some(sessions.chats()?.create(root.path(), Provider::Codex)?);
-        chat.enqueue(&sessions)?;
+        chat.enqueue(&sessions, None)?;
         assert_eq!(chat.prompt, "");
         chat.prompt = "second".into();
-        chat.enqueue(&sessions)?;
+        chat.enqueue(&sessions, None)?;
         // A prompt the store refuses is still the composer's.
         chat.prompt = " ".into();
-        assert!(chat.enqueue(&sessions).is_err());
+        assert!(chat.enqueue(&sessions, None).is_err());
         assert_eq!(chat.prompt, " ");
 
         // The store keeps them in the order written, for a pane opened later too.

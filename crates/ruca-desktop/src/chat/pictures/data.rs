@@ -7,7 +7,7 @@ use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageFormat};
 use ruca_sessions::{
     Uuid,
-    chat::{Chats, attachments::WRITE_CHUNK},
+    chat::{Chats, attachments::WRITE_CHUNK, queued::Queued},
 };
 use std::{
     fs,
@@ -394,7 +394,7 @@ pub(in crate::chat) fn deliver(
     picks: Vec<(File, Vec<Note>)>,
     queue: bool,
     worker: &Path,
-) -> io::Result<()> {
+) -> io::Result<Option<Queued>> {
     let (text, files) = prepare(prompt, picks)?;
     let mut ids = Vec::new();
     let result = (|| {
@@ -402,11 +402,10 @@ pub(in crate::chat) fn deliver(
             ids.push(file.upload(chats, chat)?);
         }
         if queue {
-            chats.queue_add_with_images(chat, text, &ids)?;
-        } else {
-            chats.send_with_images(chat, &text, worker, &ids)?;
+            return chats.queue_add_with_images(chat, text, &ids).map(Some);
         }
-        Ok(())
+        chats.send_with_images(chat, &text, worker, &ids)?;
+        Ok(None)
     })();
     if result.is_err() {
         // An adapter can fail after a turn has already taken custody. Never

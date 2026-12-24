@@ -9,7 +9,9 @@ mod delivery;
 pub use delivery::{Change as DeliveryChange, Delivery, Review as QueueReview, is_delivery_paused};
 mod holds;
 pub use holds::{EditAction, EditHold, is_edit_held};
+pub(super) mod steers;
 use std::{io, path::Path};
+pub use steers::{Steerable, waits};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,7 +35,7 @@ impl std::str::FromStr for BatchItem {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Queued {
     pub id: Uuid,
     pub revision: u32,

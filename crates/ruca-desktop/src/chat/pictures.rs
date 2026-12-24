@@ -83,6 +83,12 @@ pub(super) struct Pictures {
     media: media::Media,
 }
 
+/// The pictures of each message the user wrote in the turn.
+fn images(turn: &ruca_sessions::chat::Turn) -> impl Iterator<Item = &Vec<Uuid>> {
+    let steers = turn.steps.iter().filter_map(|step| step.steer.as_ref());
+    std::iter::once(&turn.image_attachments).chain(steers.map(|steer| &steer.images))
+}
+
 impl Pictures {
     pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
         self.viewer = None;
@@ -203,7 +209,7 @@ impl Pictures {
         } = &viewer.gallery
             && !turns
                 .iter()
-                .any(|t| t.session == *session && t.image_attachments == *ids)
+                .any(|t| t.session == *session && images(t).any(|shown| shown == ids))
         {
             self.changed(ui.ctx());
             return false;
