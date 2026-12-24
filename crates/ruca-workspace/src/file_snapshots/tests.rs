@@ -474,7 +474,7 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
     }
 
     // Before it has its content, too.
-    restore::create(&snapshots.dir().unwrap(), Path::new("fresh")).unwrap();
+    restore::create(&snapshots.dir, Path::new("fresh")).unwrap();
     assert_eq!(mode(&f.at("fresh")), 0o600);
 }
 
@@ -569,6 +569,27 @@ fn a_workspace_that_was_private_keeps_what_was_in_it_private() {
     f.restore(name);
     let mode = |path: &str| fs::metadata(f.at(path)).unwrap().permissions().mode() & 0o777;
     assert_eq!(["gone", "folder/gone", ""].map(mode), [0o600, 0o600, 0o755]);
+}
+
+#[test]
+fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
+    let f = Fixture::new();
+    f.write("notes", "one");
+    let name = f.take();
+    f.write("notes", "two");
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    // Another account puts a link to a folder of the user in the workspace's place.
+    let (moved, other) = (f.root.path().join("moved"), f.root.path().join("other"));
+    fs::rename(f.at(""), &moved).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes"), "mine").unwrap();
+    symlink(&other, f.root.path().join("work")).unwrap();
+    snapshots.restore(name, &plan).unwrap().finish();
+    assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    assert!(pin(&f.at("")).is_err());
 }
 
 #[test]

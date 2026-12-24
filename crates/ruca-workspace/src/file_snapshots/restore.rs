@@ -1,6 +1,7 @@
 //! Putting a snapshot back. Every file it replaces or deletes is copied first, and goes back when
 //! something fails on the way.
 use super::*;
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 
 const RULED: &str = "Files made in this folder get access rules for other accounts, which Rewind can't keep. Use the chat alone, or restore the files with Git.";
 
@@ -33,39 +34,52 @@ impl OtherNames {
     }
 }
 
-/// Makes sure that the way to a file leads through no link.
-fn check_parents(dir: &Dir, path: &[u8]) -> io::Result<()> {
+fn name(path: &[u8]) -> io::Result<&Path> {
+    Ok(local(path)?.file_name().unwrap_or_default().as_ref())
+}
+
+/// Opens a folder in the one it is in, which leads through no link.
+fn step(at: &Dir, folder: &[u8]) -> io::Result<Dir> {
+    let name = name(folder)?;
+    at.open_dir_nofollow(name)
+        .map_err(|e| match at.symlink_metadata(name) {
+            Ok(meta) if !meta.is_dir() => invalid(format!(
+                "{} is no longer a folder",
+                String::from_utf8_lossy(folder)
+            )),
+            _ => e,
+        })
+}
+
+/// The workspace and the folders in it that a path is in, the outermost first. What is done there
+/// is done in the folders that were looked at, also when others move them meanwhile.
+fn way(dir: &Dir, path: &[u8]) -> io::Result<Vec<Dir>> {
+    let mut way = vec![dir.try_clone()?];
     for folder in parents(path) {
-        match dir.symlink_metadata(local(folder)?) {
-            Ok(meta) if meta.is_dir() => (),
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Ok(_) => {
-                return Err(invalid(format!(
-                    "{} is no longer a folder",
-                    String::from_utf8_lossy(folder)
-                )));
-            }
-            Err(e) => return Err(e),
-        }
+        way.push(step(way.last().unwrap(), folder)?);
     }
-    Ok(())
+    Ok(way)
 }
 
 fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
-    check_parents(dir, path)?;
-    let at = local(path)?;
+    let mut way = match way(dir, path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        way => way?,
+    };
+    let (at, name_in) = (way.last().unwrap(), name(path)?);
     // Not the file that was meant: undoing comes here for one that never got into its place.
-    if dir.symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
+    if at.symlink_metadata(name_in).is_ok_and(|meta| meta.is_dir()) {
         return Ok(());
     }
-    match dir.remove_file(at) {
+    match at.remove_file(name_in) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => (),
     }
     // Git knows no empty folders. One that holds something stays.
     let mut folders: Vec<_> = parents(path).collect();
     while let Some(folder) = folders.pop() {
-        if dir.remove_dir(local(folder)?).is_err() {
+        way.pop();
+        if way.last().unwrap().remove_dir(name(folder)?).is_err() {
             break;
         }
     }
@@ -105,81 +119,81 @@ fn admit(folder: &Path, mode: u32) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn folder_mode(dir: &Dir, folder: &Path) -> io::Result<u32> {
+fn folder_mode(dir: &Dir) -> io::Result<u32> {
     use cap_std::fs::PermissionsExt;
-    let meta = if folder == Path::new(".") {
-        dir.dir_metadata()?
-    } else {
-        dir.symlink_metadata(folder)?
-    };
-    Ok(meta.permissions().mode())
+    Ok(dir.dir_metadata()?.permissions().mode())
 }
 
-/// The workspace and the folders in it that a path is in, the outermost first.
-fn all(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    std::iter::once(ROOT).chain(parents(path))
+/// The permission bits a file may have in a folder that had the mode `then`: where it keeps out
+/// fewer by now, the file has to keep them out itself.
+#[cfg(unix)]
+fn allowed(dir: &Dir, then: u32) -> io::Result<u32> {
+    use cap_std::fs::MetadataExt;
+    // SAFETY: only asks for a number.
+    let own = dir.dir_metadata()?.uid() == unsafe { libc::geteuid() };
+    // Its owner can change it at any time.
+    let now = if own { folder_mode(dir)? } else { 0o777 };
+    Ok([0o070, 0o007]
+        .into_iter()
+        .filter(|others| now & !then & 0o111 & others != 0)
+        .fold(0o777, |allowed, others| allowed & !others))
 }
 
-/// Makes the folders on the way to a file with the permissions they have below `from`. Gives the
-/// permission bits that the file may have: where a folder keeps out fewer than that one did, the
-/// file has to keep them out itself.
-fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<u32> {
-    let mut allowed = 0o777;
+/// Opens the folder a file goes to, see [`way`]. Those that are missing are made, with the
+/// permissions they have below `from`. Gives also the permission bits that the file may have.
+fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
+    let mut at = dir.try_clone()?;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut private = cap_std::fs::DirBuilder::new();
     #[cfg(unix)]
     cap_std::fs::DirBuilderExt::mode(&mut private, 0o700);
-    for folder in all(path) {
-        let root = folder == ROOT;
-        let folder = local(folder)?;
-        let made = !root
-            && match dir.create_dir_with(folder, &private) {
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-                done => done.map(|()| true)?,
-            };
+    #[cfg(unix)]
+    let mut bits = allowed(&at, mode(&from.metadata()?))?;
+    #[cfg(not(unix))]
+    let (bits, _) = (0o777, from);
+    for folder in parents(path) {
+        let made = match at.create_dir_with(name(folder)?, &private) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            done => done.map(|()| true)?,
+        };
+        at = step(&at, folder)?;
         #[cfg(unix)]
         {
-            use cap_std::fs::PermissionsExt;
-            let then = mode(&fs::metadata(from.join(folder))?);
-            let now = folder_mode(dir, folder)?;
+            use std::os::unix::fs::PermissionsExt;
+            let then = mode(&from.join(local(folder)?).metadata()?);
             if made {
                 // A folder can have got its group's bit from the one it is in.
-                let mode = now & 0o7000 | then;
-                dir.set_permissions(folder, cap_std::fs::Permissions::from_mode(mode))?;
+                let mode = folder_mode(&at)? & 0o7000 | then;
+                let file = at.try_clone()?.into_std_file();
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
             } else {
-                for others in [0o070, 0o007] {
-                    if now & !then & 0o111 & others != 0 {
-                        allowed &= !others;
-                    }
-                }
+                bits &= allowed(&at, then)?;
             }
         }
         #[cfg(not(unix))]
-        let _ = (made, from, &mut allowed);
+        let _ = made;
     }
-    Ok(allowed)
+    Ok((at, bits))
 }
 
 /// Puts the file, or link, that is below `from` in its place, whole or not at all.
 fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
-    check_parents(dir, path)?;
-    let allowed = enter(dir, path, from)?;
-    let at = local(path)?;
-    let folder = at.parent().unwrap_or(Path::new(""));
-    let from = &from.join(at);
+    let (dir, allowed) = enter(dir, path, from)?;
+    let from = &from.join(local(path)?);
+    let at = name(path)?;
     if dir.symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
         return Err(invalid(
             "a folder with other files is in its place. Move that folder first",
         ));
     }
-    let new = folder.join(format!(".ruca-{}", Uuid::new_v4()));
+    let new = PathBuf::from(format!(".ruca-{}", Uuid::new_v4()));
     let written = (|| {
         if kind == LINK {
             #[cfg(unix)]
             dir.symlink_contents(fs::read_link(from)?, &new)?;
         } else {
             let mut from = File::open(from)?;
-            let mut to = create(dir, &new)?;
+            let mut to = create(&dir, &new)?;
             if access::born_ruled(&to)? {
                 return Err(invalid(RULED));
             }
@@ -188,7 +202,7 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
             let permissions = cap_std::fs::Permissions::from_std(permissions);
             to.set_permissions(only(allowed, permissions))?;
         }
-        dir.rename(&new, dir, at)
+        dir.rename(&new, &dir, at)
     })();
     if written.is_err() {
         let _ = dir.remove_file(&new);
@@ -238,11 +252,7 @@ impl Restored<'_> {
                 then: c.now,
             })
             .collect();
-        let undone = self
-            .snapshots
-            .dir()
-            .and_then(|dir| apply(&dir, &back, &self.before, true));
-        match undone {
+        match apply(&self.snapshots.dir, &back, &self.before, true) {
             Ok(()) => {
                 let _ = fs::remove_dir_all(&self.before);
                 Ok(())
@@ -296,7 +306,7 @@ impl Snapshots {
             ids.push('\n');
         }
         let (contents, _) = output(
-            self.own().args(["cat-file", "--batch"]),
+            self.own()?.args(["cat-file", "--batch"]),
             ids.as_bytes(),
             self.until,
         )?;
@@ -348,7 +358,10 @@ impl Snapshots {
             contents.read_exact(&mut [0])?;
         }
         #[cfg(unix)]
-        for folder in puts.iter().flat_map(|(path, _)| all(path)) {
+        for folder in puts
+            .iter()
+            .flat_map(|(path, _)| std::iter::once(ROOT).chain(parents(path)))
+        {
             let then = match &modes {
                 Some(modes) => modes.get(folder).copied().unwrap_or(0o755),
                 None => 0o700,
@@ -368,21 +381,23 @@ impl Snapshots {
                 continue;
             };
             let at = local(&change.path)?;
-            check_parents(dir, &change.path)?;
+            let (way, name) = (way(dir, &change.path)?, name(&change.path)?);
+            let from = way.last().unwrap();
             directory(to.join(at).parent().unwrap())?;
             if kind == LINK {
                 #[cfg(unix)]
-                copies.symlink_contents(dir.read_link_contents(at)?, at)?;
+                copies.symlink_contents(from.read_link_contents(name)?, at)?;
             } else {
-                let mut from = dir.open(at)?;
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).follow(FollowSymlinks::No);
+                let mut from = from.open_with(name, &options)?;
                 let mut to = create(&copies, at)?;
                 io::copy(&mut from, &mut to)?;
                 to.set_permissions(only(0o777, from.metadata()?.permissions()))?;
             }
             #[cfg(unix)]
-            for folder in all(&change.path) {
-                let folder = local(folder)?;
-                admit(&to.join(folder), folder_mode(dir, folder)?)?;
+            for (folder, dir) in std::iter::once(ROOT).chain(parents(&change.path)).zip(&way) {
+                admit(&to.join(local(folder)?), folder_mode(dir)?)?;
             }
         }
         Ok(())
@@ -390,11 +405,11 @@ impl Snapshots {
 
     /// Puts the snapshot back as `shown`, all of it or nothing.
     pub fn restore(&self, name: Uuid, shown: &Plan) -> io::Result<Restored<'_>> {
-        let dir = self.dir()?;
+        let dir = &self.dir;
         // Before anything goes: what is then put here could not come back either. A folder in
         // this one with such rules is left alone.
         let probe = PathBuf::from(format!(".ruca-{}", Uuid::new_v4()));
-        let ruled = create(&dir, &probe).and_then(|file| access::born_ruled(&file));
+        let ruled = create(dir, &probe).and_then(|file| access::born_ruled(&file));
         let _ = dir.remove_file(&probe);
         if ruled? {
             return Err(invalid(RULED));
@@ -413,8 +428,8 @@ impl Snapshots {
             .join(format!("{folder}-{}{UNFINISHED}", Uuid::new_v4()));
         directory(&before)?;
         let ready = (|| {
-            self.stage(name, &dir, &shown.changes, &staged)?;
-            self.copy(&dir, &shown.changes, &before)
+            self.stage(name, dir, &shown.changes, &staged)?;
+            self.copy(dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.
         let same = self.plan(name).map(|now| now.same(shown));
@@ -430,7 +445,7 @@ impl Snapshots {
             let _ = fs::remove_dir_all(&staged);
             return Err(e);
         }
-        let applied = apply(&dir, &shown.changes, &staged, false);
+        let applied = apply(dir, &shown.changes, &staged, false);
         let _ = fs::remove_dir_all(&staged);
         let restored = Restored {
             snapshots: self,

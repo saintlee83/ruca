@@ -41,6 +41,8 @@ const LINK: &str = "120000";
 /// A folder's snapshots, for one caller at a time.
 pub struct Snapshots {
     folder: PathBuf,
+    /// The folder itself: Git and a restore stay in it, also when its path leads elsewhere.
+    dir: Dir,
     /// The top of the user's checkout.
     pub top: PathBuf,
     index_lock: PathBuf,
@@ -227,6 +229,57 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
     }
 }
 
+/// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
+#[cfg(target_os = "linux")]
+fn pin(folder: &Path) -> io::Result<Dir> {
+    use rustix::{
+        fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
+        io::Errno,
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = match openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
+        // An older kernel, or a container that does not know it.
+        Err(Errno::NOSYS | Errno::PERM) => open(folder, flags, Mode::empty()),
+        opened => opened,
+    }?;
+    Ok(Dir::from_std_file(opened.into()))
+}
+
+#[cfg(target_os = "macos")]
+fn pin(folder: &Path) -> io::Result<Dir> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY;
+    let mut options = File::options();
+    let opened = options.read(true).custom_flags(flags).open(folder)?;
+    Ok(Dir::from_std_file(opened))
+}
+
+#[cfg(windows)]
+fn pin(folder: &Path) -> io::Result<Dir> {
+    Dir::open_ambient_dir(folder, cap_std::ambient_authority())
+}
+
+/// Git in this folder, wherever its path leads by now.
+#[cfg(unix)]
+fn git_in(dir: &Dir, _: &Path) -> io::Result<Command> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let mut command = comparison::command(Path::new("."));
+    let dir = dir.try_clone()?.into_std_file();
+    // SAFETY: one system call, on a folder that stays open as long as the command is there.
+    unsafe {
+        command.pre_exec(move || match libc::fchdir(dir.as_raw_fd()) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        })
+    };
+    Ok(command)
+}
+
+#[cfg(not(unix))]
+fn git_in(_: &Dir, folder: &Path) -> io::Result<Command> {
+    Ok(comparison::command(folder))
+}
+
 impl Snapshots {
     /// The snapshots of `folder`, which has to be in a Git checkout. All that is done with them
     /// has to end by `until`.
@@ -235,8 +288,9 @@ impl Snapshots {
         if git::root(&folder)?.is_none() {
             return Err(invalid("This folder is not in a Git repository."));
         }
+        let dir = pin(&folder)?;
         if output(
-            comparison::command(&folder).args(["check-ignore", "-q", "."]),
+            git_in(&dir, &folder)?.args(["check-ignore", "-q", "."]),
             &[],
             until,
         )?
@@ -245,7 +299,7 @@ impl Snapshots {
             return Err(invalid("Git ignores this folder."));
         }
         let said = run(
-            comparison::command(&folder).args([
+            git_in(&dir, &folder)?.args([
                 "rev-parse",
                 "--show-toplevel",
                 "--git-path",
@@ -274,6 +328,7 @@ impl Snapshots {
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
+            dir,
             top,
             index_lock,
             place,
@@ -315,11 +370,12 @@ impl Snapshots {
     }
 
     /// Git with Ruca's own repository and none of the user's settings.
-    fn own(&self) -> Command {
-        let mut command = comparison::command(&self.folder);
+    fn own(&self) -> io::Result<Command> {
+        let mut command = git_in(&self.dir, &self.folder)?;
         command
             .env("GIT_DIR", self.place.join("git"))
-            .env("GIT_WORK_TREE", &self.folder)
+            // The one it runs in.
+            .env("GIT_WORK_TREE", ".")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env(
                 "GIT_CONFIG_GLOBAL",
@@ -329,11 +385,11 @@ impl Snapshots {
             .env_remove("GIT_CONFIG_COUNT")
             .args(["-c", "core.ignoreStat=false", "-c", "core.longPaths=true"])
             .args(["-c", "gc.auto=2000", "-c", "gc.pruneExpire=1.hour.ago"]);
-        command
+        Ok(command)
     }
 
     fn ask(&self, args: &[&str], input: &[u8]) -> io::Result<Vec<u8>> {
-        run(self.own().args(args), input, self.until)
+        run(self.own()?.args(args), input, self.until)
     }
 
     fn line(&self, args: &[&str], input: &[u8]) -> io::Result<String> {
@@ -398,7 +454,7 @@ impl Snapshots {
     fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
         let list = |args: &[&str]| {
             run(
-                comparison::command(&self.folder)
+                git_in(&self.dir, &self.folder)?
                     .args(["ls-files", "-z", "--exclude-standard"])
                     .args(args),
                 &[],
@@ -492,7 +548,7 @@ impl Snapshots {
         let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
-            comparison::command(&self.folder).args([
+            git_in(&self.dir, &self.folder)?.args([
                 "ls-files",
                 "-z",
                 "--others",
@@ -584,12 +640,12 @@ impl Snapshots {
                 then: content(then_mode, then_id),
             });
         }
-        let dir = self.dir()?;
+        let dir = &self.dir;
         // Not new: it was there, and was not kept.
         changes.retain(|c| c.then.is_some() || !covered(&before_left, &c.path));
         if changes.iter().any(|c| c.then.is_none()) {
-            let other_names = restore::OtherNames::of(&dir, paths(&had));
-            changes.retain(|c| c.then.is_some() || !other_names.has(&dir, &c.path));
+            let other_names = restore::OtherNames::of(dir, paths(&had));
+            changes.retain(|c| c.then.is_some() || !other_names.has(dir, &c.path));
         }
         let goes: BTreeSet<Vec<u8>> = changes
             .iter()
@@ -632,10 +688,6 @@ impl Snapshots {
             left,
             unfinished,
         })
-    }
-
-    fn dir(&self) -> io::Result<Dir> {
-        Dir::open_ambient_dir(&self.folder, cap_std::ambient_authority())
     }
 
     /// Drops the snapshots under other names, and what is left of folders that are gone.
