@@ -265,6 +265,7 @@ fn a_codex_chat_goes_back_too_and_the_question_names_codex() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn git(folder: &Path, args: &[&str]) {
     let mut git = std::process::Command::new("git");
     let done = git.arg("-C").arg(folder).args(args).output().unwrap();
@@ -272,6 +273,7 @@ fn git(folder: &Path, args: &[&str]) {
 }
 
 /// The files as they are now are those before the second question.
+#[cfg(unix)]
 fn snapshot(f: &Fixture) -> io::Result<()> {
     git(f.root.path(), &["init", "-q"]);
     fs::write(
@@ -300,6 +302,7 @@ fn asked_with_files(h: &mut Window) {
     wait(h, |h| h.query_by_label("Checking file snapshot…").is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     let f = Fixture::new(Provider::Claude)?;
@@ -339,7 +342,7 @@ fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     assert_eq!(fs::read(&file)?, b"one");
     assert!(!f.root.path().join("new").exists());
     assert!(crate::toast::showing(&h.ctx, super::FILES_BACK));
-    let kept = h.state().rewind.replaced.clone().unwrap();
+    let kept = super::replaced(&h.ctx).unwrap();
     assert_eq!(fs::read(kept.join("a"))?, b"three");
     Ok(())
 }
@@ -356,7 +359,12 @@ fn without_a_snapshot_the_dialog_says_why_and_the_chat_still_goes_back() -> io::
     wait(&mut h, |h| !h.state().rewind.waiting());
     assert_eq!(f.said()?, ["First question"]);
     assert!(!crate::toast::showing(&h.ctx, super::FILES_BACK));
+    Ok(())
+}
 
+#[cfg(unix)]
+#[test]
+fn files_that_did_not_change_cannot_go_back() -> io::Result<()> {
     let f = Fixture::new(Provider::Claude)?;
     snapshot(&f)?;
     let mut h = f.window();

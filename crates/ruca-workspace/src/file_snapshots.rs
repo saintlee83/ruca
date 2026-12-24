@@ -5,7 +5,10 @@
 //! says which files there are, and lends its objects, so that what Git has already is not kept
 //! twice. An object it no longer has makes a snapshot unavailable, and is noticed before a file
 //! is touched.
+//!
+//! Only what no other account can change is kept and put back: see `access.rs`.
 use crate::{comparison, git, index::activity, invalid};
+use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +21,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod access;
 mod restore;
+use access::Rights;
 pub use restore::Restored;
 
 /// A larger file is neither kept nor touched.
@@ -36,10 +41,13 @@ const UNFINISHED: &str = ".unfinished";
 const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 pub const GONE: &str = "The file snapshot for this message is no longer available.";
 const LINK: &str = "120000";
+const RULED: &str = "Other accounts can change this folder or have access rules of their own there, so Rewind can't restore its files safely. Use the chat alone, or restore the files with Git.";
 
 /// A folder's snapshots, for one caller at a time.
 pub struct Snapshots {
     folder: PathBuf,
+    /// The folder itself: Git and a restore stay in it, also when its path leads elsewhere.
+    dir: Dir,
     /// The top of the user's checkout.
     pub top: PathBuf,
     index_lock: PathBuf,
@@ -64,8 +72,8 @@ pub struct Plan {
     /// All files as they are now.
     now: String,
     changes: Vec<Change>,
-    /// Files of the snapshot that can't be put back: too large by now, or behind a link or in a
-    /// repository of their own.
+    /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
+    /// repository of their own, or open to other accounts.
     pub left: usize,
     /// The files from before a rewind that Ruca was ended in.
     pub unfinished: Option<PathBuf>,
@@ -87,8 +95,10 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Found {
-    Take(u64),
+    /// With its size.
+    Take(u64, Rights),
     Gone,
     Leave,
 }
@@ -106,18 +116,17 @@ fn joined<'a>(paths: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     list
 }
 
-#[cfg(unix)]
-fn local(path: &[u8]) -> io::Result<&Path> {
+fn local(path: &[u8]) -> &Path {
     use std::os::unix::ffi::OsStrExt;
-    Ok(Path::new(std::ffi::OsStr::from_bytes(path)))
+    Path::new(std::ffi::OsStr::from_bytes(path))
 }
 
-#[cfg(not(unix))]
-fn local(path: &[u8]) -> io::Result<&Path> {
-    std::str::from_utf8(path)
-        .map(Path::new)
-        .map_err(|_| invalid("A file name can't be read"))
+fn name(path: &[u8]) -> &Path {
+    local(path).file_name().unwrap_or_default().as_ref()
 }
+
+/// The workspace itself, where the others are named from it.
+const ROOT: &[u8] = b".";
 
 /// The folders a path is in, the outermost first.
 fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -184,13 +193,9 @@ fn run(command: &mut Command, input: &[u8], until: Instant) -> io::Result<Vec<u8
 }
 
 fn directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
     let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(path)
+    builder.mode(0o700).recursive(true).create(path)
 }
 
 fn lock(place: &Path, until: Instant) -> io::Result<File> {
@@ -211,6 +216,159 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
     }
 }
 
+/// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
+#[cfg(target_os = "linux")]
+fn pin(folder: &Path) -> io::Result<Dir> {
+    use rustix::{
+        fs::{CWD, Mode, OFlags, ResolveFlags, open, openat2},
+        io::Errno,
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = match openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
+        // An older kernel, or a container that does not know it.
+        Err(Errno::NOSYS | Errno::PERM) => open(folder, flags, Mode::empty()),
+        opened => opened,
+    }?;
+    Ok(Dir::from_std_file(opened.into()))
+}
+
+#[cfg(target_os = "macos")]
+fn pin(folder: &Path) -> io::Result<Dir> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY;
+    let mut options = File::options();
+    let opened = options.read(true).custom_flags(flags).open(folder)?;
+    Ok(Dir::from_std_file(opened))
+}
+
+/// Opens a folder in the one it is in, which leads through no link.
+fn folder_in(dir: &Dir, name: &Path) -> io::Result<Dir> {
+    use rustix::fs::{Mode, OFlags, openat};
+    // What cap-std opens on Linux only leads on, and can't be asked for its access rules.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = openat(dir, name, flags, Mode::empty())?;
+    Ok(Dir::from_std_file(opened.into()))
+}
+
+/// Git in this folder, wherever its path leads by now.
+fn git_in(dir: &Dir) -> io::Result<Command> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let mut command = comparison::command(Path::new("."));
+    let dir = dir.try_clone()?.into_std_file();
+    // SAFETY: one system call, on a folder that stays open as long as the command is there.
+    unsafe {
+        command.pre_exec(move || match libc::fchdir(dir.as_raw_fd()) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        })
+    };
+    Ok(command)
+}
+
+/// The store of this very folder. Another one that got its path has none of the snapshots.
+fn store(dir: &Dir, folder: &Path) -> io::Result<String> {
+    let id = dir.dir_metadata()?.ino();
+    Ok(activity::hashed(&folder.join(id.to_string())))
+}
+
+/// Looks at one path after the other, in their order, from the folder that was opened.
+struct Walk<'a> {
+    dir: &'a Dir,
+    /// The folders that the last path is in, the outermost first.
+    way: Vec<(Vec<u8>, Dir)>,
+    folders: BTreeMap<Vec<u8>, Found>,
+}
+
+impl Walk<'_> {
+    fn at(&self) -> &Dir {
+        self.way.last().map_or(self.dir, |(_, dir)| dir)
+    }
+
+    fn enter(&mut self, folder: &[u8]) -> io::Result<Found> {
+        let (at, name) = (self.at(), name(folder));
+        let dir = match folder_in(at, name) {
+            Ok(dir) => dir,
+            Err(e) => {
+                return match at.symlink_metadata(name) {
+                    Ok(meta) if !meta.is_dir() => Ok(Found::Gone),
+                    Ok(_) if e.kind() == ErrorKind::PermissionDenied => Ok(Found::Leave),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(Found::Gone),
+                    _ => Err(e),
+                };
+            }
+        };
+        let repository = dir.symlink_metadata(".git").is_ok();
+        let dir = dir.into_std_file();
+        if repository || access::open_to_others(&dir) {
+            return Ok(Found::Leave);
+        }
+        let rights = Rights::of(&dir.metadata()?);
+        self.way.push((folder.to_vec(), Dir::from_std_file(dir)));
+        Ok(Found::Take(0, rights))
+    }
+
+    /// Whether a path can be kept. What is in a repository of its own, or behind a link, is not
+    /// this folder's.
+    fn look(&mut self, path: &[u8]) -> io::Result<Found> {
+        if path.ends_with(b"/") {
+            return Ok(Found::Leave);
+        }
+        let holds = |(folder, _): &&(Vec<u8>, Dir)| {
+            let rest = path.strip_prefix(folder.as_slice());
+            rest.is_some_and(|rest| rest.starts_with(b"/"))
+        };
+        let open = self.way.iter().take_while(holds).count();
+        self.way.truncate(open);
+        for folder in parents(path).skip(open) {
+            let found = match self.folders.get(folder) {
+                Some(found @ (Found::Gone | Found::Leave)) => *found,
+                _ => self.enter(folder)?,
+            };
+            self.folders.insert(folder.to_vec(), found);
+            if !matches!(found, Found::Take(..)) {
+                return Ok(found);
+            }
+        }
+        let (at, name) = (self.at(), name(path));
+        let gone =
+            |e: &io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+        let meta = match at.symlink_metadata(name) {
+            Err(e) if gone(&e) => return Ok(Found::Gone),
+            meta => meta?,
+        };
+        if meta.is_dir() {
+            // A plain folder is where a file was.
+            let repository = at.symlink_metadata(name.join(".git")).is_ok();
+            return Ok(if repository {
+                Found::Leave
+            } else {
+                Found::Gone
+            });
+        }
+        if meta.is_symlink() {
+            return Ok(Found::Take(meta.len(), Rights::USUAL));
+        }
+        if !meta.is_file() {
+            return Ok(Found::Leave);
+        }
+        let file = match access::open(at, name) {
+            Err(e) if gone(&e) => return Ok(Found::Gone),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(Found::Leave),
+            file => file?,
+        };
+        let meta = file.metadata()?;
+        let rights = Rights::of(&meta);
+        let small = meta.is_file() && meta.len() <= FILE_LIMIT;
+        Ok(
+            if small && rights.mode & 0o444 != 0 && !access::open_to_others(&file) {
+                Found::Take(meta.len(), rights)
+            } else {
+                Found::Leave
+            },
+        )
+    }
+}
+
 impl Snapshots {
     /// The snapshots of `folder`, which has to be in a Git checkout. All that is done with them
     /// has to end by `until`.
@@ -219,17 +377,27 @@ impl Snapshots {
         if git::root(&folder)?.is_none() {
             return Err(invalid("This folder is not in a Git repository."));
         }
-        if output(
-            comparison::command(&folder).args(["check-ignore", "-q", "."]),
-            &[],
-            until,
-        )?
-        .1
-        {
+        let dir = pin(&folder)?;
+        let ignored = |path: &Path| -> io::Result<bool> {
+            let mut git = git_in(&dir)?;
+            git.args(["check-ignore", "-q"]).arg(path);
+            Ok(output(&mut git, &[], until)?.1)
+        };
+        if ignored(Path::new("."))? {
             return Err(invalid("Git ignores this folder."));
         }
+        directory(profile)?;
+        let profile = crate::canonical_path(profile)?;
+        // A snapshot would keep the snapshots, and change what the next one finds.
+        if let Ok(inside) = profile.strip_prefix(&folder)
+            && !ignored(&Path::new(".").join(inside))?
+        {
+            return Err(invalid(
+                "Ruca keeps its own data in this folder, and Git does not ignore it.",
+            ));
+        }
         let said = run(
-            comparison::command(&folder).args([
+            git_in(&dir)?.args([
                 "rev-parse",
                 "--show-toplevel",
                 "--git-path",
@@ -251,13 +419,12 @@ impl Snapshots {
         let objects = crate::canonical_path(&folder.join(objects))?;
         let index_lock = folder.join(index_lock);
 
-        let place = profile.join(FOLDER).join(activity::hashed(&folder));
+        let place = profile.join(FOLDER).join(store(&dir, &folder)?);
         directory(&place)?;
-        // Git on Windows does not take the long form of a path that a profile can come in.
-        let place = crate::canonical_path(&place)?;
         let snapshots = Self {
             _lock: lock(&place, until)?,
             folder,
+            dir,
             top,
             index_lock,
             place,
@@ -299,95 +466,40 @@ impl Snapshots {
     }
 
     /// Git with Ruca's own repository and none of the user's settings.
-    fn own(&self) -> Command {
-        let mut command = comparison::command(&self.folder);
+    fn own(&self) -> io::Result<Command> {
+        let mut command = git_in(&self.dir)?;
         command
             .env("GIT_DIR", self.place.join("git"))
-            .env("GIT_WORK_TREE", &self.folder)
+            // The one it runs in.
+            .env("GIT_WORK_TREE", ".")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env_remove("GIT_CONFIG_PARAMETERS")
             .env_remove("GIT_CONFIG_COUNT")
-            .args(["-c", "core.ignoreStat=false", "-c", "core.longPaths=true"])
+            .args(["-c", "core.ignoreStat=false"])
             .args(["-c", "gc.auto=2000", "-c", "gc.pruneExpire=1.hour.ago"]);
-        command
+        Ok(command)
     }
 
     fn ask(&self, args: &[&str], input: &[u8]) -> io::Result<Vec<u8>> {
-        run(self.own().args(args), input, self.until)
+        run(self.own()?.args(args), input, self.until)
     }
 
     fn line(&self, args: &[&str], input: &[u8]) -> io::Result<String> {
         Ok(git::git_line(&self.ask(args, input)?)?.to_owned())
     }
 
-    /// Whether a path can be kept. What is in a repository of its own, or behind a link, is not
-    /// this folder's.
-    fn look(&self, path: &[u8], folders: &mut BTreeMap<Vec<u8>, Found>) -> io::Result<Found> {
-        if path.ends_with(b"/") {
-            return Ok(Found::Leave);
-        }
-        for parent in parents(path) {
-            if !folders.contains_key(parent) {
-                let at = self.folder.join(local(parent)?);
-                let found = match at.symlink_metadata() {
-                    Ok(meta) if meta.is_dir() => match at.join(".git").symlink_metadata() {
-                        Ok(_) => Found::Leave,
-                        Err(_) => Found::Take(0),
-                    },
-                    Ok(_) => Found::Gone,
-                    Err(e) if e.kind() == ErrorKind::NotFound => Found::Gone,
-                    Err(e) => return Err(e),
-                };
-                folders.insert(parent.to_vec(), found);
-            }
-            match folders[parent] {
-                Found::Take(_) => (),
-                Found::Gone => return Ok(Found::Gone),
-                Found::Leave => return Ok(Found::Leave),
-            }
-        }
-        let at = self.folder.join(local(path)?);
-        let meta = match at.symlink_metadata() {
-            // A plain folder is where a file was.
-            Ok(meta) if meta.is_dir() && at.join(".git").symlink_metadata().is_err() => {
-                return Ok(Found::Gone);
-            }
-            Ok(meta) => meta,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                return Ok(Found::Gone);
-            }
-            Err(e) => return Err(e),
-        };
-        #[cfg(unix)]
-        let readable = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o444 != 0
-        };
-        #[cfg(not(unix))]
-        let readable = true;
-        let take = if meta.is_file() {
-            readable && meta.len() <= FILE_LIMIT
-        } else {
-            // Windows lets only some users make links.
-            cfg!(unix) && meta.is_symlink()
-        };
-        Ok(if take {
-            Found::Take(meta.len())
-        } else {
-            Found::Leave
-        })
-    }
-
     /// Keeps all files as they are, and those of `also` that Git ignores by now. Gives them as a
-    /// tree, with what is there but was not kept.
-    fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>)> {
+    /// tree, with what is there but was not kept, and the permissions that Git's own modes don't
+    /// say: three octal digits, the group's number, a space and the path for each such file or folder.
+    fn keep(&self, also: &[u8]) -> io::Result<(String, BTreeSet<Vec<u8>>, Vec<u8>)> {
+        let root = self.dir.try_clone()?.into_std_file();
+        if access::open_to_others(&root) {
+            return Err(invalid(RULED));
+        }
         let list = |args: &[&str]| {
             run(
-                comparison::command(&self.folder)
+                git_in(&self.dir)?
                     .args(["ls-files", "-z", "--exclude-standard"])
                     .args(args),
                 &[],
@@ -403,20 +515,46 @@ impl Snapshots {
         }
         let had = self.ask(&["ls-files", "-z"], &[])?;
         let mut had: BTreeSet<&[u8]> = paths(&had).collect();
-        let (mut left, mut folders) = (BTreeSet::new(), BTreeMap::new());
-        let (mut again, mut new) = (vec![], vec![]);
+        let mut left = BTreeSet::new();
+        let mut walk = Walk {
+            dir: &self.dir,
+            way: vec![],
+            folders: BTreeMap::from([(ROOT.into(), Found::Take(0, Rights::of(&root.metadata()?)))]),
+        };
+        let (mut again, mut new, mut modes) = (vec![], vec![], vec![]);
+        let mut note = |path: &[u8], Rights { mode, group }: Rights| {
+            modes.extend(format!("{mode:03o}{group} ").bytes());
+            modes.extend(path);
+            modes.push(0);
+        };
         for path in listed {
             // No Git runs here that would notice the time.
             if Instant::now() >= self.until {
                 return Err(ErrorKind::TimedOut.into());
             }
-            match self.look(path, &mut folders)? {
-                Found::Take(_) if had.remove(path) => again.push(path),
-                Found::Take(size) => new.push((path, size)),
+            match walk.look(path)? {
+                Found::Take(size, rights) => {
+                    let program = rights.mode & 0o100 != 0;
+                    if rights.mode != if program { 0o755 } else { 0o644 } {
+                        note(path, rights);
+                    }
+                    if had.remove(path) {
+                        again.push(path);
+                    } else {
+                        new.push((path, size));
+                    }
+                }
                 Found::Leave => {
                     left.insert(path.to_vec());
                 }
                 Found::Gone => (),
+            }
+        }
+        for (path, found) in &walk.folders {
+            if let Found::Take(_, rights) = found
+                && rights.mode != Rights::USUAL.mode
+            {
+                note(path, *rights);
             }
         }
         if !had.is_empty() {
@@ -451,16 +589,16 @@ impl Snapshots {
                 let _ = fs::remove_file(self.place.join("git/index"));
                 Err(e)
             }
-            tree => Ok((tree?, left)),
+            tree => Ok((tree?, left, modes)),
         }
     }
 
     /// Keeps the files as they are now under this name.
     pub fn take(&self, name: Uuid) -> io::Result<()> {
-        let (files, mut left) = self.keep(&[])?;
+        let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
-            comparison::command(&self.folder).args([
+            git_in(&self.dir)?.args([
                 "ls-files",
                 "-z",
                 "--others",
@@ -488,9 +626,12 @@ impl Snapshots {
         }
         let list = joined(left.iter().map(Vec::as_slice));
         let left = self.line(&["hash-object", "-w", "--stdin"], &list)?;
-        let both = format!("040000 tree {files}\tfiles\0100644 blob {left}\tleft\0");
-        let both = self.line(&["mktree", "-z"], both.as_bytes())?;
-        self.ask(&["update-ref", &format!("{REFS}{name}"), &both], &[])?;
+        let modes = self.line(&["hash-object", "-w", "--stdin"], &modes)?;
+        let all = format!(
+            "040000 tree {files}\tfiles\0100644 blob {left}\tleft\0100644 blob {modes}\tmodes\0"
+        );
+        let all = self.line(&["mktree", "-z"], all.as_bytes())?;
+        self.ask(&["update-ref", &format!("{REFS}{name}"), &all], &[])?;
         Ok(())
     }
 
@@ -522,7 +663,7 @@ impl Snapshots {
             .ask(&["cat-file", "blob", &before_left], &[])
             .map_err(gone)?;
         let before_left: BTreeSet<Vec<u8>> = paths(&before_left).map(<[u8]>::to_vec).collect();
-        let (now, now_left) = self.keep(&had)?;
+        let (now, now_left, _) = self.keep(&had)?;
         let raw = self.ask(
             &[
                 "diff-tree",
@@ -549,12 +690,12 @@ impl Snapshots {
                 then: content(then_mode, then_id),
             });
         }
-        let dir = self.dir()?;
+        let dir = &self.dir;
         // Not new: it was there, and was not kept.
         changes.retain(|c| c.then.is_some() || !covered(&before_left, &c.path));
         if changes.iter().any(|c| c.then.is_none()) {
-            let other_names = restore::OtherNames::of(&dir, paths(&had));
-            changes.retain(|c| c.then.is_some() || !other_names.has(&dir, &c.path));
+            let other_names = restore::OtherNames::of(dir, paths(&had));
+            changes.retain(|c| c.then.is_some() || !other_names.has(dir, &c.path));
         }
         let goes: BTreeSet<Vec<u8>> = changes
             .iter()
@@ -565,8 +706,8 @@ impl Snapshots {
         changes.retain(|c| {
             let in_the_way = |folder: &[u8]| {
                 !goes.contains(folder)
-                    && local(folder)
-                        .and_then(|folder| dir.symlink_metadata(folder))
+                    && dir
+                        .symlink_metadata(local(folder))
                         .is_ok_and(|meta| !meta.is_dir())
             };
             c.then.is_none() || !covered(&now_left, &c.path) && !parents(&c.path).any(in_the_way)
@@ -599,10 +740,6 @@ impl Snapshots {
         })
     }
 
-    fn dir(&self) -> io::Result<Dir> {
-        Dir::open_ambient_dir(&self.folder, cap_std::ambient_authority())
-    }
-
     /// Drops the snapshots under other names, and what is left of folders that are gone.
     pub fn tidy(&self, keep: &BTreeSet<Uuid>) -> io::Result<()> {
         let refs = self.ask(&["for-each-ref", "--format=%(refname)", REFS], &[])?;
@@ -628,8 +765,13 @@ impl Snapshots {
             }
             let _ = fs::remove_dir(&before);
             let gone = fs::read(place.join("folder")).is_ok_and(|folder| {
-                serde_json::from_slice::<OsString>(&folder)
-                    .is_ok_and(|folder| matches!(Path::new(&folder).try_exists(), Ok(false)))
+                serde_json::from_slice::<OsString>(&folder).is_ok_and(|folder| {
+                    let folder = Path::new(&folder);
+                    match pin(folder).and_then(|dir| store(&dir, folder)) {
+                        Ok(store) => !place.ends_with(store),
+                        Err(e) => e.kind() == ErrorKind::NotFound,
+                    }
+                })
             });
             if gone
                 && !before.exists()
@@ -642,5 +784,5 @@ impl Snapshots {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
