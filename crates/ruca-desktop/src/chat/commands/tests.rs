@@ -121,9 +121,20 @@ fn only_what_the_chat_can_run_is_offered() {
 
 #[test]
 fn clear_starts_the_next_turn_fresh_and_sends_nothing() -> io::Result<()> {
-    for provider in [Provider::Claude, Provider::Codex] {
+    for (provider, rewound) in [
+        (Provider::Claude, false),
+        (Provider::Codex, false),
+        (Provider::Claude, true),
+    ] {
         let root = tempfile::tempdir()?;
-        let (sessions, id, _db) = chat(root.path(), provider)?;
+        let (sessions, id, db) = chat(root.path(), provider)?;
+        if rewound {
+            db.execute_batch(
+                "INSERT INTO chat_rewinds SELECT id,thread,'a message' FROM chats;
+                 UPDATE chats SET thread=NULL;",
+            )
+            .unwrap();
+        }
         let mut h = window(&sessions, root.path(), Chat::of(id), provider);
         send(&mut h, "/clear");
         for _ in 0..200 {
@@ -138,13 +149,14 @@ fn clear_starts_the_next_turn_fresh_and_sends_nothing() -> io::Result<()> {
         assert_eq!(h.state().error, None);
         let chats = sessions.chats()?;
         assert_eq!(chats.thread(id)?, None);
+        assert_eq!(chats.pending_fork(id)?, None);
         assert_eq!(chats.history(id, None, 5)?.len(), 1);
         assert!(chats.queue_list(id)?.is_empty());
         // A second one has nothing to clear, and says so.
         send(&mut h, "/clear");
         assert_eq!(
             h.state().error.as_deref(),
-            Some("There is nothing to clear until you send the next message.")
+            Some("This chat has no context to clear.")
         );
         assert_eq!(chats.history(id, None, 5)?.len(), 1);
     }

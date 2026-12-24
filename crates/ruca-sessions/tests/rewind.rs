@@ -265,3 +265,52 @@ fn a_chat_that_works_waits_or_went_on_stays_as_it_is() -> io::Result<()> {
         },
     )
 }
+
+#[test]
+fn clearing_a_chat_that_waits_for_its_fork_starts_over() -> io::Result<()> {
+    alone(
+        "clearing_a_chat_that_waits_for_its_fork_starts_over",
+        |chat| {
+            let one = chat.send("one")?;
+            let two = chat.send("two")?;
+            let clear = |version: &str| {
+                let chats = chat.chats()?;
+                chats.clear_chat_context(chat.id, version, Uuid::new_v4())
+            };
+            let version = || Ok::<_, io::Error>(chat.chats()?.chat_context(chat.id)?.version);
+            chat.rewind(&two)?;
+            let shown = version()?.unwrap();
+            // Another window's message used the fork meanwhile.
+            let again = chat.send("again")?;
+            let fork = chat.thread()?;
+            assert!(clear(&shown).is_err());
+            assert_eq!(chat.thread()?, fork);
+
+            // And one that could not start leaves it, for another last turn.
+            chat.rewind(&again)?;
+            let shown = version()?.unwrap();
+            fs::write(chat.dir.join("broken"), "")?;
+            chat.send("failed")?;
+            fs::remove_file(chat.dir.join("broken"))?;
+            assert!(clear(&shown).is_err());
+            assert!(chat.chats()?.pending_fork(chat.id)?.is_some());
+
+            clear(&version()?.unwrap())?;
+            assert_eq!(chat.said()?, ["one", "failed"]);
+            assert_eq!(version()?, None);
+            let fresh = chat.send("fresh")?;
+            assert_eq!(fresh.answer, "fresh");
+            assert!(chat.resumed()?.is_empty());
+
+            // Back to just after the clear, where there is no context either.
+            assert!(chat.review(&fresh)?.starts_over());
+            chat.rewind(&fresh)?;
+            assert_eq!(version()?, None);
+            assert_eq!(chat.send("other")?.answer, "other");
+            chat.rewind(&one)?;
+            assert!(chat.turns()?.is_empty());
+            assert_eq!(version()?, None);
+            Ok(())
+        },
+    )
+}

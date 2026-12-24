@@ -674,6 +674,7 @@ impl Chat {
             self.goal = options.goal;
             self.plan.chat = chats.plan_mode(id)?;
             self.thread = chats.thread(id)?;
+            self.rewind.fork = chats.pending_fork(id)?.is_some();
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
         } else {

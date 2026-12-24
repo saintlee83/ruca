@@ -181,6 +181,18 @@ impl Chats {
         Ok(())
     }
 
+    /// The session the chat's next turn forks, and the message the fork ends with.
+    pub fn pending_fork(&self, chat: Uuid) -> io::Result<Option<(String, String)>> {
+        self.db
+            .query_row(
+                "SELECT thread,message FROM chat_rewinds WHERE chat=?",
+                [chat.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
     /// How Claude is told which conversation it goes on with.
     pub(super) fn claude_resume(
         &self,
@@ -190,24 +202,17 @@ impl Chats {
         if let Some(thread) = previous {
             return Ok(vec!["--resume".into(), thread.into()]);
         }
-        let fork: Option<(String, String)> = self
-            .db
-            .query_row(
-                "SELECT thread,message FROM chat_rewinds WHERE chat=?",
-                [chat.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        Ok(fork.map_or_else(Vec::new, |(thread, message)| {
-            vec![
-                "--resume".into(),
-                thread,
-                "--resume-session-at".into(),
-                message,
-                "--fork-session".into(),
-            ]
-        }))
+        Ok(self
+            .pending_fork(chat)?
+            .map_or_else(Vec::new, |(thread, message)| {
+                vec![
+                    "--resume".into(),
+                    thread,
+                    "--resume-session-at".into(),
+                    message,
+                    "--fork-session".into(),
+                ]
+            }))
     }
 
     /// Where Claude's conversation was before the turn. None where it had none to go on with.

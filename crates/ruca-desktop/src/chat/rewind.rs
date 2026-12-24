@@ -22,6 +22,8 @@ struct Question {
 pub(super) struct State {
     question: Option<Question>,
     going: Option<(Uuid, Job<Returned>)>,
+    /// The chat has no session of its own until its next turn forks the earlier one.
+    pub fork: bool,
 }
 
 impl State {
