@@ -358,6 +358,7 @@ Save sparse checkout presets in the project settings to use them in **Create wor
 - Ruca refuses a folder it cannot write to and one that would put worktrees into its own data, into Git's, straight into a repository, or inside another project or worktree. If you keep repositories in `~/code`, choose `~/code/trees` rather than `~/code`, where `~/code/app` is the repository itself.
 - The page warns about temporary folders and those of a cloud service. Ruca knows the latter only by their name, not when a service keeps your Documents folder in step.
 - If the folder is on a disk that is not connected, no worktree is made and the message says so. The same goes for a folder you deleted, unless it is in the project or was given as a relative path. Ruca cannot tell for a mount point that stays behind as an empty folder.
+- A worktree that Git knows and whose folder is not there counts as if it were, as its disk may only be away. If the folder is gone for good, run `git worktree remove <folder>` in the project, which also drops what Git still has of it.
 
 All ways to create a worktree use this folder: **New workspace**, **Fork Agent Session**, automations, the CLI and paired clients. A destination you type in the form comes first. A running host with a grant to create a worktree has to be restarted after a change. With the CLI, use `ruca repo settings --repo <project> worktree-folder [<folder>]`, or `--clear`. An earlier Ruca does not know this setting and drops it when it saves the project list.
 

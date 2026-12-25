@@ -251,8 +251,13 @@ impl Store {
             base.or(settings.base_ref.as_deref()).unwrap_or("HEAD"),
         )?;
         let mut unavailable = BTreeSet::new();
-        for w in git::workspaces(p)? {
-            if let Some(s) = w.path.file_name().and_then(|s| s.to_str()) {
+        let missing = git::missing::missing(p)?.into_iter().map(|row| row.path);
+        for path in git::workspaces(p)?
+            .into_iter()
+            .map(|w| w.path)
+            .chain(missing)
+        {
+            if let Some(s) = path.file_name().and_then(|s| s.to_str()) {
                 unavailable.insert(s.to_lowercase());
             }
         }
