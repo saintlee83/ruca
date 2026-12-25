@@ -238,6 +238,8 @@ fn two_workspaces_keep_independent_group_widths_across_switches_and_restart() ->
     app.select_project(Some(project), None);
     same_size(first, frame(&mut app, &ctx, SIZE, vec![], first_ids));
     app.save_state(&ctx);
+    // Quitting waits for the note of the workspace opened last.
+    app.end_saves();
     drop(app);
     let (mut app, ctx, first_frame) = reopen(root.path(), first_ids)?;
     same_size(first, first_frame);
