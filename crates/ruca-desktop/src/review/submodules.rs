@@ -135,6 +135,12 @@ impl Modules {
             .then(|| Key::new(&entry.path, view == ChangeView::Staged))
     }
 
+    /// Whether a discard of several unstaged rows can take this one. A submodule's changes are
+    /// its own to discard, and one among the paths would refuse them all.
+    pub(super) fn discardable(&self, entry: &Entry) -> bool {
+        self.key(entry, ChangeView::Unstaged).is_none()
+    }
+
     pub(super) fn disclosure(&mut self, ui: &mut Ui, key: &Key, row: Rect, x: f32) {
         let open = self.expanded.contains_key(key);
         let bounds = Rect::from_center_size(pos2(x + 6., row.center().y), vec2(18., 22.));
