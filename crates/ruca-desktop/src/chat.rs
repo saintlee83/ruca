@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
 use ruca_sessions::{
     Store, TerminalChat, Uuid,
     chat::{
-        Conversation, Provider, Turn,
+        Chats, Conversation, Provider, Turn,
         bots::Bot,
         context_usage::ContextUsage,
         options::{permissions, takes_model},
@@ -40,6 +40,7 @@ mod edit_cards;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
+mod looks;
 mod mcp_tray;
 mod message;
 pub(crate) use message::{
@@ -112,7 +113,8 @@ pub(crate) struct Workspace<'a> {
 
 struct Pending {
     conversation: Option<Uuid>,
-    typed: bool,
+    /// The draft that is sent, unless it is a message from the queue.
+    typed: Option<String>,
     reply: Option<Uuid>,
     request: Job<Uuid>,
 }
@@ -149,7 +151,12 @@ pub(super) struct Chat {
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
+    /// When the store was last looked at. None asks for a read on the next frame.
     updated: Option<Instant>,
+    /// What the chats stood at, and the canonical workspace, before what is shown was read.
+    seen: Option<(ruca_sessions::chat::kept::Stand, PathBuf)>,
+    #[cfg(test)]
+    reads: usize,
     loaded: bool,
     /// The workspace whose canonical directory matched the current chat list.
     loaded_workspace: Option<PathBuf>,
@@ -423,11 +430,24 @@ impl Chat {
                 let out = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&root)
-                    .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+                    .args([
+                        "ls-files",
+                        "-z",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                    ])
                     .stderr(std::process::Stdio::null())
                     .output()?;
-                let listed = String::from_utf8_lossy(&out.stdout);
-                Ok(listed.lines().take(50_000).map(str::to_owned).collect())
+                let names = out.stdout.split(|byte| *byte == 0);
+                let names = names.filter_map(|name| std::str::from_utf8(name).ok());
+                // A name can hold a line break or hidden text, and it goes into the prompt.
+                let shown = names.filter(|name| {
+                    !name.is_empty()
+                        && !name.contains(char::is_control)
+                        && hidden::strip(name, None, None).1.is_none()
+                });
+                Ok(shown.take(50_000).map(str::to_owned).collect())
             });
             self.files = Some((cwd.to_owned(), Some(job), vec![]));
         }
@@ -508,6 +528,9 @@ impl Default for Chat {
             rewind: Default::default(),
             older_active: None,
             updated: None,
+            seen: None,
+            #[cfg(test)]
+            reads: 0,
             loaded: false,
             loaded_workspace: None,
             before: None,
@@ -635,17 +658,22 @@ impl Chat {
         }
     }
 
+    #[cfg(test)]
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
+        self.read(&sessions.chats()?, cwd)
+    }
+
+    /// What this reads must be a matter of `chats` alone, or else keep `settled` false.
+    fn read(&mut self, chats: &Chats, cwd: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
         self.older_active = None;
         self.loaded_workspace = None;
-        let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         if !self.pinned || self.current.is_some() {
-            self.list = chats
-                .list()?
-                .into_iter()
-                .filter(|c| c.cwd == path)
-                .collect();
+            self.list = chats.list_in(&path)?;
         }
         self.bots = chats
             .bots()?
@@ -666,7 +694,7 @@ impl Chat {
                 None
             };
             let latest = recent.as_deref().unwrap_or(&fresh);
-            self.find.refresh(&chats, id, latest.last())?;
+            self.find.refresh(chats, id, latest.last())?;
             let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
             self.older_active = Some(active.is_some());
             self.transcript.observe(id, latest);
@@ -692,7 +720,7 @@ impl Chat {
                 self.subagents.stops = stops;
                 self.transcript.reflow();
             }
-            self.pictures.check_open_attachment(&chats, id);
+            self.pictures.check_open_attachment(chats, id);
         } else {
             self.turns.clear();
             self.asks = Default::default();
@@ -860,7 +888,7 @@ impl Chat {
                     self.sent = Some(id);
                     self.made = Default::default();
                     self.replies.sent(sent.reply);
-                    if sent.typed {
+                    if sent.typed.is_some() {
                         self.pictures
                             .sent(sent.conversation, self.current == sent.conversation);
                         self.documents
@@ -875,21 +903,31 @@ impl Chat {
                             self.plan.new_chat = false;
                         }
                         self.restarts = false;
-                        if sent.typed {
+                        if let Some(typed) = &sent.typed {
                             self.goal_mode = false;
-                            self.prompt.clear();
+                            self.prompt = unsent(&self.prompt, typed);
                             self.recovery = Default::default();
+                            if !self.prompt.is_empty() {
+                                self.recovery.injected();
+                            }
                         }
                         self.error = None;
                         if self.before.is_some()
-                            || (sent.typed
+                            || (sent.typed.is_some()
                                 && self.behavior.scroll_on_send
                                 && !self.transcript.follows())
                         {
                             self.go_latest();
                         }
-                    } else if sent.typed {
-                        self.drafts.remove(&sent.conversation);
+                    } else if let Some(typed) = &sent.typed
+                        && let Some((draft, _)) = self.drafts.remove(&sent.conversation)
+                    {
+                        let added = unsent(&draft, typed);
+                        if !added.is_empty() {
+                            let mut slot = drafts::Slot::default();
+                            slot.injected();
+                            self.drafts.insert(sent.conversation, (added, slot));
+                        }
                     }
                 }
                 Err(e) => {
@@ -975,23 +1013,14 @@ impl Chat {
         {
             self.updated = None;
         }
-        let mut fresh = false;
-        if self
-            .updated
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
-        {
-            self.updated = Some(Instant::now());
-            fresh = true;
-            if let Err(e) = self.load(sessions, cwd) {
-                self.queue_state = Default::default();
-                self.error = Some(e.to_string());
-            }
-        }
+        let look = self.look(ui.ctx(), sessions, cwd);
         self.subagents
-            .refresh(ui.ctx(), sessions, self.current, fresh);
+            .refresh(ui.ctx(), sessions, self.current, look);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
-        // written to: a long paste goes back into the draft.
-        if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
+        // written to: a long paste goes back into the draft, unless it is being sent.
+        if self.pending.is_none()
+            && (self.bot.is_some() || self.goal_mode || self.documents.homeless())
+        {
             self.return_pasted();
         }
         let removed = self.documents.removed.take();
@@ -1257,6 +1286,7 @@ impl Chat {
             None
         };
         let mut send = false;
+        let mut sendable = false;
         // Whether the turn can take what is written, and whether it is to.
         let steers = queues && !self.goal_mode && self.steerable().is_some();
         let mut steer = steers;
@@ -1560,7 +1590,7 @@ impl Chat {
                             {
                                 self.dismissed_picker = Some(self.prompt.clone());
                             }
-                            if self.dismissed_picker.is_some() {
+                            if self.dismissed_picker.is_some() || !editable {
                                 picks.clear();
                             }
                             // A mention selection may arrive before its file list.
@@ -1623,7 +1653,7 @@ impl Chat {
                                     self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
                                     self.prompt = format!("/{file} ");
                                 } else {
-                                    take_mention(&mut self.prompt, file);
+                                    take_mention(&mut self.prompt, &file_mention(file));
                                 }
                                 if index < commands.len() && editable {
                                     self.run_command(ui.ctx(), sessions, agent, active || submitting, replyable);
@@ -1732,10 +1762,11 @@ impl Chat {
                             let attachments_only = !self.goal_mode && (self.documents.has_pasted()
                                 || (self.pictures.has_notes() || !self.documents.is_empty())
                                     && !self.replies.selected(self.current));
-                            let ready = editable && !restored && !image_paste && !continuing && self.pictures.ready()
+                            sendable = !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
+                            let ready = editable && sendable;
                             send = ready && submit.is_some();
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
@@ -2097,7 +2128,14 @@ impl Chat {
                 let blocked =
                     self.find.open || finding || self.updated.is_none() || scroll_target.is_some();
                 let resuming = self.transcript.off_tail();
+                let ends =
+                    |turns: &[Turn]| [turns.first(), turns.last()].map(|t| t.map(|t| t.number));
+                let before = ends(&self.turns);
                 let mut geometry = self.transcript.prepare(&mut self.turns, jump, blocked);
+                if ends(&self.turns) != before {
+                    // What stands between an earlier page's turns comes with the next look.
+                    self.seen = None;
+                }
                 if resuming && !self.transcript.off_tail() {
                     // The newest turns and queued prompts can both have
                     // changed while this view held a historical window.
@@ -2683,7 +2721,7 @@ impl Chat {
             // A message sent by hand is still in the composer: it goes again.
             send = !restored
                 && self.queued.is_empty()
-                && !self.prompt.trim().is_empty()
+                && (sendable || !self.prompt.trim().is_empty())
                 && !submitting;
             if replyable && !submitting && self.resume_queue(ui.ctx(), sessions) {
                 return;
@@ -2817,7 +2855,7 @@ impl Chat {
             let receipt = self.recovery.ticket();
             self.pending = Some(Pending {
                 conversation: current,
-                typed: true,
+                typed: Some(self.prompt.clone()),
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
@@ -2873,7 +2911,7 @@ impl Chat {
                 }),
             });
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(700));
+        ui.ctx().request_repaint_after(looks::EVERY);
     }
 }
 
@@ -3189,12 +3227,23 @@ fn slash_query(prompt: &str) -> Option<&str> {
     (!rest.contains(char::is_whitespace)).then_some(rest)
 }
 
-/// The mention being written, replaced by the file chosen for it.
-fn take_mention(prompt: &mut String, file: &str) {
+/// What was added to `draft`, by another pane, while `typed` of it was sent.
+fn unsent(draft: &str, typed: &str) -> String {
+    let added = draft.strip_prefix(typed).unwrap_or_default();
+    added.strip_prefix("\n\n").unwrap_or(added).to_owned()
+}
+
+fn file_mention(file: &str) -> String {
+    documents::mention(Path::new(file)).unwrap_or_else(|| format!("@{file}"))
+}
+
+/// The mention being written, replaced by the one chosen for it.
+fn take_mention(prompt: &mut String, mention: &str) {
     if let Some(query) = mention_query(prompt) {
         let cut = prompt.len() - query.len() - 1;
         prompt.truncate(cut);
-        prompt.push_str(&format!("@{file} "));
+        prompt.push_str(mention);
+        prompt.push(' ');
     }
 }
 
@@ -3517,8 +3566,39 @@ mod tests {
         assert_eq!(mention_query("look at @src/main.rs "), None);
         assert_eq!(mention_query("mail me@"), None);
         let mut prompt = "look at @ma".to_owned();
-        take_mention(&mut prompt, "src/main.rs");
+        take_mention(&mut prompt, &file_mention("src/main.rs"));
         assert_eq!(prompt, "look at @src/main.rs ");
+    }
+
+    #[test]
+    fn a_file_with_any_name_can_be_mentioned() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let name = "문서/release notes.md";
+        std::fs::create_dir(root.path().join("문서"))?;
+        std::fs::write(root.path().join(name), "")?;
+        #[cfg(unix)]
+        for name in ["two\nlines.md", "turned\u{202e}dm.exe"] {
+            std::fs::write(root.path().join(name), "")?;
+        }
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.path())
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        let ctx = egui::Context::default();
+        let mut chat = Chat::default();
+        let until = Instant::now() + Duration::from_secs(30);
+        while chat.files(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(chat.files(root.path(), &ctx), [name]);
+        let mut prompt = "read @rel".to_owned();
+        take_mention(&mut prompt, &file_mention(name));
+        assert_eq!(prompt, format!("read @\"{name}\" "));
+        assert_eq!(mention_query(&prompt), None);
+        Ok(())
     }
 
     #[test]

@@ -2063,6 +2063,11 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        // The explorer undoes file changes while nothing else has the keyboard, so it must not
+        // take over from a text or a drawing that was clicked since.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.tree_keys = false;
+        }
         if self.session_drop(ui, &path, index) {
             return;
         }
@@ -3723,6 +3728,7 @@ impl Desktop {
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let queued = self.queued_tab_switch.take();
+        let undoing = std::mem::take(&mut self.app_menu.typed);
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3751,6 +3757,9 @@ impl Desktop {
         if let Some(switch) = queued
             && switch.resume(self, ctx)
         {
+            return;
+        }
+        if undoing {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -4421,12 +4430,8 @@ impl Desktop {
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
-    fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        if self
-            .benches
-            .get(&workspace)
-            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
-        {
+    pub(crate) fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
+        if self.shows_terminal(&workspace, id) {
             self.focus_agent_pane(&workspace, id);
             return;
         }

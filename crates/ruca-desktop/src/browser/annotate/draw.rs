@@ -250,6 +250,15 @@ impl Drawing {
         self.future.clear();
     }
 
+    /// Whether there is something to undo, and to redo.
+    pub fn steps(&self) -> (bool, bool) {
+        let ready = self.copying.is_none();
+        (
+            ready && (self.live.is_some() || !self.past.is_empty()),
+            ready && !self.future.is_empty(),
+        )
+    }
+
     fn undo(&mut self) {
         if self.live.take().is_none()
             && let Some(inks) = self.past.pop()
@@ -352,7 +361,7 @@ impl Drawing {
                 }
             }
             ui.add_space(8.0);
-            let undo = !busy && (self.live.is_some() || !self.past.is_empty());
+            let (undo, _) = self.steps();
             let icon = |ui: &mut Ui, on, icon, label| {
                 ui.add_enabled_ui(on, |ui| controls::small_icon_button(ui, icon, label))
                     .inner
@@ -361,7 +370,7 @@ impl Drawing {
             if icon(ui, undo, Icon::Undo, "Undo") {
                 self.undo();
             }
-            let redo = !busy && !self.future.is_empty();
+            let (_, redo) = self.steps();
             if icon(ui, redo, Icon::named("Redo2"), "Redo") {
                 self.redo();
             }

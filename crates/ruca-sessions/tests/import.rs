@@ -199,7 +199,16 @@ fn native_orca_journal_import_reads_current_visible_epoch_and_joins_recorded_tex
         let payload = json!({"itemId":key,"revision":4,"sequence":n,"observedAt":1001,"turnScope":{"kind":"thread"},"body":{"kind":"message","role":role,"blocks":[{"type":"text","text":text}]}});
         db.execute(
             "INSERT INTO journal_items VALUES(?,?,?,?,?,0,?,1,0,'message',?,?)",
-            params![id, epoch, key, n, n, hidden, role, payload.to_string()],
+            params![
+                id,
+                epoch,
+                key,
+                n,
+                n,
+                hidden,
+                role,
+                payload.to_string().replace("question", "question \\ud83d")
+            ],
         )
         .unwrap();
     }
@@ -214,7 +223,7 @@ fn native_orca_journal_import_reads_current_visible_epoch_and_joins_recorded_tex
     assert!(!f.path("snapshot #1.sqlite-wal").exists());
     let history = f.history(&chat);
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0]["prompt"], "question");
+    assert_eq!(history[0]["prompt"], "question \u{fffd}");
     assert_eq!(history[0]["answer"], "answer");
     let list: Vec<Value> = serde_json::from_str(&f.run(&["list"])).unwrap();
     assert_eq!(list[0]["title"], "Archived chat");
@@ -493,14 +502,15 @@ fn classic_opencode_import_joins_only_visible_local_parts_and_completed_turns() 
             "as1",
             json!({"type":"tool","text":"secret tool output"}),
         ),
-        (NATIVE, "as1", json!({"type":"text","text":"intro"})),
+        (NATIVE, "as1", json!({"type":"text","text":"intro HALF"})),
         (NATIVE, "as2", json!({"type":"reasoning","text":"private"})),
         (NATIVE, "as2", json!({"type":"text","text":"answer"})),
         (NATIVE, "as2", json!({"type":"text","text":"last line"})),
     ] {
         db.execute(
             "INSERT INTO part(session_id,message_id,data) VALUES(?,?,?)",
-            params![sid, msg, data.to_string()],
+            // JavaScript also writes half of an emoji that was cut in two.
+            params![sid, msg, data.to_string().replace("HALF", "\\ud83d")],
         )
         .unwrap();
     }
@@ -508,7 +518,7 @@ fn classic_opencode_import_joins_only_visible_local_parts_and_completed_turns() 
     let turns = f.history(&chat);
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["prompt"], "ask");
-    assert_eq!(turns[0]["answer"], "intro\n\nanswer\nlast line");
+    assert_eq!(turns[0]["answer"], "intro \u{fffd}\n\nanswer\nlast line");
     assert_eq!(f.run(&OPENCODE), chat);
     db.execute(
         "INSERT INTO part(session_id,message_id,data) VALUES(?,'orphan','{}')",

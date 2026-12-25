@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 24, 2026, **420 of 465 planned desktop UI tasks were complete (90.3%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 25, 2026, **421 of 465 planned desktop UI tasks were complete (90.5%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -409,7 +409,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [M] Add the runs rail, Runs tab and run page, and show Last run — `automations.rs`, `automations/runs/detail.rs`. Each entry links to the original chat and its first turn.
 - ✓ [M] Add the runs dashboard across automations — `automations/runs.rs`. Filter by schedule, search text or outcome. Totals use the most recent 50 recorded runs per schedule.
 - ✓ [M] Show automation cards in chat — `chat/automation_runs.rs`, `chat/schedule/reuse.rs`. The row names the automation, says Scheduled or Run now and opens the automation. Runs from before this version have no row.
-- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs` — The picker lists installed agents. Reuse continues the last run's chat. Runs always open in Chat: Ruca cannot tell when an agent in a terminal has finished its run.
+- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations/editor.rs`, `chat/schedule/reuse.rs`, `chat/schedule/terminal.rs` — The picker lists installed agents. Runs open in Chat or, for Claude Code, Codex and OpenCode on macOS and Linux, in a terminal whose worker records when the agent is done or needs input. Reuse continues the last run's chat; terminal runs always start fresh, and a bot's automations stay in Chat.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
 - ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
@@ -604,7 +604,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 A follow-up review identified these app-wide behaviors outside the original feature areas. They can be scheduled between earlier phases.
 
-- ◐ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo entries, reload and extra update channels are pending.
+- ✓ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo act on the field, editor, explorer, drawing or web page that has the keyboard. Orca's Reload is left out, since it reloads a web interface Ruca does not have. Extra update channels wait for the updater.
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.
