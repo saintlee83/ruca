@@ -1019,7 +1019,7 @@ struct Desktop {
     rows_job: Option<(Project, job::Job<sidebar::Rows>)>,
     rows_stale: bool,
     /// What the worktree chosen for deletion holds, looked up before the dialog asks.
-    removal: Option<(Project, job::Job<ruca_workspace::lineage::Removal>)>,
+    removal: Option<(Project, job::Job<sidebar::Look>)>,
     /// The folders being added, in order, with the workspace that was open then.
     adding: std::collections::VecDeque<(Option<PathBuf>, job::Job<Added>)>,
     /// The branch search of the new worktree form that runs, and the project and text it is for.
@@ -1208,6 +1208,8 @@ struct Desktop {
     local_base: local_base::LocalBase,
     /// A worktree being deleted, with its children when they go too.
     deletion: Option<sidebar::Deletion>,
+    /// The branch it kept, offered in a toast.
+    kept_branch: Option<sidebar::KeptBranch>,
     /// A repository being cloned or created.
     provision: Option<provision::Provision>,
     catalog_recovery: catalog_recovery::Recovery,
@@ -1482,6 +1484,7 @@ impl Desktop {
             waiting_setups: Vec::new(),
             local_base: Default::default(),
             deletion: None,
+            kept_branch: None,
             provision: None,
             catalog_recovery: Default::default(),
             error: None,
@@ -8350,6 +8353,14 @@ mod tests {
             egui::PointerButton::Primary,
         );
         deleted(&mut harness);
+        // The dialog is there again, with what is there now.
+        let back = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            idle(harness);
+            assert!(harness.state().prompt.is_some());
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+        };
+        back(&mut harness);
         assert!(moved.path.exists());
         // Its child was not detached for a deletion that did not happen.
         let lineage = harness.state().store.lineage(&project)?;
@@ -8379,6 +8390,7 @@ mod tests {
             .set_parent(&project, &busy_child.path, None)?;
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
         deleted(&mut harness);
+        back(&mut harness);
         assert!(busy.path.exists() && busy_child.path.exists());
         // A parent on no branch is not offered the choices: the store would refuse it.
         let detached = made_after(&harness, "detached/parent", None)?;

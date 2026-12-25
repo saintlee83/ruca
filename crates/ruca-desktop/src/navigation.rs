@@ -273,6 +273,7 @@ impl Desktop {
                 self.next,
                 Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
             ) {
+                self.stop_archive_scripts();
                 return;
             }
         }

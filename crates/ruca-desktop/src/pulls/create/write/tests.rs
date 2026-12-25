@@ -457,8 +457,13 @@ fn the_window_lends_its_agent_and_defaults_and_ends_the_runs_at_exit() -> io::Re
         std::thread::sleep(Duration::from_millis(10));
     }
     eframe::App::on_exit(h.state_mut(), None);
+    // A killed process is still there until the system has cleared it away.
     for pid in fs::read_to_string(pids)?.split_whitespace() {
-        assert!(!alive(&pid.parse().unwrap()));
+        let pid = pid.parse().unwrap();
+        while alive(&pid) {
+            assert!(Instant::now() < deadline, "{pid} goes on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     Ok(())
 }

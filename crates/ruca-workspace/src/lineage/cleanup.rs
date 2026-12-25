@@ -54,8 +54,17 @@ impl Evidence {
 
 /// The branch a project's work is merged into: its full name, and its commit.
 pub struct Target {
-    reference: String,
-    commit: String,
+    pub(super) reference: String,
+    pub(super) commit: String,
+}
+
+impl Target {
+    pub(super) fn short(&self) -> &str {
+        self.reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| self.reference.strip_prefix("refs/remotes/"))
+            .unwrap_or(&self.reference)
+    }
 }
 
 struct Reader<'a> {
@@ -146,11 +155,7 @@ impl Reader<'_> {
     }
 
     fn landed(&self, target: &Target, head: &str, branch: Option<&str>) -> io::Result<Landed> {
-        let short = target
-            .reference
-            .strip_prefix("refs/heads/")
-            .or_else(|| target.reference.strip_prefix("refs/remotes/"))
-            .unwrap_or(&target.reference);
+        let short = target.short();
         // Against itself, or its own copy on a remote, a branch would always look merged.
         let own = target
             .reference
@@ -271,9 +276,7 @@ pub fn read(
         untracked,
         ignored,
         hidden: force::hidden(path, &index).len(),
-        submodules: index
-            .split(|b| *b == 0)
-            .any(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 "))),
+        submodules: force::submodules(&index).next().is_some(),
         unfinished,
         locked: admin.join("locked").try_exists()?,
         only_here: force::only_here(&project.path, &head, branch.as_deref())?,

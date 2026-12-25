@@ -58,6 +58,14 @@ fn reclaims_clean_checkout_and_restores_current_branch_without_overwriting_an_oc
     assert!(store.archive_checkout(&p, &w.path, head).is_err());
     assert!(store.workspaces(&p, true)?.is_empty());
     fs::remove_file(w.path.join("ignored"))?;
+    // Only its own log has this commit, and no archive keeps that.
+    git(&w.path, &["checkout", "--detach"]);
+    git(&w.path, &["commit", "--allow-empty", "-m", "left"]);
+    let left = git(&w.path, &["rev-parse", "HEAD"]);
+    git(&w.path, &["checkout", "feature"]);
+    let refused = store.archive_checkout(&p, &w.path, head).unwrap_err();
+    assert!(refused.to_string().contains("git log -g"), "{refused}");
+    git(&repo, &["tag", "left", &left]);
     assert_eq!(store.archive_checkout(&p, &w.path, head)?, w);
     assert!(!w.path.try_exists()?);
     assert_eq!(git(&repo, &["rev-parse", "refs/heads/feature"]), *head);

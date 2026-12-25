@@ -1,15 +1,36 @@
 //! Over a real temporary repository. No terminal or agent is started.
-use super::super::force_delete::tests::{Window, press, record_run, says, until, window};
+use super::super::force_delete::tests::{Window, git, press, record_run, says, until, window};
 use super::*;
 use std::fs;
 
 fn ask(h: &mut Window, path: &Path) -> io::Result<()> {
-    let app = h.state_mut();
-    let project = app.project.clone().unwrap();
-    let plan = app.store.preview_removal(&project, path)?;
-    app.prompt = Some(Prompt::Delete(plan, None));
-    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().look_before_deleting(&ctx, path.to_owned());
+    comes_back(h);
     Ok(())
+}
+
+/// The dialog opens, or opens again.
+fn comes_back(h: &mut Window) {
+    until(h, |h| h.state().prompt.is_some());
+}
+
+/// A worktree of the project, nested under another.
+fn nested(h: &Window, name: &str, parent: &Path) -> io::Result<PathBuf> {
+    let app = h.state();
+    let project = app.project.clone().unwrap();
+    let at = parent.with_file_name(name);
+    let made = app.store.create_worktree(&project, name, Some(&at))?;
+    app.store.set_parent(&project, &made.path, Some(parent))?;
+    Ok(made.path)
+}
+
+/// Makes a commit on no branch, and goes back to the branch. One with the same message in the
+/// same second would be the same commit.
+fn wander(path: &Path, message: &str) -> io::Result<()> {
+    git(path, &["checkout", "-q", "--detach"])?;
+    git(path, &["commit", "-q", "--allow-empty", "-m", message])?;
+    git(path, &["checkout", "-q", "-"])
 }
 
 #[test]
@@ -68,7 +89,7 @@ fn a_window_asked_to_close_waits_for_the_deletion_and_then_closes() -> io::Resul
     let plan = app.store.preview_removal(&project, &topic.path)?;
     let key = topic.path.to_str().unwrap().to_owned();
     app.saved.workspaces.insert(key.clone(), Default::default());
-    app.delete_worktree(&ctx, plan, None)?;
+    app.delete_worktree(&ctx, plan, None, Default::default())?;
     // Nothing goes there meanwhile.
     assert!(app.vanishes(&topic.path));
     app.next = Some(Navigation::Close);
@@ -94,7 +115,7 @@ fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() 
     let (answer, waits) = std::sync::mpsc::channel::<()>();
     let look = Job::start(&ctx, move || {
         let _ = waits.recv();
-        Ok(plan)
+        Ok((plan, Default::default()))
     });
     app.removal = Some((project.clone(), look));
     // The window goes on meanwhile, also to another project.
@@ -110,7 +131,7 @@ fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() 
     app.look_before_deleting(&ctx, topic.path);
     app.look_before_deleting(&ctx, project.path.clone());
     until(&mut h, |h| h.state().removal.is_none());
-    let Some(Prompt::Delete(plan, _)) = &h.state().prompt else {
+    let Some(Prompt::Delete(plan, ..)) = &h.state().prompt else {
         panic!("{:?}", h.state().error)
     };
     assert_eq!(plan.workspace.path, project.path);
@@ -131,11 +152,16 @@ fn the_open_workspace_stays_as_it_was_when_refused_and_goes_when_not() -> io::Re
     press(&mut h, "Delete");
     until(&mut h, |h| h.state().deletion.is_none());
     let app = h.state();
-    assert!(app.card_notices[path].contains("Removal refused"));
+    assert!(app.card_notices[path].contains("it changed since it was chosen"));
     assert_eq!(app.workspace.as_ref(), Some(path));
     assert_eq!(app.explorer.as_ref().unwrap().documents[0].text, "hi");
     let file = |tab: &Tab| matches!(tab, Tab::File(name) if name == Path::new("readme"));
     assert!(app.benches[path].list.iter().any(file));
+    // The dialog says what is there now.
+    comes_back(&mut h);
+    assert!(says(&h, "it changed since it was chosen") && says(&h, "It holds uncommitted"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
 
     std::fs::remove_file(path.join("late"))?;
     // Windows moves a folder only when nobody keeps it. A Git that reads it soon ends.
@@ -193,5 +219,86 @@ fn the_terminals_of_a_deleted_workspace_stop_first_only_where_they_keep_its_fold
     until(&mut h, |h| h.state().deletion.is_none());
     assert_eq!(h.state().card_notices.get(path), None);
     assert_eq!(program.join().unwrap(), Some(cfg!(windows)));
+    Ok(())
+}
+
+#[test]
+fn delete_all_takes_only_the_workspaces_it_showed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let child = nested(&h, "child", &topic.path)?;
+    ask(&mut h, &topic.path)?;
+    assert!(says(&h, child.to_str().unwrap()));
+    // Made since, two levels down.
+    let late = nested(&h, "late", &child)?;
+    press(&mut h, "Delete all");
+    until(&mut h, |h| h.state().deletion.is_none());
+    comes_back(&mut h);
+    let all = [&topic.path, &child, &late];
+    assert!(all.iter().all(|path| path.join("readme").is_file()));
+    assert!(says(&h, "are not the ones you confirmed any more"));
+    assert!(says(&h, "2 workspaces are nested under it."));
+    assert!(says(&h, late.to_str().unwrap()));
+
+    // Nor does it detach one that was not shown.
+    let another = nested(&h, "another", &topic.path)?;
+    press(&mut h, "Detach and keep child workspaces");
+    until(&mut h, |h| h.state().deletion.is_none());
+    comes_back(&mut h);
+    let project = h.state().project.clone().unwrap();
+    let lineage = h.state().store.lineage(&project)?;
+    assert!(topic.path.exists() && lineage.contains_key(&child) && lineage.contains_key(&another));
+
+    press(&mut h, "Delete all");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert_eq!(h.state().card_notices.get(&topic.path), None);
+    assert!(all.iter().all(|path| !path.join("readme").exists()) && !another.exists());
+    Ok(())
+}
+
+#[test]
+fn commits_that_only_a_workspace_s_own_log_has_are_named_before_they_go() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let path = &topic.path;
+    let child = nested(&h, "child", path)?;
+    wander(path, "first")?;
+    wander(&child, "first")?;
+    let one = "1 commit is only in its own log";
+    let of_child = |what: &str| format!("{}: {what} only in its own log", child.display());
+    ask(&mut h, path)?;
+    assert!(says(&h, &of_child("1 commit is")));
+    wander(&child, "second")?;
+    press(&mut h, "Delete all");
+    until(&mut h, |h| h.state().deletion.is_none());
+    comes_back(&mut h);
+    assert!(path.join("readme").is_file() && child.join("readme").is_file());
+    assert!(says(&h, &of_child("2 commits are")));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+
+    // Alone, and with work in it.
+    let project = h.state().project.clone().unwrap();
+    h.state().store.set_parent(&project, &child, None)?;
+    ask(&mut h, path)?;
+    assert!(says(&h, one));
+    wander(path, "second")?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    comes_back(&mut h);
+    assert!(path.join("readme").is_file() && says(&h, "2 commits are only in its own log"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    fs::write(path.join("work"), "x")?;
+    ask(&mut h, path)?;
+    until(&mut h, |h| says(h, "Force delete removes this for good:"));
+    assert!(says(&h, "•  2 commits are only in its own log"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    fs::remove_file(path.join("work"))?;
+    ask(&mut h, path)?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert!(!path.join("readme").exists());
     Ok(())
 }

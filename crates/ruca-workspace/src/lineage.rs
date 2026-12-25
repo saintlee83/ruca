@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod branch;
 pub mod cleanup;
 pub mod force;
 mod origins;
@@ -31,6 +32,12 @@ pub struct Removal {
     pub removable_without_children: bool,
     pub locked: bool,
     pub pinned: bool,
+    /// Git removes no worktree with a submodule that is, or was, checked out. Not looked for in
+    /// one that is dirty.
+    pub submodules: bool,
+    /// Commits that only its own log still has. They go with it, and only a caller that says so
+    /// may remove it.
+    pub only_logged: u64,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,9 +165,15 @@ impl Store {
             }
         }
         let profile = crate::canonical_path(self.profile_dir())?;
-        let dirty_or_ignored = match dirty {
-            Some(value) => value,
-            None => has_local_files(path)?,
+        let (dirty_or_ignored, submodules) = match dirty {
+            Some(value) => (value, false),
+            None => local_files(path)?,
+        };
+        let only_logged = match &ws.head {
+            Some(head) if dirty.is_none() && !ws.is_main => {
+                branch::only_in_own_log(&p.path, path, head)?
+            }
+            _ => 0,
         };
         let locked = locked(path)?;
         let pinned = c
@@ -173,6 +186,7 @@ impl Store {
             && !pinned
             && ws.branch.is_some()
             && !dirty_or_ignored
+            && !submodules
             && nested.is_empty()
             && !profile.starts_with(path);
         let removable = removable_without_children && children.is_empty();
@@ -180,6 +194,8 @@ impl Store {
             workspace: ws,
             locked,
             pinned,
+            submodules,
+            only_logged,
             nested: nested.into_iter().collect(),
             children,
             dirty_or_ignored,
@@ -257,11 +273,13 @@ impl Store {
             })
             .collect())
     }
+    /// At most `logged` commits that only its own log has may go with it.
     pub fn remove_linked_worktree(
         &self,
         p: &Project,
         path: &Path,
         head: &str,
+        logged: u64,
     ) -> io::Result<Removal> {
         self.change_catalog(|c| {
             let plan = self.removal(c, p, path, None)?;
@@ -269,6 +287,12 @@ impl Store {
                 return Err(invalid(
                     "Removal refused. Review the current plan and full HEAD with preview-removal.",
                 ));
+            }
+            if plan.only_logged > logged {
+                return Err(invalid(format!(
+                    "{} To let them go, delete the workspace in the desktop app, which asks first.",
+                    only_logged(path, plan.only_logged)
+                )));
             }
             let removed = git::checked(
                 git::git(&p.path)
@@ -350,6 +374,14 @@ fn only_folder_left(p: &Project, path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+fn only_logged(path: &Path, commits: u64) -> String {
+    format!(
+        "Commits found only in the log of {}, which goes with it: {commits}. Run git log -g there \
+         to see them, and git branch <name> <commit> to keep one.",
+        path.display()
+    )
+}
+
 /// A removal of `path` must not take along a worktree that no plan can name.
 fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace>> {
     let (rows, unnamed) = git::checkouts(project)?;
@@ -365,15 +397,21 @@ fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace
 }
 
 fn locked(path: &Path) -> io::Result<bool> {
-    let git_lock = git::checked(
-        git::git(path)
-            .args(["rev-parse", "--git-path", "locked"])
-            .output()?,
-    )?;
-    path.join(git::git_line(&git_lock)?).try_exists()
+    in_git_dir(path, "locked")
 }
 
-fn has_local_files(path: &Path) -> io::Result<bool> {
+/// Whether `name` is among Git's own files for this worktree.
+fn in_git_dir(path: &Path, name: &str) -> io::Result<bool> {
+    let file = git::checked(
+        git::git(path)
+            .args(["rev-parse", "--git-path", name])
+            .output()?,
+    )?;
+    path.join(git::git_line(&file)?).try_exists()
+}
+
+/// Whether it holds files that go with it, and if none, whether Git keeps it for its submodules.
+fn local_files(path: &Path) -> io::Result<(bool, bool)> {
     let mut child = git::git(path)
         .args([
             "status",
@@ -405,8 +443,12 @@ fn has_local_files(path: &Path) -> io::Result<bool> {
                     .args(["ls-files", "--stage", "-v", "-z"])
                     .output()?,
             )?;
-            Ok(!force::hidden(path, &index).is_empty())
+            let hidden = !force::hidden(path, &index).is_empty();
+            // What `git worktree remove` looks for. One that was never fetched is no hindrance.
+            let submodules = in_git_dir(path, "modules")?
+                || force::submodules(&index).any(|name| path.join(&*name).join(".git").exists());
+            Ok((hidden, submodules))
         }
-        _ => Ok(true),
+        _ => Ok((true, false)),
     }
 }

@@ -89,6 +89,10 @@ impl Store {
                 ));
             }
             clean(&path)?;
+            match super::super::branch::only_in_own_log(&p.path, &path, expected)? {
+                0 => (),
+                n => return Err(invalid(super::super::only_logged(&path, n))),
+            }
             let branch = plan
                 .workspace
                 .branch

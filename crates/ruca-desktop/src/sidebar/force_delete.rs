@@ -1,8 +1,11 @@
 //! Orca's Force delete for one worktree, inside the dialog that deletes it: what it would
 //! lose, read off the UI thread, then a confirmation bound to exactly that.
-use super::*;
+use super::{
+    along::{Along, Branch, Watch},
+    *,
+};
 use crate::job::Job;
-use ruca_sessions::{State, Uuid};
+use ruca_sessions::{State, Uuid, chat::archive_script::Failed};
 use ruca_workspace::lineage::force::ForcePlan;
 use std::sync::Arc;
 
@@ -15,8 +18,12 @@ enum Step {
     Ready(Arc<ForcePlan>),
     /// Not offered, and why.
     Refused(String),
-    Deleting(Job<Option<String>>, Arc<ForcePlan>),
+    Deleting(Job<Gone>, Arc<ForcePlan>, Arc<Watch>),
 }
+
+/// What there is to say of a worktree that is gone: why Ruca could not record it, and what
+/// became of its branch.
+type Gone = (Option<String>, Option<Branch>);
 
 pub(crate) struct ForceDelete {
     store: crate::Store,
@@ -143,6 +150,7 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     if let Some(operation) = plan.unfinished {
         lines.push(format!("An unfinished {operation}"));
     }
+    lines.extend(own_log(plan.only_logged));
     if !held.terminals.is_empty() {
         lines.push(format!(
             "{}, which will be stopped",
@@ -164,6 +172,13 @@ pub(super) fn unrecorded(path: &Path, why: &str) -> String {
     )
 }
 
+/// Commits that only the log of a workspace still has.
+pub(super) fn own_log(commits: u64) -> Option<String> {
+    let what = plural(commits as usize, "commit is", "commits are");
+    let how = "Run git log -g in its folder to see them";
+    (commits > 0).then(|| format!("{what} only in its own log, which goes with it. {how}."))
+}
+
 /// Commits that no branch keeps.
 pub(super) fn loose(plan: &ForcePlan) -> String {
     format!(
@@ -172,7 +187,7 @@ pub(super) fn loose(plan: &ForcePlan) -> String {
     )
 }
 
-/// The lines that say what stays.
+/// The lines that say what stays. The first is the branch's, for a worktree that is on one.
 pub(super) fn stays(plan: &ForcePlan) -> Vec<String> {
     let mut lines = vec![];
     match (&plan.branch, plan.only_here) {
@@ -235,8 +250,14 @@ impl ForceDelete {
     /// Lets a deletion that has begun end, when no frame will come any more. Whether the
     /// worktree is gone.
     pub(super) fn finish(&self) -> bool {
-        matches!(&self.step, Step::Deleting(job, _)
+        matches!(&self.step, Step::Deleting(job, ..)
             if matches!(job.settle(std::time::Duration::MAX), Some(Ok(_))))
+    }
+
+    pub(super) fn stop_script(&self) {
+        if let Step::Deleting(.., watch) = &self.step {
+            watch.stop();
+        }
     }
 
     /// Whether the button has its place. It has from the start, or it would appear under a
@@ -249,16 +270,24 @@ impl ForceDelete {
         matches!(self.step, Step::Ready(_))
     }
 
-    /// Takes in what a job reported. Once the worktree is gone, what went wrong after it.
-    pub(super) fn poll(&mut self, ctx: &egui::Context, held: &Held) -> Option<Option<String>> {
+    /// Takes in what a job reported. Ends once the worktree is gone, or its script failed.
+    pub(super) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        held: &Held,
+        along: &mut Along,
+    ) -> Option<Result<Gone, Failed>> {
         match &self.step {
             Step::Reading(job) => match job.poll() {
-                Some(Ok(plan)) => self.step = Step::Ready(Arc::new(plan)),
+                Some(Ok(plan)) => {
+                    along.keep_branch_of(&plan);
+                    self.step = Step::Ready(Arc::new(plan));
+                }
                 Some(Err(e)) => self.step = Step::Refused(e.to_string()),
                 None => (),
             },
-            Step::Deleting(job, plan) => match job.poll() {
-                Some(Ok(why)) => {
+            Step::Deleting(job, plan, _) => match job.poll() {
+                Some(Ok((why, branch))) => {
                     if let Some(command) = rescue(plan) {
                         crate::toast::card(
                             ctx,
@@ -273,13 +302,17 @@ impl ForceDelete {
                             f64::INFINITY,
                         );
                     }
-                    return Some(why.map(|why| unrecorded(&plan.path, &why)));
+                    let why = why.map(|why| unrecorded(&plan.path, &why));
+                    return Some(Ok((why, branch)));
                 }
-                Some(Err(e)) => {
-                    // What is there now is read again, for a new confirmation.
-                    self.failed = Some(e.to_string());
-                    self.read(ctx, held);
-                }
+                Some(Err(e)) => match e.downcast() {
+                    Ok(failed) => return Some(Err(failed)),
+                    Err(e) => {
+                        // What is there now is read again, for a new confirmation.
+                        self.failed = Some(e.to_string());
+                        self.read(ctx, held);
+                    }
+                },
                 None => (),
             },
             _ => (),
@@ -288,7 +321,13 @@ impl ForceDelete {
     }
 
     /// Deletes what was shown, and nothing else.
-    pub(super) fn confirm(&mut self, ctx: &egui::Context, held: &Held) {
+    pub(super) fn confirm(
+        &mut self,
+        ctx: &egui::Context,
+        held: &Held,
+        along: &Along,
+        settings: &mut crate::state::Settings,
+    ) {
         let step = std::mem::replace(&mut self.step, Step::Refused(String::new()));
         let Step::Ready(plan) = step else {
             self.step = step;
@@ -298,23 +337,37 @@ impl ForceDelete {
         let (store, sessions) = (self.store.clone(), self.sessions.clone());
         let (project, path) = (self.project.clone(), self.path.clone());
         let (shown, approved) = (held.terminals.clone(), plan.clone());
+        let agreed = along.agreed(settings, &project);
+        let watch = Watch::new(ctx);
+        let told = watch.clone();
         self.step = Step::Deleting(
             Job::start(ctx, move || {
                 let untouched =
                     |e: io::Error| io::Error::other(format!("Nothing was deleted: {e}."));
                 let _closed = close(&store, &sessions, &path, &shown).map_err(untouched)?;
-                store.force_remove_worktree(&project, &approved, || {
+                let mut now = None;
+                if let Some(script) = &agreed.script {
+                    let left = told.run_forced(script, &store, &project, &approved);
+                    now = Some(left.map_err(|e| match e.downcast::<Failed>() {
+                        Ok(failed) => io::Error::other(failed),
+                        Err(e) => io::Error::other(format!("Nothing was deleted: {e}")),
+                    })?);
+                }
+                let approved = now.as_ref().unwrap_or(&approved);
+                let why = store.force_remove_worktree(&project, approved, || {
                     stop_first(&sessions, &shown, || {
                         Ok(store.preview_force_removal(&project, &path)? == *approved)
                     })
                     .map_err(|e| io::Error::other(format!("{e}.")))
-                })
+                })?;
+                Ok((why, agreed.branch(&store, &project)))
             }),
             plan,
+            watch,
         );
     }
 
-    pub(super) fn show(&self, ui: &mut Ui, held: &Held) {
+    pub(super) fn show(&self, ui: &mut Ui, held: &Held, along: &mut Along) {
         let p = theme::palette(ui.ctx());
         let quiet = |ui: &mut Ui, text: &str| {
             ui.label(RichText::new(text).size(13.0).color(p.muted_foreground));
@@ -333,7 +386,12 @@ impl ForceDelete {
             Step::Refused(why) => {
                 return quiet(ui, &format!("Force delete is not available: {why}."));
             }
-            Step::Deleting(..) => return busy(ui, "Force deleting…"),
+            Step::Deleting(.., watch) => {
+                if !watch.show(ui) {
+                    busy(ui, "Force deleting…");
+                }
+                return;
+            }
             Step::Ready(plan) => plan,
         };
         let lines = summary(plan, held);
@@ -357,9 +415,11 @@ impl ForceDelete {
                 crate::toast::copy(ui.ctx(), command, "command");
             }
         }
-        for line in stays(plan) {
-            quiet(ui, &line);
+        let also = usize::from(along.also().is_some());
+        for line in &stays(plan)[also..] {
+            quiet(ui, line);
         }
+        along.show(ui);
     }
 }
 
@@ -388,7 +448,12 @@ impl Desktop {
     }
 
     /// After a forced deletion: the edits it was confirmed to lose go with the worktree.
-    pub(super) fn force_deleted(&mut self, path: &Path) {
+    pub(super) fn force_deleted(&mut self, ctx: &egui::Context, path: &Path, gone: Gone) {
+        let (error, branch) = gone;
+        self.error = error;
+        if let (Some(branch), Some(project)) = (branch, self.project.clone()) {
+            self.tell_branch(ctx, &project, branch);
+        }
         if self.unsaved_in(path)
             && let Some(explorer) = &mut self.explorer
         {
