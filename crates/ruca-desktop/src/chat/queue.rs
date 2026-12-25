@@ -377,7 +377,7 @@ impl Chat {
                 self.stalled = false;
                 self.pending = Some(Pending {
                     conversation: Some(chat),
-                    typed: false,
+                    typed: None,
                     reply: None,
                     request: Job::start(ctx, move || {
                         store
@@ -423,7 +423,7 @@ impl Chat {
         let (sessions, since) = (sessions.clone(), self.behavior.since);
         self.pending = Some(Pending {
             conversation: Some(chat),
-            typed: false,
+            typed: None,
             reply: None,
             request: Job::start(ctx, move || {
                 let worker = std::env::current_exe()?;

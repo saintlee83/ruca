@@ -1201,6 +1201,15 @@ struct Desktop {
     error: Option<String>,
 }
 
+/// What to notify of: the text, its place's name, its workspace and its thread.
+type Quiet = (
+    String,
+    std::ffi::OsString,
+    PathBuf,
+    activity::ThreadKey,
+    bool,
+);
+
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let opened_ms = std::time::SystemTime::now()
@@ -2465,6 +2474,11 @@ impl Desktop {
         if live {
             ctx.request_repaint_after(second);
         }
+        self.announce(ctx, &quiet);
+    }
+
+    /// Notifies of each, as the settings allow.
+    fn announce(&mut self, ctx: &egui::Context, quiet: &[Quiet]) {
         let focused = status_bar::foreground(ctx);
         // A program that finished while the window was in the background asks for a look.
         if !quiet.is_empty() && !focused {
@@ -3453,7 +3467,9 @@ impl Desktop {
     /// Follows what other programs, an agent in a terminal first of all, change in the open
     /// workspace: the tree, the documents without edits and the source control panel.
     fn follow_disk(&mut self, ctx: &egui::Context) {
-        if !self.follows_disk {
+        // On Windows a file or folder that is being read cannot be deleted. What changes
+        // meanwhile is taken in after a deletion that failed.
+        if !self.follows_disk || cfg!(windows) && self.deleting_worktree() {
             return;
         }
         if self.watched != self.workspace {
