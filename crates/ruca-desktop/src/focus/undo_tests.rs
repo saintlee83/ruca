@@ -1,6 +1,6 @@
 //! A field shows one item after another, and what Undo brings back must be of the one it shows.
 use crate::{Desktop, Page, sidebar::Prompt, state::QuickCommand};
-use eframe::egui::{Key, Modifiers, accesskit::Role, vec2};
+use eframe::egui::{Event, Key, Modifiers, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::io;
 
@@ -25,6 +25,23 @@ fn undo_in_a_field_never_brings_back_the_text_of_the_item_shown_before() -> io::
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
     crate::configure_style(&h.ctx);
     h.run_steps(3);
+    // One new item after another has the same field.
+    for typed in ["echo new", ""] {
+        h.state_mut().quick_edit = Some((None, QuickCommand::default()));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, "Command").focus();
+        h.run_steps(6);
+        if typed.is_empty() {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(2);
+        } else {
+            h.input_mut().events.push(Event::Text(typed.into()));
+            h.run_steps(6);
+        }
+        let edited = h.state_mut().quick_edit.take().unwrap().1;
+        assert_eq!(edited.text, typed);
+        h.run_steps(3);
+    }
     let workspace = h.state().workspace.clone().unwrap();
     let ctx = h.ctx.clone();
     type Show<'a> = &'a dyn Fn(&mut Desktop, usize);

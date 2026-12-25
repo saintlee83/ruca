@@ -282,6 +282,21 @@ fn dialog(ctx: &Context, layer: LayerId) -> Id {
     id
 }
 
+/// A dialog that opens again has the same fields, often for something else, such as one new item
+/// after another. Undo must not bring back what was typed there before.
+fn forget_undo(ctx: &Context, dialog: LayerId) {
+    let drawn: Vec<Id> = ctx.viewport(|v| {
+        let widgets = v.this_pass.widgets.get_layer(dialog);
+        widgets.map(|w| w.id).collect()
+    });
+    for id in drawn {
+        if let Some(mut field) = TextEdit::load_state(ctx, id) {
+            field.clear_undoer();
+            field.store(ctx, id);
+        }
+    }
+}
+
 /// Follows the focus. Called once everything is drawn. `walked` is for an open menu that has
 /// arrow keys of its own.
 pub fn finish(ctx: &Context, walked: bool) {
@@ -342,6 +357,9 @@ pub fn finish(ctx: &Context, walked: bool) {
                 ..Default::default()
             });
             state.want = Want::Enter;
+            if let Some(dialog) = modal {
+                forget_undo(ctx, dialog);
+            }
         }
     }
     let held = focused
