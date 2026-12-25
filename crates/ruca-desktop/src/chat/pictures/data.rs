@@ -391,11 +391,14 @@ pub(in crate::chat) fn deliver(
     chats: &Chats,
     chat: Uuid,
     prompt: String,
+    mentions: &str,
     picks: Vec<(File, Vec<Note>)>,
     queue: bool,
     worker: &Path,
 ) -> io::Result<Option<Queued>> {
-    let (text, files) = prepare(prompt, picks)?;
+    let (mut text, files) = prepare(prompt, picks)?;
+    // Last, where they are told from the message.
+    text.push_str(mentions);
     let mut ids = Vec::new();
     let result = (|| {
         for file in files {

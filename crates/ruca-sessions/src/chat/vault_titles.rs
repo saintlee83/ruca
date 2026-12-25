@@ -26,6 +26,7 @@ pub fn display_title(value: &str) -> Option<String> {
 }
 
 pub(super) fn display_text(value: &str, max: usize) -> Option<String> {
+    let value = super::mentions::authored(value);
     let mut visible = String::new();
     let lower = value.to_ascii_lowercase();
     let mut offset = 0;

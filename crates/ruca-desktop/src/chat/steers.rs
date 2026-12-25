@@ -94,7 +94,7 @@ impl Bubble<'_> {
         let (quote, body) = if searching {
             (None, prompt)
         } else {
-            Quote::split(prompt)
+            Quote::split(super::split_mentions(prompt).0)
         };
         let folded = folded(body);
         let long = folded.is_some() && !searching;

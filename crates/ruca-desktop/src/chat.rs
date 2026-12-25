@@ -41,6 +41,7 @@ mod find;
 mod github_links;
 pub(crate) mod hidden;
 mod mcp_tray;
+pub(crate) mod mentions;
 mod message;
 pub(crate) use message::{
     FileAction, links::external as web_link, links::resolve as file_link,
@@ -64,7 +65,7 @@ mod tabs;
 mod timing;
 mod transcript;
 mod usage_limit;
-use ruca_sessions::chat::reply::Quote;
+use ruca_sessions::chat::{mentions::split as split_mentions, reply::Quote};
 
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
@@ -109,6 +110,8 @@ pub(crate) struct Workspace<'a> {
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
     /// The bots' pictures, for the greeting in a bot's empty chat.
     pub pictures: Option<&'a std::cell::RefCell<crate::bots::Pictures>>,
+    /// The agents and chats a message can mention.
+    pub peers: &'a [mentions::Peer],
 }
 
 struct Pending {
@@ -222,6 +225,7 @@ pub(super) struct Chat {
     dismissed_picker: Option<String>,
     mention_at: usize,
     files: Option<FileList>,
+    mentions: mentions::Mentions,
     /// What the model picker is searched for.
     model_query: String,
     /// The skills the / picker offers, as last found for a workspace.
@@ -561,6 +565,7 @@ impl Default for Chat {
             dismissed_picker: None,
             mention_at: 0,
             files: None,
+            mentions: Default::default(),
             model_query: String::new(),
             skill_names: None,
             skill_scan: None,
@@ -800,11 +805,13 @@ impl Chat {
         // Consume the draft and its quote only after the queue has accepted both.
         let (prompt, token) = self.outgoing();
         let chats = sessions.chats()?.attended();
+        let mentions = self.mentions.named(self.current, &self.prompt);
+        let notes = chats.mention_notes(&chats.info(chat)?.cwd, &mentions)?;
         // As the composer shows it: another window may have changed it since.
         if let Some(plan) = self.plan.chat {
             chats.set_plan_mode(chat, plan)?;
         }
-        let queued = chats.queue_add(chat, prompt)?;
+        let queued = chats.queue_add(chat, prompt + &notes)?;
         // It stays queued if the turn cannot take it any more.
         if !steer.is_some_and(|turn| {
             let steered = chats.steer(chat, queued.id, queued.revision, turn);
@@ -816,6 +823,7 @@ impl Chat {
         self.replies.sent(token);
         self.recovery.clear();
         self.prompt.clear();
+        self.mentions.keep(self.current, "");
         // An older page is always left: the composer takes no other message there.
         if self.before.is_some() || (self.behavior.scroll_on_send && !self.transcript.follows()) {
             self.go_latest();
@@ -888,6 +896,7 @@ impl Chat {
                             if !self.prompt.is_empty() {
                                 self.recovery.injected();
                             }
+                            self.mentions.keep(sent.conversation, &self.prompt);
                         }
                         self.error = None;
                         if self.before.is_some()
@@ -899,6 +908,7 @@ impl Chat {
                         }
                     } else if sent.typed.is_some() {
                         self.drafts.remove(&sent.conversation);
+                        self.mentions.keep(sent.conversation, "");
                     }
                 }
                 Err(e) => {
@@ -927,6 +937,7 @@ impl Chat {
                 cwd,
                 files: None,
                 pictures: None,
+                peers: &[],
                 drafts: None,
                 changed_files: true,
                 behavior: Default::default(),
@@ -1534,6 +1545,12 @@ impl Chat {
                             picks.truncate(8-bot_picks.len());
                             let bot_start=picks.len();
                             picks.extend(bot_picks.iter().map(|(_,label)|label.clone()));
+                            let peers = match &mention {
+                                Some(query) if slash.is_none() => mentions::rows(workspace.peers, self.current, query),
+                                _ => vec![],
+                            };
+                            let peer_start = picks.len();
+                            picks.extend(peers.iter().map(|(_, label)| label.clone()));
                             picks.splice(0..0, commands.iter().map(|row| row.name.to_owned()));
                             if slash.is_some() && picks.is_empty() {
                                 ui.label(RichText::new("No matching commands or skills").size(12.5).weak());
@@ -1607,6 +1624,10 @@ impl Chat {
                                         self.prompt.truncate(self.prompt.len()-mention.len()-1);
                                     }
                                     self.start_with_bot(*id);
+                                } else if let Some((peer, _)) = index.checked_sub(peer_start).and_then(|index| peers.get(index)) {
+                                    if let Some(token) = self.mentions.pick(self.current, &self.prompt, peer) {
+                                        replace_mention(&mut self.prompt, &token);
+                                    }
                                 } else if slash.is_some() {
                                     self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
                                     self.prompt = format!("/{file} ");
@@ -2050,7 +2071,7 @@ impl Chat {
                         .show(ui, |ui| {
                             for t in &self.turns {
                                 for (index, text) in steers::said(t).enumerate() {
-                                    let (_, body) = Quote::split(text);
+                                    let (_, body) = Quote::split(split_mentions(text).0);
                                     if index == 0 && self.automation_runs.sent(t.number)
                                         || !body.to_lowercase().contains(&wanted)
                                     {
@@ -2177,7 +2198,7 @@ impl Chat {
                                 let (quote, body) = if searching {
                                     (None, t.prompt.as_str())
                                 } else {
-                                    Quote::split(&t.prompt)
+                                    Quote::split(split_mentions(&t.prompt).0)
                                 };
                                 let folded = folded(body);
                                 let long = folded.is_some();
@@ -2800,6 +2821,7 @@ impl Chat {
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
             let receipt = self.recovery.ticket();
+            let mentions = self.mentions.named(current, &self.prompt);
             self.pending = Some(Pending {
                 conversation: current,
                 typed: Some(self.prompt.clone()),
@@ -2807,10 +2829,16 @@ impl Chat {
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
                     let prompt = approved.prepare(&chats, current, prompt)?;
+                    let notes = chats.mention_notes(&cwd, &mentions)?;
                     if current.is_none()
                         && let Some(id) = bot
                     {
-                        let work = chats.run_task(id, &prompt, false, &std::env::current_exe()?)?;
+                        let work = chats.run_task(
+                            id,
+                            &(prompt + &notes),
+                            false,
+                            &std::env::current_exe()?,
+                        )?;
                         return Ok(work.0);
                     }
                     if current.is_none() {
@@ -2849,6 +2877,7 @@ impl Chat {
                         &chats,
                         id,
                         prompt,
+                        &notes,
                         images,
                         queues,
                         &std::env::current_exe()?,
@@ -3186,11 +3215,15 @@ fn slash_query(prompt: &str) -> Option<&str> {
 
 /// The mention being written, replaced by the file chosen for it.
 fn take_mention(prompt: &mut String, file: &str) {
+    let mention = documents::mention(Path::new(file));
+    replace_mention(prompt, &mention.unwrap_or_else(|| format!("@{file}")));
+}
+
+fn replace_mention(prompt: &mut String, token: &str) {
     if let Some(query) = mention_query(prompt) {
         let cut = prompt.len() - query.len() - 1;
         prompt.truncate(cut);
-        let mention = documents::mention(Path::new(file));
-        prompt.push_str(&mention.unwrap_or_else(|| format!("@{file}")));
+        prompt.push_str(token);
         prompt.push(' ');
     }
 }

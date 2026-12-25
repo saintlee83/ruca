@@ -4,7 +4,10 @@
 use super::{Provider, Queued, Uuid, controls, icons, theme};
 use crate::icons::Icon;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
-use ruca_sessions::chat::reply::Quote;
+use ruca_sessions::chat::{
+    mentions::{Mention, notes},
+    reply::Quote,
+};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -262,17 +265,20 @@ pub(super) struct Edit {
     pub lease: Option<super::queue::Lease>,
     words: String,
     quote: Option<Quote>,
+    mentions: Vec<Mention>,
     pub markdown: bool,
 }
 impl Edit {
     pub fn new(queued: &Queued) -> Self {
-        let (quote, text) = Quote::split(&queued.prompt);
+        let (text, mentions) = super::split_mentions(&queued.prompt);
+        let (quote, text) = Quote::split(text);
         Self {
             id: queued.id,
             revision: queued.revision,
             lease: None,
             words: text.to_owned(),
             quote,
+            mentions,
             markdown: true,
         }
     }
@@ -307,10 +313,13 @@ impl Edit {
     }
 
     pub fn message(&self) -> String {
-        match &self.quote {
+        let mut mentions = self.mentions.clone();
+        mentions.retain(|mention| self.words.contains(&mention.token()));
+        let text = match &self.quote {
             Some(quote) => quote.wrap(&self.words),
             None => self.words.clone(),
-        }
+        };
+        text + &notes(&mentions)
     }
 }
 
@@ -690,5 +699,23 @@ mod tests {
             edit.message(),
             "> Replying to the earlier message from Claude:\n> previous\n\n  body\r\nanother line"
         );
+    }
+
+    #[test]
+    fn an_edited_message_keeps_what_its_words_still_mention() {
+        let target = ruca_sessions::chat::mentions::Target::Chat(Uuid::new_v4());
+        let mention = Mention::new("Parser", target, "ruca-session").unwrap();
+        let prompt = format!("Ask @\"Parser\"{}", notes(&[mention]));
+        let mut edit = Edit::new(&Queued {
+            id: Uuid::new_v4(),
+            image_attachments: vec![],
+            plan: false,
+            revision: 1,
+            prompt: prompt.clone(),
+        });
+        assert_eq!(edit.words, "Ask @\"Parser\"");
+        assert_eq!(edit.message(), prompt);
+        edit.words = "Ask nobody".into();
+        assert_eq!(edit.message(), "Ask nobody");
     }
 }

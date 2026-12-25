@@ -457,6 +457,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
             changed_files: true,
             behavior: Default::default(),
             pictures: None,
+            peers: &[],
             active: true,
             drafts: None,
             cwd: path,

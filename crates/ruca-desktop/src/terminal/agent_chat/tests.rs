@@ -936,3 +936,45 @@ fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Res
     assert_eq!(fixture.input(), b"for the first\r");
     Ok(())
 }
+
+#[test]
+fn a_message_can_mention_the_agents_and_open_chats_of_its_own_workspace_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let ended = Fixture::new(&app, &path)?;
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere)?;
+    let foreign = Fixture::new(&app, &elsewhere)?;
+    let live = agent.terminal(&app, "Live")?;
+    let mut over = ended.terminal(&app, "Over")?;
+    over.ended = true;
+    let far = foreign.terminal(&app, "Far")?;
+    let tab = |fixture: &Fixture, name: &str| Tab::Conversation(fixture.source.chat(), name.into());
+    let tabs = vec![
+        tab(&agent, "Here"),
+        tab(&foreign, "Not here"),
+        Tab::Terminal(Split::Leaf(live)),
+        Tab::Terminal(Split::Leaf(over)),
+    ];
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    let far = vec![Tab::Terminal(Split::Leaf(far)), tab(&foreign, "There")];
+    app.benches.insert(elsewhere, Tabs::new(far, 0));
+    app.open_chat_draft(path.clone()).add_to_composer("See @");
+    let mut h = paint(app);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while h.query_by_label_contains("Chat · ").is_none() {
+        assert!(std::time::Instant::now() < until, "no chat is offered");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rows: Vec<_> = ["Agent · ", "Chat · "]
+        .iter()
+        .flat_map(|kind| h.query_all_by_label_contains(kind))
+        .map(|row| row.accesskit_node().label().unwrap_or_default())
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].starts_with("Agent · Live · "), "{rows:?}");
+    assert!(agent.input().is_empty() && foreign.input().is_empty());
+    Ok(())
+}

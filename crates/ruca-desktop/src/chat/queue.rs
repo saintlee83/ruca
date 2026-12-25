@@ -234,7 +234,7 @@ impl State {
                             }
                             return;
                         }
-                        let (quote, body) = Quote::split(&queued.prompt);
+                        let (quote, body) = Quote::split(super::split_mentions(&queued.prompt).0);
                         if let Some(quote) = quote {
                             reply::summary(ui, &quote);
                         }
@@ -543,6 +543,7 @@ mod tests {
                         cwd: &cwd,
                         files: None,
                         pictures: None,
+                        peers: &[],
                         drafts: None,
                         changed_files: true,
                         behavior: Behavior {

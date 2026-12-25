@@ -119,6 +119,7 @@ fn a_cleared_context_is_marked_and_the_changed_files_can_be_hidden() -> io::Resu
                     changed_files: *changed_files,
                     behavior: Default::default(),
                     pictures: None,
+                    peers: &[],
                     cwd: &cwd,
                     files: None,
                 };

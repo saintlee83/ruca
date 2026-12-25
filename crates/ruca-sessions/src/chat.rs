@@ -33,6 +33,7 @@ pub mod mailbox;
 pub mod marks;
 pub mod mcp_servers;
 pub mod memory;
+pub mod mentions;
 pub mod model_list;
 mod opencode;
 mod opencode_server;
