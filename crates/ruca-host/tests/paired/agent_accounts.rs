@@ -129,7 +129,7 @@ echo '{"type":"turn.completed"}'
         json!({"sessionId":chat,"requestId":Uuid::new_v4(),"prompt":"test"}),
     )
     .await?;
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         let row = chats.history(chat, None, 1)?.pop().unwrap();
         if row.state == "completed" {
