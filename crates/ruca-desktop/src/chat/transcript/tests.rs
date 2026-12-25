@@ -451,6 +451,7 @@ struct Quiet<'a> {
     root: &'a Path,
     chat: Chat,
     time: f64,
+    dialog: bool,
 }
 
 impl<'a> Quiet<'a> {
@@ -465,6 +466,7 @@ impl<'a> Quiet<'a> {
             root,
             chat,
             time: 0.,
+            dialog: false,
         }
     }
 
@@ -484,10 +486,16 @@ impl<'a> Quiet<'a> {
             };
             let mut width = "comfortable".to_owned();
             let output = self.ctx.run(input, |ctx| {
+                crate::focus::begin(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let sessions = &self.fixture.sessions;
                     self.chat.show(ui, sessions, self.root, &mut width, None);
                 });
+                if self.dialog {
+                    egui::Modal::new("dialog".into())
+                        .show(ctx, |ui| ui.button("OK").request_focus());
+                }
+                crate::focus::finish(ctx, false);
             });
             texts = output
                 .shapes
@@ -627,6 +635,63 @@ fn the_tab_key_reaches_the_turns_out_of_sight() -> io::Result<()> {
         stops.push(seen.len());
     }
     assert_eq!(stops[1], stops[0] + 20);
+    Ok(())
+}
+
+#[test]
+fn a_marked_message_out_of_sight_keeps_the_mark_until_the_newest_is_asked_for() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let answer = "word\n\n".repeat(60);
+    fixture
+        .db
+        .execute("UPDATE turns SET answer=?", [answer])
+        .unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.chat.focus_composer = true;
+    h.run(8, vec![]);
+    let press = |h: &mut Quiet<'_>, modifiers, key| {
+        let key = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        h.run(4, vec![key]);
+    };
+    press(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(h.chat.walk.on(25, 1));
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert!(h.chat.walk.on(1, 0));
+    let focus = h.ctx.memory(|m| m.focused());
+    for _ in 0..15 {
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+    }
+    for dialog in [true, false] {
+        h.dialog = dialog;
+        h.run(8, vec![]);
+        assert!(h.chat.walk.on(1, 0), "with the dialog: {dialog}");
+        assert_eq!(h.ctx.memory(|m| m.focused()) == focus, !dialog);
+    }
+    let over = |y: &f32| {
+        let layer = h.ctx.layer_id_at(egui::pos2(410., *y));
+        layer.is_some_and(|layer| layer.order == egui::Order::Foreground)
+    };
+    let y = (0..650).map(|y| y as f32).find(over).unwrap() + 12.;
+    let pos = egui::pos2(410., y);
+    for pressed in [true, false] {
+        let button = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.run(1, vec![Event::PointerMoved(pos), button]);
+    }
+    h.run(8, vec![]);
+    assert!(h.chat.transcript.follows());
+    assert!(h.chat.walk.on(25, 1));
     Ok(())
 }
 

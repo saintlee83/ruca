@@ -69,7 +69,7 @@ pub(super) struct Geometry {
     /// Whether every turn is drawn.
     all: bool,
     /// How much the turns above the view have grown since the frame before.
-    grown: f32,
+    pub(super) grown: f32,
     blocked: bool,
     restore: Option<Anchor>,
     shift: Option<f32>,
@@ -86,7 +86,7 @@ impl Geometry {
     }
 
     /// Whether the turn is out of sight and its room is known, which it then keeps. One that
-    /// still works grows.
+    /// still works grows, and the last one is where Jump to latest takes the keyboard.
     pub(super) fn skip(&mut self, ui: &mut Ui, t: &Turn, edge: [bool; 2]) -> bool {
         let Some(old) = self.old(t.number).filter(|_| !self.all) else {
             return false;
@@ -99,7 +99,7 @@ impl Geometry {
         let near = ui.clip_rect().y_range().expand(NEAR);
         let away = top > near.max || top + old.size.y < near.min;
         let size = old.size;
-        if !same || !away || is_active(t) {
+        if !same || !away || is_active(t) || edge[0] {
             return false;
         }
         ui.allocate_exact_size(size, egui::Sense::hover());

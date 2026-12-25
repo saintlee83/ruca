@@ -69,6 +69,12 @@ impl Walk {
         self.marked == Some(name(turn, part))
     }
 
+    /// Whether a message is marked. All of them are drawn then: the mark would leave one that is
+    /// not, also while a dialog has the keys.
+    pub fn marks(&self) -> bool {
+        self.marked.is_some()
+    }
+
     /// Reads the keys. Called just before the composer is drawn, whose stops of Tab follow.
     pub fn begin(&mut self, ui: &Ui, field: Id, editable: bool) {
         let ctx = ui.ctx();

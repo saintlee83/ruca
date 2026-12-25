@@ -2151,11 +2151,12 @@ impl Chat {
                     self.walk.go_to_end();
                 }
                 let follows = self.walk.follows(self.transcript.follows());
+                let scrolls = self.walk.scrolls();
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt(salt)
                     .auto_shrink([false, false])
-                    .animated(!finding && !self.walk.scrolls())
+                    .animated(!finding && !scrolls)
                     .stick_to_bottom(!finding && follows);
                 if let Some(y) = self
                     .transcript
@@ -2694,6 +2695,10 @@ impl Chat {
                         });
                     });
                     self.walk.end(ui);
+                    if scrolls {
+                        // The view goes to where the keys lead, not back to what it showed.
+                        geometry.grown = 0.;
+                    }
                     geometry
                 });
                 subagents::dock::show(ui, dock, shown.inner_rect, &mut self.subagents);
