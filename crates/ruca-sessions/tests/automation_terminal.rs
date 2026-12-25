@@ -43,8 +43,12 @@ while :; do
 done
 "#;
 
+/// Before its own words, a Claude that it started ends.
 const CODEX: &str = r#"#!/bin/sh
 printf '\033]7501;state=idle:app=codex\033\\\033]7501;state=working:app=codex\033\\'
+umask 077
+printf 'done %s claude\n' "$$" >"$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE/agent-report"
+until [ -e "$TEST_ROOT/go" ]; do sleep 0.05; done
 printf '\033]7501;state=error:app=codex\033\\\033]7501;state=done:app=codex\033\\'
 sleep 60
 "#;
@@ -62,6 +66,8 @@ struct Fixture {
     root: PathBuf,
     project: PathBuf,
     path: OsString,
+    /// How long an end has to stand.
+    hold: &'static str,
     store: Store,
     chats: Chats,
     db: rusqlite::Connection,
@@ -115,6 +121,7 @@ fn fixture() -> io::Result<Fixture> {
         root,
         project,
         path,
+        hold: "200",
         store,
         chats,
         db,
@@ -159,6 +166,7 @@ impl Fixture {
             .env("RUCA_HOME", self.root.join("profile"))
             .env("PATH", &self.path)
             .env("TEST_ROOT", &self.root)
+            .env("RUCA_TEST_RUN_END_MS", self.hold)
             .output()
             .unwrap()
             .status
@@ -187,6 +195,23 @@ impl Fixture {
     fn until(&self, job: &Schedule, state: &str) -> Run {
         wait(state, || self.latest(job).state == state);
         self.latest(job)
+    }
+
+    /// A run that is done and left its terminal open.
+    fn finished(&self, job: &Schedule) -> Uuid {
+        assert!(self.dispatch(job), "{:?}", self.latest(job).error);
+        self.say(job, "working");
+        self.until(job, "running");
+        self.say(job, "done");
+        self.until(job, "completed").session.unwrap()
+    }
+
+    /// What its hooks last said, from the file they write.
+    fn heard(&self, session: Uuid, word: &str) {
+        let file = format!("profile/sessions/{session}/agent-report");
+        wait(word, || {
+            fs::read_to_string(self.root.join(&file)).is_ok_and(|said| said.starts_with(word))
+        });
     }
 
     fn state(&self, session: Uuid) -> State {
@@ -298,7 +323,36 @@ fn codex_says_it_in_the_terminal_and_its_first_end_counts() -> io::Result<()> {
     let f = fixture()?;
     let job = f.save(Provider::Codex, terminal())?;
     assert!(f.dispatch(&job));
+    let session = f.until(&job, "running").session.unwrap();
+    f.heard(session, "done");
+    // Time for a wrong end to be kept.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.latest(&job).state, "running");
+    fs::write(f.root.join("go"), "")?;
     f.until(&job, "failed");
+    Ok(())
+}
+
+#[test]
+fn a_run_that_goes_on_after_its_end_has_not_ended() -> io::Result<()> {
+    let mut f = fixture()?;
+    f.hold = "600000";
+    let job = f.save(Provider::Claude, terminal())?;
+    assert!(f.dispatch(&job));
+    f.say(&job, "working");
+    let session = f.until(&job, "running").session.unwrap();
+    // A Stop hook of the user's sends it back to work.
+    f.say(&job, "done");
+    f.heard(session, "done");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.latest(&job).state, "running");
+    f.say(&job, "waiting");
+    f.until(&job, "waiting");
+    f.say(&job, "done");
+    f.until(&job, "running");
+    // Nothing can follow once the terminal is gone.
+    f.store.open(session)?.stop()?;
+    f.until(&job, "completed");
     Ok(())
 }
 
@@ -350,6 +404,27 @@ fn a_silent_run_asks_for_the_user_and_is_not_watched_for_good() -> io::Result<()
     let run = f.latest(&job);
     assert_eq!(run.state, "interrupted");
     assert!(run.error.unwrap().contains("6 hours"));
+    let working = run.session.unwrap();
+    // One that never started is closed, unless the user has looked at it.
+    let silent = || {
+        assert!(f.dispatch(&job));
+        let session = f.latest(&job).session.unwrap();
+        wait("the agent starts", || f.state(session) == State::Running);
+        session
+    };
+    let viewed = silent();
+    f.store.open(viewed)?.resize(30, 90)?;
+    f.age("started", 6 * 60 * 60 * 1000);
+    assert!(f.latest(&job).error.unwrap().contains("still be running"));
+    let unseen = silent();
+    f.age("started", 6 * 60 * 60 * 1000);
+    let run = f.latest(&job);
+    assert_eq!(run.state, "interrupted");
+    assert!(run.error.unwrap().contains("Ruca closed it"));
+    wait("it closes", || f.state(unseen) == State::Stopped);
+    for kept in [working, viewed] {
+        assert_eq!(f.state(kept), State::Running);
+    }
     Ok(())
 }
 
@@ -389,37 +464,80 @@ fn a_claimed_terminal_is_never_opened_twice() -> io::Result<()> {
 }
 
 #[test]
-fn older_finished_terminals_nobody_looked_at_are_closed() -> io::Result<()> {
+fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     let f = fixture()?;
     let job = f.save(Provider::Claude, terminal())?;
-    for run in 1..=5 {
-        assert!(f.dispatch(&job));
-        wait("each run", || f.runs(&job).len() == run);
-        f.say(&job, "working");
-        f.until(&job, "running");
-        f.say(&job, "done");
-        f.until(&job, "completed");
-    }
-    let sessions: Vec<_> = f.runs(&job).iter().map(|r| r.session.unwrap()).collect();
+    let mut sessions: Vec<_> = (0..8).map(|_| f.finished(&job)).collect();
+    sessions.reverse();
+    let role = Role {
+        name: "Review".into(),
+        purpose: "Review".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = f.chats.register_bot(&f.project, Provider::Claude, role)?;
+    f.chats.save_prompt(bot, "Review", "Review")?;
+    let on = "github.pr_opened";
+    let trigger = f
+        .chats
+        .register_event_trigger(bot, "Review", on, None, true)?;
     let close = || {
         f.db.execute("UPDATE bot_schedules SET enabled=0", [])
             .unwrap();
-        f.chats.dispatch_due(&f.root).unwrap();
+        f.chats.dispatch_due(&f.root).map(drop)
     };
-    close();
+    close()?;
     assert!(sessions.iter().all(|id| f.state(*id) == State::Running));
-    f.store.open(sessions[4])?.resize(30, 90)?;
-    f.age("finished", 11 * 60 * 1000);
-    close();
-    wait("the older one closes", || {
-        f.state(sessions[3]) == State::Stopped
+    let [.., closed, gone, busy, typed, viewed] = sessions[..] else {
+        unreachable!()
+    };
+    f.store.open(viewed)?.resize(30, 90)?;
+    // From the command line, another device or a chat, with no window.
+    f.store.open(typed)?.send(b"go on\n")?;
+    // What it left in the background has ended, and it goes on by itself.
+    fs::write(f.word(busy), "working")?;
+    f.heard(busy, "working");
+    f.store.open(gone)?.stop()?;
+    let folder = f.root.join(format!("profile/sessions/{gone}"));
+    // Its worker still writes the end into the record.
+    wait("its worker ends", || {
+        fs::File::open(folder.join("owner.lock")).is_ok_and(|owner| owner.try_lock().is_ok())
     });
+    // Left behind, it would repair the record.
+    let _ = fs::remove_file(folder.join("session.sqlite3-wal"));
+    fs::write(
+        folder.join("session.sqlite3"),
+        b"not a database, and long enough to say so".repeat(100),
+    )?;
+    f.age("finished", 11 * 60 * 1000);
+    f.chats
+        .accept_event(trigger, "github", "pr_opened", "A", None, None)?;
+    let pending = || {
+        f.db.query_row("SELECT count(*) FROM bot_event_queue", [], |r| {
+            r.get::<_, u32>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(pending(), 1);
+    // The one that cannot be read is told once, and holds nothing else back.
+    let error = close().unwrap_err().to_string();
+    assert!(error.contains("not a database"), "{error}");
+    assert_eq!(pending(), 0);
+    wait("the older one closes", || f.state(closed) == State::Stopped);
+    close()?;
     // Time for one that was stopped by mistake to end.
     std::thread::sleep(Duration::from_secs(1));
-    for kept in [0, 1, 2, 4] {
-        assert_eq!(f.state(sessions[kept]), State::Running, "{kept}");
+    for kept in [sessions[0], sessions[1], sessions[2], busy, typed, viewed] {
+        assert_eq!(f.state(kept), State::Running, "{kept}");
     }
-    assert!(f.runs(&job).iter().all(|run| run.state == "completed"));
+    let runs = f.runs(&job);
+    assert!(runs.iter().all(|run| run.state == "completed"));
+    // Done again, it is closed as well.
+    fs::write(f.word(busy), "done")?;
+    f.heard(busy, "done");
+    close()?;
+    wait("it closes", || f.state(busy) == State::Stopped);
     Ok(())
 }
 
@@ -433,12 +551,7 @@ fn a_full_terminal_limit_closes_only_the_finished_terminals_it_needs() -> io::Re
         f.say(job, "working");
         f.until(job, "running").session.unwrap()
     };
-    let finished = |job| {
-        let session = started(job);
-        f.say(job, "done");
-        f.until(job, "completed");
-        session
-    };
+    let finished = |job| f.finished(job);
     f.store.capacity(Some(Some(4)))?;
     let argv = ["/bin/sleep".into(), "600".into()];
     let worker = env!("CARGO_BIN_EXE_ruca-session").as_ref();
@@ -466,8 +579,45 @@ fn a_full_terminal_limit_closes_only_the_finished_terminals_it_needs() -> io::Re
     f.store.capacity(Some(Some(3)))?;
     refused();
     f.store.capacity(Some(Some(4)))?;
-    f.store.open(last)?.resize(30, 90)?;
+    f.store.open(last)?.send(b"go on\n")?;
     refused();
+    // The user's own start is refused like a run's.
+    assert!(f.store.start(&f.project, &argv, worker).is_err());
+    Ok(())
+}
+
+#[test]
+fn starts_at_once_each_get_the_room_of_a_finished_run() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, terminal())?;
+    let left: Vec<_> = (0..3).map(|_| f.finished(&job)).collect();
+    f.store.capacity(Some(Some(3)))?;
+    // It goes on by itself, so only two can go.
+    fs::write(f.word(left[0]), "working")?;
+    f.heard(left[0], "working");
+    let start = || {
+        let argv = ["/bin/sleep".into(), "600".into()];
+        let worker = env!("CARGO_BIN_EXE_ruca-session").as_ref();
+        let store = Store::at(&f.root.join("profile"))?;
+        Ok::<_, io::Error>(store.start(&f.project, &argv, worker)?.id())
+    };
+    let gate = std::sync::Barrier::new(2);
+    let started = std::thread::scope(|scope| {
+        let one = || {
+            gate.wait();
+            start()
+        };
+        let both = [scope.spawn(one), scope.spawn(one)];
+        both.map(|one| one.join().unwrap())
+    });
+    for session in started {
+        assert_eq!(f.state(session?), State::Running);
+    }
+    assert_eq!(f.state(left[0]), State::Running);
+    for closed in &left[1..] {
+        assert_eq!(f.state(*closed), State::Stopped);
+    }
+    assert!(start().unwrap_err().to_string().contains("capacity"));
     Ok(())
 }
 

@@ -245,6 +245,15 @@ pub(crate) fn said_in_terminal(body: &[u8]) -> Option<Option<(State, bool)>> {
     (find(b"app")? == TERMINAL_AGENT.as_bytes()).then_some(Some((state, word == b"error")))
 }
 
+/// Whether an agent in this session says that it works or asks something. After a run's end that
+/// is a turn it began by itself, when a command it left in the background ended.
+pub(crate) fn at_work(session: &Session) -> bool {
+    let mut reports = Reports::default();
+    reports.poll(session);
+    let state = reports.current().map(|report| report.state);
+    matches!(state, Some(State::Working | State::Waiting))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Report {
     pub agent: &'static str,
