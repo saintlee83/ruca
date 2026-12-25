@@ -210,7 +210,10 @@ fn a_hook_names_the_conversation_the_user_has_open() -> io::Result<()> {
     let mut agent = Agent::start(&profile, &session)?;
     let mut reports = Reports::default();
     let [first, second, foreign] = [(); 3].map(|()| Uuid::new_v4());
-    let open = |reports: &Reports| reports.current().and_then(|report| report.conversation);
+    let open = |reports: &Reports| -> Option<Uuid> {
+        let id = reports.current()?.conversation?;
+        Some(id.parse().unwrap())
+    };
     // As claude 2.1.358 writes them.
     let event = |id: Uuid, rest: &str| {
         format!(r#"{{"session_id":"{id}","transcript_path":"/p/{id}.jsonl","cwd":"/p",{rest}}}"#)
@@ -283,6 +286,47 @@ fn a_hook_names_the_conversation_the_user_has_open() -> io::Result<()> {
 }
 
 #[test]
+fn opencode_names_its_conversation_apart_from_its_state() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let session = session(&temp.path().canonicalize()?)?;
+    let own = std::process::id();
+    let write = |name: &str, text: &str| {
+        let file = session.directory.join(name);
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(CONVERSATION, &format!("{own} \n"));
+    write(REPORT, &format!("done {own} opencode\n"));
+    let mut reports = Reports::default();
+    // On its first page, in a menu, or what no plugin would write.
+    for (line, open) in [
+        (format!("{own} ses_1aB\n"), Some("ses_1aB")),
+        (format!("{own} \n"), None),
+        (format!("{own} ses_2\n"), Some("ses_2")),
+        ("1 ses_1aB\n".into(), None),
+        (format!("{own} ses_../a\n"), None),
+        (format!("{own} {}\n", Uuid::nil()), None),
+    ] {
+        write(CONVERSATION, &line);
+        reports.poll(&session);
+        let report = reports.current().unwrap();
+        assert_eq!(report.conversation.as_deref(), open, "{line}");
+        assert_eq!(
+            takes_no_message(&session.directory),
+            open.is_none(),
+            "{line}"
+        );
+    }
+    write(CONVERSATION, &format!("{own} ses_1aB\n"));
+    write(REPORT, &format!("waiting {own} opencode\n"));
+    assert!(takes_no_message(&session.directory));
+    // The others are asked only for their state.
+    write(REPORT, &format!("done {own} claude\n"));
+    assert!(!takes_no_message(&session.directory));
+    Ok(())
+}
+
+#[test]
 fn an_agent_started_by_the_agent_does_not_speak_for_it() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let profile = temp.path().canonicalize()?;
@@ -351,10 +395,10 @@ fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
     assert_eq!(Reports::default().poll(&session), None);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
     assert_eq!(Reports::default().poll(&session), Some(false));
-    assert!(!asks(&session.directory));
+    assert!(!takes_no_message(&session.directory));
     // Emptied by a hook that is about to write: that can be a question.
     fs::write(&file, "")?;
-    assert!(asks(&session.directory));
+    assert!(takes_no_message(&session.directory));
     fs::write(&file, &good)?;
     let elsewhere = session.directory.join("elsewhere");
     fs::rename(&file, &elsewhere)?;

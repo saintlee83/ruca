@@ -3,7 +3,7 @@
 use super::Terminal;
 use ruca_sessions::{
     Uuid,
-    agent_report::{Report, Reports, State, TERMINAL_AGENT},
+    agent_report::{OPENCODE, Report, Reports, State, TERMINAL_AGENT},
     chat::Provider,
     resources,
 };
@@ -49,7 +49,7 @@ impl Reported {
     fn state(&mut self, output: Option<Instant>) -> Option<State> {
         let report = self.reports.current().filter(|_| self.on)?;
         let state = report.state;
-        if report.agent == "opencode" {
+        if report.agent == OPENCODE {
             // Its plugin tells of every answer and interruption.
             return Some(state);
         }
@@ -136,23 +136,22 @@ impl Terminal {
     pub(super) fn told_conversation(&self) -> Option<Uuid> {
         self.told_chat()
             .filter(|(provider, ..)| *provider == Provider::Claude)
-            .map(|(_, id, _)| id)
+            .and_then(|(_, id, _)| id.parse().ok())
     }
 
     /// The conversation an agent whose history a chat can show says it has open here, and its
     /// report. One that another agent runs is not the pane's.
-    pub(super) fn told_chat(&self) -> Option<(Provider, Uuid, Report)> {
+    pub(super) fn told_chat(&self) -> Option<(Provider, String, Report)> {
         let report = self.reported.reports.current()?;
         let provider = match report.agent {
             "claude" => Provider::Claude,
             "copilot" => Provider::Copilot,
+            OPENCODE => Provider::OpenCode,
             _ => return None,
         };
         let own = self.agent().is_none_or(|agent| agent == report.agent);
-        report
-            .conversation
-            .filter(|_| own && self.reported.on && !self.ended)
-            .map(|id| (provider, id, report))
+        let id = report.conversation.clone()?;
+        (own && self.reported.on && !self.ended).then_some((provider, id, report))
     }
 
     /// Why its agent has to be left alone. What it last asked counts until it says something

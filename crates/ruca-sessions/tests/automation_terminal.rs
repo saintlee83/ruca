@@ -920,6 +920,49 @@ fn a_reused_terminal_that_stays_silent_is_closed() -> io::Result<()> {
 }
 
 #[test]
+fn the_terminal_of_a_run_outlives_a_full_disk() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    let file = format!("profile/sessions/{session}/session.sqlite3");
+    let db = rusqlite::Connection::open(f.root.join(file)).unwrap();
+    db.busy_timeout(Duration::from_secs(20)).unwrap();
+    let full = |column: &str, when: &str| {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE UPDATE OF {column} ON followed_agent WHEN {when}
+             BEGIN SELECT RAISE(ABORT,'database or disk is full'); END"
+        ))
+        .unwrap();
+    };
+    // The Enter of a prompt goes once it can be noted, and the run ends as any other.
+    full("entered", "NEW.entered IS NOT NULL");
+    assert!(f.dispatch(&job));
+    let sent = pasted();
+    let text = sent.trim_end_matches('\r');
+    wait("the prompt", || f.typed(session) == text);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.typed(session), text);
+    assert_eq!(f.state(session), State::Running);
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    wait("its Enter", || f.typed(session) == sent);
+    assert_eq!(f.finish(&job), session);
+
+    // What the user types arrives at once, and is noted later.
+    full("line", "1");
+    f.type_in(session, "not");
+    f.type_in(session, " sent");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.typed(session), format!("{sent}not sent"));
+    assert_eq!(f.state(session), State::Running);
+    assert!(!f.followed(session).1);
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    wait("the note", || f.followed(session).1);
+    assert_ne!(f.complete(&job), session);
+    assert_eq!(f.typed(session), format!("{sent}not sent"));
+    Ok(())
+}
+
+#[test]
 fn a_busy_agent_gets_neither_the_prompt_nor_a_second_agent_beside_it() -> io::Result<()> {
     let f = fixture()?;
     let job = f.save(Provider::Claude, reuse())?;

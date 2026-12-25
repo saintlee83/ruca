@@ -182,6 +182,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let mut enter_due = None;
     let mut line = terminal_chat::InputLine::default();
     let mut noted = false;
+    // What the user typed next, until that is noted.
+    let mut typed = None;
     // The text of a message was held back, so that its Enter is too.
     let mut refused = false;
     let mut taken = Vec::new();
@@ -269,7 +271,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             if let Some(reader) = reader
-                && (refused || !pty.reads(reader) || agent_report::asks(&session.directory))
+                && (refused
+                    || !pty.reads(reader)
+                    || agent_report::takes_no_message(&session.directory))
             {
                 enter_due = None;
                 // Without its Enter, a message that is typed already still stands there.
@@ -280,6 +284,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                     remote,
                     size: None,
                     pending,
+                    typed: None,
                     refused: true,
                 });
                 remove(db, publish, &mut taken, &mut hold);
@@ -288,9 +293,28 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             if followed && new_size.is_none() && !noted {
                 // Before it is sent: what the agent says next can be its answer.
                 if chat_enter {
-                    agent_run::entering(db)?;
+                    // Without its time on record nothing the agent says would count for the run,
+                    // so this key waits until that can be saved.
+                    if Instant::now() < hold {
+                        break;
+                    }
+                    if agent_run::entering(db).is_err() {
+                        hold = Instant::now() + RETRY;
+                        break;
+                    }
                 } else if !chat_body {
-                    agent_run::typed(db, &mut line, &bytes)?;
+                    typed = agent_run::typed(&mut line, &bytes);
+                    // Otherwise with its removal, in order. Until then the queue holds it, so
+                    // that no prompt is sent after it.
+                    if taken.is_empty()
+                        && Instant::now() >= hold
+                        && let Some(keys) = typed
+                    {
+                        match keys.note(db) {
+                            Ok(()) => typed = None,
+                            Err(_) => hold = Instant::now() + RETRY,
+                        }
+                    }
                 }
                 noted = true;
             }
@@ -318,6 +342,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 remote,
                 size: new_size,
                 pending,
+                typed: typed.take(),
                 refused: false,
             });
             remove(db, publish, &mut taken, &mut hold);
@@ -385,6 +410,8 @@ struct Taken {
     remote: bool,
     size: Option<(u16, u16)>,
     pending: Option<bool>,
+    /// What an automation's agent was sent, when that is not noted yet.
+    typed: Option<agent_run::Typed>,
     /// The program did not get it after all.
     refused: bool,
 }
@@ -405,6 +432,9 @@ fn remove(db: &Connection, publish: &str, taken: &mut Vec<Taken>, hold: &mut Ins
             }
             if let Some(pending) = input.pending {
                 tx.execute(publish, [pending])?;
+            }
+            if let Some(typed) = input.typed {
+                typed.note(&tx)?;
             }
             if input.refused {
                 tx.execute("UPDATE typed_line SET refused=1", [])?;

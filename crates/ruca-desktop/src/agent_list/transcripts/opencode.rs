@@ -1,5 +1,5 @@
 //! The sessions in OpenCode's own SQLite database, read without writing anything beside it.
-use super::{File, MAX_FILES, invalid, parse};
+use super::{File, MAX_FILES, home_folder, invalid, parse};
 use ruca_sessions::chat::import::opencode_text;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::Value;
@@ -17,6 +17,8 @@ const MESSAGES: usize = 30;
 /// A message or part of more bytes is left out of the preview.
 const PART: usize = 1024 * 1024;
 const TEXT: usize = 16 * 1024;
+/// The newest messages looked through for a chat. An answer has one for each of its steps.
+const CHAT: usize = 400;
 
 /// The size and time of the database, and the size of its write-ahead log.
 type State = (u64, SystemTime, u64);
@@ -45,6 +47,57 @@ fn beside(path: &Path, end: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(end);
     name.into()
+}
+
+/// OpenCode's database, where one can be.
+pub(crate) fn database() -> Option<PathBuf> {
+    let database = home_folder(Some("XDG_DATA_HOME"), ".local/share")?.join("opencode/opencode.db");
+    let named = std::env::var_os("OPENCODE_DB").filter(|name| !name.is_empty() && !cfg!(test));
+    // As OpenCode reads it: a name in its folder, or a path.
+    Some(match named {
+        Some(name) => database.with_file_name(name),
+        None => database,
+    })
+}
+
+/// The size of the database with its log, and when something was last written to either.
+pub(crate) fn written(path: &Path) -> io::Result<(u64, Option<SystemTime>)> {
+    let meta = path.metadata()?;
+    let log = fs::metadata(beside(path, "-wal")).ok();
+    let log = log.map_or((0, None), |log| (log.len(), log.modified().ok()));
+    Ok((meta.len() + log.0, meta.modified().ok().max(log.1)))
+}
+
+/// The newest `count` prompts of a session of OpenCode 1, each with what the agent said to it.
+// shortcut: what the user took back with /undo stays until the next prompt, and of a very long
+// answer only the end is read. Follow the session's `revert` and page when someone misses it.
+pub(crate) fn exchanges(
+    path: &Path,
+    id: String,
+    count: usize,
+) -> io::Result<Vec<(String, String)>> {
+    let database = Rc::new(Database::open(path)?);
+    let found = database
+        .sqlite
+        .query_row("SELECT 1 FROM session WHERE id = ?1", [&id], |_| Ok(()));
+    found
+        .optional()
+        .map_err(io::Error::other)?
+        .ok_or(io::ErrorKind::NotFound)?;
+    let session = Stored {
+        database,
+        second: false,
+        id,
+        directory: None,
+        title: None,
+        model: None,
+        created: 0,
+        updated: 0,
+    };
+    let read = session.read(false, CHAT, usize::MAX, usize::MAX);
+    let said = read.map_err(io::Error::other)?;
+    session.database.check()?;
+    Ok(parse::paired(said.into_iter().rev(), count))
 }
 
 fn state(path: &Path) -> io::Result<State> {
@@ -216,12 +269,20 @@ impl Stored {
     /// A few texts from the start of the conversation, or from its end, the last one first:
     /// whether the user said it, and what.
     pub(super) fn said(&self, start: bool) -> io::Result<Vec<(bool, String)>> {
-        let said = self.read(start).map_err(io::Error::other)?;
+        let read = self.read(start, MESSAGES, parse::PREVIEW, TEXT);
+        let said = read.map_err(io::Error::other)?;
         self.database.check()?;
         Ok(said)
     }
 
-    fn read(&self, start: bool) -> rusqlite::Result<Vec<(bool, String)>> {
+    /// Looks through `limit` messages for `count` with a text, of which it takes `length` characters.
+    fn read(
+        &self,
+        start: bool,
+        limit: usize,
+        count: usize,
+        length: usize,
+    ) -> rusqlite::Result<Vec<(bool, String)>> {
         let order = if start { "ASC" } else { "DESC" };
         // Neither a huge nor a broken value is parsed.
         let json = "CASE WHEN octet_length(data) <= ?2 AND json_valid(data) THEN data END";
@@ -230,7 +291,7 @@ impl Stored {
                 format!(
                     "SELECT id, type, {json} FROM session_message
                     WHERE session_id = ?1 AND type IN ('user', 'assistant')
-                    ORDER BY seq {order} LIMIT {MESSAGES}"
+                    ORDER BY seq {order} LIMIT {limit}"
                 ),
                 // OpenCode 2.4 moved the parts of an answer from the message to a table.
                 self.database.has("session_part", "ordinal")?.then(|| {
@@ -246,7 +307,7 @@ impl Stored {
                     "SELECT id, json_extract(data, '$.role'), data
                     FROM (SELECT id, time_created, {json} AS data FROM message
                         WHERE id IN (SELECT id FROM message WHERE session_id = ?1
-                            ORDER BY time_created {order}, id {order} LIMIT {MESSAGES}))
+                            ORDER BY time_created {order}, id {order} LIMIT {limit}))
                     ORDER BY time_created {order}, id {order}"
                 ),
                 Some(format!(
@@ -266,7 +327,7 @@ impl Stored {
         let mut rows = messages.query((&self.id, PART))?;
         let mut said = Vec::new();
         while let Some(row) = rows.next()?
-            && said.len() < parse::PREVIEW
+            && said.len() < count
         {
             let user = match text(row, 1).as_deref() {
                 Some("user") => true,
@@ -298,7 +359,7 @@ impl Stored {
             // The rule of the import, which refuses what it does not know.
             let text = opencode_text(&message, usize::MAX).unwrap_or_default();
             if !text.trim().is_empty() {
-                said.push((user, text.chars().take(TEXT).collect()));
+                said.push((user, text.chars().take(length).collect()));
             }
         }
         Ok(said)

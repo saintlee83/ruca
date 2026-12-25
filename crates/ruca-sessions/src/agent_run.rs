@@ -144,22 +144,31 @@ pub(crate) fn record(db: &Connection, run: Uuid) -> io::Result<()> {
     terminal_chat::order_prompts(db)
 }
 
-/// Notes what the user types before the agent gets it.
-pub(crate) fn typed(
-    db: &Connection,
-    line: &mut terminal_chat::InputLine,
-    bytes: &[u8],
-) -> io::Result<()> {
+/// What the user typed: whether that were keys, and whether some of it is not sent yet.
+#[derive(Clone, Copy)]
+pub(crate) struct Typed {
+    keys: bool,
+    line: bool,
+}
+
+/// What there is to note of these bytes, which are the next ones the user typed.
+pub(crate) fn typed(line: &mut terminal_chat::InputLine, bytes: &[u8]) -> Option<Typed> {
     let changed = line.feed(bytes).is_some();
     let keys = std::mem::take(&mut line.keys);
-    if keys || changed {
+    (keys || changed).then(|| Typed {
+        keys,
+        line: line.pending(),
+    })
+}
+
+impl Typed {
+    pub(crate) fn note(self, db: &Connection) -> rusqlite::Result<()> {
         db.execute(
             "UPDATE followed_agent SET keys=max(keys,?1),line=iif(line=2,2,?2)",
-            params![keys, line.pending()],
-        )
-        .map_err(db_err)?;
+            params![self.keys, self.line],
+        )?;
+        Ok(())
     }
-    Ok(())
 }
 
 /// The Enter of a run's prompt is about to be sent.
@@ -339,7 +348,7 @@ fn follow(
             let before = reports.current().is_some_and(|report| own(&report));
             let fresh = reports.poll(session).is_some();
             let current = reports.current();
-            if fresh && current.is_some_and(|report| own(&report)) || before && current.is_none() {
+            if fresh && current.as_ref().is_some_and(own) || before && current.is_none() {
                 words.push(Word {
                     state: current.map(|report| (report.state, report.failed)),
                     heard: heard_at,

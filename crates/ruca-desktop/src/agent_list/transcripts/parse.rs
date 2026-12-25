@@ -440,19 +440,24 @@ pub(crate) fn exchanges(
     file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
     let mut bytes = Vec::new();
     file.take(TAIL).read_to_end(&mut bytes)?;
-    let mut all: VecDeque<(String, String)> = VecDeque::new();
-    for record in records(&bytes) {
-        let message = match provider {
+    let messages = records(&bytes).filter_map(|record| {
+        let (user, content) = match provider {
             Provider::Copilot => copilot_message(&record),
             _ => claude_message(&record),
-        };
-        let Some((user, content)) = message else {
-            continue;
-        };
-        let said = said(content);
-        if said.trim().is_empty() || user && is_context(&said) {
-            continue;
-        }
+        }?;
+        let text = said(content);
+        (!(text.trim().is_empty() || user && is_context(&text))).then_some((user, text))
+    });
+    Ok(paired(messages, count))
+}
+
+/// The newest `count` prompts in what was said, whether by the user or not, each with its answer.
+pub(super) fn paired(
+    said: impl Iterator<Item = (bool, String)>,
+    count: usize,
+) -> Vec<(String, String)> {
+    let mut all: VecDeque<(String, String)> = VecDeque::new();
+    for (user, said) in said {
         if user || all.is_empty() {
             all.push_back(Default::default());
             if all.len() > count {
@@ -471,7 +476,7 @@ pub(crate) fn exchanges(
             answer.push_str(&said);
         }
     }
-    Ok(all.into())
+    all.into()
 }
 
 /// The one key of a tagged value, or the value itself when it is text.

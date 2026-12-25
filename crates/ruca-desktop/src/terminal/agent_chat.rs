@@ -5,7 +5,11 @@ mod history;
 use super::{Instant, Terminal, context, egui, io, paste, request_terminal_repaint, theme};
 use crate::{controls, icons::Icon};
 use egui::{Align, Key, Layout, Modifiers, RichText, Ui};
-use ruca_sessions::{TerminalChat, TypedLine, Uuid, agent_report::Report, chat::Provider};
+use ruca_sessions::{
+    TerminalChat, TypedLine,
+    agent_report::{OPENCODE, Report},
+    chat::Provider,
+};
 use std::path::Path;
 
 const PAGE: u16 = 25;
@@ -21,7 +25,7 @@ pub(super) struct LinkedChat {
     /// hand has only its own.
     source: Option<TerminalChat>,
     provider: Provider,
-    thread: Uuid,
+    thread: String,
     visible: bool,
     turns: Vec<Turn>,
     /// Reads the turns of an agent that was started by hand from its own history.
@@ -43,10 +47,10 @@ pub(super) struct LinkedChat {
 
 impl LinkedChat {
     pub(super) fn new(source: TerminalChat) -> Box<Self> {
-        Self::of(Some(source), source.provider(), source.thread())
+        Self::of(Some(source), source.provider(), source.thread().to_string())
     }
 
-    fn of(source: Option<TerminalChat>, provider: Provider, thread: Uuid) -> Box<Self> {
+    fn of(source: Option<TerminalChat>, provider: Provider, thread: String) -> Box<Self> {
         Box::new(Self {
             source,
             provider,
@@ -258,8 +262,8 @@ impl Terminal {
         }
         let view = self
             .linked_chat
-            .get_or_insert_with(|| LinkedChat::of(None, provider, thread));
-        if (view.provider, view.thread) != (provider, thread) {
+            .get_or_insert_with(|| LinkedChat::of(None, provider, thread.clone()));
+        if (view.provider, &view.thread) != (provider, &thread) {
             let (draft, sent) = (std::mem::take(&mut view.draft), view.sent.take());
             *view = LinkedChat::of(None, provider, thread);
             (view.draft, view.sent) = (draft, sent);
@@ -278,9 +282,10 @@ impl Terminal {
         let told = self.told_chat();
         let occupied = self.occupied();
         let line = self.session.session.typed_line().ok().flatten();
+        let elsewhere = self.running_agent() == Some(OPENCODE);
         let view = self.linked_chat.as_mut()?;
         view.history
-            .follow(ctx, view.provider, view.thread, &mut view.turns);
+            .follow(ctx, view.provider, &view.thread, &mut view.turns);
         view.terminal_input = line == Some(TypedLine::Typed);
         if matches!(line, Some(TypedLine::Empty | TypedLine::Typed)) {
             // The agent has it. What is held back later is another window's.
@@ -297,9 +302,12 @@ impl Terminal {
             }
             view.error = Some("Your message was not sent: the agent had just stopped reading this terminal or asked something. Look at the terminal, then send it again.".into());
         }
-        view.busy = match told {
+        view.busy = match &told {
+            None if elsewhere => {
+                Some("OpenCode has a menu or another page open. Go back to the terminal.")
+            }
             None => Some("The agent has left. Go back to the terminal."),
-            Some((provider, thread, _)) if (provider, thread) != (view.provider, view.thread) => {
+            Some((provider, thread, _)) if (*provider, thread) != (view.provider, &view.thread) => {
                 Some(
                     "The agent has another conversation open. Go back to the terminal, and from there to the chat to see it.",
                 )
@@ -334,7 +342,10 @@ impl Terminal {
     ) -> io::Result<()> {
         // As in Orca, preserve ordinary short text. Long input can be
         // split across PTY reads and line breaks require paste framing.
-        let framed = message.len() > 512 || message.contains(['\r', '\n', '\t']);
+        let framed = message.len() > 512
+            || message.contains(['\r', '\n', '\t'])
+            // Typed, a "!" at the start would make it a command for OpenCode's shell.
+            || agent.as_ref().is_some_and(|agent| agent.agent == OPENCODE);
         if framed && !session.with_screen(|s| s.bracketed_paste()) {
             return Err(io::Error::other(
                 "Switch to the terminal to enter long or multiline input without bracketed paste.",
