@@ -9,6 +9,9 @@ pub struct Options {
     /// Interactive-only metadata. Preserve the public options JSON shape.
     #[serde(skip)]
     pub reasoning_effort: Option<String>,
+    /// Claude's fast mode.
+    #[serde(skip)]
+    pub fast: bool,
     pub goal: Option<String>,
     /// What the agent may do without asking, as Orca's modes: `ask`, `accept-edits` or
     /// `full-access`. None leaves it to the agent's own settings.
@@ -45,12 +48,34 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         db.execute_batch("ALTER TABLE chat_options ADD COLUMN permission TEXT")
             .map_err(db_err)?;
     }
+    fast_mode(db, "chat_options", "chat")
+}
+
+/// Gives the options in `table` a fast mode that ends with the model it was chosen for, also when
+/// an earlier Ruca changes the model.
+pub(super) fn fast_mode(db: &Connection, table: &str, key: &str) -> io::Result<()> {
+    let present: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='fast')",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !present {
+        db.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;
+             CREATE TRIGGER {table}_fast AFTER UPDATE OF model ON {table}
+             WHEN OLD.model IS NOT NEW.model
+             BEGIN UPDATE {table} SET fast=0 WHERE {key}=NEW.{key}; END;"
+        ))
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
     let mut options = db
         .query_row(
-            "SELECT model,goal,permission FROM chat_options WHERE chat=?",
+            "SELECT model,goal,permission,fast FROM chat_options WHERE chat=?",
             [chat.to_string()],
             |r| {
                 Ok(Options {
@@ -58,6 +83,7 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
                     reasoning_effort: None,
                     goal: r.get(1)?,
                     permission: r.get(2)?,
+                    fast: r.get(3)?,
                 })
             },
         )
@@ -131,18 +157,16 @@ impl Chats {
             return Err(invalid("Imported conversations are read-only"));
         }
         if let Some(selected) = pick {
-            if !matches!(info.provider, Provider::Codex | Provider::Copilot)
-                || info.account.as_ref().is_some_and(|a| !a.active)
+            if !matches!(
+                info.provider,
+                Provider::Codex | Provider::Claude | Provider::Copilot
+            ) || info.account.as_ref().is_some_and(|a| !a.active)
             {
-                return Err(invalid("Choose an active Codex or Copilot conversation."));
+                return Err(invalid(
+                    "Choose an active Codex, Claude or Copilot conversation.",
+                ));
             }
-            if info.provider == Provider::Codex {
-                selected.validate()?;
-            } else if let Some(effort) = &selected.effort
-                && (selected.model.is_none() || validate_model(Provider::Copilot, effort).is_err())
-            {
-                return Err(invalid("Choose a reasoning effort of the chosen model."));
-            }
+            selected.validate(info.provider)?;
         }
         if let Some(Some(m)) = &model {
             validate_model(info.provider, m)?;
@@ -185,6 +209,7 @@ impl Chats {
         if let Some(m) = model {
             if result.model != m {
                 result.reasoning_effort = None;
+                result.fast = false;
             }
             result.model = m;
         }
@@ -199,6 +224,7 @@ impl Chats {
                 super::codex::remember_for_chat(&tx, id, pick)?;
             }
             result.reasoning_effort = pick.effort.clone();
+            result.fast = pick.fast;
         }
         tx.commit().map_err(db_err)?;
         Ok(result)

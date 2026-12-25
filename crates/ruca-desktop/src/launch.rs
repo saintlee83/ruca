@@ -380,7 +380,8 @@ impl Desktop {
                         }
                     }
                 } else {
-                    None
+                    (provider == ruca_sessions::chat::Provider::Claude)
+                        .then(|| launch.model_picker.claude_choice())
                 };
                 if let Some(flow) = &mut launch.handoff {
                     flow.keep();

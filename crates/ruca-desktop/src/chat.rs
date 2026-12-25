@@ -11,6 +11,7 @@ use ruca_sessions::{
         context_usage::ContextUsage,
         options::{permissions, takes_model},
         queued::Queued,
+        retries::Retry,
         steps,
     },
 };
@@ -39,6 +40,7 @@ pub(crate) mod drafts;
 mod edit_cards;
 mod files;
 mod find;
+mod fork;
 mod github_links;
 pub(crate) mod hidden;
 mod looks;
@@ -49,10 +51,12 @@ pub(crate) use message::{
     FileAction, links::external as web_link, links::resolve as file_link,
     links::resolve_from as file_link_from,
 };
+pub(crate) mod claude_choice;
 pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
+mod outputs;
 mod pictures;
 pub(crate) use pictures::pasted_picture;
 mod plan;
@@ -190,6 +194,9 @@ pub(super) struct Chat {
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
+    outputs: outputs::Outputs,
+    /// What the agent of a running turn waits for before it asks its model again.
+    retry: Option<(Uuid, Retry)>,
     subagents: subagents::Folds,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
@@ -214,6 +221,7 @@ pub(super) struct Chat {
     pinned: bool,
     /// The conversation asked to open in a tab of its own, with its title.
     open_tab: Option<tabs::Open>,
+    fork: fork::State,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
     /// A tab handoff is valid only for this paint. A pending send can
@@ -565,6 +573,8 @@ impl Default for Chat {
             owner: None,
             unfolded: Default::default(),
             edit_cards: Default::default(),
+            outputs: Default::default(),
+            retry: None,
             subagents: Default::default(),
             model: None,
             reasoning: Default::default(),
@@ -582,6 +592,7 @@ impl Default for Chat {
             documents: Default::default(),
             pinned: false,
             open_tab: None,
+            fork: Default::default(),
             focus_composer: false,
             activation_pass: None,
             composer_scope: egui::Id::new(Uuid::new_v4()),
@@ -652,6 +663,8 @@ impl Chat {
         self.context = None;
         self.bot_cards = Default::default();
         self.asks = Default::default();
+        self.outputs = Default::default();
+        self.retry = None;
         self.owner = None;
         self.plan.chat = None;
         self.rewind.offered = false;
@@ -736,6 +749,10 @@ impl Chat {
             self.queue_state.upcoming = chats.queue_upcoming(id, self.behavior.since)?;
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
+            self.retry = match active {
+                Some(turn) => chats.turn_retry(turn)?.map(|retry| (turn, retry)),
+                None => None,
+            };
             let stops = chats.subagent_stops(id)?;
             if self.subagents.stops != stops {
                 self.subagents.stops = stops;
@@ -755,6 +772,7 @@ impl Chat {
             self.model = options.model;
             self.reasoning = model_choice::Reasoning {
                 effort: options.reasoning_effort,
+                fast: options.fast,
                 explicit: false,
             };
             self.permission = options.permission;
@@ -763,6 +781,7 @@ impl Chat {
             self.thread = chats.thread(id)?;
             self.rewind.offered = chats.rewinds(id)?;
             self.rewind.fork = chats.pending_fork(id)?.is_some();
+            self.fork.from = chats.forked_from(id)?;
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
             if self.mcp.open {
@@ -1032,6 +1051,7 @@ impl Chat {
         }
         self.poll_clear(ui.ctx());
         self.show_rewind(ui.ctx(), sessions);
+        self.poll_fork(ui.ctx());
         let continuing = self.continuation.waiting()
             || self.limit.waiting()
             || self.commands.clearing()
@@ -1328,6 +1348,7 @@ impl Chat {
         let mut open_find = false;
         let mut reply_to = None;
         let mut rewind_to = None;
+        let (mut fork_from, mut open_original) = (None, false);
         let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
         let mut scroll_target = self.scroll_target;
@@ -1903,13 +1924,6 @@ impl Chat {
                                             self.set_plan_mode(sessions, !on);
                                         }
                                     }
-                                    if self.restarts {
-                                        ui.label(
-                                            RichText::new("Changed: restarts on next message")
-                                                .size(11.5)
-                                                .color(p.muted_foreground),
-                                        );
-                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
@@ -1945,32 +1959,30 @@ impl Chat {
                                         if let Some(usage) = self.context {
                                             context_usage::ring(ui, usage);
                                         }
-                                        let codex = agent == Provider::Codex && self.bot.is_none();
-                                        let levels = codex
-                                            || agent == Provider::Copilot && self.bot.is_none() && self.model.is_some();
+                                        let levels = self.bot.is_none() && match agent {
+                                            Provider::Codex | Provider::Claude => true,
+                                            Provider::Copilot => self.model.is_some(),
+                                            _ => false,
+                                        };
                                         let compact = levels && ui.available_width() < 250.0;
                                         if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
                                         // The menus a command opens. A narrow composer holds the effort
-                                        // in the model's.
-                                        let salt = if levels && !compact { model_choice::EFFORT } else { "chat-model" };
+                                        // in the model's, which is then another one: a menu keeps its height.
+                                        let menu = if compact { "chat-model-and-effort" } else { "chat-model" };
+                                        let salt = if levels && !compact { model_choice::effort_salt(agent) } else { menu };
                                         let effort = ui.make_persistent_id(egui::Id::new(salt)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Effort, effort);
-                                        let model = ui.make_persistent_id(egui::Id::new("chat-model")).with("popup");
+                                        let model = ui.make_persistent_id(egui::Id::new(menu)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Model, model);
-                                        let effort_picker = |ui: &mut egui::Ui, model: Option<&str>, effort: Option<&str>| {
-                                            if codex {
-                                                model_choice::effort_picker(ui, model, effort, compact)
-                                            } else {
-                                                model_choice::copilot_effort(ui, sessions, model, effort, compact)
-                                            }
+                                        let now = self.reasoning.selection(&self.model);
+                                        let effort_picker = |ui: &mut egui::Ui| {
+                                            model_choice::chat_effort(ui, sessions, (agent, bound), &now, compact)
                                         };
                                         if levels && !compact {
-                                            chosen_effort = effort_picker(
-                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
-                                            );
+                                            chosen_effort = effort_picker(ui);
                                         }
                                         let source = model_lists::Source {
                                             provider: agent,
@@ -1991,21 +2003,20 @@ impl Chat {
                                             let shown = self.model.as_deref().map_or("Default model", |m| {
                                                 model_choice::label(agent, models, m)
                                             });
-                                            let picker = egui::ComboBox::from_id_salt("chat-model")
+                                            let picker = egui::ComboBox::from_id_salt(menu)
                                                 .selected_text(shown)
                                                 .width(ui.available_width().clamp(54.0, 140.0))
                                                 .truncate()
+                                                .height(if compact { model_choice::MENU_HEIGHT } else { ui.spacing().combo_height })
                                                 .show_ui(ui, |ui| {
                                                     source.ask(ui.ctx(), sessions);
                                                     let offer = source.offer(ui.ctx());
                                                     let models = &offer.models;
                                                     // A menu a search made shorter does not grow back, and cuts off its last rows.
-                                                    ui.set_min_height(if offer.asking { 200.0 } else { 120.0 });
+                                                    ui.set_min_height(if compact { 300.0 } else if offer.asking { 200.0 } else { 120.0 });
                                                     if compact {
                                                         ui.set_min_width(220.0);
-                                                        chosen_effort = effort_picker(
-                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
-                                                        );
+                                                        chosen_effort = effort_picker(ui);
                                                     }
                                                     // Orca's Search models….
                                                     let search = ui.add(
@@ -2054,6 +2065,16 @@ impl Chat {
                                             ui.ctx().accesskit_node_builder(picker.response.id, |node| {
                                                 node.set_label("Chat model");
                                                 node.set_value(shown);
+                                            });
+                                        }
+                                        // Last, so that the pickers stay where they were used, and
+                                        // only with room for more than its first letters.
+                                        if self.restarts && ui.available_width() > 40.0 {
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                let changed = RichText::new("Changed: restarts on next message")
+                                                    .size(11.5)
+                                                    .color(p.muted_foreground);
+                                                ui.add(egui::Label::new(changed).truncate());
                                             });
                                         }
                                     });
@@ -2443,6 +2464,8 @@ impl Chat {
                                             previews: self.behavior.link_previews,
                                             folds: &mut self.subagents,
                                             cards: &mut self.edit_cards,
+                                            outputs: &mut self.outputs,
+                                            sessions,
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
                                             pictures: &mut self.pictures,
@@ -2579,7 +2602,7 @@ impl Chat {
                                     // Orca's hover actions on a reply.
                                     let area = answer.rect.union(egui::Rect::from_min_size(
                                         answer.rect.left_bottom(),
-                                        egui::vec2(84.0, 36.0),
+                                        egui::vec2(112.0, 36.0),
                                     ));
                                     if ui.rect_contains_pointer(area)
                                         || last == Some(t.number)
@@ -2609,6 +2632,12 @@ impl Chat {
                                                     rest.to_owned(),
                                                     "message",
                                                 );
+                                            }
+                                            if self.rewind.offered
+                                                && !running
+                                                && self.fork.button(ui)
+                                            {
+                                                fork_from = Some(t.number);
                                             }
                                             if controls::small_icon_button(
                                                 ui,
@@ -2682,14 +2711,21 @@ impl Chat {
                                         ui.horizontal(|ui| {
                                             ui.add(egui::Spinner::new().size(12.0));
                                             let since = now_ms.saturating_sub(t.created_ms);
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Working for {}",
-                                                    span(since)
-                                                ))
-                                                .size(12.0)
-                                                .weak(),
-                                            );
+                                            let waits =
+                                                self.retry.as_ref().filter(|(turn, retry)| {
+                                                    *turn == t.session && retry.holds(now_ms)
+                                                });
+                                            let line = match waits {
+                                                Some((_, retry)) => timing::waits(retry, now_ms),
+                                                None => format!("Working for {}", span(since)),
+                                            };
+                                            let line =
+                                                ui.label(RichText::new(line).size(12.0).weak());
+                                            if let Some(why) =
+                                                waits.and_then(|(_, r)| r.said.as_ref())
+                                            {
+                                                line.on_hover_text(why);
+                                            }
                                         });
                                         ui.ctx().request_repaint_after(
                                             std::time::Duration::from_secs(1),
@@ -2712,6 +2748,7 @@ impl Chat {
                                     previews: self.behavior.link_previews,
                                 };
                                 self.asks.after(ui, t.number, &mut text);
+                                open_original |= self.fork.after(ui, t.number);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
@@ -2822,6 +2859,12 @@ impl Chat {
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
             ui.ctx().request_repaint();
+        }
+        if let Some(turn) = fork_from {
+            self.fork_from(ui.ctx(), sessions, turn);
+        }
+        if open_original {
+            self.open_original();
         }
         if let Some(turn) = rewind_to {
             self.ask_rewind(ui.ctx(), sessions, turn);
@@ -3306,22 +3349,6 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
             ui.label(RichText::new(clock).size(12.0).color(p.muted_foreground));
         }
     });
-    // What the tool gave back, folded under its line.
-    if let Some(output) = &step.output {
-        ui.indent("output", |ui| {
-            egui::CollapsingHeader::new(
-                RichText::new("Output").size(12.0).color(p.muted_foreground),
-            )
-            .id_salt("output")
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(output)
-                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
-                        .color(p.muted_foreground),
-                );
-            });
-        });
-    }
 }
 
 /// What follows an @ that ends the prompt: the mention being written.
@@ -3561,10 +3588,8 @@ mod tests {
         // Orca's compaction row, with the sizes Claude gave or the words it failed with.
         harness.get_by_label("Context compacted · 13.6k → 1k tokens");
         harness.get_by_label("Compaction failed: API Error: Request was aborted.");
-        // A tool that failed says so, with its output folded under it.
+        // A tool that failed says so.
         harness.get_by_label("exit 1");
-        harness.get_by_label("Output");
-        assert!(harness.query_by_label("no such file").is_none());
         // A thought stays folded until opened.
         assert!(harness.query_by_label("Check the tests").is_none());
         // A compaction under way is the turn's own line, kept moving.

@@ -1,7 +1,10 @@
 //! The models the installed agents said they offer, kept once for every model picker. Until an
 //! agent has answered, and when it cannot, its picker shows the built-in list.
 use super::{Job, Provider, Store, Uuid, egui, models};
-use ruca_sessions::chat::model_list::{Listed, Program, lists_models};
+use ruca_sessions::chat::{
+    claude,
+    model_list::{Listed, Program, lists_models},
+};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -21,7 +24,8 @@ pub(crate) struct Source {
     pub program: Option<Program>,
     /// The conversation, when it has a provider account of its own.
     pub bound: Option<Uuid>,
-    /// Asks for the reasoning efforts of this Copilot model instead.
+    /// Asks for what this Copilot or Claude model can be given instead: its reasoning efforts, and
+    /// whether it has Claude's fast mode.
     pub effort_of: Option<String>,
 }
 
@@ -37,6 +41,8 @@ type Lists = Arc<Mutex<Vec<List>>>;
 pub(crate) struct Offer {
     pub models: Arc<[Listed]>,
     pub asking: bool,
+    /// Whether the agent named these, and not the built-in list.
+    pub told: bool,
 }
 
 impl Offer {
@@ -61,7 +67,9 @@ impl Source {
             if let Some(answer) = list.asked.as_ref().and_then(Job::poll) {
                 list.asked = None;
                 list.at = Instant::now();
-                if let Some(models) = answer.ok().filter(|m| !m.is_empty()) {
+                // A model without efforts is an answer, an agent without models is not.
+                let told = |m: &Vec<Listed>| !m.is_empty() || self.effort_of.is_some();
+                if let Some(models) = answer.ok().filter(told) {
                     list.models = Some(models.into());
                 }
             }
@@ -69,10 +77,14 @@ impl Source {
             asking = list.asked.is_some();
         }
         let built_in = || {
-            let models = models(self.provider).iter();
-            models.map(|(id, l)| (id.to_string(), l.to_string()))
+            let rows = match (self.provider, &self.effort_of) {
+                (Provider::Claude, Some(_)) => claude::EFFORTS,
+                _ => models(self.provider),
+            };
+            rows.iter().map(|(id, l)| (id.to_string(), l.to_string()))
         };
         Offer {
+            told: known.is_some(),
             models: known.unwrap_or_else(|| built_in().collect()),
             asking,
         }
@@ -105,6 +117,9 @@ impl Source {
         let asked = Some(Job::start(ctx, move || {
             let chats = sessions.chats()?;
             match &source.effort_of {
+                Some(model) if source.provider == Provider::Claude => {
+                    chats.claude_efforts(program.as_ref(), source.bound, model)
+                }
                 Some(model) => chats.copilot_efforts(program.as_ref(), model),
                 None => chats.agent_models(source.provider, program.as_ref(), source.bound),
             }

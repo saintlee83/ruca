@@ -2,6 +2,7 @@ use super::*;
 use crate::chat::Chat;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::codex::Selection;
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 
 type Window = Harness<'static, Chat>;
@@ -170,7 +171,11 @@ fn copilot_s_models_and_efforts_are_offered_and_kept_for_the_chat() -> io::Resul
         &sessions,
         Provider::Copilot,
         None,
-        Some(Some("high".into())),
+        Some(Selection {
+            model: Some("deep".into()),
+            effort: Some("high".into()),
+            fast: false,
+        }),
     )?;
     let mut reopened = Chat::of(id);
     reopened.load(&sessions, root)?;

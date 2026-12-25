@@ -51,7 +51,7 @@ Copilot is selected with `--provider copilot`. Each turn runs `copilot --acp` wi
 
 Stores session-specific SQLite files and chat databases in the `sessions/` directory of the profile. Operates with a dedicated user directory and OS file locking to verify ownership without a network listener. `RUCA_HOME` allows specification of a separate profile. On Windows, it uses a path within the user profile.
 
-Each session retains approximately 4 MiB of recent original output and the last screen frame. Chat history preserves up to 128 KiB of prompt and 1 MiB of response per turn. Records can be read after an operating system restart or forced termination, though the currently running local processes will be terminated. The provider CLI must preserve sessions to enable continuity with previous chats. Conversation logs include user messages, agent responses, and completion or failure statuses.
+Each session retains approximately 4 MiB of recent original output and the last screen frame. Chat history preserves up to 128 KiB of prompt and 1 MiB of response per turn. It keeps up to 2 MiB of each output of a tool, and 256 MiB of all those longer than 4,096 characters, of which the oldest make room. Records can be read after an operating system restart or forced termination, though the currently running local processes will be terminated. The provider CLI must preserve sessions to enable continuity with previous chats. Conversation logs include user messages, agent responses, and completion or failure statuses.
 
 **Start fresh and keep local history**
 

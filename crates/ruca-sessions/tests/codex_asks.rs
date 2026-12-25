@@ -24,6 +24,8 @@ use std::{
 mod compaction;
 #[path = "asks/codex_pictures.rs"]
 mod pictures;
+#[path = "asks/retries.rs"]
+mod retries;
 #[path = "asks/codex_steers.rs"]
 mod steers;
 #[path = "asks/subagent_tree.rs"]
@@ -241,6 +243,20 @@ fn a_command_waits_for_its_answer_and_the_thread_goes_on_in_both_ways() -> io::R
                 let args: Vec<_> = run[2].as_array().unwrap().iter().collect();
                 assert!(args.contains(&&json!("resume")) && args.contains(&&json!(THREAD)));
             }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn codex_tells_that_it_waits_and_no_longer_once_it_goes_on() -> io::Result<()> {
+    alone(
+        "codex_tells_that_it_waits_and_no_longer_once_it_goes_on",
+        |f| {
+            let told = retries::wait_and_go_on(f)?;
+            assert_eq!((told.tries, told.next_ms), (Some((2, 5)), None));
+            let said = "last status: 429 Too Many Requests";
+            assert_eq!(told.said.as_deref(), Some(said));
             Ok(())
         },
     )

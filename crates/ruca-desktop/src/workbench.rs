@@ -2218,6 +2218,7 @@ impl Desktop {
         let mut file_action = None;
         let mut automation = None;
         let mut bot_card = None;
+        let mut opened = None;
         let here = path.clone();
         let links = self
             .explorer
@@ -2341,14 +2342,11 @@ impl Desktop {
                     details.as_ref(),
                 );
                 // Orca's Open in new tab: the conversation in a tab of its own.
-                let opened = chat.take_open_tab();
+                opened = chat.take_open_tab();
                 history = chat.history.take();
                 file_action = chat.file_action.take();
                 automation = chat.take_automation();
                 bot_card = chat.take_bot_card();
-                if let Some(opened) = opened {
-                    self.benches.entry(path.clone()).or_default().reveal(opened);
-                }
                 resume = self
                     .chat_panes
                     .get_mut(&path)
@@ -2369,6 +2367,7 @@ impl Desktop {
                     details.as_ref(),
                 );
                 resume = chat.continue_cli.take();
+                opened = chat.take_open_tab();
                 history = chat.history.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()
@@ -2533,6 +2532,9 @@ impl Desktop {
         }
         if let Some(action) = file_action {
             self.chat_file_action(ui.ctx(), &here, index, action);
+        }
+        if let Some(opened) = opened {
+            self.open_from_chat(here.clone(), index, opened);
         }
         // Orca's /resume: the session history, searched for what followed the command.
         if let Some(search) = history {

@@ -1,6 +1,7 @@
-//! Explicit interactive Codex choices. Opening an existing conversation
-//! or dispatching a queue item never consults the profile's picker defaults.
-use super::{Chats, Connection, Provider, Uuid, db_err, invalid, options, params};
+//! Explicit interactive Codex choices, and what is chosen for one conversation of any agent.
+//! Opening an existing conversation or dispatching a queue item never consults the profile's
+//! picker defaults.
+use super::{Chats, Connection, Provider, Uuid, claude, db_err, invalid, options, params};
 use rusqlite::{OptionalExtension, TransactionBehavior};
 use std::{io, path::Path};
 
@@ -41,18 +42,35 @@ fn supports(model: Option<&str>, value: &str) -> bool {
 pub struct Selection {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Claude's fast mode, which can cost more. Only for a model chosen by name.
+    pub fast: bool,
 }
 
 impl Selection {
-    pub(super) fn validate(&self) -> io::Result<()> {
-        if self
-            .effort
-            .as_deref()
-            .is_some_and(|effort| !supports(self.model.as_deref(), effort))
-        {
-            return Err(invalid(
-                "Choose a reasoning effort supported by this Codex model.",
-            ));
+    pub(super) fn validate(&self, provider: Provider) -> io::Result<()> {
+        let model = self.model.as_deref();
+        if let Some(effort) = self.effort.as_deref() {
+            let (known, why) = match provider {
+                Provider::Claude => (
+                    claude::has(effort),
+                    "Choose a reasoning effort of Claude Code.",
+                ),
+                // Only Copilot knows its levels. It checks the one chosen before each turn.
+                Provider::Copilot => (
+                    model.is_some() && options::validate_model(provider, effort).is_ok(),
+                    "Choose a reasoning effort of the chosen model.",
+                ),
+                _ => (
+                    supports(model, effort),
+                    "Choose a reasoning effort supported by this Codex model.",
+                ),
+            };
+            if !known {
+                return Err(invalid(why));
+            }
+        }
+        if self.fast && (provider != Provider::Claude || model.is_none()) {
+            return Err(invalid("Choose a Claude model to use fast mode."));
         }
         Ok(())
     }
@@ -85,16 +103,17 @@ fn remembered(db: &Connection, model: Option<&str>) -> io::Result<Selection> {
         return Ok(Selection {
             effort: effort.filter(|e| supports(Some(&model), e)),
             model: Some(model),
+            fast: false,
         });
     }
     Ok(Selection {
         model: model.map(str::to_owned),
-        effort: None,
+        ..Default::default()
     })
 }
 
 fn remember(db: &Connection, pick: &Selection) -> io::Result<()> {
-    pick.validate()?;
+    pick.validate(Provider::Codex)?;
     let Some(model) = pick.model.as_deref() else {
         if has_table(db, "interactive_codex_choices")? {
             db.execute("DELETE FROM interactive_codex_choices", [])
@@ -132,24 +151,28 @@ pub(super) fn read_effort(
     let value = db
         .query_row(
             "SELECT effort,(SELECT provider FROM chats WHERE id=chat) FROM chat_codex_effort
-             WHERE chat=? AND model=?",
+             WHERE chat=? AND model=coalesce(?,'')",
             params![chat.to_string(), model],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(db_err)?;
-    // Only Copilot knows its levels. It checks the one chosen before each turn.
     Ok(value
-        .filter(|(e, provider)| provider.as_deref() == Some("copilot") || supports(model, e))
+        .filter(|(effort, provider)| match provider.as_deref() {
+            Some("copilot") => true,
+            Some("claude") => claude::has(effort),
+            _ => supports(model, effort),
+        })
         .map(|(effort, _)| effort))
 }
 
 pub(super) fn write_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io::Result<()> {
-    pick.validate()?;
+    pick.validate(Provider::Codex)?;
     store_effort(db, chat, pick)
 }
 
-/// Keeps a level that is checked already, or is Copilot's.
+/// Keeps the effort and the fast mode of a choice that is checked already. No model, for Claude's
+/// default one, is stored as an empty name.
 pub(super) fn store_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io::Result<()> {
     if let Some(effort) = &pick.effort {
         db.execute_batch(
@@ -163,7 +186,11 @@ pub(super) fn store_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io:
         .map_err(db_err)?;
         db.execute(
             "INSERT OR REPLACE INTO chat_codex_effort VALUES(?,?,?)",
-            params![chat.to_string(), pick.model, effort],
+            params![
+                chat.to_string(),
+                pick.model.as_deref().unwrap_or_default(),
+                effort
+            ],
         )
         .map_err(db_err)?;
     } else if has_table(db, "chat_codex_effort")? {
@@ -173,6 +200,11 @@ pub(super) fn store_effort(db: &Connection, chat: Uuid, pick: &Selection) -> io:
         )
         .map_err(db_err)?;
     }
+    db.execute(
+        "UPDATE chat_options SET fast=? WHERE chat=?",
+        params![pick.fast, chat.to_string()],
+    )
+    .map_err(db_err)?;
     Ok(())
 }
 
@@ -213,7 +245,7 @@ impl Chats {
         {
             return Ok(Selection {
                 model,
-                effort: None,
+                ..Default::default()
             });
         }
         remembered(&self.db, model.as_deref())
@@ -271,7 +303,7 @@ impl Chats {
             Some(pick) => pick.clone(),
             None => remembered(&self.db, None)?,
         };
-        pick.validate()?;
+        pick.validate(Provider::Codex)?;
         if let Some(model) = pick.model.as_deref() {
             options::validate_model(Provider::Codex, model)?;
         }
@@ -296,6 +328,7 @@ mod tests {
         Selection {
             model: Some(model.into()),
             effort: Some(effort.into()),
+            fast: false,
         }
     }
 

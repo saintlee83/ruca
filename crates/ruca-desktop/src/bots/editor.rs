@@ -10,7 +10,7 @@ use super::{
 };
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
-    Uuid,
+    Store, Uuid,
     chat::{
         Provider,
         bots::{Bot, Role, agent::Edit, settings::Settings},
@@ -188,6 +188,7 @@ impl NewBot {
     fn show(
         &mut self,
         ctx: &egui::Context,
+        sessions: &Store,
         providers: &[Provider],
         places: &[PathBuf],
     ) -> (bool, bool, bool) {
@@ -258,7 +259,7 @@ impl NewBot {
                             .spacing([12., 8.])
                             .show(ui, |ui| {
                                 self.location(ui, providers, places);
-                                defaults::rows(ui, self.provider, &mut self.settings);
+                                defaults::rows(ui, sessions, self.provider, &mut self.settings);
                             });
                         defaults::notes(ui, self.provider, &self.settings);
                         if editing {
@@ -419,7 +420,12 @@ impl Desktop {
             }
             return;
         }
-        let (save, delete, close) = draft.show(ctx, &self.bot_providers(), &self.bot_places());
+        let (save, delete, close) = draft.show(
+            ctx,
+            &self.sessions,
+            &self.bot_providers(),
+            &self.bot_places(),
+        );
         if close {
             return;
         }

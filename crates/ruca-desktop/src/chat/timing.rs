@@ -2,6 +2,7 @@
 //! turn, and the subagent the step belongs to, still work.
 use super::{span, steps::Step};
 use ruca_sessions::chat::{
+    retries::{Cause, Retry},
     subagents::State,
     timing::{THOUGHT, wordless},
 };
@@ -77,6 +78,22 @@ pub(super) fn took(ms: u64, ended: bool) -> Option<String> {
         0..1000 => ended.then(|| format!("{ms}ms")),
         _ => Some(span(ms)),
     }
+}
+
+/// Orca's words for a turn whose agent waits before it asks its model again.
+pub(super) fn waits(retry: &Retry, now_ms: u64) -> String {
+    let what = match retry.cause {
+        Cause::RateLimited => "Rate limited",
+        Cause::ServerBusy => "Server busy",
+        Cause::Failed => "Request failed",
+    };
+    let left = retry.next_ms.map_or(0, |at| at.saturating_sub(now_ms));
+    let wait = match left {
+        0 => String::new(),
+        left => format!(" in {}", span(left.next_multiple_of(1000))),
+    };
+    let tries = retry.tries.map(|(one, of)| format!(" ({one}/{of})"));
+    format!("{what} · retrying{wait}{}", tries.unwrap_or_default())
 }
 
 /// A thought's heading, with how long it took when the provider told.

@@ -441,3 +441,29 @@ fn subagents_show_what_they_do_and_one_is_stopped_alone() -> io::Result<()> {
         },
     )
 }
+
+#[test]
+fn a_wait_is_told_and_no_longer_once_it_asks_again() -> io::Result<()> {
+    opencode("a_wait_is_told_and_no_longer_once_it_asks_again", |f| {
+        start(f)?;
+        let told = retries::wait_and_go_on(f)?;
+        assert_eq!((told.tries, told.next_ms), (None, Some(4_102_444_800_000)));
+        assert_eq!(told.said.as_deref(), Some("Too Many Requests"));
+        Ok(())
+    })
+}
+
+#[test]
+fn an_output_that_opencode_put_in_a_file_is_kept_whole() -> io::Result<()> {
+    opencode("an_output_that_opencode_put_in_a_file_is_kept_whole", |f| {
+        start(f)?;
+        f.send("log")?;
+        let turn = f.settled()?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert!(turn.steps[0].whole, "{turn:?}");
+        let all = f.chats()?.tool_output(turn.session, "c1")?.unwrap();
+        assert_eq!(all.start.lines().count(), 9001);
+        assert!(all.start.ends_with("THE END"));
+        Ok(())
+    })
+}

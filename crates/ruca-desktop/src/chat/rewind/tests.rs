@@ -12,17 +12,17 @@ use std::{
 
 const THREAD: &str = "5f0c1f8e-52b8-4a0a-8f5c-0f3e7f1f5a11";
 
-type Window = Harness<'static, Chat>;
+pub(in crate::chat) type Window = Harness<'static, Chat>;
 
-struct Fixture {
-    root: tempfile::TempDir,
-    sessions: Store,
-    id: Uuid,
-    db: rusqlite::Connection,
+pub(in crate::chat) struct Fixture {
+    pub root: tempfile::TempDir,
+    pub sessions: Store,
+    pub id: Uuid,
+    pub db: rusqlite::Connection,
 }
 
 impl Fixture {
-    fn new(provider: Provider) -> io::Result<Self> {
+    pub fn new(provider: Provider) -> io::Result<Self> {
         let root = tempfile::tempdir()?;
         let profile = root.path().join("profile");
         let sessions = Store::at(&profile)?;
@@ -43,16 +43,16 @@ impl Fixture {
         Ok(fixture)
     }
 
-    fn workspace(&self) -> PathBuf {
+    pub fn workspace(&self) -> PathBuf {
         self.root.path().join("workspace")
     }
 
-    fn kept(&self) -> PathBuf {
+    pub fn kept(&self) -> PathBuf {
         self.root.path().join("claude/projects/here")
     }
 
     /// A turn, and the last message of it on Claude's disk.
-    fn turn(&self, prompt: &str, state: &str, images: &[Uuid]) -> io::Result<()> {
+    pub fn turn(&self, prompt: &str, state: &str, images: &[Uuid]) -> io::Result<()> {
         let (session, message) = (Uuid::new_v4(), Uuid::new_v4());
         let images = serde_json::to_string(images)?;
         let home = serde_json::to_vec(self.root.path().join("claude").as_os_str())?;
@@ -81,8 +81,12 @@ impl Fixture {
         chats.lay_file(self.id, id)
     }
 
-    fn window(&self) -> Window {
-        let mut chat = Chat::of(self.id);
+    pub fn window(&self) -> Window {
+        self.window_of(self.id)
+    }
+
+    pub fn window_of(&self, id: Uuid) -> Window {
+        let mut chat = Chat::of(id);
         chat.providers = Some(vec![Provider::Claude, Provider::Codex, Provider::Gemini]);
         let (sessions, cwd) = (self.sessions.clone(), self.workspace());
         let mut width = "comfortable".to_owned();
@@ -102,7 +106,7 @@ impl Fixture {
     }
 }
 
-fn press(h: &mut Window, at: egui::Pos2, button: egui::PointerButton) {
+pub(in crate::chat) fn press(h: &mut Window, at: egui::Pos2, button: egui::PointerButton) {
     h.input_mut().events.push(egui::Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {
@@ -117,7 +121,7 @@ fn press(h: &mut Window, at: egui::Pos2, button: egui::PointerButton) {
     h.run_steps(2);
 }
 
-fn click(h: &mut Window, label: &str) {
+pub(in crate::chat) fn click(h: &mut Window, label: &str) {
     let at = h.get_by_label(label).rect().center();
     press(h, at, egui::PointerButton::Primary);
 }
@@ -127,7 +131,7 @@ fn menu(h: &mut Window, message: &str) {
     press(h, at, egui::PointerButton::Secondary);
 }
 
-fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
+pub(in crate::chat) fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
     let until = Instant::now() + Duration::from_secs(20);
     while !ready(h) {
         h.run_steps(2);
@@ -267,7 +271,7 @@ fn a_codex_chat_goes_back_too_and_the_question_names_codex() -> io::Result<()> {
     let mut h = f.window();
     // Codex has no session file here.
     ask(&mut h, "Second question");
-    h.get_by_label("Codex's own record of this conversation no longer has the place before that message. Choose another message, or start a new chat.");
+    h.get_by_label("Codex's own record of this conversation no longer has that place. Choose another message, or start a new chat.");
     assert!(h.query_by_label("Rewind").is_none());
     click(&mut h, "Cancel");
 

@@ -52,10 +52,12 @@ echo '{"type":"turn.completed","usage":{}}'
     let sol = Selection {
         model: Some("gpt-5.6-sol".into()),
         effort: Some("ultra".into()),
+        fast: false,
     };
     let small = Selection {
         model: Some("gpt-5.2-codex".into()),
         effort: Some("medium".into()),
+        fast: false,
     };
     chats.pick_codex(None, &sol)?;
     let id = chats.create_interactive_codex(cwd, None, None)?;

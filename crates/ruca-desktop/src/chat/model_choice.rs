@@ -1,17 +1,29 @@
 //! A preview may follow a newer profile seed until the user makes a
 //! choice in this draft, including an explicit reset to the CLI default.
-use super::{Chat, Provider, Store, egui, io, model_lists::Source, models};
+use super::{Chat, Provider, Store, Uuid, claude_choice, egui, io, model_lists::Source, models};
 use ruca_sessions::chat::{
     codex::{Selection, efforts},
     model_list::Listed,
     options::validate_model,
 };
 
-pub(super) const EFFORT: &str = "codex-reasoning-effort";
+/// Room for the levels, what stands below them, and models.
+pub(super) const MENU_HEIGHT: f32 = 360.0;
+
+/// Which effort menu a chat with `agent` has. Claude's is taller, and a menu keeps the height it
+/// had when it was open before.
+pub(super) fn effort_salt(agent: Provider) -> &'static str {
+    match agent {
+        Provider::Claude => "claude-effort",
+        _ => "codex-reasoning-effort",
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Reasoning {
     pub effort: Option<String>,
+    /// Claude's fast mode.
+    pub fast: bool,
     pub explicit: bool,
 }
 
@@ -19,16 +31,41 @@ impl Reasoning {
     pub(super) fn explicit(explicit: bool) -> Self {
         Self {
             explicit,
-            effort: None,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn selection(&self, model: &Option<String>) -> Selection {
+        Selection {
+            model: model.clone(),
+            effort: self.effort.clone(),
+            fast: self.fast,
         }
     }
 
     pub(super) fn pick(&self, model: &Option<String>) -> Option<Selection> {
-        self.explicit.then(|| Selection {
-            model: model.clone(),
-            effort: self.effort.clone(),
-        })
+        self.explicit.then(|| self.selection(model))
     }
+}
+
+/// The effort picker of a chat with `agent`: `now` with what was picked, if anything was.
+pub(super) fn chat_effort(
+    ui: &mut egui::Ui,
+    sessions: &Store,
+    (agent, bound): (Provider, Option<Uuid>),
+    now: &Selection,
+    inline: bool,
+) -> Option<Selection> {
+    let (model, effort) = (now.model.as_deref(), now.effort.as_deref());
+    let effort = match agent {
+        Provider::Claude => return claude_choice::picker(ui, sessions, bound, now, inline),
+        Provider::Copilot => copilot_effort(ui, sessions, model, effort, inline),
+        _ => effort_picker(ui, model, effort, inline),
+    }?;
+    Some(Selection {
+        effort,
+        ..now.clone()
+    })
 }
 
 pub(crate) fn effort_picker(
@@ -41,12 +78,19 @@ pub(crate) fn effort_picker(
     if choices.is_empty() {
         return None;
     }
-    effort_menu(ui, choices, effort, inline, |_| {})
+    effort_menu(
+        ui,
+        Provider::Codex,
+        choices,
+        (effort, false),
+        inline,
+        |_| {},
+    )
 }
 
 /// The effort picker of a Copilot chat. Only a session that runs the model tells its levels, so
 /// Copilot is asked when the menu opens.
-pub(super) fn copilot_effort(
+fn copilot_effort(
     ui: &mut egui::Ui,
     sessions: &Store,
     model: Option<&str>,
@@ -64,36 +108,53 @@ pub(super) fn copilot_effort(
         .iter()
         .map(|(id, label)| (id.as_str(), label.as_str()))
         .collect();
-    effort_menu(ui, &choices, effort, inline, |ui| {
-        source.ask(ui.ctx(), sessions);
-        if choices.is_empty() {
-            let asking = source.offer(ui.ctx()).asking;
-            ui.weak(if asking {
-                "Asking Copilot for this model’s levels…"
-            } else {
-                "Copilot named no levels for this model."
-            });
-        }
-    })
+    effort_menu(
+        ui,
+        Provider::Copilot,
+        &choices,
+        (effort, false),
+        inline,
+        |ui| {
+            source.ask(ui.ctx(), sessions);
+            if choices.is_empty() {
+                let asking = source.offer(ui.ctx()).asking;
+                ui.weak(if asking {
+                    "Asking Copilot for this model’s levels…"
+                } else {
+                    "Copilot named no levels for this model."
+                });
+            }
+        },
+    )
 }
 
-fn effort_menu(
+/// `below` draws what stands under the levels, once the menu is open.
+pub(super) fn effort_menu(
     ui: &mut egui::Ui,
+    agent: Provider,
     choices: &[(&str, &str)],
-    effort: Option<&str>,
+    (effort, fast): (Option<&str>, bool),
     inline: bool,
-    opened: impl FnOnce(&mut egui::Ui),
+    below: impl FnOnce(&mut egui::Ui),
 ) -> Option<Option<String>> {
-    let label = effort.map_or_else(
+    let mut label = effort.map_or_else(
         || "Reasoning effort".to_owned(),
         |effort| {
             let known = choices.iter().find(|(id, _)| *id == effort);
             format!("Effort · {}", known.map_or(effort, |&(_, label)| label))
         },
     );
+    if fast {
+        label += " · Fast";
+    }
     let mut chosen = None;
-    let rows = |ui: &mut egui::Ui| {
-        opened(ui);
+    let below = |ui: &mut egui::Ui| {
+        ui.scope(|ui| {
+            ui.set_max_width(260.0);
+            below(ui);
+        });
+    };
+    let mut rows = |ui: &mut egui::Ui| {
         if ui
             .selectable_label(effort.is_none(), "Default effort")
             .clicked()
@@ -108,11 +169,20 @@ fn effort_menu(
     };
     if inline {
         ui.label("Reasoning effort");
-        ui.horizontal_wrapped(rows);
+        ui.horizontal_wrapped(&mut rows);
+        below(ui);
     } else {
-        let response = egui::ComboBox::from_id_salt(EFFORT)
+        let response = egui::ComboBox::from_id_salt(effort_salt(agent))
             .selected_text(&label)
-            .show_ui(ui, rows)
+            .height(MENU_HEIGHT)
+            .show_ui(ui, |ui| {
+                if agent == Provider::Claude {
+                    // Another model has more levels, or more to say.
+                    ui.set_min_height(210.0);
+                }
+                rows(ui);
+                below(ui);
+            })
             .response
             .on_hover_text("Reasoning effort");
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -163,6 +233,7 @@ impl Chat {
         self.reasoning = Reasoning {
             explicit: true,
             effort: selection.effort,
+            fast: selection.fast,
         };
     }
 
@@ -171,21 +242,18 @@ impl Chat {
         sessions: &Store,
         agent: Provider,
         model: Option<Option<String>>,
-        effort: Option<Option<String>>,
+        effort: Option<Selection>,
     ) -> io::Result<()> {
         if agent == Provider::Codex && self.bot.is_none() {
             let chats = sessions.chats()?;
             let effort_only = model.is_none();
-            let pick = match model {
-                Some(next) if next == self.model && next.is_some() => Selection {
-                    model: next,
-                    effort: self.reasoning.effort.clone(),
-                },
-                Some(next) => chats.codex_model_pick(self.current, next)?,
-                None => Selection {
-                    model: self.model.clone(),
-                    effort: effort.flatten(),
-                },
+            let pick = match (model, effort) {
+                (Some(next), _) if next == self.model && next.is_some() => {
+                    self.reasoning.selection(&next)
+                }
+                (Some(next), _) => chats.codex_model_pick(self.current, next)?,
+                (None, Some(pick)) => pick,
+                (None, None) => return Ok(()),
             };
             if effort_only && let Some(id) = self.current {
                 chats.pick_effort(id, &pick)?;
@@ -201,11 +269,7 @@ impl Chat {
                 self.reasoning = Reasoning::default();
             }
             self.model = model;
-        } else if let Some(effort) = effort {
-            let pick = Selection {
-                model: self.model.clone(),
-                effort,
-            };
+        } else if let Some(pick) = effort {
             if let Some(id) = self.current {
                 sessions.chats()?.pick_effort(id, &pick)?;
             }
@@ -339,6 +403,7 @@ mod tests {
         let saved = Selection {
             model: Some("gpt-5.6-sol".into()),
             effort: Some("ultra".into()),
+            fast: false,
         };
         chats.pick_codex(None, &saved)?;
         let mut draft = Chat::default();

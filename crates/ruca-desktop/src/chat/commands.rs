@@ -14,10 +14,11 @@ pub(super) enum Action {
     Plan,
     Mcp,
     Resume,
+    Fork,
 }
 
 /// What Ruca answers itself, by name.
-const OWN: [(&str, Action); 9] = [
+const OWN: [(&str, Action); 10] = [
     ("new", Action::New),
     ("model", Action::Model),
     ("effort", Action::Effort),
@@ -27,6 +28,7 @@ const OWN: [(&str, Action); 9] = [
     ("plan", Action::Plan),
     ("mcp", Action::Mcp),
     ("resume", Action::Resume),
+    ("fork", Action::Fork),
 ];
 
 pub(super) struct Row {
@@ -76,6 +78,7 @@ impl Chat {
         let model = self.model.as_deref();
         let efforts = match agent {
             Provider::Codex => !ruca_sessions::chat::codex::efforts(model).is_empty(),
+            Provider::Claude => true,
             Provider::Copilot => model.is_some(),
             _ => false,
         };
@@ -114,6 +117,8 @@ impl Chat {
         let mcp = open && mcp_tray::told_by(agent);
         add(mcp, "mcp", "Show MCP servers");
         add(true, "resume", "Open Agent Session History");
+        let fork = open && self.rewind.offered;
+        add(fork, "fork", "Fork this chat from its latest response");
         rows
     }
 
@@ -130,11 +135,15 @@ impl Chat {
         let (name, action) = OWN.into_iter().find(|(own, _)| *own == name)?;
         // An option Ruca does not have for this agent may still be one of the agent's.
         let known = match action {
-            Action::Effort => matches!(agent, Provider::Codex | Provider::Copilot),
+            Action::Effort => matches!(
+                agent,
+                Provider::Codex | Provider::Claude | Provider::Copilot
+            ),
             Action::Permissions => agent != Provider::OpenCode,
             Action::Model => takes_model(agent),
             Action::Plan => agent == Provider::Claude,
             Action::Mcp => mcp_tray::told_by(agent),
+            Action::Fork => matches!(agent, Provider::Claude | Provider::Codex),
             _ => true,
         };
         known.then(|| (name, action, rest.trim().to_owned()))
@@ -179,9 +188,23 @@ impl Chat {
             self.error = Some("Go to the latest message, then send /clear again.".to_owned());
             return true;
         }
+        let reply = seen.and(self.latest_reply());
+        if action == Action::Fork && reply.is_none() {
+            self.error = Some(if seen.is_none() && !self.turns.is_empty() {
+                "Go to the latest message, then send /fork again.".to_owned()
+            } else {
+                "There's no response to fork yet.".to_owned()
+            });
+            return true;
+        }
         self.recovery.clear();
         self.prompt.clear();
         match action {
+            Action::Fork => {
+                if let Some(turn) = reply {
+                    self.fork_from(ctx, sessions, turn);
+                }
+            }
             Action::New => self.open_tab = Some(tabs::Open::New),
             Action::Resume => self.history = Some(rest),
             Action::Clear => self.clear_context(ctx, sessions, seen),

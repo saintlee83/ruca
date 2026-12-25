@@ -112,8 +112,8 @@ fn a_new_agent_starts_fresh_and_every_conversation_keeps_the_one_it_has() -> io:
     edit.role = role("Reviewer");
     edit.settings = Settings {
         model: Some("gemini-2.5-pro".into()),
-        effort: None,
         permission: Some("accept-edits".into()),
+        ..Default::default()
     };
     let shown = chats.review_bot_agent(&edit)?;
     assert_eq!(
@@ -188,6 +188,7 @@ fn an_unused_home_chat_goes_to_the_new_agent_with_the_permission_chosen_in_it() 
     let pick = codex::Selection {
         model: Some("gpt-5.6-terra".into()),
         effort: Some("high".into()),
+        fast: false,
     };
     chats.change_options(home, Some(pick.model.clone()), None, Some(&pick))?;
     chats.set_permission(home, Some("ask"))?;

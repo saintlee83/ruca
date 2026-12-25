@@ -123,6 +123,9 @@ impl Switch {
         if was.effort.is_some() && now.effort.is_none() {
             lines.push("Its reasoning effort goes back to the default.".into());
         }
+        if was.fast && !now.fast {
+            lines.push("Its fast mode is turned off.".into());
+        }
         if was
             .permission
             .as_deref()

@@ -3,6 +3,7 @@
 //! and what it showed are told; neither the tool's name nor its input.
 use super::super::{
     edits::{self, Edit, Kind, Outcome},
+    outputs::{self, Output},
     steps::{self, Step},
 };
 use serde_json::Value;
@@ -20,7 +21,8 @@ struct Call {
     /// The one file it is at. A call over several is told by its title.
     file: Option<String>,
     output: Option<String>,
-    /// The pictures it showed last, which are kept once it ended.
+    /// All of that and the pictures it showed last, which are kept once it ended.
+    all: Option<Output>,
     gave: Vec<String>,
     edit: Option<Edit>,
 }
@@ -50,6 +52,7 @@ impl Calls {
         let before = before.cloned();
         let mut call = self.0.remove(id).unwrap_or_default();
         call.update(update, failed == Some(true));
+        let told = call.step(failed);
         let step = Step {
             id: Some(id.to_owned()),
             started_ms: match &before {
@@ -63,7 +66,11 @@ impl Calls {
                 Some(_) => std::mem::take(&mut call.gave),
                 None => vec![],
             },
-            ..call.step(failed)
+            all: match (failed, &told.output) {
+                (Some(_), Some(_)) => call.all.take(),
+                _ => None,
+            },
+            ..told
         };
         let changed = before.as_ref() != Some(&step);
         if changed && !steps::merge(kept, vec![step]) {
@@ -94,7 +101,7 @@ impl Call {
         if let Some(content) = update["content"].as_array() {
             self.gave = steps::pictures(&update["content"]);
             let text = content.iter().filter_map(|p| p["content"]["text"].as_str());
-            self.output = steps::output(&text.collect::<Vec<_>>().join("\n"));
+            (self.output, self.all) = outputs::printed(&text.collect::<Vec<_>>().join("\n"));
             // The words of a failure stand in place of the diff, but it is still that file's edit.
             let told = content.iter().find_map(edit);
             if told.is_some() || !failed {

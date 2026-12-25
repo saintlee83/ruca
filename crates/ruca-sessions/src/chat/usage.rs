@@ -1,7 +1,7 @@
 //! Numeric usage reported by successful native provider turns. Counters
 //! retain provider semantics, so cached and reasoning tokens are never
 //! added to input or output totals a second time.
-use super::{Chats, Connection, Provider, Uuid, db_err, invalid, now, params};
+use super::{Chats, Connection, Provider, Uuid, db_err, invalid, now, params, rewind::COPIED};
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path::Path};
@@ -210,7 +210,7 @@ impl Chats {
               CASE WHEN count(u.cached)=count(u.session) THEN sum(u.cached) END,
               CASE WHEN count(u.written)=count(u.session) THEN sum(u.written) END,
               CASE WHEN count(u.reasoning)=count(u.session) THEN sum(u.reasoning) END
-            FROM chats c JOIN (SELECT session,chat,created,state FROM turns
+            FROM chats c JOIN (SELECT session,chat,created,state FROM turns t WHERE NOT {COPIED}
                 UNION ALL SELECT session,chat,created,'completed' FROM chat_rewound_turns) t ON t.chat=c.id
               LEFT JOIN usage u ON u.session=t.session
             WHERE c.cwd=?1 AND t.created BETWEEN ?2 AND ?3 AND t.state='completed'

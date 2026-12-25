@@ -7,7 +7,7 @@ use crate::private;
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
     fs,
@@ -229,6 +229,15 @@ impl Chats {
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)
         };
         let Ok(stored) = stored() else { return };
+        // Read after those: a fork has claimed its files before the old chat can lose them.
+        let forks = self
+            .db
+            .prepare("SELECT from_id FROM chat_fork_files")
+            .and_then(|mut q| {
+                q.query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<HashSet<String>>>()
+            });
+        let Ok(forks) = forks else { return };
         let day_ago = now().saturating_sub(24 * 3600 * 1000);
         for copy in copies {
             let name = copy.file_name();
@@ -240,7 +249,7 @@ impl Chats {
                 }
                 stored => stored.is_some(),
             };
-            if !kept {
+            if !kept && !forks.contains(id) {
                 let _ = fs::remove_dir_all(copy.path());
             }
         }
@@ -254,17 +263,25 @@ impl Chats {
     /// before. Codex reads everywhere in each of its sandboxes, and so does OpenCode 2 unless the
     /// user's own rules say otherwise. What is added here takes the place of nothing the user set.
     pub(super) fn grant_files(&self, cmd: &mut Command, agent: Provider, chat: Uuid) {
-        let Some(mut folder) = folder(&self.store.root, chat) else {
+        let Some(folder) = folder(&self.store.root, chat) else {
             return;
         };
         let has_files = Path::new(&folder).is_dir();
         match agent {
             // A message with the chat's first file can still be sent into this turn.
             Provider::Claude => {
-                if cfg!(windows) {
-                    folder = format!("/{}", folder.replace(':', "").replace('\\', "/"));
+                let forked = self.fork_files(chat).unwrap_or_default().into_iter();
+                let separator = std::path::MAIN_SEPARATOR;
+                let forked = forked.filter_map(|(chat, id)| {
+                    let chat = self::folder(&self.store.root, chat.parse().ok()?)?;
+                    Some(format!("{chat}{separator}{id}"))
+                });
+                for mut folder in std::iter::once(folder).chain(forked) {
+                    if cfg!(windows) {
+                        folder = format!("/{}", folder.replace(':', "").replace('\\', "/"));
+                    }
+                    cmd.arg("--allowedTools").arg(format!("Read(/{folder}/**)"));
                 }
-                cmd.arg("--allowedTools").arg(format!("Read(/{folder}/**)"));
             }
             Provider::Gemini if has_files => {
                 cmd.args(["--include-directories", &folder]);

@@ -315,6 +315,7 @@ fn a_run_of_a_bot_with_settings_is_sent_again_unless_the_bot_is_paused() -> io::
     let bot = register(&chats, temp.path())?;
     let mut settings = settings::Settings {
         model: Some("opus".into()),
+        fast: true,
         permission: Some("ask".into()),
         ..Default::default()
     };
@@ -329,6 +330,11 @@ fn a_run_of_a_bot_with_settings_is_sent_again_unless_the_bot_is_paused() -> io::
     chats.set_bot_settings(bot, &settings)?;
     assert!(chats.admit_run_again(&review).is_err());
     settings.model = Some("opus".into());
+    // Its bot's fast mode can have been turned off because of what it costs.
+    settings.fast = false;
+    chats.set_bot_settings(bot, &settings)?;
+    assert!(chats.admit_run_again(&review).is_err());
+    settings.fast = true;
     chats.set_bot_settings(bot, &settings)?;
     chats.pause_bot(bot, true)?;
     let refused = chats.admit_run_again(&review).unwrap_err().to_string();

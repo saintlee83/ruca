@@ -29,9 +29,13 @@ impl Made {
         if let Some(id) = kept {
             // The composer may have been set otherwise since the first try.
             if provider != Provider::Codex {
-                chats.options(id, Some(model), Some(None))?;
-                if let Some(pick) = reasoning.filter(|_| provider == Provider::Copilot) {
-                    chats.pick_effort(id, pick)?;
+                chats.options(id, Some(model.clone()), Some(None))?;
+                if matches!(provider, Provider::Claude | Provider::Copilot) {
+                    let none = Selection {
+                        model,
+                        ..Default::default()
+                    };
+                    chats.pick_effort(id, reasoning.unwrap_or(&none))?;
                 }
             } else {
                 // An untouched composer shows what the profile holds by now, as for a new chat.
@@ -55,7 +59,7 @@ impl Made {
         if model.is_some() {
             chats.options(id, Some(model), None)?;
         }
-        if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
+        if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some() || pick.fast) {
             chats.pick_effort(id, pick)?;
         }
         if permission.is_some() {
@@ -123,6 +127,7 @@ mod tests {
                 let pick = Selection {
                     model: model.clone(),
                     effort: effort.map(str::to_owned),
+                    fast: provider == Provider::Claude,
                 };
                 made.clone().chat(
                     &chats,
@@ -133,8 +138,9 @@ mod tests {
                     permission,
                 )
             };
-            // Only Copilot takes any level for any model.
-            let level = |effort| Some(effort).filter(|_| provider == Provider::Copilot);
+            // These take a level for any model.
+            let free = matches!(provider, Provider::Claude | Provider::Copilot);
+            let level = |effort| Some(effort).filter(|_| free);
             let first = open(provider, "one", level("high"), None)?;
             chats.options(first, None, Some(Some("Old goal".into())))?;
             let before = chats.list()?.len();
@@ -146,10 +152,19 @@ mod tests {
             assert_eq!(options.permission.as_deref(), Some("ask"));
             assert_eq!(options.goal, None);
             assert_eq!(options.reasoning_effort.as_deref(), level("low"));
+            assert_eq!(options.fast, provider == Provider::Claude);
+            if free {
+                // Nor of what was chosen for the same model before.
+                let model = Some("two".to_owned());
+                let retry = made.chat(&chats, root.path(), provider, model, None, None)?;
+                assert_eq!(retry, first);
+                let options = chats.options(first, None, None)?;
+                assert_eq!((options.reasoning_effort, options.fast), (None, false));
+            }
             if provider == Provider::Codex {
                 let elsewhere = Selection {
                     model: Some("gpt-5.6-sol".into()),
-                    effort: None,
+                    ..Default::default()
                 };
                 chats.pick_codex(None, &elsewhere)?;
                 let retry = made.chat(&chats, root.path(), provider, None, None, None)?;

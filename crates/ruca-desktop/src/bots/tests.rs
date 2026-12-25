@@ -948,3 +948,67 @@ fn the_editor_sets_what_a_bots_new_chats_start_with() -> io::Result<()> {
     assert_eq!((settings.model, settings.effort), (None, None));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_claude_bot_s_effort_and_fast_mode_are_for_its_model() -> io::Result<()> {
+    use crate::chat::{claude_choice::tests::claude, model_lists::stand_in};
+    use egui::accesskit::Role::{CheckBox, ComboBox};
+    use egui_kittest::kittest::NodeT;
+    let root = tempfile::tempdir()?;
+    let (mut h, a, ..) = setup(root.path())?;
+    let claude = claude(&root.path().join("claude"))?;
+    h.ctx.data_mut(|d| d.insert_temp(stand_in(), claude));
+    let ctx = h.ctx.clone();
+    let chats = h.state().sessions.chats()?;
+    let role = Role {
+        name: "Writer".into(),
+        purpose: "Write".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = chats.register_bot(&a, Provider::Claude, role)?;
+    let open = |h: &mut Window, picker: &str| {
+        h.get_by_role_and_label(ComboBox, picker).click();
+        h.run_steps(3);
+    };
+    h.state_mut().bot_action(&ctx, Ask::Edit(bot));
+    h.run_steps(4);
+    h.get_by_label("Role details").click();
+    h.run_steps(20);
+    open(&mut h, "Bot model");
+    h.get_by_label("Fable").click();
+    h.run_steps(3);
+    open(&mut h, "Reasoning effort");
+    wait(&mut h, |h| {
+        let fast = h.get_by_role_and_label(CheckBox, "Fast mode");
+        !fast.accesskit_node().is_disabled()
+    });
+    h.get_by_label("Fast mode").click();
+    h.run_steps(3);
+    open(&mut h, "Reasoning effort");
+    h.get_by_label("Max").click();
+    h.run_steps(3);
+    pressed(&mut h, "Save");
+    let saved = || io::Result::Ok(chats.bot(bot)?.settings);
+    let settings = saved()?;
+    assert_eq!(settings.model.as_deref(), Some("fable"));
+    assert_eq!(
+        (settings.effort.as_deref(), settings.fast),
+        (Some("max"), true)
+    );
+
+    h.state_mut().bot_action(&ctx, Ask::Edit(bot));
+    h.run_steps(4);
+    h.get_by_label("Role details").click();
+    h.run_steps(20);
+    open(&mut h, "Bot model");
+    h.get_by_label("Opus").click();
+    h.run_steps(3);
+    pressed(&mut h, "Save");
+    let settings = saved()?;
+    assert_eq!(settings.model.as_deref(), Some("opus"));
+    assert_eq!((settings.effort, settings.fast), (None, false));
+    Ok(())
+}

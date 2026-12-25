@@ -1,7 +1,7 @@
 //! OpenCode's tool calls. `run --format json` prints each once, when it ended, with when it began.
 //! OpenCode 2 keeps the tool's own metadata one level further in than OpenCode 1.
-use super::{Step, file_name, output, picture, pictures, step, tool};
-use crate::chat::{edits, opened_pulls, subagents};
+use super::{Step, file_name, picture, pictures, step, tool};
+use crate::chat::{edits, opened_pulls, outputs, subagents};
 use serde_json::Value;
 
 /// The steps one ended call reports.
@@ -55,9 +55,11 @@ fn call(name: &str, part: &Value) -> Option<Step> {
     let failed = error || exit.is_some_and(|code| code != 0);
     let mut gave = pictures(&state["attachments"]);
     gave.extend(pictures(&metadata["content"]));
+    let (output, all) = outputs::printed(said);
     Some(Step {
         id,
-        output: output(said),
+        output,
+        all,
         gave,
         failed,
         exit,
