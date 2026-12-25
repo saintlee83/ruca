@@ -56,7 +56,8 @@ impl Fixture {
         self.store.preview_force_removal(&self.project, &self.path)
     }
     fn delete(&self, shown: &ForcePlan) -> io::Result<Option<String>> {
-        self.store.force_remove_worktree(&self.project, shown)
+        self.store
+            .force_remove_worktree(&self.project, shown, || Ok(()))
     }
     fn refusal(&self) -> String {
         let error = self.show().err().expect("a refusal").to_string();
@@ -442,5 +443,52 @@ fn a_worktree_that_is_gone_is_not_called_kept_when_the_catalog_cannot_be_saved()
     fs::set_permissions(profile, fs::Permissions::from_mode(0o755))?;
     assert_eq!(deleted?.is_some(), held);
     assert!(!f.path.exists() && !f.listed()?);
+    Ok(())
+}
+
+#[test]
+fn a_program_that_runs_in_the_folder_does_not_fail_the_ordinary_deletion() -> io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    let f = fixture()?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    // It waits for more input in the folder, which Windows keeps for as long.
+    let mut reader = Command::new("git")
+        .current_dir(&f.path)
+        .args(["cat-file", "--batch-check"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut input = reader.stdin.take().unwrap();
+    writeln!(input, "HEAD")?;
+    let mut said = String::new();
+    BufReader::new(reader.stdout.take().unwrap()).read_line(&mut said)?;
+    assert!(said.starts_with(&head), "{said}");
+    let removed = f.store.remove_linked_worktree(&f.project, &f.path, &head);
+    drop(input);
+    reader.wait()?;
+    removed?;
+    assert!(!f.listed()?);
+    assert!(fs::read_dir(&f.path).map_or(true, |mut rows| cfg!(windows) && rows.next().is_none()));
+    Ok(())
+}
+
+#[test]
+fn what_comes_first_runs_only_when_no_git_works_in_the_worktree() -> io::Result<()> {
+    let f = fixture()?;
+    let (shown, profile) = (f.show()?, f.store.profile_dir());
+    let fetch = activity::begin_in(profile, &f.path)?;
+    let refused = f
+        .store
+        .force_remove_worktree(&f.project, &shown, || panic!("Git still works in it"));
+    assert!(refused.is_err());
+    drop(fetch);
+
+    let failed = f.store.force_remove_worktree(&f.project, &shown, || {
+        assert!(activity::try_exclusive(profile, &f.path).is_err());
+        Err(io::Error::other("a terminal goes on"))
+    });
+    let why = failed.unwrap_err().to_string();
+    assert_eq!(why, "Nothing was deleted: a terminal goes on");
+    assert!(f.path.join(".git").exists() && f.listed()?);
     Ok(())
 }

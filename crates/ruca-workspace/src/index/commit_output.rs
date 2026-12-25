@@ -1,4 +1,4 @@
-//! A failed hook may write its diagnosis to either stream. Drain both while
+//! Git or a failed hook may write its diagnosis to either stream. Drain both while
 //! Git runs, keeping a bounded amount without interrupting Git or its hooks.
 use std::{
     io::{self, Read},
@@ -40,7 +40,7 @@ pub(super) fn run(command: &mut Command) -> io::Result<String> {
         .collect::<Vec<_>>()
         .join("\n");
     Err(io::Error::other(if detail.is_empty() {
-        format!("Git commit failed ({status}).")
+        format!("Git failed ({status}).")
     } else {
         detail
     }))

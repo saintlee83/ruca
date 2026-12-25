@@ -210,6 +210,8 @@ fn an_answer_is_bounded_and_loses_its_hidden_characters() {
     };
     let one = parse(&found("Ship\u{202e}\u{e0041} it\nnow\u{1b}[31m", "Due")).unwrap();
     assert_eq!(one[0].title, "Ship it now [31m");
+    let told = parse(&format!("I'll look first.\n\n{}", found("Ship it", "Due"))).unwrap();
+    assert_eq!(told[0].title, "Ship it");
     let long = parse(&found(&"é".repeat(300), "Due")).unwrap();
     assert_eq!(long[0].title.chars().count(), 80);
     assert_eq!(parse(&found("\u{200b}", "Due")), Some(vec![]));

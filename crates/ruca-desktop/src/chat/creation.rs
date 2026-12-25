@@ -78,7 +78,7 @@ impl Chat {
         self.creation_queue = queued.clone();
         self.pending = Some(Pending {
             conversation: None,
-            typed: false,
+            typed: None,
             reply: None,
             request: Job::start(ctx, move || {
                 let workspace = target.delivery_path()?;
@@ -169,7 +169,7 @@ mod tests {
         let settle = |chat: &mut Chat, fails: bool| {
             chat.pending = Some(Pending {
                 conversation: None,
-                typed: true,
+                typed: Some(String::new()),
                 reply: None,
                 request: Job::start(&ctx, move || {
                     if fails {
