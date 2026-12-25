@@ -450,8 +450,12 @@ fn item(item: &Value) -> Option<Value> {
             json!({"type":"file_change","id":id,"status":status,"changes":changes})
         }
         "mcpToolCall" => {
-            json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"]})
+            json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"],
+                "result":{"content":item["result"]["content"]}})
         }
+        "imageGeneration" => json!({"type":"image_generation","id":id,"status":item["status"],
+            "failure":item["failure"],"result":item["result"],"saved_path":item["savedPath"]}),
+        "imageView" => json!({"type":"image_view","id":id,"path":item["path"]}),
         "webSearch" => json!({"type":"web_search","id":id,"query":item["query"]}),
         "reasoning" => {
             let summary = item["summary"].as_array().into_iter().flatten();

@@ -4,6 +4,7 @@
 pub mod editor;
 pub mod file;
 pub mod history;
+pub mod picture;
 
 use crate::{
     Changes,

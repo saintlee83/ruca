@@ -20,6 +20,11 @@ def finish(text):
          usage={"input_tokens": 1, "output_tokens": 2})
 
 
+def say(text, **more):
+    emit(type="assistant", **{"parent_tool_use_id": None, **more},
+         message={"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+
 def option(name):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
 
@@ -356,6 +361,21 @@ elif mode == "steer-idle":
     sys.exit(0)
 elif mode == "background":
     ask(1, "Bash", {"command": "echo late"}, agent_id="helper")
+elif mode == "words":
+    say("I'll look first.")
+    say("inside", parent_tool_use_id="toolu_1")
+    say("API Error: overloaded", error="server_error")
+    say("done")
+elif mode == "words-stop":
+    say("I'll look first.")
+    ask(1, "Bash", command)
+    reply()
+elif mode == "odd-lines":
+    print("A hook prints a line\n{ hook: 'an object' }\n" + '{"level":30,"msg":"a log"}', flush=True)
+    text = b'{"type":"assistant","session_id":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n'
+    sys.stdout.buffer.write(text % (thread.encode(), b"half \\ud83d"))
+    sys.stdout.buffer.write(text % (thread.encode(), b"byte \xff"))
+    sys.stdout.buffer.flush()
 finish("done")
 idle()
 if mode == "background":

@@ -159,16 +159,24 @@ pub fn stage_paths(worktree: &Path, paths: &[PathBuf], stage: bool) -> io::Resul
     Ok(())
 }
 
-/// Stage the worktree's tracked changes and its untracked, unignored paths, but not the links
-/// its project shares between worktrees.
-pub fn stage_worktree(store: &crate::Store, worktree: &Path) -> io::Result<()> {
+/// Stage the worktree's tracked changes and its untracked, unignored paths, or those of them in
+/// `only`, but not the links its project shares between worktrees.
+pub fn stage_worktree(
+    store: &crate::Store,
+    worktree: &Path,
+    only: Option<&[PathBuf]>,
+) -> io::Result<()> {
     let primary = git::primary_root(canonical_path(worktree)?).ok();
     let project = (store.list()?.into_iter()).find(|p| Some(&p.path) == primary.as_ref());
     let links = match project {
-        Some(project) => store.shared_link_paths(&project)?,
+        Some(project) => store.shared_link_paths(&project).map_err(|e| {
+            io::Error::other(format!(
+                "Nothing was staged. Could not read the project's shared links from its orca.yaml: {e}"
+            ))
+        })?,
         None => Default::default(),
     };
-    scoped::stage(worktree, true, &links)
+    scoped::stage(worktree, true, &links, only)
 }
 
 pub fn validate_commit_message(message: &str) -> io::Result<()> {

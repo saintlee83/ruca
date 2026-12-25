@@ -39,9 +39,8 @@ pub(crate) fn tool(name: &str) -> Option<std::path::PathBuf> {
 /// Checks this machine and the open workspace, as `ruca doctor` does.
 pub(crate) fn diagnose(workspace: Option<&Path>) -> Vec<Check> {
     use ruca_workspace::diagnostics;
-    let search = diagnostics::search_path().unwrap_or_default();
     let line = |status: &str, message: String| (status.to_owned(), message);
-    let mut checks = vec![match diagnostics::locate("git", &search) {
+    let mut checks = vec![match tool("git") {
         Some(path) => line("pass", format!("git found at {}.", path.display())),
         None => line(
             "fail",
@@ -699,6 +698,7 @@ impl Desktop {
             return;
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
+        let saving = self.saving_projects.iter().any(|s| s.of(&page.project));
         let mut visibility = None;
         // Orca reads the configs of the open workspace if it is one of the project's.
         let open_here = self.project.as_ref().map(|p| &p.path) == Some(&page.project.path);
@@ -716,7 +716,7 @@ impl Desktop {
         // Save stays in reach at the top of a long page.
         let save = ui
             .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let save = controls::primary_button(ui, true, "Save").clicked();
+                let save = controls::primary_button(ui, !saving, "Save").clicked();
                 if git && controls::ghost_button(ui, true, "Worktree visibility…").clicked() {
                     visibility = Some(page.project.clone());
                 }
@@ -937,7 +937,7 @@ impl Desktop {
         }
         if save && let Some(mut page) = self.settings_project.take() {
             self.error = self
-                .save_project_page(&mut page, true)
+                .save_project_page(ui.ctx(), &mut page, true)
                 .err()
                 .map(|e| e.to_string());
             self.settings_project = Some(page);
@@ -1120,7 +1120,7 @@ impl Desktop {
                                 );
                                 if response.clicked() {
                                     self.settings_pane = *pane;
-                                    self.leave_project_page();
+                                    self.leave_project_page(ui.ctx());
                                     self.settings_sub = None;
                                     self.plugins.close_page();
                                     self.settings_target = None;
@@ -1143,7 +1143,7 @@ impl Desktop {
                                     );
                                     if response.clicked() {
                                         self.settings_pane = *pane;
-                                        self.leave_project_page();
+                                        self.leave_project_page(ui.ctx());
                                         self.settings_sub = general::destination(*pane, setting);
                                         self.plugins.close_page();
                                         self.settings_target = Some(((*setting).to_owned(), None));
@@ -1214,7 +1214,7 @@ impl Desktop {
                             if response.clicked() {
                                 self.settings_target = None;
                                 self.settings_sub = None;
-                                self.open_project_page(project);
+                                self.open_project_page(ui.ctx(), project);
                             }
                             ui.add_space(4.0);
                         }

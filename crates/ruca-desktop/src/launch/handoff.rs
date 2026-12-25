@@ -162,14 +162,15 @@ impl Desktop {
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Agent");
-                        egui::ComboBox::from_id_salt("handoff-agent")
+                        let combo = egui::ComboBox::from_id_salt("handoff-agent")
                             .selected_text(flow.destination.unwrap_or("Unavailable"))
                             .width(185.)
                             .show_ui(ui, |ui| {
                                 for &id in &available {
                                     ui.selectable_value(&mut flow.destination, Some(id), id);
                                 }
-                            }).response.labelled_by(label.id);
+                            }).response;
+                        controls::label_combo(&combo, label.id);
                     });
                     if available.is_empty() {
                         ui.label(RichText::new("No other enabled agent can receive a prompt.").weak());

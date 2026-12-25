@@ -89,6 +89,21 @@ fn a_discard_removes_a_file_that_is_only_meant_to_be_added() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_discard_that_meets_a_conflict_changes_nothing() -> io::Result<()> {
+    let (_dir, repo, store) = conflicting()?;
+    let side = git(&repo, &["rev-parse", "side"]);
+    let merge = BranchAction::Merge {
+        commit: side.trim(),
+    };
+    change_branch(&repo, merge).unwrap_err();
+    fs::write(repo.join("new"), "text\n")?;
+    let refused = discard(&store, &repo, &paths(&["new", "file"])).unwrap_err();
+    assert!(refused.to_string().contains("in conflict"), "{refused}");
+    assert_eq!(fs::read_to_string(repo.join("new"))?, "text\n");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn names_only_windows_reserves_can_be_discarded_here() -> io::Result<()> {
@@ -103,15 +118,21 @@ fn names_only_windows_reserves_can_be_discarded_here() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_merge_stopped_by_a_conflict_says_so() -> io::Result<()> {
-    let (_dir, repo, _store) = repository()?;
+/// A repository on `main`, with a branch `side` that changed `file` differently.
+fn conflicting() -> io::Result<(tempfile::TempDir, PathBuf, Store)> {
+    let (dir, repo, store) = repository()?;
     git(&repo, &["switch", "-qc", "side"]);
     fs::write(repo.join("file"), "side\n")?;
     git(&repo, &["commit", "-qam", "side"]);
     git(&repo, &["switch", "-q", "main"]);
     fs::write(repo.join("file"), "main\n")?;
     git(&repo, &["commit", "-qam", "main"]);
+    Ok((dir, repo, store))
+}
+
+#[test]
+fn a_merge_or_a_rebase_stopped_by_a_conflict_says_where() -> io::Result<()> {
+    let (_dir, repo, _store) = conflicting()?;
     let side = git(&repo, &["rev-parse", "side"]);
     let merge = BranchAction::Merge {
         commit: side.trim(),
@@ -119,6 +140,14 @@ fn a_merge_stopped_by_a_conflict_says_so() -> io::Result<()> {
     let stopped = change_branch(&repo, merge).unwrap_err().to_string();
     assert!(
         stopped.contains("Merge conflict in file") && stopped.contains("fix conflicts"),
+        "{stopped}"
+    );
+    git(&repo, &["merge", "--abort"]);
+    // A rebase says the file on one stream and what to do on the other.
+    let rebase = BranchAction::Rebase { base: side.trim() };
+    let stopped = change_branch(&repo, rebase).unwrap_err().to_string();
+    assert!(
+        stopped.contains("Merge conflict in file") && stopped.contains("could not apply"),
         "{stopped}"
     );
     Ok(())
@@ -138,7 +167,10 @@ fn staging_everything_leaves_the_project_s_shared_links_out() -> io::Result<()> 
     std::os::unix::fs::symlink(repo.join("deps"), side.join("deps"))?;
     fs::write(side.join("new"), "text\n")?;
     fs::write(side.join("file"), "edited\n")?;
-    ruca_workspace::index::stage_worktree(&store, &side)?;
+    // Naming the listed files, as a filter or a folder does, leaves the link out just the same.
+    ruca_workspace::index::stage_worktree(&store, &side, Some(&paths(&["new", "deps"])))?;
+    assert_eq!(git(&side, &["diff", "--cached", "--name-only"]), "new\n");
+    ruca_workspace::index::stage_worktree(&store, &side, None)?;
     assert_eq!(
         git(&side, &["diff", "--cached", "--name-only"]),
         "file\nnew\n"

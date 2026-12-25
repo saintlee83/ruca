@@ -427,7 +427,8 @@ impl Entry {
 enum Op {
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
-    StageAll,
+    /// Everything, or these files, without the links the project shares between worktrees.
+    StageAll(Option<Vec<PathBuf>>),
     /// Settles the conflict of one path by what is kept of it.
     Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
@@ -808,20 +809,25 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
         (out.status.success() && !text.is_empty()).then_some(text)
     };
     let commit = |name: &str| git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
-    let name = pinned
-        .or_else(|| git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]))
-        .or_else(|| {
-            [
-                "refs/remotes/origin/main",
-                "refs/remotes/origin/master",
-                "refs/heads/main",
-                "refs/heads/master",
-            ]
-            .into_iter()
-            .find(|name| commit(name).is_some())
-            .map(str::to_owned)
-        })
-        .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
+    let automatic = || {
+        // Left behind when the default branch was renamed on the remote, it names nothing.
+        git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            .filter(|name| commit(name).is_some())
+            .or_else(|| {
+                [
+                    "refs/remotes/origin/main",
+                    "refs/remotes/origin/master",
+                    "refs/heads/main",
+                    "refs/heads/master",
+                ]
+                .into_iter()
+                .find(|name| commit(name).is_some())
+                .map(str::to_owned)
+            })
+            .ok_or_else(|| io::Error::other("No base branch to rebase onto."))
+    };
+    let chosen = pinned.is_some();
+    let mut name = pinned.map_or_else(automatic, Ok)?;
     // A remote's name may itself hold a slash.
     let remotes = git(&["remote"]).unwrap_or_default();
     let remote = name.strip_prefix("refs/remotes/").and_then(|rest| {
@@ -830,10 +836,18 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
     });
     if let Some(remote) = remote {
         transfer(path, Operation::Fetch, Some(remote), None)?;
+        // The fetch drops a default branch that was renamed since the last one.
+        if !chosen {
+            name = automatic()?;
+        }
     }
-    let commit =
-        commit(&name).ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
-    Ok((base_ref::short(&name).to_owned(), commit))
+    let short = base_ref::short(&name).to_owned();
+    let commit = commit(&name).ok_or_else(|| {
+        io::Error::other(format!(
+            "The base branch {short} no longer exists. Choose another with Change Base Ref."
+        ))
+    })?;
+    Ok((short, commit))
 }
 
 /// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
@@ -1304,8 +1318,9 @@ impl Review {
             let result = match op {
                 Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
                 Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
-                Op::StageAll => {
-                    ruca_workspace::index::stage_worktree(&store, &path).map(|()| String::new())
+                Op::StageAll(only) => {
+                    ruca_workspace::index::stage_worktree(&store, &path, only.as_deref())
+                        .map(|()| String::new())
                 }
                 Op::Resolve(file, resolution) => {
                     ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
@@ -1873,7 +1888,7 @@ impl Review {
                                         .weak(),
                                     );
                                     if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
-                                        request = Some(Op::StageAll);
+                                        request = Some(Op::StageAll(None));
                                     }
                                 }
                                 status
@@ -2248,11 +2263,9 @@ impl Review {
                                     .clicked()
                                 {
                                     // A filter hides files, and what is hidden stays as it is.
-                                    request = Some(if wanted.is_empty() {
-                                        Op::StageAll
-                                    } else {
-                                        Op::Stage(entries.iter().flat_map(Entry::paths).collect())
-                                    });
+                                    request = Some(Op::StageAll((!wanted.is_empty()).then(|| {
+                                        entries.iter().flat_map(Entry::paths).collect()
+                                    })));
                                 }
                                 // Orca's Discard all, asked first.
                                 if entries.iter().any(|e| self.submodules.discardable(e))
@@ -2275,7 +2288,7 @@ impl Review {
                                 if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
                                     last_folder = Some(folder);
                                     let rect = Self::folder_row(ui, folder, fill, &p);
-                                    if ui.rect_contains_pointer(rect) && !working {
+                                    if crate::focus::within(ui, rect) && !working {
                                         let within = format!("{folder}/");
                                         let rows = || entries.iter().filter(|e| e.path.starts_with(&within));
                                         let inside: Vec<PathBuf> = rows().flat_map(Entry::paths).collect();
@@ -2293,7 +2306,7 @@ impl Review {
                                             }
                                         } else if title != "Conflicts" {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
-                                                request = Some(Op::Stage(inside));
+                                                request = Some(Op::StageAll(Some(inside)));
                                             }
                                             if rows().any(|e| self.submodules.discardable(e))
                                                 && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
@@ -2345,8 +2358,8 @@ impl Review {
                                 } else {
                                     left
                                 };
-                                // The row's own actions appear while the pointer is on it.
-                                let hot = ui.rect_contains_pointer(rect);
+                                // The row's own actions appear while the pointer or the keyboard is on it.
+                                let hot = crate::focus::within(ui, rect);
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
@@ -2822,17 +2835,29 @@ impl Review {
                     // patch while a range note is being written. Preserve its
                     // composer only if the owner and all bytes still match.
                     let mut view = match previous {
-                        Some(old)
+                        Some(mut old)
                             if !old.truncated
                                 && !data.truncated
                                 && old.view.matches_patch(&data.text) =>
                         {
+                            old.view.reread_pictures();
                             old.view
                         }
                         previous => {
                             let mut view = DiffView::new(data.text.clone());
-                            if let Some(old) = previous {
+                            view.compare_pictures(
+                                worktree,
+                                &match (self.view, &self.diff.revision) {
+                                    (ChangeView::Staged, _) => file::Source::Staged,
+                                    (_, Some(revision)) if self.committed_only => {
+                                        file::Source::Committed(revision.clone())
+                                    }
+                                    _ => file::Source::Unstaged,
+                                },
+                            );
+                            if let Some(mut old) = previous {
                                 view.restore_sections(&old.view, old.truncated, data.truncated);
+                                view.keep_pictures(&mut old.view);
                             } else if let Some(old) = left
                                 .filter(DiffView::noting)
                                 .or_else(|| self.noted.remove(worktree))
@@ -3506,3 +3531,6 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
+
+#[cfg(test)]
+mod picture_tests;
