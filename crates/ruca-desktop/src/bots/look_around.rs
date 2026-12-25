@@ -189,7 +189,7 @@ impl Looking {
             let mut every = look.every;
             ui.add_enabled_ui(free, |ui| {
                 let caption = ui.label("How often");
-                egui::ComboBox::from_id_salt(("look-around", id))
+                let combo = egui::ComboBox::from_id_salt(("look-around", id))
                     .selected_text(every.map_or("Another schedule", times))
                     .width(ui.available_width().min(260.))
                     .truncate()
@@ -198,8 +198,8 @@ impl Looking {
                             ui.selectable_value(&mut every, Some(choice), times(choice));
                         }
                     })
-                    .response
-                    .labelled_by(caption.id);
+                    .response;
+                controls::label_combo(&combo, caption.id);
             });
             if every != look.every {
                 self.write(ui.ctx(), sessions, move |chats| {

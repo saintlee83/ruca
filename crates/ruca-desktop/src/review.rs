@@ -2207,7 +2207,7 @@ impl Review {
                                 if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
                                     last_folder = Some(folder);
                                     let rect = Self::folder_row(ui, folder, fill, &p);
-                                    if ui.rect_contains_pointer(rect) && !working {
+                                    if crate::focus::within(ui, rect) && !working {
                                         let inside: Vec<PathBuf> = entries
                                             .iter()
                                             .filter(|e| e.path.starts_with(&format!("{folder}/")))
@@ -2274,8 +2274,8 @@ impl Review {
                                 } else {
                                     left
                                 };
-                                // The row's own actions appear while the pointer is on it.
-                                let hot = ui.rect_contains_pointer(rect);
+                                // The row's own actions appear while the pointer or the keyboard is on it.
+                                let hot = crate::focus::within(ui, rect);
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
