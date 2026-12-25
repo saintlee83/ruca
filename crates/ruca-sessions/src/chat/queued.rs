@@ -1,6 +1,6 @@
 use super::{
     Admission, Chats, Connection, OptionalExtension, PROMPT_LIMIT, StillCurrent, Uuid, db_err,
-    invalid, now, params,
+    files, invalid, mentions, now, params,
 };
 use serde::{Deserialize, Serialize};
 mod background;
@@ -43,6 +43,7 @@ impl std::str::FromStr for BatchItem {
 pub struct Queued {
     pub id: Uuid,
     pub revision: u32,
+    #[serde(serialize_with = "super::mentions::serialize")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
@@ -352,6 +353,7 @@ impl Chats {
         revision.checked_add(1).ok_or_else(changed)
     }
 
+    /// Saves another text, or deletes the message for none. Files it no longer has go too.
     pub fn queue_edit(
         &self,
         chat: Uuid,
@@ -359,18 +361,53 @@ impl Chats {
         revision: u32,
         prompt: Option<String>,
     ) -> io::Result<()> {
+        let files = self.change_queued(chat, id, revision, prompt)?;
+        self.discard_unused_attachments(chat, files);
+        Ok(())
+    }
+
+    /// Deletes a message at once. Its attachments can be large, and the caller discards them.
+    pub fn queue_delete(&self, chat: Uuid, id: Uuid, revision: u32) -> io::Result<()> {
+        self.change_queued(chat, id, revision, None).map(drop)
+    }
+
+    /// The files that the message had before and has no more.
+    fn change_queued(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        revision: u32,
+        prompt: Option<String>,
+    ) -> io::Result<Vec<Uuid>> {
+        let (owner, item) = (chat.to_string(), id.to_string());
+        let which = params![owner, item, revision];
+        let old: Option<String> = self
+            .db
+            .query_row(
+                "SELECT prompt FROM chat_prompts WHERE chat=? AND id=? AND revision=?",
+                which,
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let old = old.unwrap_or_default();
+        let prompt = prompt.map(|text| mentions::kept(&old, text));
+        let mut files = files::split(&old).1;
+        if let Some(text) = &prompt {
+            files.retain(|file| !text.contains(&file.id.to_string()));
+        }
         let changed=if let Some(text)=prompt{
             validate(&text)?;
             self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,chat.to_string(),id.to_string(),revision])
         }else{
-            self.db.execute("DELETE FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",params![chat.to_string(),id.to_string(),revision])
+            self.db.execute("DELETE FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",which)
         }.map_err(holds::edit_error)?;
         if changed != 1 {
             return Err(invalid(
                 "Queued prompt changed, was sent, or belongs to another chat",
             ));
         }
-        Ok(())
+        Ok(files.into_iter().map(|file| file.id).collect())
     }
     pub(super) fn queue_receipt(&self, chat: Uuid, id: Uuid) -> io::Result<Option<u64>> {
         let direct = self

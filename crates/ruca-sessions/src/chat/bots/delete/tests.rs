@@ -206,7 +206,10 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
     f.turn(run, "completed");
     let named = chats.chat_title(review)?;
     assert!(!named.editable);
-    chats.queue_add(home, "Later".into())?;
+    let id = attachments::store(&chats.db, home, "a.pdf", b"a")?;
+    let file = chats.lay_file(home, id)?;
+    let line = crate::chat::files::notes(std::slice::from_ref(&file));
+    chats.queue_add(home, format!("Later{line}"))?;
     chats.db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_usage_limits(session TEXT PRIMARY KEY, resets INTEGER, auto INTEGER NOT NULL DEFAULT 0)",
     ).map_err(db_err)?;
@@ -298,6 +301,7 @@ fn a_bot_goes_with_all_it_holds_and_leaves_its_chats_and_the_other_bot_alone() -
         assert!(chats.independent_chat(chat)?);
     }
     assert!(chats.queue_list(home)?.is_empty());
+    assert!(chats.attachments(home)?.is_empty() && !Path::new(&file.path).exists());
     assert_eq!(f.count("SELECT auto FROM chat_usage_limits"), 3);
     assert_eq!(
         f.count("SELECT count(*) FROM chat_prompt_cache WHERE requested IS NOT NULL"),

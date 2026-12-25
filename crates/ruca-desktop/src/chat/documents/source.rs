@@ -4,7 +4,10 @@
 
 use super::{Destination, Text};
 use crate::{
-    chat::{hidden, pictures::media::local},
+    chat::{
+        hidden,
+        pictures::{self, media::local},
+    },
     image_decode::Revision,
 };
 use cap_std::fs::Dir;
@@ -12,7 +15,8 @@ use ruca_sessions::{
     Uuid,
     chat::{
         Chats,
-        attachments::{CHUNK, READ_CHUNK},
+        attachments::{CHUNK, MAX_BYTES, READ_CHUNK},
+        files,
     },
 };
 use std::{
@@ -36,6 +40,12 @@ pub(super) enum Source {
         id: Uuid,
         text: Arc<str>,
     },
+    /// A file of a message that came back into the composer.
+    Kept {
+        id: Uuid,
+        name: String,
+        bytes: Arc<[u8]>,
+    },
 }
 
 #[derive(Clone)]
@@ -48,6 +58,22 @@ pub(super) enum Permission {
         text: Arc<str>,
         stamp: Option<Arc<Revision>>,
     },
+    /// The chat keeps a copy, which the agent opens with its own tools.
+    Copy {
+        size: u64,
+        stamp: Option<Arc<Revision>>,
+    },
+}
+
+/// Whether the disk takes `size` more bytes of files.
+pub(super) fn fits(size: u64, room: u64) -> io::Result<()> {
+    if size > room {
+        return Err(io::Error::other(format!(
+            "The disk is nearly full: {} is left for attachments. Free up disk space, or attach a smaller file.",
+            files::size(room)
+        )));
+    }
+    Ok(())
 }
 
 pub(super) struct Review {
@@ -154,9 +180,14 @@ impl Source {
             Self::Workspace(file) | Self::External(file) => {
                 file.file_name().and_then(|s| s.to_str()).unwrap_or("file")
             }
-            Self::Stored { name, .. } => name,
+            Self::Stored { name, .. } | Self::Kept { name, .. } => name,
             Self::Pasted { .. } => "Pasted text",
         }
+    }
+
+    /// Whether it is held here and belongs to the draft, wherever that goes.
+    pub fn is_held(&self) -> bool {
+        matches!(self, Self::Pasted { .. } | Self::Kept { .. })
     }
 
     pub fn token(&self) -> Option<String> {
@@ -191,7 +222,7 @@ impl Source {
                     .map_err(|_| refused())?;
                 Ok((dir, Path::new(file.file_name().ok_or_else(refused)?)))
             }
-            Self::Stored { .. } | Self::Pasted { .. } => Err(refused()),
+            Self::Stored { .. } | Self::Pasted { .. } | Self::Kept { .. } => Err(refused()),
         }
     }
 
@@ -212,6 +243,48 @@ impl Source {
         Ok(Permission::Reference {
             token: self.token().ok_or_else(refused)?,
             stamp: Arc::new(self.inspect_reference(root)?),
+        })
+    }
+
+    /// Looks at the file only. It is read as the message is sent.
+    pub fn copy(&self, room: u64) -> io::Result<Permission> {
+        let (dir, path) = self.file(None)?;
+        let stamp = Revision::read(&dir, path).ok_or_else(refused)?;
+        let file = local::regular(&dir, path).map_err(|_| refused())?;
+        let size = file.metadata()?.len();
+        if size > MAX_BYTES {
+            return Err(io::Error::other("Choose files up to 50 MB."));
+        }
+        fits(size, room)?;
+        Ok(Permission::Copy {
+            size,
+            stamp: Some(Arc::new(stamp)),
+        })
+    }
+
+    /// The bytes that were agreed to, and never more than those.
+    pub fn copied(&self, size: u64, stamp: Option<&Revision>) -> io::Result<pictures::File> {
+        let bytes = if let Self::Kept { bytes, .. } = self {
+            bytes.clone()
+        } else {
+            let changed = || {
+                io::Error::other("An attached file changed. Attach the copy again before sending.")
+            };
+            let (dir, path) = self.file(None)?;
+            let same = || Revision::read(&dir, path).as_ref() == stamp;
+            if !same() {
+                return Err(changed());
+            }
+            let bytes = local::read(&dir, path, size as usize).map_err(|_| changed())?;
+            if bytes.len() as u64 != size || !same() {
+                return Err(changed());
+            }
+            bytes.into()
+        };
+        Ok(pictures::File {
+            name: files::name(self.name()),
+            bytes,
+            existing: 0,
         })
     }
 
@@ -254,8 +327,8 @@ impl Source {
         current: Option<Uuid>,
         root: Option<&Dir>,
     ) -> io::Result<()> {
-        // A paste is its own copy: nothing on disk can have changed under it.
-        if matches!(self, Self::Pasted { .. }) {
+        // What is held is its own copy: nothing on disk can have changed under it.
+        if self.is_held() {
             return Ok(());
         }
         match permission {
@@ -267,6 +340,8 @@ impl Source {
                     ));
                 }
             }
+            // `copied` has done it.
+            Permission::Copy { .. } => {}
             Permission::Contents { text, stamp } => {
                 if let Some(expected) = stamp {
                     let (dir, file) = self.file(root)?;

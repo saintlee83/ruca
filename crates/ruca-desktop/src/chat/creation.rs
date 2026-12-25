@@ -5,7 +5,7 @@ use ruca_sessions::chat::{Chats, codex::Selection};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The chat the first message made, kept until that message is in: when its turn could not
-/// start, a second try goes to the same chat.
+/// start, a second try goes to the same chat. One that got no turn at all is removed.
 #[derive(Clone, Default)]
 pub(super) struct Made(Arc<Mutex<Option<Uuid>>>);
 
@@ -62,6 +62,12 @@ impl Made {
             chats.set_permission(id, permission)?;
         }
         Ok(id)
+    }
+
+    pub fn discard_unsent(&self, chats: &Chats) {
+        if let Some(id) = *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = chats.discard_unsent(id);
+        }
     }
 }
 
@@ -182,7 +188,7 @@ mod tests {
             while chat.pending.is_some() {
                 assert!(Instant::now() < until);
                 std::thread::sleep(Duration::from_millis(5));
-                chat.poll_send();
+                chat.poll_send(&ctx);
             }
         };
         *chat.made.0.lock().unwrap() = Some(id);

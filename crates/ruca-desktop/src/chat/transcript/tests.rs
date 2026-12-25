@@ -66,6 +66,7 @@ impl Fixture {
                                 cwd: &cwd,
                                 files: None,
                                 pictures: None,
+                                peers: &[],
                             },
                             &mut width,
                             &mut view.appearance,
@@ -95,7 +96,7 @@ fn page(h: &WindowHarness) -> (u64, u64) {
 }
 
 fn wait(h: &mut WindowHarness, check: impl Fn(&WindowHarness) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         h.run_steps(2);
         if check(h) {

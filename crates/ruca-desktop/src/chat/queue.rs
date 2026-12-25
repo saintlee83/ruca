@@ -4,6 +4,7 @@ use super::{
     Chat, Icon, Job, Pending, Queued, Quote, Store, Uuid, controls, egui, io, reply, steers,
 };
 use egui::{Align, Layout, RichText};
+use ruca_sessions::chat::files::split;
 pub(super) use ruca_sessions::chat::queued::Steerable;
 use ruca_sessions::chat::queued::{
     BatchItem, Delivery, EditAction, EditHold, QueueReview, Upcoming,
@@ -158,7 +159,8 @@ impl State {
             return ui
                 .horizontal_wrapped(|ui| {
                     if ui.small_button("Copy edit").clicked() {
-                        crate::toast::copy(ui.ctx(), edit.message(), "edit");
+                        let edited = edit.message();
+                        crate::toast::copy(ui.ctx(), super::as_shown(&edited), "edit");
                     }
                     ui.small_button("Discard edit")
                         .clicked()
@@ -234,7 +236,7 @@ impl State {
                             }
                             return;
                         }
-                        let (quote, body) = Quote::split(&queued.prompt);
+                        let (quote, body) = Quote::split(super::split_mentions(&queued.prompt).0);
                         if let Some(quote) = quote {
                             reply::summary(ui, &quote);
                         }
@@ -298,6 +300,22 @@ impl State {
     }
 }
 
+/// Lets go of what these deleted messages had with them.
+pub(super) fn discard(ctx: &egui::Context, sessions: &Store, chat: Uuid, rows: &[Queued]) {
+    let files = rows.iter().flat_map(|row| split(&row.prompt).1);
+    let mut ids: Vec<_> = files.map(|file| file.id).collect();
+    ids.extend(rows.iter().flat_map(|row| &row.image_attachments));
+    if ids.is_empty() {
+        return;
+    }
+    let sessions = sessions.clone();
+    // Nobody waits for it. A file that a quit leaves behind goes a day later.
+    drop(Job::start(ctx, move || {
+        sessions.chats()?.discard_unused_attachments(chat, ids);
+        Ok(())
+    }));
+}
+
 impl Chat {
     pub(super) fn queue_action(
         &mut self,
@@ -320,7 +338,7 @@ impl Chat {
                 self.editing = Some(edit);
             }
             Action::Cancel => self.editing = None,
-            Action::Delete(index) => return self.unqueue(sessions, index),
+            Action::Delete(index) => return self.unqueue(ctx, sessions, index),
             Action::Save => {
                 let edit = self.editing.as_mut().ok_or_else(changed)?;
                 let message = edit.message();
@@ -335,7 +353,7 @@ impl Chat {
                 sessions
                     .chats()?
                     .clear_reviewed_queue(chat, &delivery.ok_or_else(changed)?.version)?;
-                self.queued.clear();
+                discard(ctx, sessions, chat, &std::mem::take(&mut self.queued));
                 self.stalled = false;
             }
             Action::Pause(paused) => {
@@ -413,7 +431,8 @@ impl Chat {
     ) {
         let Some(chat) = self.current else { return };
         // A test's worker would be the test binary, so a test only sees what would be sent.
-        if cfg!(test) {
+        let refused = || super::sending::not_in_cli(&sessions.chats()?, chat);
+        if cfg!(test) && refused().is_ok() {
             ctx.data_mut(|d| {
                 d.get_temp_mut_or_default::<Vec<(Uuid, bool)>>("sent-queued".into())
                     .push((item.id, asked))
@@ -428,6 +447,7 @@ impl Chat {
             request: Job::start(ctx, move || {
                 let worker = std::env::current_exe()?;
                 let chats = sessions.chats()?.attended();
+                super::sending::not_in_cli(&chats, chat)?;
                 let sent = if asked {
                     chats
                         .queue_send(chat, item.id, item.revision, &worker)
@@ -543,6 +563,7 @@ mod tests {
                         cwd: &cwd,
                         files: None,
                         pictures: None,
+                        peers: &[],
                         drafts: None,
                         changed_files: true,
                         behavior: Behavior {

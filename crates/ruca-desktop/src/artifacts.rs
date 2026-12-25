@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 use preview::Document;
 pub(crate) use reader::Reader;
 use ruca_artifacts::{Artifacts, MAX_BYTES, MAX_CHUNK, Metadata};
+use ruca_sessions::chat::files::size;
 use std::{
     collections::BTreeMap,
     io,
@@ -128,14 +129,6 @@ fn kind_name(content_type: &str) -> &'static str {
         "text/html" => "HTML",
         "text/markdown" => "Markdown",
         _ => "Text",
-    }
-}
-
-fn size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)),
-        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / 1024.),
-        b => format!("{b} B"),
     }
 }
 

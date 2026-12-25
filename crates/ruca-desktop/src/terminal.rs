@@ -168,7 +168,7 @@ fn bare_shell(title: &str) -> Option<&str> {
 }
 
 /// Orca's stripLeadingShellSpinner: the glyph or `* ` a program puts before its title goes.
-fn strip_spinner(title: &str) -> &str {
+pub(crate) fn strip_spinner(title: &str) -> &str {
     let title = title.trim();
     if let Some(rest) = title.strip_prefix("* ") {
         return rest.trim();

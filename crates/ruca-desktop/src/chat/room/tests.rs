@@ -73,6 +73,7 @@ fn fixture(thread: bool) -> io::Result<Fixture> {
                     changed_files: false,
                     behavior: view.behavior,
                     pictures: None,
+                    peers: &[],
                     cwd: &view.cwd,
                     files: None,
                 };
@@ -470,6 +471,8 @@ fn a_file_is_sent_whole_or_the_draft_and_its_files_stay() -> io::Result<()> {
     };
     drop(&mut f, &file);
     f.write("Read this");
+    // Each member has a chat of its own, and only that chat's agent could open a copy in it.
+    assert!(f.h.query_by_label("Attach a copy").is_none());
     // Not until the owner has seen what would be sent.
     f.h.key_press(egui::Key::Enter);
     f.h.run_steps(3);

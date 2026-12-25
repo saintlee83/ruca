@@ -7,7 +7,7 @@ use super::{Job, Store, Uuid, Workspace, controls, egui, hidden, pictures::media
 use crate::icons::Icon;
 use cap_std::fs::Dir;
 use egui::{Id, RichText, Ui};
-use ruca_sessions::chat::{Chats, Conversation};
+use ruca_sessions::chat::{Chats, Conversation, files};
 use source::{Permission, Review, Source};
 use std::{
     collections::HashMap,
@@ -23,6 +23,7 @@ const LONG_PASTE: usize = 32 * 1024;
 const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limit for one message. Shorten it before sending.";
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
 pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
+const COPIES: &str = "Attach a copy: this chat keeps a copy of the file as it is when you send, and the agent can open that copy.";
 pub(super) use source::{eligible, mention};
 
 pub(super) fn identity(chat: &Conversation) -> Id {
@@ -58,6 +59,8 @@ pub(super) struct Destination<'a> {
     pub workspace: Workspace<'a>,
     pub chat: Option<Uuid>,
     pub identity: Option<Id>,
+    /// Whether one agent gets the message, whose chat can keep a copy of a file.
+    pub copies: bool,
     pub sessions: &'a Store,
 }
 
@@ -89,11 +92,16 @@ enum Action {
     None,
     Remove,
     Reference,
+    Copy,
     Review,
 }
 
 impl Pick {
-    fn row(&self, ui: &mut Ui, editable: bool, restore: bool) -> Action {
+    fn copyable(&self, to: Destination<'_>) -> bool {
+        to.copies && matches!(self.source, Source::External(..))
+    }
+
+    fn row(&self, ui: &mut Ui, copyable: bool, editable: bool, restore: bool) -> Action {
         let mut action = Action::None;
         ui.horizontal_wrapped(|ui| {
             let name = self.source.name();
@@ -106,6 +114,9 @@ impl Pick {
                 }
                 Some(Permission::Contents { text, .. }) => {
                     format!("Contents · {name} · {} bytes", text.len())
+                }
+                Some(Permission::Copy { size, .. }) => {
+                    format!("Copy · {name} · {}", files::size(*size))
                 }
                 None if matches!(self.source, Source::External(..)) => {
                     format!("External file · {name}")
@@ -139,6 +150,16 @@ impl Pick {
                 {
                     action = Action::Reference;
                 }
+            }
+            if copyable {
+                let button = egui::Button::new("Attach a copy").small();
+                let button = ui.add_enabled(editable && !checking, button);
+                if button.on_hover_text(COPIES).clicked() {
+                    action = Action::Copy;
+                }
+            }
+            if matches!(self.source, Source::Kept { .. }) {
+                return;
             }
             let button = egui::Button::new("Review contents").small();
             let inspect = ui.add_enabled(editable && !checking, button);
@@ -346,6 +367,33 @@ impl Documents {
         texts
     }
 
+    /// Files of a message that comes back from `chat`, open here or not.
+    pub fn give_back(&mut self, chat: Option<Uuid>, here: bool, files: Vec<super::pictures::File>) {
+        let to = if here {
+            &mut self.active
+        } else if files.is_empty() {
+            return;
+        } else {
+            self.parked.entry(chat).or_default()
+        };
+        to.items.extend(files.into_iter().map(|file| {
+            let id = Uuid::new_v4();
+            Pick {
+                id,
+                approved: Some(Permission::Copy {
+                    size: file.bytes.len() as u64,
+                    stamp: None,
+                }),
+                source: Source::Kept {
+                    id,
+                    name: file.name,
+                    bytes: file.bytes,
+                },
+                checking: None,
+            }
+        }));
+    }
+
     pub fn include_saved(&mut self, chat: Uuid, id: Uuid, name: String, text: &str) {
         let source = Source::Stored { chat, id, name };
         let result = source
@@ -369,17 +417,14 @@ impl Documents {
         self.last_frame = Some(ctx.cumulative_frame_nr());
         let owner = to.map(|destination| destination.id);
         if self.active.owner != owner {
-            // Pasted text is part of the draft, which stays; a file was chosen for one place.
-            let (pasted, files): (Vec<_>, Vec<_>) = std::mem::take(&mut self.active.items)
+            // What is held is part of the draft, which stays; a file was chosen for one place.
+            let (held, files): (Vec<_>, Vec<_>) = std::mem::take(&mut self.active.items)
                 .into_iter()
-                .partition(|item| matches!(item.source, Source::Pasted { .. }));
+                .partition(|item| item.source.is_held());
             if !files.is_empty() {
                 self.notice = Some("The destination changed. Choose your files again.".into());
             }
-            self.active = Bucket {
-                owner,
-                items: pasted,
-            };
+            self.active = Bucket { owner, items: held };
             self.review = None;
             self.restore = None;
         }
@@ -453,18 +498,16 @@ impl Documents {
         true
     }
 
-    pub fn rows(&mut self, ui: &mut Ui, to: Option<Destination<'_>>, editable: bool) {
-        if let Some(notice) = &self.notice {
-            let dismissed = ui
-                .horizontal_wrapped(|ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, notice);
-                    ui.small_button("Dismiss file notice").clicked()
-                })
-                .inner;
-            if dismissed {
-                self.notice = None;
-            }
+    /// Why a file could not be attached, until dismissed or files are picked again.
+    pub fn notice(&mut self, ui: &mut Ui) {
+        let icon = Icon::named("Paperclip");
+        let shown = self.notice.as_ref();
+        if shown.is_some_and(|text| super::notices::show(ui, icon, false, text, |_| {})) {
+            self.notice = None;
         }
+    }
+
+    pub fn rows(&mut self, ui: &mut Ui, to: Option<Destination<'_>>, editable: bool) {
         let Some(to) = to.filter(|_| !self.is_empty()) else {
             return;
         };
@@ -476,6 +519,12 @@ impl Documents {
                 .small()
                 .weak(),
             );
+        }
+        let copies = |item: &Pick| {
+            item.copyable(to) || matches!(item.approved, Some(Permission::Copy { .. }))
+        };
+        if self.active.items.iter().any(copies) {
+            ui.label(RichText::new(COPIES).small().weak());
         }
         let mut remove = None;
         egui::ScrollArea::vertical()
@@ -490,7 +539,9 @@ impl Documents {
                         self.restore = None;
                     }
                     let action = ui
-                        .push_id(item.id, |ui| item.row(ui, editable, restore))
+                        .push_id(item.id, |ui| {
+                            item.row(ui, item.copyable(to), editable, restore)
+                        })
                         .inner;
                     match action {
                         Action::None => (),
@@ -502,6 +553,14 @@ impl Documents {
                             let root = to.root();
                             item.checking =
                                 Some(Job::start(ui.ctx(), move || source.reference(&root?)));
+                        }
+                        Action::Copy => {
+                            self.notice = None;
+                            item.approved = None;
+                            let (source, sessions) = (item.source.clone(), to.sessions.clone());
+                            item.checking = Some(Job::start(ui.ctx(), move || {
+                                source.copy(sessions.chats()?.attachment_room()?)
+                            }));
                         }
                         Action::Review => {
                             let source = item.source.clone();
@@ -567,8 +626,26 @@ impl Delivery {
             .iter()
             .find_map(|(_, approval)| match approval {
                 Permission::Reference { token, .. } => Some(token.as_str()),
-                Permission::Contents { .. } => None,
+                Permission::Contents { .. } | Permission::Copy { .. } => None,
             })
+    }
+
+    /// The files the chat is to keep a copy of, all read before anything is stored.
+    pub fn copies(&self, chats: &Chats) -> io::Result<Vec<super::pictures::File>> {
+        let copies = self.selected.iter().filter_map(|(source, agreed)| {
+            let Permission::Copy { size, stamp } = agreed else {
+                return None;
+            };
+            Some((source, *size, stamp.as_deref()))
+        });
+        let copies: Vec<_> = copies.collect();
+        if !copies.is_empty() {
+            let size = copies.iter().map(|(_, size, _)| size).sum();
+            source::fits(size, chats.attachment_room()?)?;
+        }
+        let read = copies.into_iter();
+        read.map(|(source, size, stamp)| source.copied(size, stamp))
+            .collect()
     }
 
     /// Only an explicit Send/Queue reaches this step. Validate every choice
@@ -624,5 +701,7 @@ impl Delivery {
     }
 }
 
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod tests;

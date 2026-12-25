@@ -98,6 +98,7 @@ impl Fixture {
                         cwd: &cwd,
                         files: None,
                         pictures: None,
+                        peers: &[],
                         drafts: None,
                         changed_files: true,
                         behavior,

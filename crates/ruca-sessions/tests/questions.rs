@@ -188,6 +188,21 @@ fn questions_require_a_current_offered_choice_and_one_matching_provider_result()
 }
 
 #[test]
+fn what_claude_says_before_its_question_is_kept() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let q = f.offer("words")?;
+    let asked = f.chats.history(f.chat, None, 1)?.pop().unwrap();
+    assert_eq!(asked.answer, "I'll ask first.");
+    let id = Uuid::new_v4();
+    f.chats
+        .respond_to_question(f.chat, q.turn_id, q.item_id, 1, "q1:choice-2", id)?;
+    let turn = f.settled()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    assert_eq!(turn.answer, "I'll ask first.\n\nprovider reply");
+    Ok(())
+}
+
+#[test]
 fn continuous_provider_progress_cannot_postpone_a_selected_answer() -> io::Result<()> {
     let f = Fixture::new()?;
     let q = f.offer("progress")?;

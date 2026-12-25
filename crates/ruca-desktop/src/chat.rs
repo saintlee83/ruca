@@ -37,11 +37,13 @@ pub(crate) mod details;
 pub(crate) mod documents;
 pub(crate) mod drafts;
 mod edit_cards;
+mod files;
 mod find;
 mod github_links;
 pub(crate) mod hidden;
 mod looks;
 mod mcp_tray;
+pub(crate) mod mentions;
 mod message;
 pub(crate) use message::{
     FileAction, links::external as web_link, links::resolve as file_link,
@@ -50,12 +52,14 @@ pub(crate) use message::{
 pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
+mod notices;
 mod pictures;
 mod plan;
 mod queue;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod sending;
 pub(crate) mod shell_variables;
 mod steers;
 pub(crate) mod stopped;
@@ -65,7 +69,10 @@ mod timing;
 mod transcript;
 mod usage_limit;
 mod walk;
-use ruca_sessions::chat::reply::Quote;
+use ruca_sessions::chat::{
+    mentions::{shown as as_shown, split as split_mentions},
+    reply::Quote,
+};
 
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
@@ -110,6 +117,8 @@ pub(crate) struct Workspace<'a> {
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
     /// The bots' pictures, for the greeting in a bot's empty chat.
     pub pictures: Option<&'a std::cell::RefCell<crate::bots::Pictures>>,
+    /// The agents and chats a message can mention.
+    pub peers: &'a [mentions::Peer],
 }
 
 struct Pending {
@@ -139,6 +148,7 @@ pub(super) struct Chat {
     prompt: String,
     pending: Option<Pending>,
     made: creation::Made,
+    stopping: Option<(Uuid, Job<()>)>,
     /// The conversation whose message was just sent, for the window to name.
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
@@ -166,6 +176,8 @@ pub(super) struct Chat {
     walk: walk::Walk,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
+    /// Why a send failed, until its conversation is on screen.
+    failed: std::collections::HashMap<Option<Uuid>, String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
@@ -230,6 +242,7 @@ pub(super) struct Chat {
     dismissed_picker: Option<String>,
     mention_at: usize,
     files: Option<FileList>,
+    mentions: mentions::Mentions,
     /// What the model picker is searched for.
     model_query: String,
     /// The skills the / picker offers, as last found for a workspace.
@@ -520,6 +533,7 @@ impl Default for Chat {
             prompt: String::new(),
             pending: None,
             made: Default::default(),
+            stopping: None,
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
@@ -540,6 +554,7 @@ impl Default for Chat {
             walk: Default::default(),
             appearance: None,
             error: None,
+            failed: Default::default(),
             markdown: Default::default(),
             file_action: None,
             automation_runs: Default::default(),
@@ -582,6 +597,7 @@ impl Default for Chat {
             dismissed_picker: None,
             mention_at: 0,
             files: None,
+            mentions: Default::default(),
             model_query: String::new(),
             skill_names: None,
             skill_scan: None,
@@ -648,7 +664,7 @@ impl Chat {
         let text = if agent.is_some() {
             steers::last_reply(turn).to_owned()
         } else {
-            turn.prompt.clone()
+            as_shown(&turn.prompt).into_owned()
         };
         let clean = self.strip_added(&text, None, None);
         if let Some(quote) = Quote::from_message(&clean, agent) {
@@ -826,11 +842,13 @@ impl Chat {
         // Consume the draft and its quote only after the queue has accepted both.
         let (prompt, token) = self.outgoing();
         let chats = sessions.chats()?.attended();
+        let mentions = self.mentions.named(self.current, &self.prompt);
+        let notes = chats.mention_notes(&chats.info(chat)?.cwd, &mentions)?;
         // As the composer shows it: another window may have changed it since.
         if let Some(plan) = self.plan.chat {
             chats.set_plan_mode(chat, plan)?;
         }
-        let queued = chats.queue_add(chat, prompt)?;
+        let queued = chats.queue_add(chat, prompt + &notes)?;
         // It stays queued if the turn cannot take it any more.
         if !steer.is_some_and(|turn| {
             let steered = chats.steer(chat, queued.id, queued.revision, turn);
@@ -842,6 +860,7 @@ impl Chat {
         self.replies.sent(token);
         self.recovery.clear();
         self.prompt.clear();
+        self.mentions.keep(self.current, "");
         // An older page is always left: the composer takes no other message there.
         if self.before.is_some() || (self.behavior.scroll_on_send && !self.transcript.follows()) {
             self.go_latest();
@@ -851,7 +870,7 @@ impl Chat {
     }
 
     /// Takes the prompt at `index` out of the queue.
-    fn unqueue(&mut self, sessions: &Store, index: usize) -> io::Result<()> {
+    fn unqueue(&mut self, ctx: &egui::Context, sessions: &Store, index: usize) -> io::Result<()> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
@@ -864,8 +883,9 @@ impl Chat {
         self.updated = None;
         sessions
             .chats()?
-            .queue_edit(chat, queued.id, queued.revision, None)?;
-        self.queued.remove(index);
+            .queue_delete(chat, queued.id, queued.revision)?;
+        let queued = self.queued.remove(index);
+        queue::discard(ctx, sessions, chat, &[queued]);
         Ok(())
     }
 
@@ -881,7 +901,7 @@ impl Chat {
         }
     }
 
-    fn poll_send(&mut self) {
+    fn poll_send(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
             self.settle_workspace_queue(result.is_ok());
@@ -913,6 +933,7 @@ impl Chat {
                             if !self.prompt.is_empty() {
                                 self.recovery.injected();
                             }
+                            self.mentions.keep(sent.conversation, &self.prompt);
                         }
                         self.error = None;
                         if self.before.is_some()
@@ -922,10 +943,10 @@ impl Chat {
                         {
                             self.go_latest();
                         }
-                    } else if let Some(typed) = &sent.typed
-                        && let Some((draft, _)) = self.drafts.remove(&sent.conversation)
-                    {
+                    } else if let Some(typed) = &sent.typed {
+                        let (draft, _) = self.drafts.remove(&sent.conversation).unwrap_or_default();
                         let added = unsent(&draft, typed);
+                        self.mentions.keep(sent.conversation, &added);
                         if !added.is_empty() {
                             let mut slot = drafts::Slot::default();
                             slot.injected();
@@ -935,10 +956,14 @@ impl Chat {
                 }
                 Err(e) => {
                     // A rejected send keeps its draft and its current reply selection.
-                    self.stalled = sent.conversation == self.current;
-                    self.error = Some(e.to_string());
+                    self.send_failed(ctx, sent.conversation, e.to_string());
                 }
             }
+        }
+        // Also of a send that failed while another chat was on screen.
+        if let Some(error) = self.failed.remove(&self.current) {
+            self.stalled = true;
+            self.error = Some(error);
         }
     }
 
@@ -959,6 +984,7 @@ impl Chat {
                 cwd,
                 files: None,
                 pictures: None,
+                peers: &[],
                 drafts: None,
                 changed_files: true,
                 behavior: Default::default(),
@@ -988,7 +1014,8 @@ impl Chat {
             self.appearance = Some(style.clone());
         }
         self.behavior = workspace.behavior;
-        self.poll_send();
+        self.poll_send(ui.ctx());
+        self.poll_stop(ui.ctx());
         if self.current.is_none() && self.default_permission {
             self.permission = Some(self.behavior.permission.mode().to_owned());
         }
@@ -1124,6 +1151,7 @@ impl Chat {
                     workspace,
                     chat: self.current,
                     identity: selected.map(documents::identity),
+                    copies: agent != Provider::Unsupported,
                     sessions,
                 });
         let reviewing = self.documents.begin(ui, documents);
@@ -1365,32 +1393,33 @@ impl Chat {
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
-                        ui.horizontal(|ui| {
-                            let first = e.lines().next().unwrap_or_default();
-                            ui.add(
-                                egui::Label::new(RichText::new(first).color(p.destructive))
-                                    .truncate(),
-                            );
-                            if e.lines().count() > 1 && ui.small_button("Details").clicked() {
-                                self.error_details = !self.error_details;
-                            }
-                            if ui.small_button("Copy error").clicked() {
-                                crate::toast::copy(ui.ctx(), e.clone(), "error");
-                            }
-                            if self.stalled && ui.small_button("Retry").clicked() {
-                                retry = true;
-                            }
-                            if ui.small_button("Dismiss").clicked() {
-                                self.error = None;
+                        let first: String = e.lines().next().unwrap_or("").chars().take(300).collect();
+                        let more = first != e.trim_end();
+                        let icon = Icon::named("AlertCircle");
+                        let dismissed = notices::show(ui, icon, true, &first, |ui| {
+                            ui.horizontal(|ui| {
+                                if more && ui.small_button("Details").clicked() {
+                                    self.error_details = !self.error_details;
+                                }
+                                if ui.small_button("Copy error").clicked() {
+                                    crate::toast::copy(ui.ctx(), e.clone(), "error");
+                                }
+                                if self.stalled && ui.small_button("Retry").clicked() {
+                                    retry = true;
+                                }
+                            });
+                            if more && self.error_details {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("composer-error")
+                                    .max_height(112.0)
+                                    .show(ui, |ui| {
+                                        let said = RichText::new(&e).monospace().size(12.0);
+                                        ui.label(said.color(p.muted_foreground));
+                                    });
                             }
                         });
-                        if self.error_details {
-                            ui.label(
-                                RichText::new(&e)
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(p.muted_foreground),
-                            );
+                        if dismissed {
+                            self.error = None;
                         }
                     }
                     // The queue itself says when its messages wait for another reason.
@@ -1414,32 +1443,12 @@ impl Chat {
                     } else if let Some((_, held)) = &mut self.hidden {
                         *held |= !self.prompt.is_empty();
                     }
-                    if let Some((removal, _)) = &self.hidden {
-                        let mut dismissed = false;
-                        Frame::new()
-                            .fill(p.card)
-                            .stroke((1.0, p.border))
-                            .corner_radius(6)
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    ui.add(icons::widget(Icon::EyeOff, 14.0, p.muted_foreground));
-                                    let room = (ui.available_width() - 28.0).max(40.0);
-                                    ui.allocate_ui(egui::vec2(room, 0.0), |ui| {
-                                        let said = RichText::new(removal.notice())
-                                            .size(12.0)
-                                            .color(p.muted_foreground);
-                                        ui.add(egui::Label::new(said).wrap());
-                                    });
-                                    dismissed =
-                                        controls::small_icon_button(ui, Icon::Close, "Dismiss")
-                                            .clicked();
-                                });
-                            });
-                        if dismissed {
-                            self.hidden = None;
-                        }
+                    if self.hidden.as_ref().is_some_and(|(removal, _)| {
+                        notices::show(ui, Icon::EyeOff, false, &removal.notice(), |_| {})
+                    }) {
+                        self.hidden = None;
                     }
+                    self.documents.notice(ui);
                     if let Some(edit) = &mut self.editing {
                         edit.markdown = self.behavior.markdown;
                     }
@@ -1453,6 +1462,7 @@ impl Chat {
                                 ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
                                 &queued.prompt, None,
                             );
+                            files::chips(ui, &queued.prompt);
                         },
                     );
                     self.mcp.show(ui, agent, !self.turns.is_empty(), self.older_active.unwrap_or(active));
@@ -1580,6 +1590,12 @@ impl Chat {
                             picks.truncate(8-bot_picks.len());
                             let bot_start=picks.len();
                             picks.extend(bot_picks.iter().map(|(_,label)|label.clone()));
+                            let peers = match &mention {
+                                Some(query) if slash.is_none() => mentions::rows(workspace.peers, self.current, query),
+                                _ => vec![],
+                            };
+                            let peer_start = picks.len();
+                            picks.extend(peers.iter().map(|(_, label)| label.clone()));
                             picks.splice(0..0, commands.iter().map(|row| row.name.to_owned()));
                             if slash.is_some() && picks.is_empty() {
                                 ui.label(RichText::new("No matching commands or skills").size(12.5).weak());
@@ -1653,6 +1669,10 @@ impl Chat {
                                         self.prompt.truncate(self.prompt.len()-mention.len()-1);
                                     }
                                     self.start_with_bot(*id);
+                                } else if let Some((peer, _)) = index.checked_sub(peer_start).and_then(|index| peers.get(index)) {
+                                    if let Some(token) = self.mentions.pick(self.current, &self.prompt, peer) {
+                                        take_mention(&mut self.prompt, &token);
+                                    }
                                 } else if slash.is_some() {
                                     self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
                                     self.prompt = format!("/{file} ");
@@ -2096,7 +2116,8 @@ impl Chat {
                         .show(ui, |ui| {
                             for t in &self.turns {
                                 for (index, text) in steers::said(t).enumerate() {
-                                    let (_, body) = Quote::split(text);
+                                    let said = as_shown(text);
+                                    let body = files::words(text, Quote::split(&said).1);
                                     if index == 0 && self.automation_runs.sent(t.number)
                                         || !body.to_lowercase().contains(&wanted)
                                     {
@@ -2107,7 +2128,7 @@ impl Chat {
                                     let short: String = first.chars().take(60).collect();
                                     if ui
                                         .selectable_label(false, short)
-                                        .on_hover_text(body)
+                                        .on_hover_text(&body)
                                         .clicked()
                                     {
                                         scroll_target = Some(t.number);
@@ -2240,10 +2261,11 @@ impl Chat {
                                 // Orca folds a long prompt to its start.
                                 let searching = self.find.expand(t.number, 0);
                                 // Find can select words inside the saved quote itself.
+                                let prompt = files::bubble(&t.prompt, searching);
                                 let (quote, body) = if searching {
-                                    (None, t.prompt.as_str())
+                                    (None, &*prompt)
                                 } else {
-                                    Quote::split(&t.prompt)
+                                    Quote::split(&prompt)
                                 };
                                 let folded = folded(body);
                                 let long = folded.is_some();
@@ -2271,6 +2293,7 @@ impl Chat {
                                                     &t.prompt,
                                                     Some((t.session, None)),
                                                 );
+                                                files::chips(ui, &t.prompt);
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
                                                 }
@@ -2311,10 +2334,18 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
+                                                // One of only files or pictures has no words to
+                                                // open the menu on.
+                                                let message = if body.trim().is_empty() {
+                                                    message.with_new_rect(ui.min_rect())
+                                                } else {
+                                                    message
+                                                };
+                                                let words = files::words(&t.prompt, body);
                                                 let mut back = false;
                                                 let rewind = can_rewind.map(|on| (on, &mut back));
                                                 let (reply, find) = reply::menu(
-                                                    ui, &message, body, can_reply, None, None,
+                                                    ui, &message, &words, can_reply, None, None,
                                                     rewind,
                                                 );
                                                 if back {
@@ -2753,11 +2784,8 @@ impl Chat {
         if exit_goal {
             self.exit_goal(sessions);
         }
-        if stop
-            && let Some(id) = self.current
-            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
-        {
-            self.error = Some(e.to_string());
+        if stop {
+            self.stop_turn(ui.ctx(), sessions);
         }
         if let Some(id) = self.current {
             self.subagents.stop_workers(ui.ctx(), sessions, id);
@@ -2915,49 +2943,65 @@ impl Chat {
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
             let receipt = self.recovery.ticket();
+            let mentions = self.mentions.named(current, &self.prompt);
             self.pending = Some(Pending {
                 conversation: current,
                 typed: Some(self.prompt.clone()),
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?.attended();
+                    let copies = approved.copies(&chats)?;
                     let prompt = approved.prepare(&chats, current, prompt)?;
+                    let notes = chats.mention_notes(&cwd, &mentions)?;
                     if current.is_none()
                         && let Some(id) = bot
                     {
-                        let work = chats.run_task(id, &prompt, false, &std::env::current_exe()?)?;
+                        let work = chats.run_task(
+                            id,
+                            &(prompt + &notes),
+                            false,
+                            &std::env::current_exe()?,
+                        )?;
                         return Ok(work.0);
                     }
                     if current.is_none() {
                         provider.executable()?;
                     }
-                    let id = match current {
-                        Some(id) => id,
-                        None => made.chat(
+                    let sent = (|| -> io::Result<_> {
+                        let id = match current {
+                            Some(id) => id,
+                            None => made.chat(
+                                &chats,
+                                &cwd,
+                                provider,
+                                model,
+                                reasoning.as_ref(),
+                                permission.as_deref(),
+                            )?,
+                        };
+                        // As the composer shows it: another window may have changed it since.
+                        if let Some(plan) = plan {
+                            chats.set_plan_mode(id, plan)?;
+                        }
+                        // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                        if let Some(goal) = goal {
+                            chats.options(id, None, Some(Some(goal)))?;
+                        }
+                        let queued = pictures::deliver(
                             &chats,
-                            &cwd,
-                            provider,
-                            model,
-                            reasoning.as_ref(),
-                            permission.as_deref(),
-                        )?,
-                    };
-                    // As the composer shows it: another window may have changed it since.
-                    if let Some(plan) = plan {
-                        chats.set_plan_mode(id, plan)?;
+                            id,
+                            prompt,
+                            (&notes, copies),
+                            images,
+                            queues,
+                            &std::env::current_exe()?,
+                        )?;
+                        Ok((id, queued))
+                    })();
+                    if sent.is_err() && current.is_none() {
+                        made.discard_unsent(&chats);
                     }
-                    // Orca's Sent as goal: the message is kept as the conversation's goal too.
-                    if let Some(goal) = goal {
-                        chats.options(id, None, Some(Some(goal)))?;
-                    }
-                    let queued = pictures::deliver(
-                        &chats,
-                        id,
-                        prompt,
-                        images,
-                        queues,
-                        &std::env::current_exe()?,
-                    )?;
+                    let (id, queued) = sent?;
                     if let (Some(queued), Some(turn)) = (queued, steer) {
                         // It stays queued if the turn cannot take it any more.
                         let _ = chats.steer(id, queued.id, queued.revision, turn);
@@ -3773,9 +3817,10 @@ mod tests {
         later.load(&sessions, root.path())?;
         assert_eq!(prompts(&later), ["first", "second"]);
 
+        let ctx = egui::Context::default();
         // One taken out elsewhere is reported here rather than removed twice.
-        later.unqueue(&sessions, 0)?;
-        assert!(chat.unqueue(&sessions, 0).is_err());
+        later.unqueue(&ctx, &sessions, 0)?;
+        assert!(chat.unqueue(&ctx, &sessions, 0).is_err());
         chat.load(&sessions, root.path())?;
         assert_eq!(prompts(&chat), ["second"]);
         Ok(())

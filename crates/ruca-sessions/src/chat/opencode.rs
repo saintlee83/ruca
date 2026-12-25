@@ -90,9 +90,14 @@ fn printed(agent: &Agent, args: &[&str], limit: u64) -> io::Result<Option<String
     Ok(Some(said))
 }
 
+/// All of its settings together, those of files and variables.
+pub(super) fn config(agent: &Agent) -> io::Result<Option<String>> {
+    printed(agent, &["debug", "config"], 4 * 1024 * 1024)
+}
+
 /// The folders of skills that the settings of OpenCode 1 name, as they apply here.
 pub(super) fn skill_folders(agent: &Agent) -> io::Result<Vec<String>> {
-    let config = printed(agent, &["debug", "config"], 4 * 1024 * 1024)?;
+    let config = config(agent)?;
     let config: Option<Value> = config.and_then(|config| serde_json::from_str(&config).ok());
     let config = config.ok_or_else(|| {
         invalid("OpenCode did not show its settings, so this bot's skills cannot be added to them. Check `opencode debug config`, then send the message again.")

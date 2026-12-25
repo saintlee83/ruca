@@ -7,7 +7,7 @@ use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageFormat};
 use ruca_sessions::{
     Uuid,
-    chat::{Chats, attachments::WRITE_CHUNK, queued::Queued},
+    chat::{Chats, attachments::WRITE_CHUNK, files, queued::Queued},
 };
 use std::{
     fs,
@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const BYTES: u64 = 8 * 1024 * 1024;
+pub(in crate::chat) const BYTES: u64 = 8 * 1024 * 1024;
 const EDGE: u32 = 2000;
 const MARKED_BYTES: usize = 5 * 1024 * 1024 / 4 * 3;
 
@@ -391,13 +391,24 @@ pub(in crate::chat) fn deliver(
     chats: &Chats,
     chat: Uuid,
     prompt: String,
+    (mentions, copies): (&str, Vec<File>),
     picks: Vec<(File, Vec<Note>)>,
     queue: bool,
     worker: &Path,
 ) -> io::Result<Option<Queued>> {
-    let (text, files) = prepare(prompt, picks)?;
+    let (mut text, files) = prepare(prompt, picks)?;
+    // Last, where they are told from the message.
+    text.push_str(mentions);
     let mut ids = Vec::new();
+    let mut kept = Vec::new();
     let result = (|| {
+        let mut laid = Vec::new();
+        for file in copies {
+            let id = file.upload(chats, chat)?;
+            kept.push(id);
+            laid.push(chats.lay_file(chat, id)?);
+        }
+        text.push_str(&files::notes(&laid));
         for file in files {
             ids.push(file.upload(chats, chat)?);
         }
@@ -410,7 +421,7 @@ pub(in crate::chat) fn deliver(
     if result.is_err() {
         // An adapter can fail after a turn has already taken custody. Never
         // delete an upload in use by the queue or any saved turn.
-        for id in ids {
+        for id in ids.into_iter().chain(kept) {
             let _ = chats.discard_unused_attachment(chat, id);
         }
     }

@@ -17,7 +17,7 @@ use ruca_remote::agent_chat::{
     Command::{self, *},
     Part,
 };
-use ruca_sessions::chat::{Chats, Provider, Turn};
+use ruca_sessions::chat::{Chats, Provider, Turn, mentions::shown};
 use ruca_workspace::Store;
 use serde_json::{Value, json};
 use std::{
@@ -825,7 +825,8 @@ fn preview(s: &str) -> &str {
     &s[..s.floor_char_boundary(8 * 1024)]
 }
 
-fn summary(turn: Turn, outline: bool) -> Value {
+fn summary(mut turn: Turn, outline: bool) -> Value {
+    turn.prompt = shown(&turn.prompt).into_owned();
     let mut row = json!({"turn":turn.number,"state":turn.state,"createdMs":turn.created_ms,"finishedMs":turn.finished_ms});
     row["promptItemId"] = json!(ruca_sessions::chat::find::item_id(turn.number, false));
     row["answerItemId"] = json!(ruca_sessions::chat::find::item_id(turn.number, true));
@@ -970,7 +971,7 @@ fn execute(
                 .filter(|t| t.number == turn)
                 .ok_or_else(invalid)?;
             let text = match part {
-                Part::Prompt => t.prompt,
+                Part::Prompt => shown(&t.prompt).into_owned(),
                 Part::Answer => t.answer,
             };
             if !text.is_char_boundary(offset) {

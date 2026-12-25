@@ -82,9 +82,13 @@ pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<
     Ok(())
 }
 
-/// The room pictures the agent made leave for what the user attaches, in bytes and in files.
-/// Those its tools gave back leave twice as much, since there are far more of them.
-const LEFT_FREE: (u64, u64) = (32 * 1024 * 1024, 1024);
+/// The room pictures the agent made leave for what the user attaches.
+const LEFT_FREE: u64 = 32 * 1024 * 1024;
+/// How large all attachments may get before pictures of tools are not kept any more. There are far
+/// more of them than of any others.
+// shortcut: at the limit none is kept until chats are deleted, drop the oldest ones if that is
+// ever reached.
+const TOOLS_LIMIT: u64 = 1024 * 1024 * 1024;
 /// The pictures of tools that are kept for one turn, those of its subagents among them. An agent
 /// in a browser may get one back at each step.
 const TURN_LIMIT: usize = 20;
@@ -114,7 +118,7 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
         let gave = std::mem::take(&mut step.gave).into_iter();
         for given in gave.filter(|_| step.viewed.is_none()) {
             let kept = if *held < TURN_LIMIT {
-                store(db, turn, &given, "Tool image", 2)
+                store(db, turn, &given, "Tool image", true)
             } else {
                 Err(invalid(&format!(
                     "Ruca keeps {TURN_LIMIT} images from tools for each turn."
@@ -131,7 +135,7 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
         let Some(made) = step.made.take().filter(|_| step.image.is_none()) else {
             continue;
         };
-        match store(db, turn, &made, "Generated image", 1) {
+        match store(db, turn, &made, "Generated image", false) {
             Ok(id) => step.image = Some(id),
             Err(error) => {
                 step.action = steps::NO_PREVIEW.into();
@@ -142,8 +146,8 @@ fn keep_in(db: &Connection, turn: Uuid, steps: &mut [Step], held: &mut usize) {
     }
 }
 
-/// Keeps one picture if `shares` of the room to leave are left with it.
-fn store(db: &Connection, turn: Uuid, made: &str, name: &str, shares: u64) -> io::Result<Uuid> {
+/// Keeps one picture that the agent made or that a tool gave back.
+fn store(db: &Connection, turn: Uuid, made: &str, name: &str, of_tool: bool) -> io::Result<Uuid> {
     if made.len() as u64 > IMAGE_BYTES.div_ceil(3) * 4 {
         return Err(invalid("The image is larger than 8 MiB."));
     }
@@ -166,10 +170,14 @@ fn store(db: &Connection, turn: Uuid, made: &str, name: &str, shares: u64) -> io
         )
         .map_err(db_err)?;
     let chat = chat.parse().map_err(io::Error::other)?;
-    let (room, files) = attachments::free(&tx)?;
-    if room < bytes.len() as u64 + shares * LEFT_FREE.0 || files <= shares * LEFT_FREE.1 {
+    if of_tool && attachments::stored(&tx)? + bytes.len() as u64 > TOOLS_LIMIT {
         return Err(invalid(
-            "Ruca's attachment storage has no room for the image. Remove attachments to see the next one.",
+            "The files in your chats take 1 GB, so Ruca keeps no more images of tools.",
+        ));
+    }
+    if attachments::free(&tx)? < bytes.len() as u64 + LEFT_FREE {
+        return Err(invalid(
+            "The disk is nearly full, so Ruca did not keep the image. Free up disk space to see the next one.",
         ));
     }
     let id = attachments::store(&tx, chat, &format!("{name}{suffix}"), &bytes)?;
@@ -317,17 +325,9 @@ mod tests {
             );
         }
         assert_eq!(chats.attachments(chat)?.len(), 1);
-        // The last of the storage is left to what the user attaches.
-        for _ in 0..2 {
-            let full =
-                "INSERT INTO chat_attachments(id,chat,name,size,updated) VALUES(?,'','a',?,0)";
-            let size = 48 * 1024 * 1024;
-            chats
-                .db
-                .execute(full, rusqlite::params![Uuid::new_v4().to_string(), size])
-                .map_err(db_err)?;
-        }
-        assert!(tell("c", &png).output.unwrap().contains("no room"));
+        // The last of the disk is left to what the user attaches.
+        attachments::DISK.set(Some(attachments::SPARE + LEFT_FREE));
+        assert!(tell("c", &png).output.unwrap().contains("nearly full"));
         assert!(chats.attachment_start(chat, "mine.png", 9, None).is_ok());
         Ok(())
     }
@@ -431,25 +431,15 @@ mod tests {
     }
 
     #[test]
-    fn pictures_from_tools_leave_more_room_than_those_the_agent_makes() -> io::Result<()> {
+    fn pictures_of_tools_stop_before_those_the_agent_makes() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (chats, _, turn) = turn(root.path())?;
-        let fill = |sql: &str| chats.db.execute(sql, []).map_err(db_err);
-        let small = "INSERT INTO chat_attachments(id,chat,name,size,updated)
-            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2048)
-            SELECT 'n'||i,'','a',0,0 FROM n";
-        let large =
-            "INSERT INTO chat_attachments(id,chat,name,size,updated) VALUES('x','','a',67108864,0)";
-        for (sql, clear) in [(small, true), (large, false)] {
-            fill(sql)?;
-            let error = store(&chats.db, turn, &png(), "Tool image", 2).unwrap_err();
-            assert!(error.to_string().contains("no room"), "{error}");
-            let made = store(&chats.db, turn, &png(), "Generated image", 1)?;
-            assert!(!made.is_nil());
-            if clear {
-                fill("DELETE FROM chat_attachments")?;
-            }
-        }
+        attachments::DISK.set(Some(u64::MAX));
+        let large = "INSERT INTO chat_attachments(id,chat,name,size,received,ready,updated) VALUES('x','','a',?1,?1,1,0)";
+        chats.db.execute(large, [TOOLS_LIMIT]).map_err(db_err)?;
+        let error = store(&chats.db, turn, &png(), "Tool image", true).unwrap_err();
+        assert!(error.to_string().contains("1 GB"), "{error}");
+        store(&chats.db, turn, &png(), "Generated image", false)?;
         Ok(())
     }
 }

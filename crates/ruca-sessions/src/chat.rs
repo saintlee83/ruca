@@ -20,6 +20,7 @@ pub mod delegation;
 pub mod edits;
 pub mod events;
 pub mod external;
+pub mod files;
 pub mod find;
 pub mod gates;
 mod gemini_acp;
@@ -34,6 +35,7 @@ pub mod mailbox;
 pub mod marks;
 pub mod mcp_servers;
 pub mod memory;
+pub mod mentions;
 pub mod model_list;
 mod opencode;
 mod opencode_server;
@@ -202,6 +204,8 @@ pub struct Turn {
     pub number: u64,
     pub session: Uuid,
     pub state: String,
+    /// As the agent got it. `mentions::shown` is what the user sees, and what is printed.
+    #[serde(serialize_with = "mentions::serialize")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
@@ -209,7 +213,10 @@ pub struct Turn {
     pub error: Option<String>,
     pub created_ms: u64,
     /// The tool calls the provider reported, in order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "mentions::serialize_steps"
+    )]
     pub steps: Vec<steps::Step>,
     /// When the turn completed or failed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -495,6 +502,26 @@ impl Chats {
             )
             .map_err(db_err)?;
         Ok(id)
+    }
+    /// Removes a chat that was made for a message which then could not be sent. One that has a
+    /// message by now stays.
+    pub fn discard_unsent(&self, id: Uuid) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let id = id.to_string();
+        let used: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1
+                 UNION ALL SELECT 1 FROM chat_prompts WHERE chat=?1)",
+                [&id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !used {
+            plans::set(&tx, &id, false)?;
+            bots::delete::release(&tx, &id, None)?;
+        }
+        tx.commit().map_err(db_err)
     }
     fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Conversation> {
         let decode = |field: usize, e: Box<dyn std::error::Error + Send + Sync>| {
@@ -1221,6 +1248,9 @@ impl Chats {
             _ => vec![],
         };
         mcp.leave_out(std::mem::take(&mut tools.left_out));
+        if look.is_empty() {
+            self.grant_files(&mut cmd, provider, info.id);
+        }
         match provider {
             Provider::Copilot => {
                 copilot = Some(copilot::command(&agent, &mut cmd)?);
@@ -1247,6 +1277,9 @@ impl Chats {
                     }
                 }
                 tools.open_code(&agent, &mut cmd, open_code_1)?;
+                if open_code_1 && look.is_empty() {
+                    self.grant_open_code(&mut cmd, info.id, || opencode::config(&agent));
+                }
             }
             Provider::Codex => {
                 cmd.arg("exec");
@@ -1781,6 +1814,39 @@ fn claude_said(event: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn a_chat_that_never_got_its_message_goes_and_any_other_stays() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        let create = || chats.create(root.path(), Provider::Claude);
+        let (empty, queued, sent) = (create()?, create()?, create()?);
+        chats.set_permission(empty, Some("ask"))?;
+        chats.set_plan_mode(empty, true)?;
+        chats.attachment_start(empty, "half.png", 9, None)?;
+        chats.queue_add(queued, "next".into())?;
+        chats
+            .db
+            .execute(
+                "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,'s','','failed',1)",
+                [sent.to_string()],
+            )
+            .map_err(db_err)?;
+        for id in [empty, queued, sent] {
+            chats.discard_unsent(id)?;
+        }
+        assert!(chats.info(empty).is_err());
+        assert_eq!(chats.queue_list(queued)?.len(), 1);
+        assert!(chats.info(sent).is_ok());
+        for table in ["chat_plans", "chat_attachments", "chat_options"] {
+            let left: u64 = chats
+                .db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .map_err(db_err)?;
+            assert_eq!(left, 0, "{table}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_a_command_claude_runs_goes_without_the_goal() {

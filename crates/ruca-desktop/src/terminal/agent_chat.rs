@@ -140,7 +140,8 @@ impl LinkedChat {
             }
             for turn in &self.turns {
                 ui.label(RichText::new("You").small().strong());
-                ui.add(egui::Label::new(&turn.prompt).wrap().selectable(true));
+                let prompt = ruca_sessions::chat::mentions::shown(&turn.prompt);
+                ui.add(egui::Label::new(&*prompt).wrap().selectable(true));
                 ui.label(RichText::new(&provider).small().strong());
                 ui.add(egui::Label::new(&turn.answer).wrap().selectable(true));
                 if let Some(error) = &turn.error {

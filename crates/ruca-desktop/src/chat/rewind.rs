@@ -4,15 +4,21 @@
 use super::{Chat, Job, Store, Uuid, controls, egui, pictures, theme};
 use crate::toast;
 use eframe::egui::RichText;
-use ruca_sessions::chat::rewind::{Files, Rewind};
+use ruca_sessions::chat::{
+    attachments::MAX_BYTES,
+    rewind::{Files, Rewind},
+};
 use std::{io, path::PathBuf};
 
 const FILES_BACK: &str = "rewind-files-back";
 
-/// The message, and the pictures it had.
+/// The message, and the pictures and files it had.
 struct Returned {
     shown: Rewind,
     pictures: Vec<pictures::Kept>,
+    attached: Vec<pictures::File>,
+    /// Names of files the user took from the chat before.
+    missing: Vec<String>,
     /// The files went back too, and those that were replaced or deleted are here.
     files: Option<Option<PathBuf>>,
 }
@@ -112,8 +118,11 @@ fn told(shown: &Rewind, with_files: bool) -> Vec<String> {
     ];
     if shown.later > 0 {
         let mut gone = count(shown.later, "later message");
-        if shown.pictures > 0 {
-            gone += &format!(" with {}", count(shown.pictures, "picture"));
+        let had = [(shown.pictures, "picture"), (shown.files, "file")];
+        let had = had.into_iter().filter(|(n, _)| *n > 0);
+        let had: Vec<_> = had.map(|(n, one)| count(n, one)).collect();
+        if !had.is_empty() {
+            gone += &format!(" with {}", had.join(" and "));
         }
         lines.push(format!(
             "{gone} and the agent's work shown with them leave this chat for good."
@@ -261,6 +270,23 @@ impl Chat {
                     .iter()
                     .map(|&id| pictures::Kept::read(&draw, &chats, chat, id, &shown.prompt))
                     .collect::<io::Result<_>>()?;
+                let stored = chats.attachments(chat)?;
+                let (attached, missing): (Vec<_>, Vec<_>) =
+                    ruca_sessions::chat::files::split(&shown.prompt)
+                        .1
+                        .into_iter()
+                        .partition(|file| stored.iter().any(|item| item.id == file.id));
+                let attached = attached
+                    .iter()
+                    .map(|file| {
+                        let (item, bytes) = chats.verified_attachment(chat, file.id, MAX_BYTES)?;
+                        Ok(pictures::File {
+                            name: item.name,
+                            bytes: bytes.into(),
+                            existing: 0,
+                        })
+                    })
+                    .collect::<io::Result<_>>()?;
                 let files = match &files {
                     Some(files) => Some(chats.rewind_with_files(&shown, files)?),
                     None => {
@@ -271,6 +297,8 @@ impl Chat {
                 Ok(Returned {
                     shown,
                     pictures,
+                    attached,
+                    missing: missing.into_iter().map(|file| file.name).collect(),
                     files,
                 })
             };
@@ -291,8 +319,17 @@ impl Chat {
             Ok(Returned {
                 shown,
                 pictures,
+                attached,
+                missing,
                 files,
             }) => {
+                if !missing.is_empty() {
+                    let missing = missing.join(", ");
+                    toast::info(
+                        ctx,
+                        format!("Removed from this chat before, so not attached again: {missing}"),
+                    );
+                }
                 if let Some(replaced) = files {
                     let title = "The workspace files went back to before that message.";
                     match replaced {
@@ -313,11 +350,18 @@ impl Chat {
                     }
                 }
                 self.replies.forget(shown.chat, shown.turn);
+                let draft = if here {
+                    &self.prompt
+                } else {
+                    &self.drafts.entry(chat).or_default().0
+                };
+                let prompt = self.mentions.restore(chat, draft, &shown.prompt);
                 self.pictures.give_back(chat, here, pictures);
+                self.documents.give_back(chat, here, attached);
                 if here {
                     // A goal takes no pictures, and the message was none.
                     self.goal_mode = false;
-                    self.add_to_composer(&shown.prompt);
+                    self.add_to_composer(&prompt);
                     self.focus_composer = true;
                     self.error = None;
                     self.stalled = false;
@@ -328,7 +372,7 @@ impl Chat {
                     if !draft.trim().is_empty() {
                         draft.push_str("\n\n");
                     }
-                    draft.push_str(&shown.prompt);
+                    draft.push_str(&prompt);
                     slot.injected();
                 }
             }

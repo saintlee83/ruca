@@ -72,6 +72,15 @@ impl Fixture {
         fs::write(file, lines)
     }
 
+    /// A stored file and its copy.
+    fn attach(&self, name: &str) -> io::Result<ruca_sessions::chat::files::Attached> {
+        let chats = self.sessions.chats()?;
+        let id = chats.attachment_start(self.id, name, 3, None)?.id;
+        chats.attachment_append(self.id, id, 0, b"%P\xff")?;
+        chats.attachment_commit(self.id, id)?;
+        chats.lay_file(self.id, id)
+    }
+
     fn window(&self) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude, Provider::Codex, Provider::Gemini]);
@@ -374,5 +383,122 @@ fn files_that_did_not_change_cannot_go_back() -> io::Result<()> {
     h.get_by_label("The files are as they were before this message.");
     let ticks = h.get_by_label(ALSO);
     assert!(ticks.accesskit_node().is_disabled());
+    Ok(())
+}
+
+#[test]
+fn a_message_returns_with_what_it_mentions_and_without_the_lines_for_the_agent() -> io::Result<()> {
+    use ruca_sessions::chat::mentions::{Mention, Target, notes};
+    let f = Fixture::new(Provider::Claude)?;
+    let mention = Mention::new("Parser", Target::Chat(f.id), "ruca-session").unwrap();
+    let body = "Ask @\"Parser\"";
+    let sent = format!("{body}{}", notes(std::slice::from_ref(&mention)));
+    f.turn(&sent, "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, body);
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().composer(), body);
+    assert_eq!(h.state().mentions.named(Some(f.id), body), [mention]);
+    Ok(())
+}
+
+#[test]
+fn a_message_of_only_a_file_has_its_menu_too() -> io::Result<()> {
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    f.turn(&notes(&[f.attach("a.pdf")?]), "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, "a.pdf · PDF, 3 B");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!((h.state().composer(), f.said()?.len()), ("", 3));
+    h.get_by_label("Copy · a.pdf · 3 B");
+    Ok(())
+}
+
+#[test]
+fn a_message_returns_without_a_file_that_was_removed_but_not_with_a_damaged_one() -> io::Result<()>
+{
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    let odd = f.attach("odd.pdf")?;
+    let gone = f.attach("gone.pdf")?;
+    f.turn(
+        &format!("Odd{}", notes(&[odd.clone(), gone.clone()])),
+        "completed",
+        &[],
+    )?;
+    f.sessions
+        .chats()?
+        .remove_attachment(f.id, gone.id, false)?;
+    let set = |sha: &str| {
+        let sql = "UPDATE chat_attachments SET sha=? WHERE id=?";
+        let old = "SELECT sha FROM chat_attachments WHERE id=?";
+        let id = odd.id.to_string();
+        let was: String = f.db.query_row(old, [&id], |r| r.get(0)).unwrap();
+        f.db.execute(sql, [sha, &id]).unwrap();
+        was
+    };
+    let sha = set("0");
+    let mut h = f.window();
+    let back = |h: &mut Window| {
+        ask(h, "Odd");
+        click(h, "Rewind");
+        wait(h, |h| !h.state().rewind.waiting());
+    };
+    back(&mut h);
+    assert!(h.state_mut().error.take().unwrap().contains("integrity"));
+    assert_eq!(f.said()?.len(), 4);
+    set(&sha);
+    back(&mut h);
+    assert_eq!(h.state().error, None);
+    h.get_by_label("Copy · odd.pdf · 3 B");
+    assert!(h.query_by_label_contains("gone.pdf").is_none());
+    let said = crate::toast::said(&h.ctx);
+    assert!(
+        said.iter()
+            .any(|said| said.ends_with("not attached again: gone.pdf")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_message_returns_with_its_files() -> io::Result<()> {
+    use ruca_sessions::chat::files::{notes, split};
+    let f = Fixture::new(Provider::Claude)?;
+    let chats = f.sessions.chats()?;
+    let (own, later) = (f.attach("a.pdf")?, f.attach("b.pdf")?);
+    let sent = format!("Read it{}", notes(std::slice::from_ref(&own)));
+    f.turn(&sent, "completed", &[])?;
+    f.turn(&format!("More{}", notes(&[later])), "completed", &[])?;
+    let mut h = f.window();
+    h.get_by_label("a.pdf · PDF, 3 B");
+    assert!(h.query_by_label_contains("[Ruca file").is_none());
+    ask(&mut h, "Read it");
+    h.get_by_label_contains("1 later message with 1 file and the agent's work");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().error, None);
+    assert_eq!(h.state().composer(), "Read it");
+    assert!(chats.attachments(f.id)?.is_empty());
+    assert!(!Path::new(&own.path).exists());
+
+    // It is sent as before, from a new copy.
+    h.get_by_label("Copy · a.pdf · 3 B");
+    f.db.execute(
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','held',?)",
+        rusqlite::params![f.id.to_string(), Uuid::new_v4().to_string(), i64::MAX / 2],
+    )
+    .unwrap();
+    wait(&mut h, |h| h.query_by_label("Queue").is_some());
+    click(&mut h, "Queue");
+    wait(&mut h, |h| h.state().pending.is_none());
+    assert_eq!(h.state().error, None);
+    let queued = chats.queue_list(f.id)?.pop().unwrap();
+    let (body, files) = split(&queued.prompt);
+    assert_eq!((body, files[0].name.as_str()), ("Read it", "a.pdf"));
+    assert_eq!(fs::read(&files[0].path)?, b"%P\xff");
     Ok(())
 }

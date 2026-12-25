@@ -47,8 +47,13 @@ impl Desktop {
         self.chat_panes
             .values()
             .chain(self.conversations.values())
-            .filter(|chat| chat.queue_waits())
-            .filter_map(Chat::conversation)
+            .flat_map(|chat| {
+                let shown = chat.conversation().filter(|_| chat.queue_waits());
+                // One whose message was refused waits until it is opened and says why.
+                shown
+                    .into_iter()
+                    .chain(chat.failed.keys().flatten().copied())
+            })
     }
 
     pub(crate) fn continue_queues(&mut self, ctx: &egui::Context) {

@@ -1,7 +1,8 @@
 use super::{Chats, Uuid, db_err, invalid, now};
+use ruca_workspace::diagnostics;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-use std::io;
+use std::{io, path::Path};
 
 /// Validate a temporary image without associating it with a chat or reading a clipboard.
 pub fn temporary_image_suffix(bytes: &[u8]) -> io::Result<&'static str> {
@@ -18,8 +19,9 @@ pub const CHUNK: usize = 64 * 1024;
 pub const WRITE_CHUNK: usize = 384 * 1024;
 pub const READ_CHUNK: usize = 256 * 1024;
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
-const STORAGE: u64 = 128 * 1024 * 1024;
-const FILES: u64 = 4096;
+/// What attachments leave free on the disk, for the messages themselves and for other programs.
+pub(super) const SPARE: u64 = 256 * 1024 * 1024;
+const MAX_UPLOADS: u64 = 4096;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -90,13 +92,35 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
         CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
         CREATE TABLE IF NOT EXISTS chat_attachment_chunks(id TEXT NOT NULL,pos INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(id,pos));").map_err(db_err)
 }
-/// The bytes and the files that all chats together can still store.
-pub(super) fn free(db: &Connection) -> io::Result<(u64, u64)> {
-    let sql = "SELECT coalesce(sum(size),0),count(*) FROM chat_attachments";
-    let (bytes, files): (u64, u64) = db
-        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(db_err)?;
-    Ok((STORAGE.saturating_sub(bytes), FILES.saturating_sub(files)))
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the free space of the real disk.
+    pub(super) static DISK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn available(db: &Connection) -> u64 {
+    #[cfg(test)]
+    if let Some(bytes) = DISK.get() {
+        return bytes;
+    }
+    let folder = db.path().and_then(|path| Path::new(path).parent());
+    // Where the space cannot be read, a full disk refuses the write itself.
+    folder
+        .and_then(diagnostics::disk_space_at)
+        .map_or(u64::MAX, |disk| disk.available)
+}
+
+/// The bytes that can still be stored: what the disk has, without what unfinished uploads claim.
+pub(super) fn free(db: &Connection) -> io::Result<u64> {
+    let sql = "SELECT coalesce(sum(size-received),0) FROM chat_attachments WHERE ready=0";
+    let claimed: u64 = db.query_row(sql, [], |r| r.get(0)).map_err(db_err)?;
+    Ok(available(db).saturating_sub(SPARE + claimed))
+}
+
+/// The bytes of all attachments of all chats.
+pub(super) fn stored(db: &Connection) -> io::Result<u64> {
+    let sql = "SELECT coalesce(sum(size),0) FROM chat_attachments";
+    db.query_row(sql, [], |r| r.get(0)).map_err(db_err)
 }
 
 /// Makes room for one file in the caller's transaction.
@@ -127,16 +151,21 @@ fn reserve(
         [stale],
     )
     .map_err(db_err)?;
-    let (bytes, count): (u64, u64) = tx
+    let uploads: u64 = tx
         .query_row(
-            "SELECT coalesce(sum(size),0),count(*) FROM chat_attachments",
+            "SELECT count(*) FROM chat_attachments WHERE ready=0",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .map_err(db_err)?;
-    if bytes + size > STORAGE || count >= FILES {
+    if uploads >= MAX_UPLOADS {
         return Err(invalid(
-            "Attachment storage is full. Remove an attachment or abort an upload.",
+            "Too many uploads are unfinished. Finish or abort one, then try again.",
+        ));
+    }
+    if free(tx)? < size {
+        return Err(invalid(
+            "The disk is nearly full, so the attachment was not saved. Free up disk space, then try again.",
         ));
     }
     let id = Uuid::new_v4();
@@ -173,6 +202,49 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
     )
     .map_err(db_err)?;
     Ok(id)
+}
+
+/// Removes a stored file in the caller's transaction, unless a message has it: with `keep_history`
+/// any message, else one that is queued or running. Says whether it is gone.
+pub(super) fn forget(
+    tx: &Connection,
+    chat: Uuid,
+    id: Uuid,
+    keep_history: bool,
+) -> io::Result<bool> {
+    get(tx, chat, id)?;
+    let in_use: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns t WHERE t.chat=?1
+            AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
+            UNION ALL SELECT 1 FROM turns t,json_each(t.image_ids) i
+            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
+            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+            UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
+            WHERE q.chat=?1 AND i.value=?2
+            UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
+            WHERE q.chat=?1 AND i.value=?2
+            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s WHERE t.chat=?1
+            AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
+            AND json_extract(s.value,'$.steer') IS NOT NULL
+            AND instr(json_extract(s.value,'$.target'),?2)
+            UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
+            UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
+            params![chat.to_string(), id.to_string(), keep_history],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if in_use {
+        return Ok(false);
+    }
+    for sql in [
+        "DELETE FROM chat_attachment_chunks WHERE id=?",
+        "DELETE FROM chat_attachments WHERE id=?",
+    ] {
+        tx.execute(sql, [id.to_string()]).map_err(db_err)?;
+    }
+    Ok(true)
 }
 
 impl Chats {
@@ -350,40 +422,27 @@ impl Chats {
         self.delete_attachment(chat, id, true)
     }
 
+    /// The same for several, once their message is gone. One that cannot go now, goes later.
+    pub fn discard_unused_attachments(&self, chat: Uuid, ids: impl IntoIterator<Item = Uuid>) {
+        for id in ids {
+            let _ = self.discard_unused_attachment(chat, id);
+        }
+    }
+
     fn delete_attachment(&self, chat: Uuid, id: Uuid, keep_history: bool) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        get(&tx, chat, id)?;
-        let in_use: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
-                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-                UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
-                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-                UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
-                WHERE q.chat=?1 AND i.value=?2
-                UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
-                WHERE q.chat=?1 AND i.value=?2)",
-                params![chat.to_string(), id.to_string(), keep_history],
-                |row| row.get(0),
-            )
-            .map_err(db_err)?;
-        if in_use && keep_history {
-            return Ok(());
-        }
-        if in_use {
+        if !forget(&tx, chat, id, keep_history)? {
+            if keep_history {
+                return Ok(());
+            }
             return Err(invalid(
-                "Remove the queued prompt or wait for the active image turn before removing its attachment",
+                "Remove the queued prompt or wait for the active turn before removing its attachment",
             ));
         }
-        tx.execute(
-            "DELETE FROM chat_attachment_chunks WHERE id=?",
-            [id.to_string()],
-        )
-        .map_err(db_err)?;
-        tx.execute("DELETE FROM chat_attachments WHERE id=?", [id.to_string()])
-            .map_err(db_err)?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.tidy_files();
+        Ok(())
     }
     /// A local viewer may support formats that are not eligible for turns.
     /// Read one completed attachment in a single, chat-scoped snapshot.
@@ -442,5 +501,40 @@ impl Chats {
             return Err(io::Error::other("Incomplete attachment storage"));
         }
         Ok((item, data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Store, chat::Provider};
+
+    #[test]
+    fn only_a_nearly_full_disk_refuses_an_attachment() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        let chat = chats.create(root.path(), Provider::Codex)?;
+        // What many chats sent over time: 5,000 pictures of 1 MiB.
+        chats
+            .db
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+                 INSERT INTO chat_attachments(id,chat,name,size,received,ready,updated)
+                 SELECT 'sent-'||i,?,'a.png',1048576,1048576,1,1 FROM n",
+                [chat.to_string()],
+            )
+            .map_err(db_err)?;
+        let start = |size| chats.attachment_start(chat, "a.png", size, None);
+        DISK.set(Some(SPARE + 15));
+        let first = start(9)?;
+        // The rest of the first upload is still to come.
+        let refused = start(9).err().unwrap().to_string();
+        assert!(refused.contains("Free up disk space"), "{refused}");
+        chats.abort_attachment(chat, first.id)?;
+        start(9)?;
+        let sent = "SELECT count(*) FROM chat_attachments WHERE ready=1";
+        let sent: u64 = chats.db.query_row(sent, [], |r| r.get(0)).map_err(db_err)?;
+        assert_eq!(sent, 5000);
+        Ok(())
     }
 }

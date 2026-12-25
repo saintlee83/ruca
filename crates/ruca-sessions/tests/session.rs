@@ -390,6 +390,9 @@ fn reusable_bot_task_runs_in_workspace_with_claude_and_can_be_continued() {
 set -eu
 prompt=$(cat)
 tid=b5252e3e-5c3c-47a0-b154-142650a05e12
+# Each turn may read the files of its chat.
+[ "$1" = --allowedTools ]
+shift 2
 [ "$1" = --print ] && [ "$2" = --output-format ] && [ "$3" = stream-json ] && [ "$4" = --verbose ]
 [ "$5" = --include-partial-messages ]
 [ -f workspace-marker ]
