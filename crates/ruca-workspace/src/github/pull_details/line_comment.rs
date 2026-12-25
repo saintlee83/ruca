@@ -1,8 +1,11 @@
 //! One review comment on one line of the reviewed revision.
 
-use super::{Header, Revision, reply::account};
-use crate::github::{
-    HttpFailure, ReviewAction, projects::issue_types::ambiguous, read_json, request, token,
+use super::{Header, Revision, access, reply::account};
+use crate::{
+    accounts::Access,
+    github::{
+        HttpFailure, ReviewAction, projects::issue_types::ambiguous, read_json, request, token,
+    },
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -63,10 +66,20 @@ impl LineComment {
 }
 
 impl Revision {
-    /// `lost` is an earlier attempt whose response never arrived.
-    pub fn comment_on_line(&self, path: &Path, comment: &LineComment, lost: Option<Lost>) -> Sent {
-        match self.origin(path).and_then(|base| Ok((base, token(path)?))) {
-            Ok((base, token)) => self.comment_at(&base, token.as_deref(), comment, lost),
+    /// `lost` is an earlier attempt whose response never arrived, and `reviewed` the account
+    /// that read the page.
+    pub fn comment_on_line(
+        &self,
+        path: &Path,
+        reviewed: Option<&Access>,
+        comment: &LineComment,
+        lost: Option<Lost>,
+    ) -> Sent {
+        match self.origin(path).and_then(|base| Ok((base, access(path)?))) {
+            Ok((_, access)) if reviewed != Some(&access) => Sent::Refused(
+                "The GitHub account changed after you opened this pull request. Refresh it and try again.".into(),
+            ),
+            Ok((base, access)) => self.comment_at(&base, access.token.as_deref(), comment, lost),
             Err(error) => Sent::Refused(error.to_string()),
         }
     }
@@ -266,6 +279,22 @@ mod tests {
                     .all(|r| r.headers.contains("authorization: bearer local-test"))
             );
         }
+    }
+
+    #[test]
+    fn another_account_than_the_page_had_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/owner/repo"],
+        ] {
+            let done = crate::git::git(dir.path()).args(args).output().unwrap();
+            crate::git::checked(done).unwrap();
+        }
+        // This page has no account, so no selection can match it.
+        let revision = Revision::from_item("owner/repo", 7, &pull('a')).unwrap();
+        let sent = revision.comment_on_line(dir.path(), None, &comment(false), None);
+        assert!(matches!(sent, Sent::Refused(why) if why.contains("account changed")));
     }
 
     #[test]

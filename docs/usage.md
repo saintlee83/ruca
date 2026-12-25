@@ -106,6 +106,17 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 - **Archive Worktree** in a card's menu takes the worktree off the list and keeps its files. To bring it back, choose it under **Archived** in its project.
 - **Hand to bot…** in a card's menu gives the workspace to a bot in a new chat. Agents that are open in the workspace go on.
 
+#### Linking issues and pull requests
+
+Right-click a card of the open project and choose **Edit Details…**. Beside the name, status and notes, **Linked work** lists the reviews and issues of the workspace, including those added by the command line.
+
+- **Add link…** finds an item on GitHub, Linear, Jira or GitLab with the accounts of **Tasks**. For GitHub, enter a number of the project’s **Origin** or **Upstream** repository, or the URL of an issue or pull request in any GitHub.com repository. The result shows the title before you choose **Add link**. A pasted URL selects its service.
+- **Link without checking** adds a full URL that Ruca could not read, for example while you are offline or without access to the item. Use it for Bitbucket, Azure DevOps and Codeberg too. GitHub Enterprise URLs cannot be linked.
+- An item you add appears on the card and on the browser’s New Tab page, and **Tasks** offers **Open** or **Resume** for it. One attached with `ruca reference add` appears on the card only, until you add it here too. The first pull request you add from the origin repository also becomes the one whose checks Ruca shows, unless the workspace already shows another. In a plain folder, **Tasks** and the New Tab page use only its main item, which is the first one linked.
+- The button at the end of a row removes the link in Ruca. The item on GitHub, GitLab, Linear or Jira does not change. A pull request that Ruca finds by the workspace’s branch stays on the card. Hide it with **Unlink PR from workspace** in **Checks**.
+- Everything is saved together when you choose **Save**. Only what you changed is written, so what another window or the command line changed meanwhile stays. If the notes were changed there too, nothing is saved. After a failed save the dialog stays open with what you typed.
+- With several Linear issues linked, `ruca-remote linear-issues … --current` keeps using the one linked first. Unlink it to use the next.
+
 #### Deleting a workspace
 
 Right-click a card and choose **Delete**. Ruca removes the checkout from disk. Its branch and commits stay in the repository.
@@ -171,7 +182,15 @@ A changed picture shows its original and modified versions, also in a commit ope
 
 In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose **All changes** to compare the branch with its base. For a GitHub.com origin, open a pull request to see its diff, checks, reviews, and line comments. In **Source Control**, **Create PR** opens the form for a new pull request. If the branch has commits that are not on GitHub, the button is **Push & Create PR** and pushes to origin first. Uncommitted changes are not included. A branch that is behind its upstream has to be pulled first. **New pull request** in the list of pull requests offers the branch as it is on GitHub. Both require write access.
 
+The description starts with the repository's pull request template. Ruca reads it from the base branch the form opens with, as last fetched, or from the checked-out commit if that branch is not on this computer: a `pull_request_template` file, plain or ending in `.md` or `.txt`, in `.github`, the top folder or `docs`. If there are several in a `PULL_REQUEST_TEMPLATE` folder, choose one under **Template**. **Generate title and description** has the Source Control agent, the one that writes commit messages, fill the form from the branch's commits and committed changes, keeping to the text already in the description. The agent gets at most 256 KiB of the changes, and Ruca says when that was not all. The fields are locked until it is done; **Stop writing** ends it. **Undo** brings back what a draft or a template replaced. Nothing goes to GitHub before you create the pull request, so read the draft first.
+
+Under **Settings → Git & Source Control**, **Draft by default** and **Open pull request after creation** set how pull requests are created. To use another program than Claude or Codex, choose **Custom command** as the Source Control agent and enter its command line, such as `ollama run llama3.1`. Ruca starts it in the workspace folder without a shell, so variables and `~` are not expanded. It gets the prompt on standard input, or as an argument in place of `{prompt}`; long changes only fit on standard input. The command also names a chat, when you send its first message yourself or choose **Regenerate name**, and tidies up a bot's memory when you choose **Tidy up**. Ruca can't limit what the command does, so it only runs after something you do. The nightly **Memory upkeep** never runs it and waits until the Source Control agent is Claude or Codex.
+
 With write access, a pull request's page can also merge, squash or rebase it, close and reopen it, mark a draft ready, and change reviewers and labels. You can comment on lines, reply and resolve threads there. Ruca asks before it merges, and asks again if the pull request changed.
+
+**Add a comment** at the end of the conversation, also in the **Checks** panel, comments on the pull request itself. The pencil beside the title and **Edit description** change its text, also after it was closed or merged. They are missing if GitHub says that your account may not edit it. If someone else changed the text on GitHub meanwhile, Ruca sends nothing, keeps yours, and shows theirs after you refresh the page. If GitHub's answer to a comment is lost, choose **Check and post**: Ruca looks for the comment on GitHub before it sends it again.
+
+To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. Ruca uploads it to the same repository right away, with the account selected for the project, and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. The preview shows a warning sign in place of the image, because Ruca does not load images from the web.
 
 You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.
 
@@ -391,7 +410,7 @@ In **Settings → Git & Source Control → Jira issue key case**, choose **Lower
 
 In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin and Upstream have independent filters, pages, comments and creation drafts. With multiple Git projects, use **Choose projects → Show selected** to combine issues or PRs from their origins. Each selected project uses its own account and contributes one page at a time. **Current workspace** returns to the normal list. A failed repository has its own error.
 
-Unsaved issue and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard the orphaned draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
 
 On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
 

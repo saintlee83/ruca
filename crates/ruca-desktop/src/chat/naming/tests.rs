@@ -86,13 +86,13 @@ mod window {
         Ok(id)
     }
 
-    /// The first message of a new chat tab reaching `id`.
-    fn send(h: &mut App, id: Uuid) {
+    /// The first message of a new chat tab reaching `id`, typed or from the queue.
+    fn send(h: &mut App, id: Uuid, typed: bool) {
         let ctx = h.ctx.clone();
         let cwd = h.state().workspace.clone().unwrap();
         h.state_mut().open_chat_draft(cwd).pending = Some(Pending {
             conversation: None,
-            typed: Some(String::new()),
+            typed: typed.then(String::new),
             reply: None,
             request: Job::start(&ctx, move || Ok(id)),
         });
@@ -134,13 +134,13 @@ mod window {
         fs::write(root.path().join("answer"), "\"Repair the login\"\n")?;
         fs::write(root.path().join("go"), "")?;
         let plain = chat(&h, "please fix the login page")?;
-        send(&mut h, plain);
+        send(&mut h, plain, true);
         assert!(h.state().chat_naming.0.is_empty());
         assert!(!root.path().join("runs").exists());
 
         h.state_mut().settings.chat_auto_name = true;
         let id = chat(&h, "please fix the login page")?;
-        send(&mut h, id);
+        send(&mut h, id, false);
         until(
             &mut h,
             |app| matches!(app.front_tab(), Some(Tab::Conversation(_, title)) if title == "Repair the login"),
@@ -169,11 +169,35 @@ mod window {
     }
 
     #[test]
+    fn a_custom_command_names_only_after_a_message_the_user_sends() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = setup(root.path())?;
+        fs::write(root.path().join("answer"), "Repair the login")?;
+        fs::write(root.path().join("go"), "")?;
+        let script = root.path().join("bin/claude");
+        let settings = &mut h.state_mut().settings;
+        settings.chat_auto_name = true;
+        settings.source_control_agent = review::custom_command::CHOICE.into();
+        settings.source_control_command = format!("'{}'", script.display());
+        // Another program can put a message into the queue, and it goes out by itself.
+        let queued = chat(&h, "please fix the login page")?;
+        send(&mut h, queued, false);
+        assert!(h.state().chat_naming.0.is_empty());
+        let id = chat(&h, "please fix the login page")?;
+        send(&mut h, id, true);
+        until(&mut h, |app| app.chat_naming.0.is_empty());
+        assert_eq!(named(&h, id).as_deref(), Some("Repair the login"));
+        assert_eq!(named(&h, queued), None);
+        assert_eq!(fs::read_to_string(root.path().join("runs"))?, "run\n");
+        Ok(())
+    }
+
+    #[test]
     fn regenerating_says_why_it_failed_and_keeps_typed_names() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut h = setup(root.path())?;
         let id = chat(&h, "please fix the login page")?;
-        send(&mut h, id);
+        send(&mut h, id, true);
         fs::write(root.path().join("go"), "")?;
         regenerate(&mut h);
         until(&mut h, |app| app.error.is_some());

@@ -1,5 +1,8 @@
 //! The pull request a workspace is linked to by hand. Nothing here is written to GitHub.
-use crate::{Project, ProjectKind, Store, Workspace, invalid, project_index, workspaces};
+use crate::{
+    Project, ProjectKind, Store, Workspace, invalid, project_index, references::Reference,
+    workspaces,
+};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -21,6 +24,22 @@ impl PullLink {
 
     pub fn hides(&self, repo: Option<&str>, number: u64) -> bool {
         self.hidden && self.number == number && self.applies(repo)
+    }
+
+    /// The pull request as a link, to compare it with the workspace's other ones.
+    pub fn reference(&self) -> Option<Reference> {
+        let url = format!("https://github.com/{}/pull/{}", self.repo, self.number);
+        Reference::parse(&url).ok()
+    }
+
+    /// The pull request a link names, when it is one of GitHub.com.
+    pub(crate) fn of(link: &Reference) -> Option<Self> {
+        let path = link.url.strip_prefix("https://github.com/")?;
+        Some(Self {
+            repo: path.split_once("/pull/")?.0.to_owned(),
+            number: link.number,
+            hidden: false,
+        })
     }
 
     fn applies(&self, repo: Option<&str>) -> bool {

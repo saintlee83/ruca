@@ -5,7 +5,10 @@ use super::{create::Owner, cursor, nodes, text};
 use crate::{
     controls,
     icons::Icon,
-    issues::{board::field, details},
+    issues::{
+        board::field,
+        details::{self, Draft},
+    },
     job::Job,
     theme, toast,
 };
@@ -218,54 +221,6 @@ impl Choices {
     }
 }
 
-struct Draft {
-    original: String,
-    editor: details::Editor,
-}
-
-impl Draft {
-    fn new(original: &str) -> Self {
-        let mut editor = details::Editor::default();
-        editor.text = original.to_owned();
-        Self {
-            original: original.to_owned(),
-            editor,
-        }
-    }
-
-    /// Returns whether to save and whether to cancel.
-    fn actions(
-        &self,
-        ui: &mut Ui,
-        shown: &Shown,
-        name: &str,
-        latest: &str,
-        ready: bool,
-    ) -> (bool, bool) {
-        let differs = self.editor.text.trim_end() != latest.trim_end();
-        let moved = differs && self.original != latest;
-        if moved {
-            ui.colored_label(
-                theme::palette(ui.ctx()).status_warning,
-                format!("Linear has a different {name} than when you began. Your text is kept."),
-            );
-            ui.collapsing(format!("Latest {name}"), |ui| ui.label(latest));
-        }
-        let label = if moved {
-            format!("Replace the latest {name}")
-        } else {
-            format!("Save {name}")
-        };
-        ui.horizontal_wrapped(|ui| {
-            let save = controls::primary_button(ui, ready && differs, &label).clicked();
-            let cancel = controls::ghost_button(ui, true, "Cancel edit").clicked();
-            shown.destination(ui);
-            (save, cancel)
-        })
-        .inner
-    }
-}
-
 #[cfg(test)]
 type Fake = Arc<dyn Fn(&Change) -> io::Result<()> + Send + Sync>;
 
@@ -399,7 +354,9 @@ impl Editor {
         let ready = ready && valid;
         let (save, cancel) = ui
             .add_enabled_ui(!writing, |ui| {
-                draft.actions(ui, shown, "title", latest, ready)
+                draft.actions(ui, ("Linear", "title"), latest, ready, |ui, _| {
+                    shown.destination(ui)
+                })
             })
             .inner;
         let entered = input.lost_focus()
@@ -445,7 +402,9 @@ impl Editor {
         let ready = ready && draft.editor.valid(true);
         let (save, cancel) = ui
             .add_enabled_ui(!writing, |ui| {
-                draft.actions(ui, shown, "description", latest, ready)
+                draft.actions(ui, ("Linear", "description"), latest, ready, |ui, _| {
+                    shown.destination(ui)
+                })
             })
             .inner;
         let body = draft.editor.text.trim_end().to_owned();

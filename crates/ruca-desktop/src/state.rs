@@ -202,6 +202,12 @@ pub struct Settings {
     /// default agent and Orca's model for it.
     pub source_control_agent: String,
     pub source_control_model: String,
+    /// Orca's Custom command, which writes instead when `source_control_agent` is `custom`.
+    pub source_control_command: String,
+    /// Orca's defaults for a new pull request: a draft, and its page opened in the browser
+    /// once it is there.
+    pub pull_as_draft: bool,
+    pub open_created_pull: bool,
     /// Orca's Default compare base: the branch's upstream rather than the default branch.
     pub compare_upstream: bool,
     /// Format the initial Jira proposal only. Never rewrite an edited name.
@@ -547,6 +553,9 @@ impl Default for Settings {
             action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
             source_control_model: String::new(),
+            source_control_command: String::new(),
+            pull_as_draft: false,
+            open_created_pull: false,
             staged_first: false,
             refresh_local_base: false,
             local_base_suggestion_dismissed: false,

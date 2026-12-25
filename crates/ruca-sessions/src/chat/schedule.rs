@@ -22,6 +22,7 @@ pub use extra_args::check as check_extra_args;
 pub use guard::{Pause, PauseReason};
 pub use new_run::NewRun;
 pub use options::{Options, Precheck};
+pub use precheck::ended as child_ended;
 pub use reuse::ChatRun;
 pub(super) use terminal::Prepare;
 pub use terminal::WaitingRun;

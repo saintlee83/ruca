@@ -1,10 +1,14 @@
 //! Create a pull request from Source Control. The branch is pushed first when GitHub does
 //! not have its commit, and one confirmation covers both steps.
+mod write;
+
 use super::{Draft, Pulls, Read, Reply};
 use crate::{controls, job::Job};
 use eframe::egui;
 use ruca_workspace::github::push_create::{self, Fields, Plan, Repository, Start, Submitted};
 use std::{io, path::Path};
+pub(super) use write::Writer;
+pub(crate) use write::Writing;
 
 pub(super) struct Pushed {
     plan: Plan,
@@ -33,7 +37,18 @@ impl Pulls {
             path: path.to_owned(),
             list_stale: true,
             pending: Some(Job::start(ctx, move || {
-                push_create::prepare(&owner, &repository(&owner)?).map(Reply::Start)
+                let plan = match push_create::prepare(&owner, &repository(&owner)?)? {
+                    Start::Open(number) => return Ok(Reply::Open(number)),
+                    Start::Ready(plan) => plan,
+                };
+                let form = Draft::opening(&owner, &plan.base);
+                Ok(Reply::Draft(Box::new(Draft {
+                    head: plan.branch.clone(),
+                    base: plan.base.clone(),
+                    title: plan.title.clone(),
+                    pushed: Some(Pushed { plan, open: None }),
+                    ..form
+                })))
             })),
             ..Self::default()
         }
@@ -65,19 +80,14 @@ impl Pulls {
         self.submission.is_some()
     }
 
-    pub(super) fn started(&mut self, start: Start, ctx: &egui::Context) {
-        match start {
-            Start::Open(number) => self.load(Read::Pull(number), ctx),
-            Start::Ready(plan) => {
-                self.draft = Some(Draft {
-                    head: plan.branch.clone(),
-                    base: plan.base.clone(),
-                    title: plan.title.clone(),
-                    pushed: Some(Pushed { plan, open: None }),
-                    ..Default::default()
-                });
-            }
+    /// Goes on to a pull request just created, and to its page in the browser too if that is
+    /// wanted.
+    pub(super) fn created(&mut self, repo: &str, number: u64, ctx: &egui::Context) {
+        if !repo.is_empty() && number != 0 && Writing::of(ctx).open {
+            self.browse = Some(format!("https://github.com/{repo}/pull/{number}"));
         }
+        self.draft = None;
+        self.load(Read::Pull(number), ctx);
     }
 
     /// Carries out the confirmed form, or opens the pull request found instead. False for a
@@ -132,8 +142,8 @@ impl Pulls {
         };
         let error = match result {
             Ok(Ok(Submitted::Created(number))) => {
-                self.draft = None;
-                self.load(Read::Pull(number), ctx);
+                let repo = pushed.plan.repo.clone();
+                self.created(&repo, number, ctx);
                 return true;
             }
             Ok(Ok(Submitted::Open(number))) => {
@@ -207,8 +217,15 @@ impl Draft {
             Some(_) if self.draft => "Create draft PR",
             Some(_) => "Create PR",
         };
-        let ready = !self.title.trim().is_empty() && !self.base.trim().is_empty();
-        controls::primary_button(ui, ready, label).clicked()
+        let writing = self.writer.running();
+        let ready = !writing && !self.title.trim().is_empty() && !self.base.trim().is_empty();
+        let button = controls::primary_button(ui, ready, label);
+        let button = if writing {
+            button.on_disabled_hover_text("Wait for the agent to finish, or stop it.")
+        } else {
+            button
+        };
+        button.clicked()
     }
 }
 

@@ -14,9 +14,15 @@ use ruca_workspace::github::{
 use serde_json::Value;
 use std::{path::Path, time::Instant};
 
+/// The pull request on the page, for changes by the account that read it.
+pub(super) fn item(header: &Header) -> Item {
+    let access = header.access.clone().map(Box::new);
+    Item::Pull(header.revision.clone(), access)
+}
+
 /// Shows a change made here before the page is read again.
 pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
-    let shared = editor(ctx, &Item::Pull(header.revision.clone()));
+    let shared = editor(ctx, &item(header));
     let mut editor = shared.lock().unwrap();
     let updated = header.item["updated_at"].as_str().unwrap_or_default();
     if let Some(item) = editor.confirmed(ctx, updated, loaded) {
@@ -25,6 +31,8 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
             "assignees",
             "requested_reviewers",
             "requested_teams",
+            "title",
+            "body",
             "updated_at",
         ] {
             header.item[key] = item[key].clone();
@@ -32,7 +40,7 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
     }
 }
 
-/// The labels and assignees of a list row.
+/// The title, labels and assignees of a list row.
 pub(super) struct Listed {
     item: Item,
     loaded: Instant,
@@ -55,12 +63,15 @@ impl Listed {
     }
 
     /// Shows a change made here before the list is read again.
-    pub(super) fn apply(&mut self, ctx: &egui::Context, updated: &mut String) {
+    pub(super) fn apply(&mut self, ctx: &egui::Context, title: &mut String, updated: &mut String) {
         let shared = editor(ctx, &self.item);
         let mut editor = shared.lock().unwrap();
         if let Some(item) = editor.confirmed(ctx, updated, self.loaded) {
             self.labels = names(item, Kind::Label);
             self.assignees = names(item, Kind::Assignee);
+            if let Some(new) = item["title"].as_str() {
+                *title = new.to_owned();
+            }
             *updated = item["updated_at"].as_str().unwrap_or_default().into();
         }
     }
@@ -82,7 +93,7 @@ impl Listed {
 }
 
 pub(super) fn sending(ctx: &egui::Context, rev: &Revision) -> bool {
-    let shared = editor(ctx, &Item::Pull(rev.clone()));
+    let shared = editor(ctx, &Item::Pull(rev.clone(), None));
     let editor = shared.lock().unwrap();
     editor.sending()
 }
@@ -115,7 +126,7 @@ fn reviewed<'a>(reviews: &'a [Value], author: &str) -> Vec<(&'a str, &'static st
 }
 
 pub(super) fn show(ui: &mut Ui, path: &Path, header: &Header, reviews: &Pages) {
-    let item = Item::Pull(header.revision.clone());
+    let item = item(header);
     let shared = editor(ui.ctx(), &item);
     let mut editor = shared.lock().unwrap();
     for kind in [Kind::Assignee, Kind::Label] {
@@ -170,7 +181,8 @@ pub(super) fn show(ui: &mut Ui, path: &Path, header: &Header, reviews: &Pages) {
     if let Some(change) = remove {
         editor.send(ui.ctx(), path, &item, change);
     }
-    editor.problem(ui);
+    // Why a text was not saved is said where it is edited.
+    editor.problem(ui, |change| !matches!(change, Change::Edit { .. }));
 }
 
 #[cfg(test)]
@@ -228,7 +240,7 @@ mod tests {
         let sent = Sent::default();
         let (reply, replies) = mpsc::channel();
         let (log, replies) = (sent.clone(), Mutex::new(replies));
-        let item = Item::Pull(ui.state().revision().clone());
+        let item = Item::Pull(ui.state().revision().clone(), None);
         let shared = editor(&ui.ctx, &item);
         shared.lock().unwrap().fake = Some(Arc::new(move |change| {
             log.lock().unwrap().push(change.clone());
@@ -255,7 +267,7 @@ mod tests {
     }
 
     fn settle(ui: &mut Harness<'static, Detail>) {
-        let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone()));
+        let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone(), None));
         let deadline = Instant::now() + Duration::from_secs(10);
         while shared.lock().unwrap().sending() {
             ui.run_steps(1);
@@ -269,7 +281,7 @@ mod tests {
     fn a_reviewer_is_requested_once_and_only_on_the_pull_request_it_was_chosen_for() {
         let (mut ui, sent, reply) = window();
         click(&mut ui, "Edit reviewers");
-        let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone()));
+        let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone(), None));
         shared
             .lock()
             .unwrap()

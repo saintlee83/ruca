@@ -918,6 +918,8 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
+    /// What the Source Control agent of this window has at work.
+    agent_runs: std::sync::Arc<review::Runs>,
     /// The task lists for the workspace last shown in Tasks.
     tasks: issues::Tasks,
     project_tasks: issues::scope::Scope,
@@ -1293,6 +1295,7 @@ impl Desktop {
                 review.comparisons = comparisons;
                 review
             },
+            agent_runs: Default::default(),
             find: None,
             quick_open: None,
             search: search::Search::default(),
@@ -3816,6 +3819,8 @@ impl Desktop {
         self.review.upstream = self.settings.compare_upstream;
         self.review.staged_first = self.settings.staged_first;
         self.review.commit_agent = self.commit_agent();
+        let agent = self.review.commit_agent.clone();
+        pulls::Writing::begin_frame(ctx, agent, &self.settings);
         let s = &self.settings;
         let [r, g, b] = s.sidebar_tint;
         theme::set_sidebar_tint(
@@ -3985,6 +3990,7 @@ impl eframe::App for Desktop {
         self.poll_formatting(format::LIMIT);
         self.finish_automation_starts();
         self.finish_tidy_ups();
+        self.agent_runs.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
@@ -8596,9 +8602,14 @@ mod tests {
             .push(egui::Event::Text("Scratch".into()));
         harness.run_steps(2);
         harness.get_by_label("Save").click();
-        harness.run_steps(3);
+        // The dialog waits until its changes are written off the UI thread.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.state().prompt.is_some() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let app = harness.state();
-        assert!(app.prompt.is_none());
         let named: Vec<_> = app
             .metadata
             .values()

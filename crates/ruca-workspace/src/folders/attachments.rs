@@ -392,6 +392,56 @@ fn merge(
 }
 
 impl super::Fields {
+    /// Links items, each with its title, and removes links by their keys. The primary item stays
+    /// while it is linked. Without one, the first linked item that can be shown becomes it.
+    pub(crate) fn edit_links(
+        &mut self,
+        add: &[(Reference, String)],
+        remove: &[String],
+    ) -> io::Result<()> {
+        let gone = |link: Option<Reference>| link.is_some_and(|r| remove.contains(&r.key));
+        let mut items = self.linked_items.clone().unwrap_or_default();
+        items.retain(|item| !gone(item.reference()));
+        for (link, title) in add {
+            if items
+                .iter()
+                .any(|item| item.reference().is_some_and(|r| r.key == link.key))
+            {
+                continue;
+            }
+            // Written by whoever opened the issue.
+            let title = title.chars().filter(|c| !c.is_control()).take(500);
+            items.push(Attachment {
+                provider: link.provider.clone(),
+                kind: link.kind.clone(),
+                number: link.number,
+                identifier: link.identifier.clone(),
+                title: Some(title.collect()),
+                url: Some(link.url.clone()),
+                repo_id: None,
+                linear_identifier: None,
+                jira_identifier: None,
+                linear_workspace_id: None,
+                linear_organization_url_key: None,
+            });
+        }
+        // One that this version does not know stays as it is.
+        let (items, unknown): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| item.clone().check().is_ok());
+        let mut items = normalize(items)?;
+        items.extend(unknown);
+        bounds(&items)?;
+        if gone(self.linked_task.as_ref().and_then(|t| t.reference())) {
+            self.linked_task = None;
+        }
+        if self.linked_task.is_none() {
+            self.linked_task = items.iter().find_map(Attachment::primary);
+        }
+        self.linked_items = Some(items);
+        Ok(())
+    }
+
     pub(super) fn apply_attachments(
         &mut self,
         selected: Option<Option<Box<LinkedTask>>>,
@@ -470,6 +520,34 @@ mod tests {
     }
     fn issue(scope: &str, title: &str) -> Value {
         json!({"provider":"github","type":"issue","number":1,"url":format!("https://github.com/{scope}/repo/issues/1"),"title":title})
+    }
+
+    #[test]
+    fn links_edited_by_hand_keep_the_primary_item_and_what_this_version_does_not_know() {
+        let link = |n: u64| {
+            let url = format!("https://github.com/team/app/issues/{n}");
+            (Reference::parse(&url).unwrap(), format!("Task\n{n}"))
+        };
+        let mut fields = crate::folders::Fields::default();
+        fields.edit_links(&[link(1), link(2)], &[]).unwrap();
+        fields.edit_links(&[link(2)], &[]).unwrap();
+        let primary = |f: &crate::folders::Fields| f.linked_task.as_ref().map(|t| t.title.clone());
+        let selected = |f: &crate::folders::Fields| f.references().filter(|r| r.selected).count();
+        assert_eq!(fields.linked_items.as_ref().unwrap().len(), 2);
+        assert_eq!(primary(&fields).as_deref(), Some("Task1"));
+        assert_eq!(selected(&fields), 1);
+        fields.edit_links(&[], &[link(1).0.key]).unwrap();
+        assert_eq!(primary(&fields).as_deref(), Some("Task2"));
+        fields.edit_links(&[], &[link(2).0.key]).unwrap();
+        assert!(fields.linked_task.is_none() && fields.references().next().is_none());
+
+        let later = json!({"linkedTask":{"provider":"later","type":"issue","number":3,"title":"New",
+            "url":"https://later.example/3"},"linkedItems":[{"provider":"github","type":"issue","number":9},
+            {"provider":"later","type":"issue","number":4}]});
+        let mut fields: crate::folders::Fields = serde_json::from_value(later.clone()).unwrap();
+        fields.edit_links(&[link(1)], &[]).unwrap();
+        fields.edit_links(&[], &[link(1).0.key]).unwrap();
+        assert_eq!(serde_json::to_value(fields).unwrap(), later);
     }
 
     #[test]

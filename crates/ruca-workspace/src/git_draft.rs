@@ -57,6 +57,24 @@ pub struct Draft {
     #[serde(default)]
     pub body: String,
 }
+impl Draft {
+    /// The draft with its title trimmed, if both fields can be used as they are.
+    pub fn checked(mut self) -> io::Result<Self> {
+        self.title = self.title.trim().to_owned();
+        if self.title.is_empty()
+            || self.title.len() > 512
+            || self.title.chars().any(char::is_control)
+            || self.body.len() > 64 * 1024
+            || self
+                .body
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            return Err(invalid("Model returned an invalid title or body"));
+        }
+        Ok(self)
+    }
+}
 pub fn generate(
     project: &Project,
     worktree: &Path,
@@ -230,20 +248,7 @@ impl DraftStream {
         if !self.done {
             return Err(invalid("Model did not finish generating a draft"));
         }
-        let mut draft: Draft = serde_json::from_str(&self.answer)?;
-        draft.title = draft.title.trim().to_owned();
-        if draft.title.is_empty()
-            || draft.title.len() > 512
-            || draft.title.chars().any(char::is_control)
-            || draft.body.len() > 64 * 1024
-            || draft
-                .body
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-        {
-            return Err(invalid("Model returned an invalid title or body"));
-        }
-        Ok(draft)
+        serde_json::from_str::<Draft>(&self.answer)?.checked()
     }
 }
 #[cfg(test)]
