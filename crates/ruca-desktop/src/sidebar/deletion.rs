@@ -1,6 +1,6 @@
 //! The ordinary deletion of a worktree, off the UI thread: by itself, with its children, or
 //! after its children were detached.
-use super::force_delete::{check_runs, close};
+use super::force_delete::{check_runs, close, stop_first};
 use super::*;
 use ruca_sessions::Uuid;
 
@@ -153,6 +153,11 @@ impl Worker {
         // A chat or a terminal elsewhere may work in it, and none starts while it goes.
         let _closed = close(&self.store, &self.sessions, path, self.shown(path))
             .map_err(|e| kept(path, &e))?;
+        stop_first(&self.sessions, self.shown(path), || {
+            let now = self.store.preview_removal(&self.project, path)?;
+            Ok(now.removable && now.workspace.head == plan.workspace.head)
+        })
+        .map_err(|e| kept(path, &e))?;
         self.store
             .remove_linked_worktree(&self.project, path, head)?;
         self.gone.push(path.clone());

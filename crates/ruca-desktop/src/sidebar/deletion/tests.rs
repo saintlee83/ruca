@@ -116,3 +116,82 @@ fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() 
     assert_eq!(plan.workspace.path, project.path);
     Ok(())
 }
+
+#[test]
+fn the_open_workspace_stays_as_it_was_when_refused_and_goes_when_not() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let path = &topic.path;
+    h.state_mut().next = Some(Navigation::Workspace(path.clone()));
+    h.run_steps(4);
+    h.state_mut().next = Some(Navigation::File("readme".into()));
+    h.run_steps(4);
+    ask(&mut h, path)?;
+    std::fs::write(path.join("late"), "after the dialog looked")?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    let app = h.state();
+    assert!(app.card_notices[path].contains("Removal refused"));
+    assert_eq!(app.workspace.as_ref(), Some(path));
+    assert_eq!(app.explorer.as_ref().unwrap().documents[0].text, "hi");
+    let file = |tab: &Tab| matches!(tab, Tab::File(name) if name == Path::new("readme"));
+    assert!(app.benches[path].list.iter().any(file));
+
+    std::fs::remove_file(path.join("late"))?;
+    // Windows moves a folder only when nobody keeps it. A Git that reads it soon ends.
+    let aside = root.path().join("aside");
+    until(&mut h, |_| {
+        let _ = std::fs::rename(path, &aside);
+        std::fs::rename(&aside, path).is_ok()
+    });
+    assert_eq!(h.state().workspace.as_ref(), Some(path));
+    ask(&mut h, path)?;
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert_eq!(h.state().card_notices.get(path), None);
+    assert!(!path.exists());
+    until(&mut h, |h| {
+        h.state().workspace.as_ref().is_some_and(|w| w != path)
+    });
+    Ok(())
+}
+
+#[test]
+fn the_terminals_of_a_deleted_workspace_stop_first_only_where_they_keep_its_folder()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    let path = &topic.path;
+    let id = record_run(&root.path().join("state"), path)?;
+    let folder = root.path().join(format!("state/sessions/{id}"));
+    let owner = std::fs::File::open(folder.join("owner.lock"))?;
+    owner.try_lock().map_err(io::Error::other)?;
+    let db = rusqlite::Connection::open(folder.join("session.sqlite3")).unwrap();
+    db.execute("UPDATE session SET stop=0", []).unwrap();
+    h.state_mut().next = Some(Navigation::Workspace(path.clone()));
+    h.run_steps(4);
+    assert_eq!(h.state().held_in(path).terminals, [id]);
+    // Stands in for the program that owns the terminal. Tells whether the files were there.
+    let file = path.join("readme");
+    let program = std::thread::spawn(move || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while std::time::Instant::now() < until {
+            let asked = "SELECT stop FROM session";
+            if db.query_row(asked, [], |row| row.get(0)).unwrap() {
+                let there = file.exists();
+                db.execute("UPDATE session SET state='stopped'", [])
+                    .unwrap();
+                return Some(there);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    });
+    ask(&mut h, path)?;
+    assert!(says(&h, "1 open terminal in it will be stopped."));
+    press(&mut h, "Delete");
+    until(&mut h, |h| h.state().deletion.is_none());
+    assert_eq!(h.state().card_notices.get(path), None);
+    assert_eq!(program.join().unwrap(), Some(cfg!(windows)));
+    Ok(())
+}
