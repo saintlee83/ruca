@@ -208,6 +208,8 @@ struct Builder {
     style: Style,
     ignore: Option<html5ever::LocalName>,
     spacing: bool,
+    /// The row holds nothing but its list marker.
+    marker: bool,
     clipped: bool,
     ordered: Vec<Option<usize>>,
     quote: bool,
@@ -217,6 +219,7 @@ struct Builder {
 impl Builder {
     fn flush(&mut self) {
         self.spacing = false;
+        self.marker = false;
         let row = std::mem::take(&mut self.current);
         if row.rule || !row.runs.is_empty() {
             if self.blocks.len() < MAX_BLOCKS {
@@ -232,6 +235,7 @@ impl Builder {
             return;
         }
         self.current.quote = self.quote;
+        self.marker &= text.chars().all(char::is_whitespace);
         let runs = &mut self.current.runs;
         let previous = !runs.is_empty();
         if runs.last().is_none_or(|(style, _)| *style != self.style) {
@@ -293,8 +297,11 @@ impl Builder {
                 }
             }
             "p" | "section" | "article" | "header" | "footer" | "div" | "address" | "aside"
-            | "main" | "table" | "figure" | "figcaption" | "summary" | "details" | "dt" | "dd" => {
-                self.flush()
+            | "main" | "table" | "figure" | "figcaption" | "summary" | "details" | "dt" | "dd"
+                // A list item's first paragraph stays beside its marker.
+                if !(open && self.marker) =>
+            {
+                self.flush();
             }
             "br" if open => self.flush(),
             "hr" if open => {
@@ -333,6 +340,7 @@ impl Builder {
                         _ => "• ".into(),
                     };
                     self.text(&prefix);
+                    self.marker = true;
                 }
             }
             "tr" => {
@@ -412,6 +420,15 @@ mod tests {
         assert!(doc.blocks.last().unwrap().pre);
         assert!(doc.blocks[4].runs.last().unwrap().0.strong);
         assert_eq!(doc.source, html);
+    }
+
+    #[test]
+    fn a_list_with_paragraphs_keeps_each_marker_beside_its_text() {
+        let doc = Document::parse(
+            "1. one\n\n   more\n\n2. two\n\n- [x] done\n\n- b".into(),
+            true,
+        );
+        assert_eq!(text(&doc), "1. one\nmore\n2. two\n• [x] done\n• b");
     }
 
     #[test]

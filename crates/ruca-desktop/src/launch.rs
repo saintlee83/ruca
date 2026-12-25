@@ -152,6 +152,11 @@ impl Desktop {
         let Some(launch) = &mut self.agent_launch else {
             return;
         };
+        // An agent uninstalled or turned off meanwhile cannot be set up any more.
+        if launch.chosen.is_some_and(|id| !agents.contains(&id)) {
+            launch.chosen = None;
+            launch.model_picker = Default::default();
+        }
         let mut go = None;
         let modal = egui::Modal::new("agent-launch".into())
             .frame(controls::dialog_frame(ctx))
@@ -192,7 +197,9 @@ impl Desktop {
                     if ui.memory(|m| m.focused().is_none()) {
                         field.request_focus();
                     }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    // The prompt above and the rows' buttons have an Enter of their own.
+                    let enter = (field.has_focus() || field.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let wanted = launch.query.trim().to_lowercase();
                     let shown: Vec<(usize, &'static str)> = agents
                         .iter()
@@ -437,7 +444,11 @@ impl Desktop {
                             start.review_notes = Some(batch.included(prompt));
                         }
                     }
-                    Err(e) => self.error = Some(e.to_string()),
+                    Err(e) => {
+                        // The prompt stays to be changed or copied.
+                        self.error = Some(e.to_string());
+                        self.agent_launch = Some(launch);
+                    }
                 }
             }
         }
@@ -446,7 +457,11 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::permission_arguments;
+    use super::*;
+    #[cfg(unix)]
+    use egui_kittest::kittest::Queryable;
+    #[cfg(unix)]
+    type Window = egui_kittest::Harness<'static, Desktop>;
 
     #[test]
     fn a_permission_mode_is_each_agent_s_own_arguments() {
@@ -461,5 +476,66 @@ mod tests {
         assert_eq!(permission_arguments("gemini", "full-access"), "--yolo");
         assert_eq!(permission_arguments("claude", "ask"), "");
         assert_eq!(permission_arguments("aider", "accept-edits"), "");
+    }
+    /// The dialog over an agent that takes no prompt on its command line: a launch with one is
+    /// refused before anything starts.
+    #[cfg(unix)]
+    fn dialog(root: &std::path::Path) -> std::io::Result<Window> {
+        let mut h = crate::tests::window(root)?;
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin)?;
+        std::os::unix::fs::symlink("/usr/bin/false", bin.join("aider"))?;
+        h.state_mut().agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        let workspace = h.state().workspace.clone().unwrap();
+        h.state_mut()
+            .review_quick_prompt(workspace, false, "Look at this".into());
+        h.run_steps(3);
+        Ok(h)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enter_in_the_prompt_writes_a_line_and_a_refused_launch_keeps_the_prompt()
+    -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = dialog(root.path())?;
+        let prompt = h.state().agent_launch.as_ref().unwrap().prompt_id;
+        h.ctx.memory_mut(|m| m.request_focus(prompt));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().error, None);
+        let written = h.state().agent_launch_prompt().unwrap().to_owned();
+        assert!(written.contains('\n'), "{written:?}");
+
+        // Enter in the search takes the first agent, which refuses the prompt: it stays.
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().error.as_ref().unwrap().contains("aider"));
+        assert_eq!(h.state().agent_launch_prompt(), Some(written.as_str()));
+        assert!(h.state().session_starts.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_goes_away_while_it_is_set_up_leaves_the_list() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = dialog(root.path())?;
+        let launch = h.state_mut().agent_launch.as_mut().unwrap();
+        launch.chosen = Some("aider");
+        launch.model_picker.model = Some("its own".into());
+        h.run_steps(2);
+        h.get_by_label("Configure aider");
+        h.state_mut().agents.clear();
+        h.run_steps(2);
+        h.get_by_label("Blank Terminal");
+        // The next agent does not start with the model of the one that is gone.
+        let launch = h.state().agent_launch.as_ref().unwrap();
+        assert_eq!(launch.model_picker.model, None);
+        assert_eq!(h.state().agent_launch_prompt(), Some("Look at this"));
+        Ok(())
     }
 }
