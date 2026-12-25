@@ -118,6 +118,19 @@ fn latest_turn(db: &Connection, chat: Uuid) -> io::Result<(String, String)> {
     .ok_or_else(|| invalid("The active turn changed. Review the queue again."))
 }
 
+/// Whether a turn was stopped, or is being stopped, for a message that goes in its place.
+fn makes_way(db: &Connection, turn: &str) -> io::Result<bool> {
+    if !has_table(db, "chat_send_now")? {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_send_now WHERE session=?)",
+        [turn],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
 /// Puts a message before the others, also before those a running turn has yet to read: they come
 /// back to the queue when it is stopped.
 fn first_in_queue(tx: &Transaction<'_>, chat: Uuid, item: Uuid) -> io::Result<()> {
@@ -229,16 +242,7 @@ impl Chats {
             .optional()
             .map_err(db_err)?;
         let Some(turn) = turn else { return Ok(None) };
-        let stopping = has_table(&self.db, "chat_send_now")?
-            && self
-                .db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM chat_send_now WHERE session=?)",
-                    [&turn],
-                    |row| row.get(0),
-                )
-                .map_err(db_err)?;
-        (!stopping)
+        (!makes_way(&self.db, &turn)?)
             .then(|| turn.parse().map_err(io::Error::other))
             .transpose()
     }
@@ -246,6 +250,9 @@ impl Chats {
     /// Puts a message that was just queued before all others and stops the turn `active` for it.
     /// If that turn is over by now, the message goes all the same, however it ended. False when
     /// another turn began since, which goes on: the message is the next after it.
+    ///
+    /// Two windows can offer this for the same turn. The one that comes second leaves its message
+    /// where it was queued, as `interruptible` has the composer do.
     ///
     /// The others keep their revisions, so one that is being edited is not in the way.
     pub fn queue_interrupt(&self, chat: Uuid, item: Uuid, active: Uuid) -> io::Result<bool> {
@@ -260,9 +267,12 @@ impl Chats {
         if self.queue_receipt(chat, item)?.is_some() {
             return Ok(true);
         }
-        first_in_queue(&tx, chat, item)?;
         let (latest, state) = latest_turn(&tx, chat)?;
         let current = latest == active.to_string();
+        if current && makes_way(&tx, &latest)? {
+            return Ok(true);
+        }
+        first_in_queue(&tx, chat, item)?;
         if current {
             self.make_way(&tx, active, &state)?;
         }

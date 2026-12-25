@@ -164,6 +164,22 @@ fn another_turn_is_left_alone_and_a_message_sent_already_is_not_queued_again() -
 }
 
 #[test]
+fn a_second_window_s_message_does_not_pass_the_one_the_turn_is_stopped_for() -> io::Result<()> {
+    let f = waiting(Provider::Gemini, &["before"])?;
+    let chats = f.chats();
+    // Both windows offered it before either was through.
+    assert_eq!(chats.interruptible(f.chat)?, Some(f.turn));
+    let first = chats.queue_add(f.chat, "first".into())?;
+    let second = chats.queue_add(f.chat, "second".into())?;
+    assert!(chats.queue_interrupt(f.chat, first.id, f.turn)?);
+    assert!(chats.queue_interrupt(f.chat, second.id, f.turn)?);
+    let one = |text: &str| (text.to_owned(), 1);
+    assert_eq!(f.queue(), [one("first"), one("before"), one("second")]);
+    assert_eq!(f.next().0.unwrap().id, first.id);
+    Ok(())
+}
+
+#[test]
 fn a_paused_queue_and_a_worker_that_cannot_be_reached_change_nothing() -> io::Result<()> {
     let f = waiting(Provider::Codex, &["before"])?;
     let chats = f.chats();
