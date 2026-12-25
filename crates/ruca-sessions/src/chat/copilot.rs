@@ -11,7 +11,7 @@ use super::{
     invalid,
     model_list::Listed,
     options::Options,
-    params, steps, subagents,
+    params, steps, subagents, wire,
 };
 use serde_json::{Value, json};
 use std::{
@@ -113,17 +113,20 @@ impl<W: Write, R: BufRead> Peer<W, R> {
 
     fn read(&mut self) -> io::Result<Value> {
         let mut line = Vec::new();
-        self.output
-            .by_ref()
-            .take((FRAME_LIMIT + 1) as u64)
-            .read_until(b'\n', &mut line)?;
-        if line.is_empty() {
-            return Err(invalid("Copilot ended before it answered"));
+        while !wire::event(&line) {
+            line.clear();
+            self.output
+                .by_ref()
+                .take((FRAME_LIMIT + 1) as u64)
+                .read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                return Err(invalid("Copilot ended before it answered"));
+            }
         }
         if line.len() > FRAME_LIMIT {
             return Err(invalid("A Copilot message exceeds 32 MiB"));
         }
-        let frame: Value = serde_json::from_slice(&line)?;
+        let frame = wire::parse(&line)?;
         if frame["jsonrpc"] != "2.0" {
             return Err(invalid("Copilot sent an invalid message"));
         }

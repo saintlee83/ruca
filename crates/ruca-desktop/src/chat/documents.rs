@@ -23,7 +23,7 @@ const LONG_PASTE: usize = 32 * 1024;
 const PASTE_TOO_LONG: &str = "This paste puts your message over the 128 KiB limit for one message. Shorten it before sending.";
 pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
 pub(super) const LIMIT_NOTICE: &str = "Only complete UTF-8 documents up to 64 KiB can be included.";
-pub(super) use source::eligible;
+pub(super) use source::{eligible, mention};
 
 pub(super) fn identity(chat: &Conversation) -> Id {
     let account = chat.account.as_ref().map(|a| a.name.as_str());

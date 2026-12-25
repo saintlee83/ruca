@@ -554,6 +554,72 @@ mod tests {
     }
 
     #[test]
+    fn text_added_while_a_message_is_sent_stays_in_the_draft() -> io::Result<()> {
+        use crate::chat::{Job, Pending};
+        let root = tempfile::tempdir()?;
+        let (_, mut h) = setup(root.path())?;
+        let chat = h.state().current.unwrap();
+        // The other time the pane shows another chat by the end.
+        for away in [false, true] {
+            h.state_mut().prompt = "sent".into();
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            h.state_mut().pending = Some(Pending {
+                conversation: Some(chat),
+                typed: Some("sent".into()),
+                reply: None,
+                request: Job::start(&h.ctx, move || {
+                    rx.recv().map_err(io::Error::other)?;
+                    Ok(chat)
+                }),
+            });
+            h.run_steps(1);
+            h.state_mut().add_to_composer("    from a terminal\n");
+            if away {
+                h.state_mut().open(Uuid::new_v4());
+            }
+            tx.send(()).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while h.state().pending.is_some() {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(10));
+                h.run_steps(1);
+            }
+            if away {
+                h.state_mut().open(chat);
+            }
+            assert_eq!(h.state().composer(), "    from a terminal\n", "{away}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_file_is_put_into_a_message_that_is_being_sent() -> io::Result<()> {
+        use crate::chat::{Job, Pending};
+        let root = tempfile::tempdir()?;
+        let (_, mut h) = setup(root.path())?;
+        let chat = h.state().current.unwrap();
+        h.state_mut().prompt = "look @src".into();
+        h.state_mut().mentioning = true;
+        h.state_mut().files = Some((root.path().into(), None, vec!["src/main.rs".into()]));
+        h.run_steps(2);
+        h.get_by_label("src/main.rs");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        h.state_mut().pending = Some(Pending {
+            conversation: Some(chat),
+            typed: Some("look @src".into()),
+            reply: None,
+            request: Job::start(&h.ctx, move || {
+                rx.recv().map_err(io::Error::other)?;
+                Ok(chat)
+            }),
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label("src/main.rs").is_none());
+        drop(tx);
+        Ok(())
+    }
+
+    #[test]
     fn pending_failure_keeps_the_reply_and_success_only_clears_the_captured_selection()
     -> io::Result<()> {
         use crate::chat::{Job, Pending};
@@ -575,7 +641,7 @@ mod tests {
         };
         h.state_mut().pending = Some(Pending {
             conversation: Some(chat),
-            typed: true,
+            typed: Some("reply text".into()),
             reply: token,
             request: Job::start(&h.ctx, || Err(io::Error::other("rejected"))),
         });
@@ -584,7 +650,7 @@ mod tests {
         assert_eq!(h.state().outgoing().1, token);
         h.state_mut().pending = Some(Pending {
             conversation: Some(chat),
-            typed: true,
+            typed: Some("reply text".into()),
             reply: token,
             request: Job::start(&h.ctx, move || Ok(chat)),
         });
