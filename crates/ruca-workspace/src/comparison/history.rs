@@ -323,6 +323,6 @@ pub(super) fn file_patch(path: &Path, id: &str) -> io::Result<Command> {
     Ok(diff(
         path,
         &metadata(path, id)?,
-        &["--raw", "--patch", "-z"],
+        &["--raw", "--patch", "-z", "--full-index"],
     ))
 }
