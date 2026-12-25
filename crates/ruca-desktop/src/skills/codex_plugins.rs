@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 // Codex's own limits for one skills folder; here for all of a plugin.
 const MAX_ENTRIES: usize = 20_000;
-const MAX_SKILLS: usize = 2_000;
-const MAX_DEPTH: usize = 6;
+pub(super) const MAX_SKILLS: usize = 2_000;
+pub(super) const MAX_DEPTH: usize = 6;
 
 const PORTABLE: &str = "https://agent-plugins.org/schemas/";
 
@@ -219,7 +219,7 @@ mod tests {
             super::super::listing(Some(&self.0.path().join("home")), workspace)
                 .skills
                 .into_iter()
-                .map(|s| format!("{}:{}", s.plugin.as_deref().unwrap_or(s.agent), s.name))
+                .map(|s| format!("{}:{}", s.plugin.as_deref().unwrap_or(s.agents[0]), s.name))
                 .collect()
         }
     }
