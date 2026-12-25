@@ -138,7 +138,7 @@ fn a_late_answer_never_shows_on_the_commit_chosen_after_it() {
     answer.send(raster(image::ImageFormat::Png, 9, 9)).unwrap();
     end.recv_timeout(Duration::from_secs(30)).unwrap();
     wait(&mut h, "Modified a.png: 3 × 3");
-    h.get_by_label("Original a.png: 2 × 2");
+    wait(&mut h, "Original a.png: 2 × 2");
     for _ in 0..5 {
         h.step();
         assert!(h.query_by_label_contains("9 × 9").is_none());
