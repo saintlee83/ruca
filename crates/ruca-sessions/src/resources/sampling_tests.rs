@@ -361,8 +361,8 @@ fn a_session_that_cannot_be_read_does_not_hide_the_others() -> io::Result<()> {
     }
     let rows = activity::workspaces(fixture.profile(), &[(&fixture.cwd, &fixture.handle)])?;
     assert_eq!(rows[0].last_output_at, Some(7));
-    // Four that are starting, and four nobody can tell about.
-    assert_eq!(rows[0].unverifiable_terminals, 8);
+    // Four that are starting. Nothing runs any more in the four that cannot be read.
+    assert_eq!(rows[0].unverifiable_terminals, 4);
     let mut cache = activity::Finished::default();
     assert_eq!(fixture.scanned(&mut cache)?.len(), 4);
     let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;

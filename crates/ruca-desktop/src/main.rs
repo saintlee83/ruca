@@ -1201,6 +1201,15 @@ struct Desktop {
     error: Option<String>,
 }
 
+/// What to notify of: the text, its place's name, its workspace and its thread.
+type Quiet = (
+    String,
+    std::ffi::OsString,
+    PathBuf,
+    activity::ThreadKey,
+    bool,
+);
+
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
         let opened_ms = std::time::SystemTime::now()
@@ -2195,6 +2204,25 @@ impl Desktop {
             }
             workspaces.insert(key.to_owned(), saved);
         }
+        let mut review_notes: std::collections::BTreeMap<String, Vec<diff::Note>> = self
+            .review
+            .notes
+            .iter()
+            .filter(|(_, notes)| !notes.is_empty())
+            .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
+            .collect();
+        // One still being written is nowhere else: after a quit it is back among the others.
+        let files = self.benches.iter().flat_map(|(path, tabs)| {
+            tabs.list.iter().filter_map(move |tab| match tab {
+                Tab::Diff(view) => Some((&**path, view.unfinished()?)),
+                _ => None,
+            })
+        });
+        for (path, note) in self.review.unfinished().chain(files) {
+            if let Some(path) = path.to_str() {
+                review_notes.entry(path.to_owned()).or_default().push(note);
+            }
+        }
         // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
         // is gone, unless a tab this version cannot read has it.
         let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
@@ -2254,13 +2282,7 @@ impl Desktop {
                 .filter(|(_, choice)| **choice != review::Selection::default())
                 .filter_map(|(path, choice)| Some((path.to_str()?.to_owned(), choice.clone())))
                 .collect(),
-            review_notes: self
-                .review
-                .notes
-                .iter()
-                .filter(|(_, notes)| !notes.is_empty())
-                .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
-                .collect(),
+            review_notes,
             newer: self.saved.newer.clone(),
         }
     }
@@ -2465,6 +2487,11 @@ impl Desktop {
         if live {
             ctx.request_repaint_after(second);
         }
+        self.announce(ctx, &quiet);
+    }
+
+    /// Notifies of each, as the settings allow.
+    fn announce(&mut self, ctx: &egui::Context, quiet: &[Quiet]) {
         let focused = status_bar::foreground(ctx);
         // A program that finished while the window was in the background asks for a look.
         if !quiet.is_empty() && !focused {

@@ -292,17 +292,7 @@ impl Desktop {
                                 ui.label("Notification sound");
                                 crate::notify::sound::chooser(ui, &mut self.settings);
                             });
-                            if ui.button("Send test notification").clicked() {
-                                let s = &self.settings;
-                                crate::notify::send(
-                                    ui.ctx(),
-                                    "Ruca",
-                                    "Notifications are on.",
-                                    &s.notify_sound,
-                                    s.notify_volume,
-                                    None,
-                                );
-                            }
+                            crate::notify::test_button(ui, &self.settings);
                         }
                     }
                 });

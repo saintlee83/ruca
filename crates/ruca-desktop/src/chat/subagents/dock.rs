@@ -69,6 +69,8 @@ pub(in crate::chat) struct Row {
 pub(super) struct Beside {
     read: Option<(Uuid, Job<Dock>)>,
     shown: Option<(Uuid, Dock)>,
+    /// To be read once the read that runs is over.
+    due: bool,
     /// Hidden from the press on, whatever a read that began before it says.
     cleared: HashSet<Call>,
     clearing: Vec<(Vec<Call>, Job<()>)>,
@@ -79,13 +81,14 @@ pub(super) struct Beside {
 }
 
 impl Folds {
-    /// Takes in what was read for the chat and, when its turns are `fresh`, reads it again.
+    /// Takes in what was read for the chat. A `look` at the store reads it again when the chat was
+    /// read too, or when a row is listed: its worker can die, and a failure gets old.
     pub(in crate::chat) fn refresh(
         &mut self,
         ctx: &egui::Context,
         sessions: &Store,
         chat: Option<Uuid>,
-        fresh: bool,
+        look: Option<bool>,
     ) {
         let beside = &mut self.beside;
         beside.read.take_if(|(of, _)| Some(*of) != chat);
@@ -96,7 +99,12 @@ impl Folds {
             // Old rows would say more than is known.
             beside.shown = done.ok().map(|dock| (chat, dock));
         }
-        if fresh && beside.read.is_none() {
+        let quiet = |(_, dock): &(Uuid, Dock)| *dock == Dock::default();
+        beside.due |= look.is_some_and(|read| {
+            read || beside.read.is_none() && !beside.shown.as_ref().is_some_and(quiet)
+        });
+        if beside.due && beside.read.is_none() {
+            beside.due = false;
             let sessions = sessions.clone();
             let job = Job::start(ctx, move || sessions.chats()?.dock(chat));
             beside.read = Some((chat, job));
@@ -541,6 +549,9 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
             ui.painter().circle_filled(dot, 3.0, ink);
             let menu = egui::Popup::menu(&chip).align(RectAlign::TOP).gap(GAP);
             let menu = menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let id = menu.get_id();
+            let size = |ctx| egui::AreaState::load(ctx, id).and_then(|area| area.size);
+            let before = size(ui.ctx());
             menu.show(|ui| {
                 ui.set_width(300.0);
                 head(ui, &rows, &mut pressed, &mut clear);
@@ -601,6 +612,11 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
                     }
                 });
             });
+            // The list is placed by the height it had, so a press would meet another row.
+            if before.is_some() && before != size(ui.ctx()) {
+                ui.ctx()
+                    .request_discard("a row came to the dock or left it");
+            }
         });
     folds.pressed.extend(pressed);
     folds.halted.extend(halted);

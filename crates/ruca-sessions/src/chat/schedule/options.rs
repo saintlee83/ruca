@@ -38,6 +38,9 @@ pub struct Options {
     /// Orca's Reuse: a run continues the last run's conversation instead of starting one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reuse_session: bool,
+    /// Orca's Open in Terminal: a run starts its agent in a terminal instead of in a chat.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
 }
 
 impl Default for Options {
@@ -47,6 +50,7 @@ impl Default for Options {
             precheck: None,
             extra_args: None,
             reuse_session: false,
+            terminal: false,
         }
     }
 }
@@ -74,6 +78,14 @@ impl Options {
             return Err(invalid(
                 "Extra arguments require a fresh session for every run.",
             ));
+        }
+        if self.terminal && self.reuse_session {
+            return Err(invalid(
+                "Runs in a terminal start a fresh session every time.",
+            ));
+        }
+        if self.terminal && !crate::agent_report::tells(provider.name()) {
+            return Err(invalid(crate::agent_report::UNTOLD));
         }
         extra_args::check(provider, self.extra_args.as_deref().unwrap_or_default())
     }
@@ -150,7 +162,12 @@ impl Chats {
         options: &Options,
         enabled: bool,
     ) -> io::Result<()> {
-        options.validate(self.bot(bot)?.provider)?;
+        let bot = local::BotTarget::capture(&self.bot(bot)?)?;
+        options.validate(bot.provider)?;
+        if options.terminal && !bot.is_workspace_helper() {
+            // The bot's role and memory are of its conversations.
+            return Err(invalid("A bot's automations run in a chat."));
+        }
         if options.reuse_session && new_run.is_some() {
             return Err(invalid(
                 "New run starts a fresh session every time. Choose a workspace to reuse one.",
@@ -158,6 +175,7 @@ impl Chats {
         }
         let key = id.to_string();
         self.store_reuse(&key, options.reuse_session)?;
+        self.store_terminal(&key, options.terminal)?;
         self.db
             .execute("DELETE FROM schedule_options WHERE schedule=?", [&key])
             .map_err(db_err)?;
