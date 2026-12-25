@@ -50,6 +50,9 @@ pub struct Snapshots {
     dir: Dir,
     /// The top of the user's checkout.
     pub top: PathBuf,
+    /// The data of the user's Git that was looked at, and its checkout, both from the folder.
+    data: PathBuf,
+    checkout: PathBuf,
     index_lock: PathBuf,
     place: PathBuf,
     until: Instant,
@@ -497,6 +500,7 @@ impl Snapshots {
                 "rev-parse",
                 "--show-toplevel",
                 "--absolute-git-dir",
+                "--git-common-dir",
                 "--git-path",
                 "objects",
                 "--git-path",
@@ -507,7 +511,7 @@ impl Snapshots {
             until,
         )?;
         let said: Vec<_> = git::git_line(&said)?.split('\n').collect();
-        let [top, own, objects, index, format] = said[..] else {
+        let [top, data, common, objects, index, format] = said[..] else {
             return Err(invalid(
                 "The path of this folder has a line break, so its files have no snapshots.",
             ));
@@ -515,18 +519,34 @@ impl Snapshots {
         let top = crate::canonical_path(Path::new(top))?;
         let objects = crate::canonical_path(&folder.join(objects))?;
         // What Git lists says which files are new, and a rewind deletes those.
-        for said in [&top.join(".git"), Path::new(own), &folder.join(index)] {
+        let data = crate::canonical_path(Path::new(data))?;
+        let common = crate::canonical_path(&folder.join(common))?;
+        for said in [
+            &top.join(".git"),
+            &data,
+            &common,
+            &common.join("config"),
+            &folder.join(index),
+        ] {
             let file = match File::open(said) {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 file => file?,
             };
-            if access::open_to_others(&file, until) {
+            if access::open_to_others(&file, until)
+                || !access::stays(&crate::canonical_path(said)?, Some(&folder), until)
+            {
                 return Err(invalid(
                     "Other accounts can change this repository's Git data, so its files have no snapshots.",
                 ));
             }
         }
         let index_lock = folder.join(format!("{index}.lock"));
+        let data = match data.strip_prefix(&folder) {
+            Ok(inside) => inside.to_owned(),
+            Err(_) => data,
+        };
+        let inner = folder.strip_prefix(&top).map_err(io::Error::other)?;
+        let checkout = Path::new(".").join(inner.iter().map(|_| "..").collect::<PathBuf>());
 
         let profile = crate::canonical_path(profile)?;
         let place = profile.join(FOLDER).join(store(&dir, &folder)?);
@@ -541,6 +561,8 @@ impl Snapshots {
             folder,
             dir,
             top,
+            data,
+            checkout,
             index_lock,
             place,
             until,
@@ -587,6 +609,15 @@ impl Snapshots {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(snapshots),
         }
+    }
+
+    /// The user's Git, with the data that was looked at, wherever `.git` leads by now.
+    fn user(&self) -> io::Result<Command> {
+        let mut command = git_in(&self.dir)?;
+        command
+            .env("GIT_DIR", &self.data)
+            .env("GIT_WORK_TREE", &self.checkout);
+        Ok(command)
     }
 
     /// Git with Ruca's own repository and none of the user's settings.
@@ -659,7 +690,7 @@ impl Snapshots {
         }
         let list = |args: &[&str]| {
             run(
-                git_in(&self.dir)?
+                self.user()?
                     .args(["ls-files", "-z", "--exclude-standard"])
                     .args(args),
                 &[],
@@ -760,7 +791,7 @@ impl Snapshots {
         let (files, mut left, modes) = self.keep(&[])?;
         // Those may show up as new later, when Git no longer ignores them.
         let ignored = run(
-            git_in(&self.dir)?.args([
+            self.user()?.args([
                 "ls-files",
                 "-z",
                 "--others",

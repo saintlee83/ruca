@@ -997,6 +997,8 @@ pub struct Review {
     /// Remarks on lines of the diff by worktree, kept until they are sent to an agent or
     /// cleared. Another worktree's lines and sessions are not theirs.
     pub notes: HashMap<PathBuf, Vec<Note>>,
+    /// Patches left while a note on them had text, by worktree.
+    noted: HashMap<PathBuf, DiffView>,
     /// Diffs show the old and the new side in two columns.
     pub split: bool,
     /// Orca's Default compare base: the branch's upstream instead of the default branch.
@@ -1113,6 +1115,7 @@ impl Default for Review {
             sequence: None,
             stopped: None,
             notes: HashMap::new(),
+            noted: HashMap::new(),
             split: false,
             upstream: false,
             staged_first: false,
@@ -1170,6 +1173,7 @@ impl Review {
             return;
         }
         self.leave_pulls();
+        self.leave_note();
         if let Some(owner) = self.worktree.take() {
             self.actions.park();
             if !self.actions.is_empty() {
@@ -1191,6 +1195,16 @@ impl Review {
         next.pull_link = self.pull_link.take();
         next.file_generation = next.file_generation.wrapping_add(1);
         *self = next;
+    }
+
+    /// Takes the patch off the page, keeping a note that is being written on it.
+    fn leave_note(&mut self) {
+        if let Some(patch) = self.patch.take()
+            && patch.view.noting()
+            && let Some(owner) = &self.worktree
+        {
+            self.noted.insert(owner.clone(), patch.view);
+        }
     }
 
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
@@ -2664,11 +2678,7 @@ impl Review {
                             controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
                         })
                         .inner;
-                    let label = if self.split {
-                        "One column"
-                    } else {
-                        "Side by side"
-                    };
+                    let label = if self.split { "Inline" } else { "Side by side" };
                     if controls::ghost_button(ui, true, label).clicked() {
                         self.split = !self.split;
                     }
@@ -2744,9 +2754,10 @@ impl Review {
                     && !current
                     && pointer_held(ui.ctx());
                 if !current && !waits {
-                    let previous = self.patch.take().filter(|old| {
+                    let previous = self.patch.take_if(|old| {
                         old.request == self.diff.requested && old.revision == self.diff.revision
                     });
+                    let left = self.patch.take().map(|old| old.view);
                     // Background filesystem notifications can refresh the same
                     // patch while a range note is being written. Preserve its
                     // composer only if the owner and all bytes still match.
@@ -2762,6 +2773,11 @@ impl Review {
                             let mut view = DiffView::new(data.text.clone());
                             if let Some(old) = previous {
                                 view.restore_sections(&old.view, old.truncated, data.truncated);
+                            } else if let Some(old) = left
+                                .filter(DiffView::noting)
+                                .or_else(|| self.noted.remove(worktree))
+                            {
+                                view.carry_note(&old);
                             }
                             view
                         }
@@ -3002,21 +3018,23 @@ impl Review {
                                 Edit::Cancel => {}
                                 Edit::Pending => ui.data_mut(|d| d.insert_temp(editing, draft)),
                             }
-                        } else if ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(&note.text).size(12.5))
-                                    .truncate()
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text("Edit note")
-                            .clicked()
-                        {
-                            ui.data_mut(|d| {
-                                d.insert_temp(
-                                    editing,
-                                    crate::diff::NoteEditor::new(note.text.clone()),
+                        } else {
+                            let edit = ui
+                                .add(
+                                    egui::Label::new(egui::RichText::new(&note.text).size(12.5))
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
                                 )
-                            });
+                                .on_hover_text("Edit note");
+                            controls::name_button(&edit, &note.text, "Edit note");
+                            if edit.clicked() {
+                                ui.data_mut(|d| {
+                                    d.insert_temp(
+                                        editing,
+                                        crate::diff::NoteEditor::new(note.text.clone()),
+                                    )
+                                });
+                            }
                         }
                         if note.sent {
                             ui.label(egui::RichText::new("Sent").size(11.0).weak());

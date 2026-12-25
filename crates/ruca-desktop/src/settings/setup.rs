@@ -209,13 +209,14 @@ impl Editor {
                         .as_str()
                         .unwrap_or("Project configuration")
                 };
-                egui::ComboBox::from_id_salt("suggested-script")
+                let chooser = egui::ComboBox::from_id_salt("suggested-script")
                     .selected_text(name(self.selected))
                     .show_ui(ui, |ui| {
                         for index in 0..rows.len() {
                             ui.selectable_value(&mut self.selected, index, name(index));
                         }
                     });
+                controls::name(&chooser.response, "Setup suggestion");
                 let row = &rows[self.selected];
                 for (key, prefix) in [("files", "From"), ("unsupportedFields", "Skipped")] {
                     let text = row[key]
@@ -252,9 +253,7 @@ impl Editor {
         });
         self.dirty |= self.policy != before;
         if self.policy != Policy::Never {
-            self.dirty |= ui
-                .checkbox(&mut self.wait, "Wait for setup before starting an agent")
-                .changed();
+            self.dirty |= ui.checkbox(&mut self.wait, "Wait before agent").changed();
         }
         if !cfg!(unix) {
             ui.weak("Setup requires a POSIX shell on this host.");
@@ -334,8 +333,7 @@ mod tests {
         assert!(prefs.local_setup.is_empty());
         h.get_by_label("Always for this script").click();
         h.run_steps(2);
-        h.get_by_label("Wait for setup before starting an agent")
-            .click();
+        h.get_by_label("Wait before agent").click();
         h.run_steps(3);
         h.state_mut().apply(&mut prefs, &project);
         let prefs: Settings = serde_json::from_str(&serde_json::to_string(&prefs)?)?;
