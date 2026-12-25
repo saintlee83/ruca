@@ -197,3 +197,17 @@ fn a_pull_request_missing_from_a_partial_list_stays_open_until_it_is_read_as_clo
     f.close()?;
     Ok(())
 }
+
+#[test]
+fn a_repeated_link_is_refused_in_words() -> io::Result<()> {
+    let f = fixture()?;
+    f.link(LinkKind::Url, "https://example.com/plan")?;
+    let revision = f.chats.item(f.bot, f.number)?.revision;
+    let error = f
+        .link(LinkKind::Url, "https://example.com/plan")
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "This item already has that link");
+    assert_eq!(f.chats.item(f.bot, f.number)?.revision, revision);
+    Ok(())
+}

@@ -672,6 +672,7 @@ impl Desktop {
         let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
             || self.renaming_entry.is_some()
             || self.prompt.is_some()
+            || ui.memory(|m| m.top_modal_layer().is_some())
             || self.terminal_has_keyboard();
         if !self.tree_keys || busy {
             return;
@@ -1000,6 +1001,7 @@ impl Desktop {
                                     field_rect,
                                     egui::TextEdit::singleline(typed).font(theme::sans(13.0)),
                                 );
+                                controls::name(&field, "File name");
                                 if !field.has_focus() && !field.lost_focus() {
                                     field.request_focus();
                                 }

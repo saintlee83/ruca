@@ -60,8 +60,8 @@ pub(crate) fn row<R>(
         .horizontal_wrapped(|ui| {
             // As tall as a segmented control, so that the name is level with it.
             ui.set_row_height(32.0);
-            ui.label(RichText::new(title).size(14.0));
-            control(ui)
+            let label = ui.label(RichText::new(title).size(14.0));
+            controls::labelled(ui, label.id, control)
         })
         .inner;
     if !about.is_empty() {
