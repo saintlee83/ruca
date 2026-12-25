@@ -2678,11 +2678,7 @@ impl Review {
                             controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
                         })
                         .inner;
-                    let label = if self.split {
-                        "One column"
-                    } else {
-                        "Side by side"
-                    };
+                    let label = if self.split { "Inline" } else { "Side by side" };
                     if controls::ghost_button(ui, true, label).clicked() {
                         self.split = !self.split;
                     }

@@ -132,6 +132,71 @@ def finish(status="completed", error=None):
         note("late", True)
 
 
+def spawn(id, prompt, status, helper=None, thread=THREAD):
+    tell("item/completed" if helper else "item/started", thread, item={
+        "type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": status, "prompt": prompt,
+        "receiverThreadIds": [helper] if helper else [],
+        "agentsStates": {helper: {"status": "pendingInit", "message": None}} if helper else {}})
+
+
+def work(thread, name, total):
+    """What a subagent's thread tells: its turn, its prompt, its words, a command and the tokens."""
+    tell("turn/started", thread, turn={"id": f"t-{name}"})
+    said = {"type": "agentMessage", "id": f"m-{name}", "text": f"{name} first"}
+    ran = {"type": "commandExecution", "id": f"c-{name}", "command": f"make {name}"}
+    for method in ("item/started", "item/completed"):
+        tell(method, thread, item={"type": "userMessage", "id": f"u-{name}", "content": []})
+        tell(method, thread, item=said)
+    tell("item/started", thread, item={**ran, "status": "inProgress"})
+    tell("item/completed", thread, item={**ran, "status": "completed", "exitCode": 0, "aggregatedOutput": "ok"})
+    for tokens in (total - 10, total):
+        tell("thread/tokenUsage/updated", thread, tokenUsage={"total": {"totalTokens": tokens}})
+
+
+def ended(thread, name, status, reply=None):
+    items = [{"type": "agentMessage", "id": f"r-{name}", "text": reply}] if reply else []
+    for item in items:
+        tell("item/completed", thread, item=item)
+    tell("turn/completed", thread, turn={"id": f"t-{name}", "status": status, "error": None, "items": items})
+
+
+def agents():
+    """Two subagents at once, one with another inside, one that asks. Recorded from 0.180.0."""
+    asker, inner = HELPER[:-1] + "a", HELPER[:-1] + "b"
+    spawn("s1", "Look well", "inProgress")
+    # The first of what it does can come before its id is told.
+    work(HELPER, "helper", 220)
+    for method in ("item/started", "item/completed"):
+        tell(method, HELPER, item={"type": "subAgentActivity", "id": "s3", "kind": "started",
+                                   "agentThreadId": inner, "agentPath": "/root/helper/dig"})
+    work(inner, "inner", 110)
+    spawn("s1", "Look well", "completed", HELPER)
+    ended(inner, "inner", "completed", "Dug")
+    spawn("s2", "Fetch", "inProgress")
+    spawn("s2", "Fetch", "completed", asker)
+    tell("turn/started", asker, turn={"id": "t-asker"})
+    curl = {"type": "commandExecution", "id": "call_0", "command": "curl a.test"}
+    tell("item/started", asker, item={**curl, "status": "inProgress"})
+    ask(0, COMMAND, asker, **command)
+    for refused in (True, False):
+        stop, clean = request("turn/interrupt"), request("thread/backgroundTerminals/clean")
+        assert stop["params"] == {"threadId": asker, "turnId": "t-asker"}, stop
+        assert clean["params"] == {"threadId": asker}, clean
+        emit({"id": clean["id"], "result": {}})
+        if refused:
+            emit({"id": stop["id"], "error": {"code": -32600, "message": "busy"}})
+    tell("item/completed", asker, item={**curl, "status": "declined"})
+    emit({"id": stop["id"], "result": {}})
+    ended(asker, "asker", "interrupted")
+    tell("serverRequest/resolved", asker, requestId=0)
+    while not Path("go").exists():
+        time.sleep(0.01)
+    ended(HELPER, "helper", "completed", "Seen")
+    tell("item/completed", item={
+        "type": "collabAgentToolCall", "id": "w", "tool": "wait", "status": "completed", "prompt": None,
+        "receiverThreadIds": [HELPER], "agentsStates": {HELPER: {"status": "completed", "message": "Seen"}}})
+
+
 COMMAND = "item/commandExecution/requestApproval"
 FILES = "item/fileChange/requestApproval"
 command = {"kind": "command", "command": "/bin/zsh -lc 'echo \u202ehi'", "cwd": "/work",
@@ -200,6 +265,8 @@ elif mode == "refused":
     ask(4, "later/kind", power="all")
     for _ in range(4):
         reply()
+elif mode == "agents":
+    agents()
 elif mode in ("stop", "crash", "withdrawn"):
     ask(0, COMMAND, **command)
     if mode == "crash":

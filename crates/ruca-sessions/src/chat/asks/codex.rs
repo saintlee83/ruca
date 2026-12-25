@@ -6,7 +6,7 @@
 //! waits for the answers also sends the user's messages into the turn, and serves the agents of
 //! `asks/acp.rs` and `asks/opencode.rs`.
 use super::*;
-use crate::chat::images::ImageFiles;
+use crate::chat::{images::ImageFiles, subagents::stops};
 use std::collections::HashMap;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -345,6 +345,10 @@ pub(super) enum Said {
     Write(Value),
     /// Codex's turn runs and takes messages from now on: `turn/steer` without the message.
     Began(Value),
+    /// The turn a subagent's thread runs now: `turn/interrupt` for it.
+    Inside(Value),
+    /// Codex's answer to that.
+    Stopped(Value),
 }
 
 impl Asker {
@@ -390,6 +394,12 @@ impl Asker {
                 let _ = self.said.send(Said::Began(turn));
                 return false;
             }
+            (Some("turn/started"), _) => {
+                let turn = json!({"threadId":params["threadId"],"turnId":params["turn"]["id"]});
+                let _ = self.said.send(Said::Inside(turn));
+                return false;
+            }
+            (None, _) if stops::answers(&frame["id"]) => Said::Stopped(frame.clone()),
             (Some("item/started"), _) if params["item"]["type"] == "fileChange" => {
                 let item = &params["item"];
                 self.changes
@@ -499,6 +509,8 @@ pub(super) struct Desk {
     waiting: Vec<Waiting>,
     /// What [`Said::Began`] brought.
     steer: Option<Value>,
+    /// What [`Said::Inside`] brought, the latest of each thread.
+    inside: HashMap<String, Value>,
     /// The pictures of the messages sent into the turn, kept until it is over.
     pictures: Vec<ImageFiles>,
 }
@@ -517,6 +529,7 @@ impl Desk {
             input,
             waiting: vec![],
             steer: None,
+            inside: HashMap::new(),
             pictures: vec![],
         }
     }
@@ -524,7 +537,9 @@ impl Desk {
     pub fn run(&mut self, frames: &Receiver<Said>) {
         let mut chats = None;
         loop {
-            let said = if self.waiting.is_empty() && self.steer.is_none() {
+            // OpenCode's turn takes requests to stop a subagent from its start.
+            let polls = self.steer.is_some() || self.provider == Provider::OpenCode;
+            let said = if self.waiting.is_empty() && !polls {
                 frames.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 frames.recv_timeout(POLL)
@@ -541,6 +556,17 @@ impl Desk {
                         let _ = chats.open_steers(self.turn.1, false);
                     }
                     self.steer = Some(turn);
+                }
+                Ok(Said::Inside(turn)) => {
+                    let thread = turn["threadId"].as_str().unwrap_or_default();
+                    self.inside.insert(thread.to_owned(), turn);
+                }
+                Ok(Said::Stopped(answer)) => {
+                    // A yes comes before the subagent's end.
+                    if let (Some(chats), Some(why)) = (&chats, answer["error"]["message"].as_str())
+                    {
+                        self.not_stopped(chats, &answer["id"], why);
+                    }
                 }
                 Ok(Said::Withdrawn(id)) => {
                     if let Some(at) = self.waiting.iter().position(|asked| asked.id == id) {
@@ -572,6 +598,11 @@ impl Desk {
             }
             let Some(chats) = &chats else { continue };
             self.steer(chats);
+            if let Ok(Some((id, subagent))) = chats.take_subagent_stop(self.turn.1)
+                && self.stop(&id, &subagent).is_err()
+            {
+                self.not_stopped(chats, &id.into(), "");
+            }
             for asked in std::mem::take(&mut self.waiting) {
                 // A failed read is tried again: it is no answer.
                 match chats.take_answer(asked.item, &asked.request) {
@@ -606,6 +637,23 @@ impl Desk {
         params["clientUserMessageId"] = id.as_str().into();
         params["input"] = input;
         let _ = self.write(&json!({"id":id,"method":"turn/steer","params":params}));
+    }
+
+    fn stop(&mut self, id: &str, subagent: &str) -> io::Result<()> {
+        if self.provider == Provider::OpenCode {
+            return self.write(&json!({"id":id,"stop":subagent}));
+        }
+        let turn = self.inside.get(subagent).cloned();
+        let turn = turn.ok_or_else(|| invalid("it has not begun"))?;
+        self.write(&json!({"id":id,"method":"turn/interrupt","params":turn}))?;
+        // The commands it runs would go on.
+        self.write(&json!({"id":format!("{id} commands"),
+            "method":"thread/backgroundTerminals/clean","params":{"threadId":subagent}}))
+    }
+
+    fn not_stopped(&self, chats: &Chats, id: &Value, why: &str) {
+        let answer = json!({"request_id":id,"error":why});
+        let _ = chats.subagent_stop_answered(self.turn.1, self.provider, &answer);
     }
 
     fn respond(&mut self, id: &Value, reply: &Value) -> io::Result<()> {

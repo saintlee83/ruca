@@ -2,7 +2,9 @@
 //! up. The row unfolds in place to what Orca's sheet holds: the prompt, the steps, with a
 //! subagent's own ones under it, and the result.
 use super::{
-    FileAction, Turn, appearance, controls,
+    FileAction, Turn, appearance,
+    bot_cards::Target,
+    controls,
     edit_cards::{EditCards, Place, flip, landed},
     egui, listed, message, step_line,
     steps::{self, Step, tokens},
@@ -12,7 +14,7 @@ use crate::icons::{self, Icon};
 use egui::{Frame, Margin, RichText, Sense, Ui, vec2};
 use ruca_sessions::{
     Store, Uuid,
-    chat::subagents::{State, Stops, Subagent, Text},
+    chat::subagents::{State, Stops, Subagent, Text, dock::Call},
 };
 use std::{collections::HashSet, io, ops::Range, path::Path};
 
@@ -36,6 +38,11 @@ pub(super) struct Folds {
     pub stops: Option<Stops>,
     /// The steps whose Stop was pressed.
     pressed: Vec<String>,
+    beside: dock::Beside,
+    /// The failures whose Clear was pressed.
+    clear: Vec<Call>,
+    /// The chat a row of the dock leads to.
+    pub chat: Option<Target>,
 }
 
 /// What the Stop of a running subagent or background command does.
@@ -61,7 +68,7 @@ impl Folds {
         Some((id, stop))
     }
 
-    /// Asks Claude for the stops that were pressed.
+    /// Asks the agent for the stops that were pressed.
     pub(super) fn stop(&mut self, sessions: &Store, chat: Uuid) -> io::Result<()> {
         let pressed = std::mem::take(&mut self.pressed);
         if let Some(stops) = self.stops.as_mut().filter(|_| !pressed.is_empty()) {
@@ -84,16 +91,27 @@ fn stop_button<R>(
     height: f32,
     row: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    ui.horizontal(|ui| {
-        let room = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
-        let shown = ui.allocate_ui(vec2(room, height), row).inner;
+    ending(ui, height, row, |ui| {
         let ready = !matches!(stop, Stop::Asked);
         let button = ui.add_enabled_ui(ready, |ui| {
             let label = format!("Stop {name}");
             controls::small_icon_button_tip(ui, Icon::Square, &label, "Stop")
         });
-        let button = button.inner.on_disabled_hover_text("Stopping…");
-        (shown, button.clicked())
+        button.inner.on_disabled_hover_text("Stopping…")
+    })
+}
+
+/// Draws a row with a small button at its end, and tells whether that was pressed.
+fn ending<R>(
+    ui: &mut Ui,
+    height: f32,
+    row: impl FnOnce(&mut Ui) -> R,
+    button: impl FnOnce(&mut Ui) -> egui::Response,
+) -> (R, bool) {
+    ui.horizontal(|ui| {
+        let room = ui.available_width() - 20.0 - ui.spacing().item_spacing.x;
+        let shown = ui.allocate_ui(vec2(room, height), row).inner;
+        (shown, button(ui).clicked())
     })
     .inner
 }
