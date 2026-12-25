@@ -64,7 +64,8 @@ mod tests {
         assert_eq!(saved.settings.keep_awake, "on");
         assert!(!saved.settings.autosave);
         let tabs = &saved.workspaces["/w"].tabs;
-        assert!(*tabs == [SavedTab::Chat, SavedTab::File("notes".into())]);
+        let later = SavedTab::Unknown(serde_json::json!({"LaterTab": {"id": 1}}));
+        assert!(*tabs == [SavedTab::Chat, later, SavedTab::File("notes".into())]);
         // Reading alone changes nothing. The first save keeps a copy of the whole file, once.
         assert_eq!(fs::read_to_string(dir.join(FILE))?, text);
         for size in [15., 16.] {
