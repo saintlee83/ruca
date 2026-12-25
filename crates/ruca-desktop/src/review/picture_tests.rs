@@ -174,6 +174,32 @@ fn added_deleted_and_renamed_pictures_say_which_side_is_missing() {
 }
 
 #[test]
+fn an_expanded_picture_stays_open_while_its_file_is_read_again() {
+    let (_tmp, path) = repo();
+    let mut h = window(&path, |state| {
+        state.file = Some(View::new(target("a.png", Source::Unstaged), false));
+    });
+    wait(&mut h, "Expand image: a.png, Modified");
+    h.run_steps(3);
+    h.get_by_label("Expand image: a.png, Modified").click();
+    h.run_steps(3);
+    let large = "Image preview: Modified a.png, 5 × 5";
+    h.get_by_label(large);
+    h.state_mut().review.file_generation += 1;
+    h.step();
+    // The patch and its controls are away for the read.
+    assert!(h.query_by_label("Viewed").is_none());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label("Viewed").is_none() {
+        h.get_by_label(large);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    h.get_by_label(large);
+}
+
+#[test]
 fn a_new_picture_in_a_submodule_shows() {
     let ((_lib, lib), (_tmp, path)) = (repo(), repo());
     let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];

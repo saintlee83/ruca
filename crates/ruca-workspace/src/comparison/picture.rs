@@ -79,7 +79,7 @@ pub fn read(
             Side::Index => format!(":0:{path}"),
             Side::Pull { base, head, path } => pull_object(&repo, base.as_deref(), head, path)
                 .map_err(|_| {
-                    invalid("This version is not on this computer. Fetch the pull request with Git and refresh, or open its files on GitHub.")
+                    invalid("This version is not on this computer. Fetch the pull request and its base branch with Git and refresh, or open its files on GitHub.")
                 })?,
             _ => return Err(invalid("Invalid Git object ID.")),
         };

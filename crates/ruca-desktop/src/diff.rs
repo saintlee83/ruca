@@ -590,6 +590,8 @@ impl DiffView {
 
     pub(crate) fn waiting_for_patch(&mut self, ui: &Ui, active: bool) {
         self.comments.waiting(ui, active);
+        // An expanded picture stays open over the read.
+        self.pictures.enlarge(ui.ctx());
     }
 
     pub(crate) fn matches_patch(&self, text: &str) -> bool {

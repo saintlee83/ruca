@@ -617,9 +617,8 @@ pub(super) mod tests {
         ui.get_by_label("Next file").click();
         ui.run_steps(3);
         assert_eq!(ui.get_all_by_label("icon.png").count(), 2);
-        ui.get_by_label(
-            "GitHub omitted the text patch for this file. Open files on GitHub for details.",
-        );
+        ui.get_by_label_contains("Original icon.png");
+        ui.get_by_label_contains("Modified icon.png");
         ui.get_by_label("Checks").click();
         ui.run_steps(3);
         ui.get_by_label("No checks");

@@ -606,6 +606,18 @@ fn pull_request_pictures_come_from_local_objects_and_are_never_fetched() -> io::
         assert!(error.contains("not on this computer"), "{error}");
     }
 
+    // The head alone is not enough for the original version: its base has to be fetched too.
+    let clone = tempfile::tempdir()?;
+    git(clone.path(), &["init", "-q"]);
+    git(path, &["branch", "-f", "request", &head]);
+    let source = path.to_str().unwrap();
+    git(clone.path(), &["fetch", "-q", source, "request"]);
+    let original = || read(clone.path(), None, &side(Some(&base), "file"), "moved");
+    let error = original().unwrap_err().to_string();
+    assert!(error.contains("and its base branch"), "{error}");
+    git(clone.path(), &["fetch", "-q", source, "main"]);
+    assert_eq!(original()?, b"base\n");
+
     git(path, &["config", "uploadpack.allowFilter", "true"]);
     let parent = tempfile::tempdir()?;
     let url = format!("file://{}", path.display());
