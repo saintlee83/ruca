@@ -142,7 +142,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
-- ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, terminal/selection.rs, settings.rs` — A program can copy up to 768 KiB; a larger copy shows a notice and leaves the clipboard alone. A drag past the edge selects through the scrollback, and wrapped lines follow the pane's width.
+- ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, terminal/selection.rs, terminal/feel.rs, terminal/contrast.rs, settings.rs` — A program can copy up to 768 KiB; a larger copy shows a notice and leaves the clipboard alone. A drag past the edge selects through the scrollback, and wrapped lines follow the pane's width. Settings cover scroll speed, Scroll to bottom on input, Focus follows mouse, Hide mouse while typing, Trim indentation on copy, Color contrast, bold in bright colors, cursor opacity and image previews. Divider thickness is not a setting.
 - ✓ [M] Support Option as Alt, Shift+Enter and negotiated kitty keyboard events for keys exposed by egui — `terminal/keyboard.rs, ruca-terminal/src/keyboard.rs`. Separate modifier-only, keypad and lock-key events depend on the native input backend.
 - ✓ [S] Zoom the focused terminal's font with an overlay, and add UI zoom and font controls — `main.rs zoom, terminal.rs, settings.rs` — Font size changes apply to all terminals together.
 - ✓ [M] Configure terminal font family, ligatures, weight, line height and cursor blinking with Block as the default — `settings.rs, terminal/fonts.rs, terminal/ligatures.rs`.
@@ -217,12 +217,12 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 - ✓ [S] Order activity tabs as Orca's, fold Search into Explorer, add shortcut tooltips — `right_sidebar.rs`
 - ✓ [M] Add the activity bar menu, drag reorder and overflow menu — `right_sidebar/activity_bar.rs` — Right-click a tab for Top or Side, movement, visibility and reset.
-- ✓ [M] Colour tree rows by Git status, dim ignored files, page large folders, add error states — `explorer.rs, right_sidebar.rs`
+- ✓ [M] Colour tree rows by Git status, dim ignored files, page large folders, add error states — `explorer.rs, explorer/listing.rs, right_sidebar.rs` — Folders are read off the UI thread, and Git is asked once for all open ones.
 - ✓ [S] Add More Explorer Actions and an empty-area New File/Folder menu — `right_sidebar.rs`
 - ✓ [M] Add the Names filter to the tree — `explorer.rs`
 - ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
 - ✓ [M] Complete the explorer row menu and edit names inline — `explorer/copy.rs, right_sidebar/file_copy.rs` — Local copy and paste, View File and inline renaming are available. Download applies to remote files only.
-- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs, right_sidebar/put_back.rs`
+- ✓ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs, right_sidebar/put_back.rs` — Each workspace keeps its own last change to undo.
 - ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
 - ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — SSH forwarding is part of the deferred remote work.
 
@@ -230,7 +230,7 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5 · L 1)
 
-- ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB. Monaco's fold keys belong to tab switching here.
+- ✓ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/folding.rs, workbench/brackets.rs, workbench/text_layout.rs, workbench/go_to_line.rs, document.rs` — The editor folds indented blocks from the gutter, highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB, read on a worker. An edit lays out only the lines it changed, and only the characters in view are painted. Control+G or "Go to line/column" takes a line or `line:column`. Monaco's fold keys belong to tab switching here.
 - ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs, markdown.rs, markdown/pdf.rs` — The file menu controls front matter for Markdown previews and exports the shown document as a PDF on macOS, with syntax colors but without pictures from the web. Linux and Windows have no export yet.
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`

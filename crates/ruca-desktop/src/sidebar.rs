@@ -3876,6 +3876,8 @@ impl Desktop {
             self.bot_list.refresh(ctx, &self.sessions);
         }
         let changes_available = self.palette.is_some() && self.changes_file().is_some();
+        let line_available = self.page == crate::Page::Workbench
+            && matches!(self.front_tab(), Some(crate::tabs::Tab::File(_)));
         let Some(query) = &mut self.palette else {
             return;
         };
@@ -4093,6 +4095,7 @@ impl Desktop {
                         let runs = match command {
                             Command::SwitchInputSource => false,
                             Command::ToggleChangesView => changes_available,
+                            Command::GoToLine => line_available,
                             Command::ToggleBoard => self.settings.workspace_board,
                             _ => true,
                         };
@@ -4714,6 +4717,7 @@ impl Desktop {
         // A read that began before still has it.
         self.rows_stale |= self.rows_job.is_some();
         self.search.forget(path);
+        self.tree_undo.remove(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {

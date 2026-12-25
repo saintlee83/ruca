@@ -49,11 +49,12 @@ fn repository(root: &Path, dirs: &[&str]) -> io::Result<PathBuf> {
 }
 
 fn settle(tree: &mut Explorer, ctx: &egui::Context) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(12);
+    let until = Instant::now() + Duration::from_secs(90);
     loop {
         tree.poll_scope(ctx, true)?;
-        tree.read_marks(ctx);
-        if tree.scope.pending.is_none() && tree.scope.checked && tree.marking.is_none() {
+        tree.poll(ctx)?;
+        let scoped = tree.scope.pending.is_none() && tree.scope.checked;
+        if scoped && tree.settled() && tree.marking.is_none() {
             return Ok(());
         }
         assert!(Instant::now() < until, "sparse folder read timed out");
@@ -86,7 +87,8 @@ fn sole_folder_rebases_only_view_depth_and_keeps_dirty_edits_and_git_unchanged()
     assert_eq!(tree.mark(&first, false), Some('M'));
     tree.preview(first.clone())?;
     tree.documents[0].text.push_str(" (unsaved)");
-    tree.toggle("apps/one/sub".into())?;
+    tree.toggle(Path::new("apps/one/sub"));
+    tree.settle()?;
     assert!(
         tree.rows()
             .iter()
@@ -100,7 +102,7 @@ fn sole_folder_rebases_only_view_depth_and_keeps_dirty_edits_and_git_unchanged()
     assert_eq!(tree.scope.back.as_deref(), Some(Path::new("apps/one")));
     tree.set_root(Path::new("apps/one"))?;
     assert!(tree.scope.back.is_none());
-    tree.refresh()?;
+    tree.refresh();
     settle(&mut tree, &ctx)?;
     assert_eq!(tree.documents[0].text, "changed on disk (unsaved)");
     assert!(tree.documents[0].dirty());
@@ -152,14 +154,45 @@ fn only_valid_existing_directories_from_the_active_cone_can_be_selected() -> io:
         &repo,
         &["sparse-checkout", "set", "--no-cone", "--", "apps/one"],
     )?;
-    tree.refresh()?;
+    tree.refresh();
     settle(&mut tree, &ctx)?;
     assert_eq!(tree.display_root(), Path::new(""));
     assert!(tree.scope.choices.as_ref().unwrap().directories.is_empty());
     git(&repo, &["sparse-checkout", "disable"])?;
-    tree.refresh()?;
+    tree.refresh();
     settle(&mut tree, &ctx)?;
     assert!(tree.scope.choices.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_chosen_root_takes_the_place_of_the_old_one_once_it_is_read() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let repo = repository(temp.path(), &["apps/one", "docs/two words"])?;
+    let mut tree = Explorer::open(&repo)?;
+    let ctx = egui::Context::default();
+    settle(&mut tree, &ctx)?;
+    let before = tree.rows().len();
+    tree.set_root(Path::new("apps/one"))?;
+    // Never an empty tree in between.
+    assert_eq!(tree.display_root(), Path::new(""));
+    assert_eq!(tree.rows().len(), before);
+    // The last choice wins over one still on its way.
+    tree.set_root(Path::new("docs/two words"))?;
+    settle(&mut tree, &ctx)?;
+    assert_eq!(tree.display_root(), Path::new("docs/two words"));
+    assert_eq!(tree.rows().len(), 1);
+    // One that cannot be read any more leaves the tree where it is, and says so.
+    tree.set_root(Path::new("apps/one"))?;
+    fs::remove_dir_all(repo.join("apps/one"))?;
+    assert!(tree.settle().is_err());
+    assert_eq!(tree.display_root(), Path::new("docs/two words"));
+    // What is shown for a tab outside the folder comes before a folder on its way.
+    fs::create_dir(repo.join("apps/one"))?;
+    tree.set_root(Path::new("apps/one"))?;
+    tree.reveal(Path::new("README.md"));
+    tree.settle()?;
+    assert_eq!(tree.display_root(), Path::new(""));
     Ok(())
 }
 
@@ -176,6 +209,7 @@ fn window(root: &Path, repo: &Path) -> io::Result<Harness<'static, Desktop>> {
     for _ in 0..150 {
         h.run_steps(2);
         if h.query_by_label("Explorer root").is_some() {
+            crate::tests::tree_read(&mut h);
             break;
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -192,7 +226,8 @@ fn rendered_picker_switches_root_and_remembers_an_explicit_choice_for_this_works
     h.get_by_label("Explorer root").click();
     h.run_steps(3);
     h.get_by_label("docs/two words").click();
-    h.run_steps(4);
+    h.run_steps(2);
+    crate::tests::tree_read(&mut h);
     let scoped = Path::new("docs/two words");
     assert_eq!(h.state().explorer.as_ref().unwrap().display_root(), scoped);
     h.get_by_label("guide.md");
@@ -228,10 +263,12 @@ fn links_replacing_a_checked_folder_or_its_ancestor_are_never_followed() -> io::
     settle(&mut tree, &ctx)?;
     let chosen = Path::new("apps/one");
     tree.set_root(chosen)?;
+    tree.settle()?;
+    assert_eq!(tree.display_root(), chosen);
     fs::rename(repo.join("apps"), repo.join("renamed-apps"))?;
     std::os::unix::fs::symlink(repo.join("renamed-apps"), repo.join("apps"))?;
-    tree.follow_symlinks = true;
-    tree.refresh()?;
+    tree.set_options(false, true, false);
+    tree.settle()?;
     assert_eq!(tree.display_root(), Path::new(""));
     assert!(tree.set_root(chosen).is_err());
     settle(&mut tree, &ctx)?;
@@ -273,11 +310,12 @@ fn linked_worktree_choices_follow_its_own_git_checkout_and_refresh_when_it_chang
         &other,
         &["sparse-checkout", "set", "--cone", "--", "scripts"],
     )?;
-    linked.refresh()?;
+    linked.refresh();
     settle(&mut linked, &ctx)?;
     assert!(linked.display_root().as_os_str().is_empty());
     assert!(linked.set_root(Path::new("docs/two words")).is_err());
     linked.set_root(Path::new("scripts"))?;
+    linked.settle()?;
     assert!(
         linked
             .rows()
@@ -318,7 +356,8 @@ fn background_actions_and_unanchored_clipboard_pastes_target_the_displayed_direc
     h.get_by_label("Explorer root").click();
     h.run_steps(3);
     h.get_by_label("apps/one").click();
-    h.run_steps(3);
+    h.run_steps(2);
+    crate::tests::tree_read(&mut h);
     assert!(h.state().tree_selection.is_empty());
     assert!(h.state().tree_anchor.is_none());
     h.get_by_label("Explorer background").click();

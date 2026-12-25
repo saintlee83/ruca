@@ -266,14 +266,14 @@ impl Desktop {
             self.review.invalidate();
             self.invalidate_explorer_search();
             if let Some(tree) = &mut self.explorer {
-                let _ = tree.refresh();
+                tree.refresh();
                 if let Ok(paths) = &result
                     && let Some(first) = paths.first()
                 {
                     // A later user selection or a text field owns the keyboard.
                     if unchanged && self.search.tree_focused(ctx) {
                         tree.reveal(first);
-                        self.tree_undo = None;
+                        self.tree_undo.remove(&pending.workspace);
                         self.tree_selection.clone_from(paths);
                         self.tree_anchor = Some(first.clone());
                         self.tree_scroll = Some(first.clone());
@@ -396,7 +396,12 @@ impl Desktop {
         let Some(path) = self.tree_anchor.as_deref() else {
             return Some(self.explorer.as_ref()?.display_root().to_owned());
         };
-        Some(if folder(path)? { path } else { path.parent()? }.to_owned())
+        // What was just pasted is picked before the tree lists it.
+        let inside = folder(path).or_else(|| {
+            let tree = self.explorer.as_ref().filter(|tree| !tree.settled())?;
+            Some(tree.root.symlink_metadata(path).ok()?.is_dir())
+        })?;
+        Some(if inside { path } else { path.parent()? }.to_owned())
     }
 
     /// Whether the tree of files is in view, not its search or another page.

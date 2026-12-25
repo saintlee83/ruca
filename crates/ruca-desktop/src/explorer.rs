@@ -1,17 +1,22 @@
 pub(crate) mod copy;
+mod listing;
 pub(crate) mod sparse;
 
 use crate::document::{Document, FileIdentity};
 use crate::job::Job;
 use cap_std::fs::{Dir, OpenOptions};
-use std::collections::BTreeMap;
+use listing::{Listed, Reader};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 512;
+/// How long a worker may read before the tree says that it waits.
+const SLOW: Duration = Duration::from_millis(300);
 pub(crate) const MAX_DOCUMENTS: usize = 64;
 
 pub struct Entry {
@@ -34,6 +39,8 @@ pub struct Row<'a> {
     pub entry: &'a Entry,
     pub depth: usize,
     pub expanded: bool,
+    /// Its entries are still being read for the first time.
+    pub opening: bool,
 }
 
 /// The path of the entry called `name` in `directory`. A name is one plain component.
@@ -56,16 +63,19 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 pub struct Explorer {
-    pub(crate) root: Dir,
+    /// Shared with the worker that reads, which stops once the tree is let go of.
+    pub(crate) root: Arc<Dir>,
+    /// Tells this folder from another one that is at its path later.
+    pub(crate) id: copy::Identity,
     scope: sparse::Scope,
     /// The workspace's folder, where Git is asked what it ignores.
     path: PathBuf,
     /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
     /// opened when they lead to a folder inside the workspace.
-    pub hide_ignored: bool,
-    pub follow_symlinks: bool,
+    hide_ignored: bool,
+    follow_symlinks: bool,
     /// Orca's Show Dotfiles off: names that start with a dot left out.
-    pub hide_dotfiles: bool,
+    hide_dotfiles: bool,
     /// Git's mark of each changed, untracked or ignored path, read with the tree: `M`, `A`,
     /// `D`, `U` for untracked, `C` for a conflict, `I` for ignored.
     marks: BTreeMap<PathBuf, char>,
@@ -79,6 +89,13 @@ pub struct Explorer {
     /// The folders that are open in the tree, by path in the workspace. The workspace root
     /// is the empty path and is always open.
     folders: BTreeMap<PathBuf, Folder>,
+    /// The folders that open once they are read, and whether the user is told if they cannot be.
+    opening: BTreeMap<PathBuf, bool>,
+    /// The folders to read, for the first time or again, once the worker is free.
+    due: BTreeSet<PathBuf>,
+    reading: Option<(Job<Listed>, Instant)>,
+    /// Ruca changed something since the worker began, which its answer may not have yet.
+    outdated: bool,
     pub documents: Vec<Document>,
     pub active: usize,
 }
@@ -169,20 +186,14 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
 /// a repository, or without Git, there are none.
 fn git_marks(workspace: &Path) -> BTreeMap<PathBuf, char> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace)
+    let out = sparse::command(workspace)
         .args([
-            "-c",
-            "core.quotePath=false",
             "status",
             "--porcelain=v1",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
         ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(std::process::Stdio::null())
         .output();
     let Some(out) = out.ok().filter(|out| out.status.success()) else {
         return BTreeMap::new();
@@ -216,50 +227,12 @@ fn marks_of(status: &str) -> BTreeMap<PathBuf, char> {
     marks
 }
 
-/// Which of `paths`, relative to the workspace, Git ignores. Best effort: outside a
-/// repository, or without Git, none are.
-fn git_ignored(workspace: &Path, paths: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
-    use std::io::Write;
-    let child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(["check-ignore", "--stdin", "-z"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return Default::default();
-    };
-    let mut input = Vec::new();
-    for path in paths {
-        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
-        input.push(0);
-    }
-    // Written from a thread: Git answers while it reads, and both pipes have a limit.
-    let stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            let _ = stdin.write_all(&input);
-        }
-    });
-    let out = child.wait_with_output();
-    let _ = writer.join();
-    out.map(|out| {
-        out.stdout
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut explorer = Self {
-            root: open_root(path)?,
+        let root = open_root(path)?;
+        Ok(Self {
+            id: copy::Identity::of(&root.dir_metadata()?),
+            root: Arc::new(root),
             scope: Default::default(),
             path: path.to_owned(),
             hide_ignored: false,
@@ -271,66 +244,202 @@ impl Explorer {
             limits: BTreeMap::new(),
             failed: BTreeMap::new(),
             folders: BTreeMap::new(),
+            opening: [(PathBuf::new(), true)].into(),
+            due: [PathBuf::new()].into(),
+            reading: None,
+            outdated: false,
             documents: vec![],
             active: 0,
-        };
-        let root = explorer.read(Path::new(""))?;
-        explorer.folders.insert(PathBuf::new(), root);
-        Ok(explorer)
+        })
     }
 
-    fn read(&self, directory: &Path) -> io::Result<Folder> {
-        let items = if directory.as_os_str().is_empty() {
-            self.root.entries()?
-        } else if directory == self.display_root() {
-            copy::folder(&self.root, directory)?.entries()?
-        } else {
-            self.root.read_dir(directory)?
-        };
-        self.read_folder(directory, items)
+    /// Goes on with the tree of `before` if that is of the same folder, which was only opened
+    /// again: it stays as it is until it was read.
+    pub fn go_on(&mut self, before: Self) {
+        if before.path != self.path || before.id != self.id {
+            return;
+        }
+        self.folders = before.folders;
+        self.opening.extend(before.opening);
+        self.failed = before.failed;
+        self.limits = before.limits;
+        self.marks = before.marks;
+        self.scope = before.scope;
+        self.refresh();
     }
 
-    fn read_folder(&self, directory: &Path, items: cap_std::fs::ReadDir) -> io::Result<Folder> {
-        let mut entries = Vec::new();
-        // Git's own directory is not part of the work, and its files are not for editing.
-        let hide_dotfiles = self.hide_dotfiles;
-        let mut items = items.filter(|item| {
-            !item.as_ref().is_ok_and(|i| {
-                let name = i.file_name();
-                name == ".git" || (hide_dotfiles && name.to_string_lossy().starts_with('.'))
-            })
+    /// Takes in what a worker read, then has it read what is due: one read at a time, and one
+    /// that begins after the last change. Until then the tree stays as it is. Fails when a
+    /// folder the user asked for cannot be read.
+    pub fn poll(&mut self, ctx: &eframe::egui::Context) -> io::Result<()> {
+        self.read_marks(ctx);
+        let answer = self.reading.as_ref().and_then(|(job, _)| job.poll());
+        let told = answer.map_or(Ok(()), |answer| self.answered(answer));
+        if self.reading.is_none() {
+            // Not what was closed again meanwhile.
+            let mut due = std::mem::take(&mut self.due);
+            due.retain(|directory| self.is_open(directory));
+            if !due.is_empty() {
+                self.outdated = false;
+                let reader = self.reader();
+                let job = Job::start(ctx, move || Ok(reader.list(due)));
+                self.reading = Some((job, Instant::now()));
+            }
+        }
+        told
+    }
+
+    /// Lets a read that goes on end, and has it done again. On Windows a folder can be neither
+    /// moved nor deleted while something in it is read.
+    pub fn end_read(&mut self) {
+        let reading = self.reading.as_ref();
+        if let Some(answer) = reading.and_then(|(job, _)| job.settle(Duration::from_secs(2))) {
+            self.outdated = true;
+            let _ = self.answered(answer);
+        }
+    }
+
+    /// Waits for the last state asked for, which the window takes in frame by frame.
+    #[cfg(test)]
+    pub fn settle(&mut self) -> io::Result<()> {
+        let ctx = eframe::egui::Context::default();
+        let until = Instant::now() + Duration::from_secs(90);
+        let mut told = self.poll(&ctx);
+        while !self.settled() {
+            assert!(Instant::now() < until, "the tree was never read");
+            std::thread::sleep(Duration::from_millis(2));
+            told = told.and(self.poll(&ctx));
+        }
+        told
+    }
+
+    /// Whether the tree shows the last state it was asked for.
+    pub fn settled(&self) -> bool {
+        self.reading.is_none() && self.due.is_empty()
+    }
+
+    /// Whether the workspace's folder was read yet, or the one chosen to be its root.
+    pub fn listed(&self) -> bool {
+        self.folders.contains_key(self.display_root())
+    }
+
+    /// Whether a read takes long enough to say so. Most end before the next frame.
+    pub fn slow(&self, ctx: &eframe::egui::Context) -> bool {
+        let Some((_, began)) = &self.reading else {
+            return false;
+        };
+        let wait = SLOW.saturating_sub(began.elapsed());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        }
+        wait.is_zero()
+    }
+
+    fn reader(&self) -> Reader {
+        Reader {
+            root: self.root.clone(),
+            path: self.path.clone(),
+            chosen: self.scope.chosen(),
+            hide_ignored: self.hide_ignored,
+            follow_symlinks: self.follow_symlinks,
+            hide_dotfiles: self.hide_dotfiles,
+            limits: self.limits.clone(),
+        }
+    }
+
+    /// Whether the tree wants this folder's entries. The workspace's own is always open.
+    fn is_open(&self, directory: &Path) -> bool {
+        directory.as_os_str().is_empty()
+            || self.folders.contains_key(directory)
+            || self.opening.contains_key(directory)
+            || self.scope.next.as_deref() == Some(directory)
+    }
+
+    fn answered(&mut self, answer: io::Result<Listed>) -> io::Result<()> {
+        self.reading = None;
+        let listed = answer.inspect_err(|e| {
+            // The worker died: what waits for it says so instead of waiting forever.
+            self.scope.next = None;
+            for (directory, _) in std::mem::take(&mut self.opening) {
+                self.failed.insert(directory, e.to_string());
+            }
         });
-        let limit = self.limits.get(directory).copied().unwrap_or(MAX_ENTRIES);
-        for item in items.by_ref().take(limit) {
-            let item = item?;
-            let kind = item.file_type()?;
-            // A link is followed only inside the workspace: the directory refuses the rest.
-            let linked_dir = kind.is_symlink()
-                && self.follow_symlinks
-                && self
-                    .root
-                    .metadata(directory.join(item.file_name()))
-                    .is_ok_and(|m| m.is_dir());
-            entries.push(Entry {
-                name: item.file_name(),
-                is_dir: kind.is_dir() || linked_dir,
-                can_open: kind.is_dir() || kind.is_file() || linked_dir,
-            });
+        self.take_in(listed?)
+    }
+
+    fn take_in(&mut self, listed: Listed) -> io::Result<()> {
+        if self.outdated {
+            // It could bring back for a moment what Ruca itself renamed or deleted since.
+            self.due.extend(listed.into_iter().map(|(path, _)| path));
+            return Ok(());
         }
-        let truncated = items.next().transpose()?.is_some();
-        if self.hide_ignored {
-            let names: Vec<_> = entries.iter().map(|e| directory.join(&e.name)).collect();
-            let ignored = git_ignored(&self.path, &names);
-            entries.retain(|e| !ignored.contains(&directory.join(&e.name)));
+        let mut told = Ok(());
+        for (directory, folder) in listed {
+            // It was closed meanwhile, or a newer answer comes that knows better.
+            let again = self.due.contains(&directory);
+            if !self.is_open(&directory) || again && folder.is_err() {
+                continue;
+            }
+            let asked = !again && self.opening.remove(&directory) == Some(true);
+            let chosen = self.scope.next.take_if(|next| *next == directory).is_some();
+            match folder {
+                Ok(folder) => {
+                    // What it no longer holds is not in need of a Retry either.
+                    let held = |path: &Path| {
+                        let mut names = folder.entries.iter().map(|entry| Some(&*entry.name));
+                        names.any(|name| name == path.file_name())
+                    };
+                    self.failed.retain(|path, _| {
+                        *path != directory && (path.parent() != Some(&*directory) || held(path))
+                    });
+                    self.folders.insert(directory.clone(), folder);
+                    if chosen {
+                        self.scope.switch(directory);
+                    }
+                }
+                Err(e) => {
+                    // The workspace's own folder keeps the entries it had.
+                    if !directory.as_os_str().is_empty() {
+                        self.folders.remove(&directory);
+                        // Nor does the tree show what could not be read further down in it.
+                        self.failed
+                            .retain(|path, _| *path == directory || !path.starts_with(&directory));
+                        if directory == self.scope.root {
+                            self.scope.missing_root();
+                        }
+                    }
+                    // A folder that cannot be read says so under the tree, with Retry.
+                    if asked && !self.folders.contains_key(&directory) {
+                        self.failed.insert(directory, e.to_string());
+                    }
+                    if (asked || chosen) && told.is_ok() {
+                        told = Err(e);
+                    }
+                }
+            }
         }
-        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
-        Ok(Folder { entries, truncated })
+        told
+    }
+
+    /// Has a folder read, and opens it in the tree then if it is not open.
+    fn want(&mut self, directory: &Path, tell: bool) {
+        if !self.folders.contains_key(directory) {
+            *self.opening.entry(directory.to_owned()).or_default() |= tell;
+        }
+        self.due.insert(directory.to_owned());
+    }
+
+    /// Closes a folder together with the folders open inside it.
+    fn close(&mut self, directory: &Path) {
+        self.folders.retain(|open, _| !open.starts_with(directory));
+        self.opening.retain(|open, _| !open.starts_with(directory));
+        self.failed.retain(|open, _| !open.starts_with(directory));
     }
 
     /// Reads Git's marks again after the tree was read, on a worker: in a large repository Git
     /// takes a second, and the tree is read after every change on disk. The last marks stay
     /// until the new ones come.
-    pub fn read_marks(&mut self, ctx: &eframe::egui::Context) {
+    fn read_marks(&mut self, ctx: &eframe::egui::Context) {
         if let Some(result) = self.marking.as_ref().and_then(Job::poll) {
             self.marking = None;
             self.marks = result.unwrap_or_default();
@@ -344,38 +453,47 @@ impl Explorer {
 
     /// Closes every folder but the workspace's own, as Orca's Collapse All does.
     pub fn collapse_all(&mut self) {
-        self.folders
-            .retain(|open, _| open.as_os_str().is_empty() || open == &self.scope.root);
+        let stays = |open: &Path| open.as_os_str().is_empty() || open == self.scope.root;
+        self.folders.retain(|open, _| stays(open));
+        self.opening.retain(|open, _| stays(open));
     }
 
     /// Opens a folder in the tree, or closes it together with the folders open inside it.
-    pub fn toggle(&mut self, directory: PathBuf) -> io::Result<()> {
-        if directory.as_os_str().is_empty() || self.display_root().starts_with(&directory) {
-            return Ok(());
+    pub fn toggle(&mut self, directory: &Path) {
+        if directory.as_os_str().is_empty() || self.display_root().starts_with(directory) {
+            return;
         }
-        if self.folders.contains_key(&directory) {
-            self.folders.retain(|open, _| !open.starts_with(&directory));
+        if self.folders.contains_key(directory) || self.opening.contains_key(directory) {
+            self.close(directory);
         } else {
-            // A folder that cannot be read says so under the tree, with Retry.
-            let folder = self.read(&directory).inspect_err(|e| {
-                self.failed.insert(directory.clone(), e.to_string());
-            })?;
-            self.failed.remove(&directory);
-            self.folders.insert(directory, folder);
+            self.want(directory, true);
         }
-        Ok(())
+    }
+
+    /// Reads a folder again that could not be read.
+    pub fn retry(&mut self, directory: &Path) {
+        self.failed.remove(directory);
+        self.want(directory, true);
     }
 
     /// Lists the next page of a large folder.
-    pub fn show_more(&mut self, directory: &Path) -> io::Result<()> {
+    pub fn show_more(&mut self, directory: &Path) {
         let limit = self
             .limits
             .entry(directory.to_owned())
             .or_insert(MAX_ENTRIES);
         *limit += MAX_ENTRIES;
-        let folder = self.read(directory)?;
-        self.folders.insert(directory.to_owned(), folder);
-        Ok(())
+        self.due.insert(directory.to_owned());
+    }
+
+    /// Takes up the options of the settings, and reads the tree again when they changed.
+    pub fn set_options(&mut self, hide_ignored: bool, follow_symlinks: bool, hide_dotfiles: bool) {
+        let options = (hide_ignored, follow_symlinks, hide_dotfiles);
+        if options != (self.hide_ignored, self.follow_symlinks, self.hide_dotfiles) {
+            (self.hide_ignored, self.follow_symlinks, self.hide_dotfiles) = options;
+            self.refresh_by_hand();
+            self.outdated = true;
+        }
     }
 
     /// The open folders that hold more entries than they list.
@@ -417,14 +535,9 @@ impl Explorer {
     /// read stays closed.
     pub fn reveal(&mut self, path: &Path) {
         self.scope.reveal(path);
-        // The outermost first: a folder is listed under an open one.
-        let mut leading: Vec<&Path> = path.ancestors().skip(1).collect();
-        leading.reverse();
-        for directory in leading {
+        for directory in path.ancestors().skip(1) {
             // Read again even when open: the file may be newer than the listing.
-            if let Ok(folder) = self.read(directory) {
-                self.folders.insert(directory.to_owned(), folder);
-            }
+            self.want(directory, false);
         }
     }
 
@@ -433,12 +546,13 @@ impl Explorer {
         let documents = self.documents.iter().map(|doc| &doc.path);
         documents
             .chain(self.folders.keys())
+            .chain(self.opening.keys())
             .map(|path| self.path.join(path))
     }
 
-    /// Reads every open folder again. A folder that is gone closes. A document without
-    /// edits follows the disk; one whose file is gone stays as it was.
-    pub fn refresh(&mut self) -> io::Result<()> {
+    /// Has every open folder read again. A folder that is gone closes. A document without
+    /// edits follows the disk at once; one whose file is gone stays as it was.
+    pub fn refresh(&mut self) {
         self.scope.invalidate();
         self.marks_due = true;
         for doc in &mut self.documents {
@@ -458,23 +572,18 @@ impl Explorer {
                 doc.stale = doc.changed_on_disk(&self.root);
             }
         }
-        let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
-        for directory in open {
-            match self.read(&directory) {
-                Ok(folder) => drop(self.folders.insert(directory, folder)),
-                Err(_) if !directory.as_os_str().is_empty() => {
-                    if directory == self.scope.root {
-                        self.scope.missing_root();
-                    }
-                    self.folders.remove(&directory);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+        let open = self.folders.keys().chain(self.opening.keys());
+        self.due.extend(open.chain(&self.scope.next).cloned());
+        self.due.insert(PathBuf::new());
     }
 
-    /// Creates an empty file or a folder called `name` in `directory` and lists it.
+    /// The same because the user asked for it, who is told when the workspace cannot be read.
+    pub fn refresh_by_hand(&mut self) {
+        self.refresh();
+        self.opening.insert(PathBuf::new(), true);
+    }
+
+    /// Creates an empty file or a folder called `name` in `directory`, which opens in the tree.
     pub fn create(&mut self, directory: &Path, name: &str, folder: bool) -> io::Result<PathBuf> {
         let path = child(directory, name)?;
         if folder {
@@ -484,8 +593,7 @@ impl Explorer {
             self.root
                 .open_with(&path, options.write(true).create_new(true))?;
         }
-        let listing = self.read(directory)?;
-        self.folders.insert(directory.to_owned(), listing);
+        self.want(directory, false);
         Ok(path)
     }
 
@@ -520,6 +628,9 @@ impl Explorer {
         {
             return Err(io::Error::other("That name is taken in this folder."));
         }
+        if cfg!(windows) {
+            self.end_read();
+        }
         self.root.rename(from, &self.root, &to)?;
         for doc in &mut self.documents {
             if let Some(path) = moved(&doc.path, from, &to) {
@@ -527,15 +638,35 @@ impl Explorer {
             }
         }
         // A moved folder closes in the tree and is read again when it opens; the folders it
-        // left and arrived in are read again when they are open.
-        self.folders.retain(|open, _| !open.starts_with(from));
-        for directory in [from.parent(), to.parent()].into_iter().flatten() {
-            if self.folders.contains_key(directory) {
-                let listing = self.read(directory)?;
-                self.folders.insert(directory.to_owned(), listing);
-            }
+        // left and arrived in are read again when they are open. Its row moves at once.
+        let hidden = self.hide_dotfiles && listing::is_dotfile(to.file_name());
+        if let Some(mut entry) = self.take_out(from)
+            && let (Some(folder), Some(name)) = (to.parent(), to.file_name())
+            && let Some(folder) = self.folders.get_mut(folder).filter(|_| !hidden)
+        {
+            entry.name = name.to_owned();
+            folder.entries.retain(|old| old.name != name);
+            folder.entries.push(entry);
+            folder.sort();
         }
+        let parents = [from.parent(), to.parent()].into_iter().flatten();
+        self.due.extend(parents.map(Path::to_owned));
         Ok(to)
+    }
+
+    /// Takes an entry that Ruca moved or deleted out of the tree at once, with what is open in
+    /// it, instead of when its folder was read again.
+    fn take_out(&mut self, path: &Path) -> Option<Entry> {
+        self.outdated = true;
+        self.close(path);
+        if self.scope.root.starts_with(path) {
+            self.scope.missing_root();
+        }
+        let entries = &mut self.folders.get_mut(path.parent()?)?.entries;
+        let at = entries
+            .iter()
+            .position(|entry| Some(&*entry.name) == path.file_name())?;
+        Some(entries.remove(at))
     }
 
     /// Whether `to` finds the entry at `from` itself: its name in other letter case, or composed
@@ -571,14 +702,13 @@ impl Explorer {
             .paste(target)?
             .pop()
             .ok_or_else(|| io::Error::other("No copy created."))?;
-        let listing = self.read(directory)?;
-        self.folders.insert(directory.to_owned(), listing);
+        self.want(directory, false);
         Ok(to)
     }
 
     /// Whether the entry may be removed: it lies inside the workspace, and no document open
     /// at or under it has unsaved edits.
-    pub fn removable(&self, path: &Path) -> io::Result<()> {
+    pub fn removable(&mut self, path: &Path) -> io::Result<()> {
         let plain = path.components().next().is_some()
             && path.components().all(|c| matches!(c, Component::Normal(_)));
         if !plain {
@@ -593,15 +723,18 @@ impl Explorer {
                 "Save or discard your edits inside it first.",
             ));
         }
+        if cfg!(windows) {
+            self.end_read();
+        }
         self.root.symlink_metadata(path).map(drop)
     }
 
     /// Forgets an entry that was removed: its documents close and its folders leave the tree.
-    pub fn removed(&mut self, path: &Path) -> io::Result<()> {
+    pub fn removed(&mut self, path: &Path) {
         self.documents.retain(|d| !d.path.starts_with(path));
         self.active = self.active.min(self.documents.len().saturating_sub(1));
-        self.folders.retain(|open, _| !open.starts_with(path));
-        self.refresh()
+        self.take_out(path);
+        self.refresh();
     }
 
     /// The tree as shown: each open folder's entries under it, folders first.
@@ -617,14 +750,16 @@ impl Explorer {
         };
         for entry in &folder.entries {
             let path = directory.join(&entry.name);
-            let expanded = entry.is_dir && self.folders.contains_key(&path);
+            let open = entry.is_dir && self.folders.contains_key(&path);
+            let opening = entry.is_dir && !open && self.opening.contains_key(&path);
             rows.push(Row {
                 path: path.clone(),
                 entry,
                 depth,
-                expanded,
+                expanded: open || opening,
+                opening,
             });
-            if expanded {
+            if open {
                 self.push_rows(&path, depth + 1, rows);
             }
         }
@@ -768,6 +903,7 @@ mod tests {
         fs::write(base.path().join("outside"), "private")?;
         fs::create_dir(root.join(".git"))?;
         let mut explorer = Explorer::open(&root)?;
+        explorer.settle()?;
         // Git's own directory is left out of the tree.
         let names: Vec<_> = explorer
             .rows()
@@ -778,11 +914,13 @@ mod tests {
         explorer.preview("readme".into())?;
         assert_eq!(explorer.documents[explorer.active].text, "Hi\n");
         assert!(explorer.preview("../outside".into()).is_err());
-        assert!(explorer.toggle("..".into()).is_err());
+        explorer.toggle(Path::new(".."));
+        assert!(explorer.settle().is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(base.path(), root.join("outside-link"))?;
-            assert!(explorer.toggle("outside-link".into()).is_err());
+            explorer.toggle(Path::new("outside-link"));
+            assert!(explorer.settle().is_err());
             assert!(explorer.preview("outside-link/outside".into()).is_err());
         }
         Ok(())
@@ -834,6 +972,7 @@ mod tests {
         fs::write(root.join("readme.md"), "one")?;
         fs::write(root.join("Notes.md"), "two")?;
         let mut e = Explorer::open(root)?;
+        e.settle()?;
         e.preview("readme.md".into())?;
         e.documents[0].text.push('!');
         assert_eq!(
@@ -843,6 +982,9 @@ mod tests {
         let names = |e: &Explorer| -> Vec<OsString> {
             e.rows().iter().map(|row| row.entry.name.clone()).collect()
         };
+        // At once, and still once the folder was read again.
+        assert_eq!(names(&e), ["Notes.md", "README.md"]);
+        e.settle()?;
         assert_eq!(names(&e), ["Notes.md", "README.md"]);
         // The open file follows with its edits and still saves.
         assert_eq!(e.documents[0].path, Path::new("README.md"));
@@ -893,7 +1035,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         // They stay while the next ones are read.
-        e.refresh()?;
+        e.refresh();
         e.read_marks(&ctx);
         assert_eq!(e.mark(Path::new("new"), false), Some('U'));
         Ok(())
@@ -935,6 +1077,7 @@ mod tests {
         git(&["add", "-f", "kept.log"])?;
         std::os::unix::fs::symlink("src", root.join("linked"))?;
         let mut e = Explorer::open(root)?;
+        e.settle()?;
         let names = |e: &Explorer| -> Vec<(String, bool)> {
             e.rows()
                 .iter()
@@ -943,9 +1086,8 @@ mod tests {
         };
         assert!(names(&e).contains(&("build".into(), true)));
         assert!(names(&e).contains(&("linked".into(), false)));
-        e.hide_ignored = true;
-        e.follow_symlinks = true;
-        e.refresh()?;
+        e.set_options(true, true, false);
+        e.settle()?;
         let shown = names(&e);
         assert!(
             !shown.iter().any(|(n, _)| n == "build" || n == "run.log"),
@@ -1017,7 +1159,7 @@ mod tests {
             fs::remove_file(root.join(path))?;
         }
         fs::remove_dir(root.join("docs"))?;
-        e.refresh()?;
+        e.refresh();
 
         // A copy takes the first free name beside the file; a folder is not copied.
         assert_eq!(e.duplicate(&file)?, Path::new("lib/c copy.rs"));
@@ -1032,9 +1174,10 @@ mod tests {
         assert!(e.removable(Path::new("gone")).is_err());
         e.removable(&lib)?;
         fs::remove_dir_all(root.join("lib"))?;
-        e.removed(&lib)?;
+        e.removed(&lib);
+        e.settle()?;
         assert!(e.documents.is_empty());
-        assert!(e.rows().is_empty());
+        assert!(e.listed() && e.rows().is_empty());
         Ok(())
     }
 
@@ -1047,7 +1190,8 @@ mod tests {
         let mut e = Explorer::open(root.path())?;
         e.preview("one".into())?;
         e.documents[e.active].text.push('!');
-        e.toggle("sub".into())?;
+        e.toggle(Path::new("sub"));
+        e.settle()?;
         let tree: Vec<(PathBuf, usize)> = e
             .rows()
             .iter()
@@ -1072,17 +1216,19 @@ mod tests {
         e.preview("one".into())?;
         fs::write(root.path().join("one"), "changed on disk")?;
         fs::write(root.path().join("sub/two"), "changed on disk")?;
-        e.refresh()?;
+        e.refresh();
         // The saved document follows the disk; the one with edits keeps them.
         let texts: Vec<&str> = e.documents.iter().map(|d| d.text.as_str()).collect();
         assert_eq!(texts, ["second?", "changed on disk"]);
         e.close_active();
-        e.toggle("sub/deep".into())?;
+        e.toggle(Path::new("sub/deep"));
+        e.settle()?;
         assert_eq!(e.rows().len(), 4);
-        e.toggle("sub".into())?;
+        e.toggle(Path::new("sub"));
         assert_eq!(e.rows().len(), 2);
         fs::remove_dir_all(root.path().join("sub"))?;
-        e.refresh()?;
+        e.refresh();
+        e.settle()?;
         assert_eq!(e.rows().len(), 1);
         Ok(())
     }

@@ -7,7 +7,9 @@ use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::{RowAsk, explorer_row_menu};
 use crate::shortcuts::{self, Command};
+use crate::tabs::Tab;
 use crate::theme;
+use crate::workbench::go_to_line;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align2, Color32, FontId, Frame, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
@@ -265,7 +267,7 @@ fn grep(root: &Path, query: &str, options: &Options, cancelled: &AtomicBool) -> 
 
 /// The Go to File palette while it is open.
 pub struct QuickOpen {
-    query: String,
+    pub query: String,
     root: PathBuf,
     /// The listing in flight; a finished job must not be asked again.
     listing: Option<Job<(Vec<PathBuf>, bool)>>,
@@ -935,6 +937,17 @@ fn preview(hit: &Hit) -> (String, &str, &str) {
 impl Desktop {
     /// `worktree.quickOpen`: a palette over the workspace's files.
     pub(crate) fn quick_open(&mut self, ctx: &egui::Context) {
+        let front = self
+            .workspace
+            .as_ref()
+            .and_then(|root| self.benches.get(root)?.front());
+        let text = match (front, &self.explorer) {
+            (Some(Tab::File(file)), Some(explorer)) => {
+                explorer.documents.iter().find(|doc| doc.path == *file)
+            }
+            _ => None,
+        };
+        let text = text.map(|doc| doc.text.as_str());
         let Some(palette) = &mut self.quick_open else {
             return;
         };
@@ -946,6 +959,7 @@ impl Desktop {
             }
             palette.shown = None;
         }
+        let place = go_to_line::row(text, &palette.query);
         let QuickOpen {
             query,
             root,
@@ -959,7 +973,9 @@ impl Desktop {
             ctx,
             "quick-open",
             "Go to file",
-            if listing.is_some() {
+            if let Some(Err(prompt)) = &place {
+                prompt
+            } else if listing.is_some() {
                 "Loading files…"
             } else {
                 "No file matches."
@@ -967,6 +983,9 @@ impl Desktop {
             None,
             query,
             |query| {
+                if let Some(place) = go_to_line::row(text, query) {
+                    return place.into_iter().collect();
+                }
                 // Ranking every file is too much to repeat each frame.
                 if shown.as_ref().map(|(ranked, ..)| ranked.as_str()) != Some(query) {
                     let (rows, more) = file_rows(root, files, recent, query);
@@ -1005,6 +1024,13 @@ impl Desktop {
                 rows
             },
         );
+        let to_line = |palette: &mut QuickOpen| palette.query.starts_with(':');
+        if chosen.is_some()
+            && let Some(palette) = self.quick_open.take_if(to_line)
+        {
+            self.go_to_line(ctx, &palette.query);
+            return;
+        }
         // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
             let (_, paths, _) = self.quick_open.as_ref()?.shown.as_ref()?;

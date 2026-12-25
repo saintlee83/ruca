@@ -26,7 +26,7 @@ macOS shows the application, **Edit**, **View**, **Window** and **Help** menus i
 
 With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
 
-**Undo** and **Redo** in **Edit** act on the text field, file or message that has the keyboard, and on a drawing over a web page. In the explorer, **Undo** takes back the last rename, move or deletion, and there is no **Redo**. In a terminal both are disabled. On Linux and Windows, Ctrl+Z goes to the program there.
+**Undo** and **Redo** in **Edit** act on the text field, file or message that has the keyboard, and on a drawing over a web page. In the explorer, **Undo** takes back the last rename, move or deletion made in the open workspace, and there is no **Redo**. In a terminal both are disabled. On Linux and Windows, Ctrl+Z goes to the program there.
 
 ### Desktop recovery
 
@@ -182,7 +182,7 @@ Use **Copy** on selected files or folders in Explorer, then **Paste** in the des
 
 You can also drag files from Explorer or a Source Control row. Drop on an editor to open the current working file in that group. Drop on a terminal pane to type the quoted path without pressing Enter. Drop on the chat input to add a file for review. Dropping on the transcript leaves the draft unchanged.
 
-Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings.
+Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings. Press Ctrl+G, on macOS too, to go to a line, or to a column in it with `12:5`.
 
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 
@@ -398,11 +398,25 @@ The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Appl
 
 Open a fresh terminal after updating Ruca to pick up its color environment. The built-in terminal advertises xterm-256color and true color. If Claude or Codex still opens in monochrome, check whether your shell startup files or the tool’s own settings disable color. External terminal applications use their own profiles.
 
+**Color contrast** under **Rendering** makes text readable that is too close to its background, such as white on a light theme. **Automatic** aims for 4.5:1 on a light background and 3:1 on a dark one, and dim text needs half. **Off** keeps the colors a program chose, and **Custom** takes a target from 1.1 to 21. Backgrounds, the cursor, selected text, search matches and characters that draw lines, blocks or Powerline separators keep their colors. **Bold text in bright colors** draws bold text in the bright version of the eight base colors. If you used Ruca before it had these settings, both start off, and so does **Trim indentation on copy**. In a new profile they start on.
+
 **Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
 
 Drag past the top or bottom edge of a terminal to scroll and go on selecting. The selection stays when you scroll with the wheel, and **Select All** includes the scrollback. A copy joins wrapped lines and leaves out blanks at the end of a line. When the pane's width changes, wrapped lines are laid out again; full-screen programs draw their own screen. A program can copy up to 768 KiB of text to the clipboard. If it tries to copy more, Ruca shows a notice and the clipboard stays as it was.
 
-Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
+**Trim indentation on copy** removes the spaces that all selected lines start with, and keeps the indentation of the lines against each other. It applies to copies, not to **Add to chat**.
+
+Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal. **Image previews in pane headers** in **Settings → Terminal** turns the previews off.
+
+### Terminal scrolling and pointer
+
+There are three speeds under **Settings → Terminal → Scroll speed**. **Normal scroll speed** is for the output a pane keeps, and for full-screen programs that do not use the mouse and get arrow keys instead. **Fast scroll speed** multiplies it while you hold Option on macOS or Alt elsewhere. **TUI scroll speed** is for programs that take the mouse themselves. Hold Shift to scroll the pane instead of such a program. A notch of a mouse wheel moves whole rows, and the small steps of a trackpad add up to rows. **Reset** brings back all three.
+
+**Scroll to bottom on input** is on by default. Typing, pasting, dropping a file or running a quick command in a pane you have scrolled up takes you back to the newest output. Copying does not, and neither does text that `ruca terminal send` types there. Turned off, the pane stays where you read.
+
+With **Focus follows mouse**, the keyboard goes to the terminal pane you move the pointer into, also in the other tab group. It moves only from one terminal to another: a text field, a list, a menu or a dialog keeps it, and so does a terminal with an unfinished Korean, Japanese or Chinese character. It stays where it is while you hold a mouse button or a key, and when a pane appears under a pointer that does not move.
+
+**Hide mouse while typing** hides the pointer over the terminal you type in until you move it or click. Both are off by default.
 
 ### Terminal activity
 
