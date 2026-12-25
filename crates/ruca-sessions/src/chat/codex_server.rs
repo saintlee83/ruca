@@ -2,8 +2,11 @@
 //! process runs one turn. What it reports is put in the words of `codex exec --json`, so that all
 //! that reads a turn stays the same, and both go on with the same threads and session files.
 use super::{
-    BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid, asks::codex::Asker,
-    copilot::read_version, invalid,
+    BufReader, Chats, Command, Conversation, Provider, Stdio, Store, Uuid,
+    asks::codex::Asker,
+    copilot::read_version,
+    invalid,
+    subagents::{self, State},
 };
 use serde_json::{Value, json};
 use std::{
@@ -345,7 +348,7 @@ impl Server {
         }
         // A subagent's thread reports here too.
         if params["threadId"] != self.thread {
-            return Ok(None);
+            return Ok(inside(method, params));
         }
         Ok(match method {
             "turn/started" => Some(json!({"type":"thread.started","thread_id":self.thread})),
@@ -362,12 +365,7 @@ impl Server {
             "item/started" if params["item"]["type"] == "userMessage" => {
                 Some(steered(&params["item"]["clientId"], "started"))
             }
-            "item/started" => {
-                item(&params["item"]).map(|item| json!({"type":"item.started","item":item}))
-            }
-            "item/completed" => {
-                item(&params["item"]).map(|item| json!({"type":"item.completed","item":item}))
-            }
+            "item/started" | "item/completed" => told(method, params),
             "turn/completed" if params["turn"]["status"] == "completed" => {
                 self.over = true;
                 let spent = &self.spent;
@@ -385,6 +383,37 @@ impl Server {
             _ => None,
         })
     }
+}
+
+/// The start or the end of an item.
+fn told(method: &str, params: &Value) -> Option<Value> {
+    Some(json!({"type":method.replace('/', "."),"item":item(&params["item"])?}))
+}
+
+/// What another thread of the server did, for the subagent it belongs to.
+fn inside(method: &str, params: &Value) -> Option<Value> {
+    let thread = params["threadId"].as_str()?;
+    Some(match method {
+        "turn/started" => subagents::began(thread),
+        "item/started" | "item/completed" => subagents::told(thread, told(method, params)?),
+        "thread/tokenUsage/updated" => {
+            subagents::spent(thread, &params["tokenUsage"]["total"]["totalTokens"])
+        }
+        "turn/completed" => {
+            let turn = &params["turn"];
+            let state = match turn["status"].as_str() {
+                Some("completed") => State::Completed,
+                Some("interrupted") => State::Stopped,
+                _ => State::Failed,
+            };
+            let mut items = turn["items"].as_array().into_iter().flatten().rev();
+            let reply = items.find(|item| item["type"] == "agentMessage");
+            let said = turn["error"]["message"].as_str();
+            let said = said.or_else(|| reply?["text"].as_str());
+            subagents::finished(thread, state, said.unwrap_or(""))
+        }
+        _ => return None,
+    })
 }
 
 fn steered(message: &Value, state: &str) -> Value {
@@ -443,6 +472,14 @@ fn item(item: &Value) -> Option<Value> {
             json!({"type":"collab_tool_call","id":id,"status":status,"tool":tool,
                 "prompt":item["prompt"],"agents_states":agents,
                 "receiver_thread_ids":item["receiverThreadIds"]})
+        }
+        // How Codex tells of a subagent that has a name of its own. Its end is its thread's.
+        "subAgentActivity" if item["kind"] == "started" => {
+            let name = item["agentPath"]
+                .as_str()
+                .and_then(|p| p.rsplit('/').next());
+            json!({"type":"collab_tool_call","id":id,"status":"completed","tool":"spawn_agent",
+                "name":name,"agents_states":{},"receiver_thread_ids":[item["agentThreadId"]]})
         }
         _ => return None,
     })

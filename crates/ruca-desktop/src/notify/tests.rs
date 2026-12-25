@@ -165,11 +165,12 @@ fn a_click_opens_the_exact_chat_else_its_workspace_else_nothing() -> io::Result<
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    // Neither a workspace that is gone nor a folder that is no workspace is opened.
+    // Neither a workspace that is gone nor a folder that is no workspace is opened, and the
+    // window the click brought forward is told so.
     for gone in ["deleted", "loose"] {
         let app = h.state_mut();
         app.page = Page::Settings;
-        app.open_notified((root.join(gone), ThreadKey::Chat(chat)));
+        assert!(!app.open_notified((root.join(gone), ThreadKey::Chat(chat))));
         h.run_steps(2);
         assert_eq!(h.state().workspace.as_ref(), Some(&here), "{gone}");
         assert!(h.state().page == Page::Settings && h.state().error.is_none());

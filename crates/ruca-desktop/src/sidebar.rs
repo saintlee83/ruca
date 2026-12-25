@@ -2119,7 +2119,7 @@ impl Desktop {
                         if controls::small_icon_button(
                             ui,
                             Icon::ExternalLink,
-                            "Open page in default browser",
+                            "Open Page In Default Browser",
                         )
                         .clicked()
                         {
@@ -2450,7 +2450,8 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if self.list_cursor.is_some() {
+        // The keys belong to a dialog over the list, such as the one that deletes a card.
+        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
@@ -2947,6 +2948,7 @@ impl Desktop {
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
+                    controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
@@ -4291,7 +4293,8 @@ impl Desktop {
                         (Some("Save"), false)
                     }
                     Prompt::Delete(plan, force) => {
-                        ui.heading("Delete worktree?");
+                        let meta = self.metadata.get(&plan.workspace.path);
+                        ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
                         if plan.removable && force.is_none() {
                             quiet(
@@ -4303,7 +4306,7 @@ impl Desktop {
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
-                            (Some("Delete worktree"), true)
+                            (Some("Delete"), true)
                         } else {
                             if plan.dirty_or_ignored {
                                 quiet(ui, "It holds uncommitted or ignored files.".into());
@@ -4698,7 +4701,7 @@ impl Desktop {
         self.next.get_or_insert(Navigation::Refresh);
     }
 
-    fn let_go(&mut self, path: &Path) {
+    pub(crate) fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

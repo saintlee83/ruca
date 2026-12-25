@@ -447,3 +447,71 @@ fn stop_claim_rejects_abandon_and_keeps_late_success_blocked() -> io::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn a_worker_that_never_started_ends_after_the_clock_moved_back() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chats = f.store.chats()?;
+    let runs = f.runs(&chats)?;
+    let d = f.reserve(&runs)?;
+    assert_eq!(runs.worker(f.run, d.task)?.task.state, "dispatched");
+    runs.db()
+        .execute("UPDATE turns SET created=?", [now() + 86_400_000])
+        .map_err(db_err)?;
+    assert_eq!(runs.worker(f.run, d.task)?.task.state, "failed");
+    assert_eq!(d.binding(&runs)?.turn_state, "interrupted");
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_stop_keeps_the_run_current_for_a_repeat() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let chats = f.store.chats()?;
+    let runs = f.runs(&chats)?;
+    f.reserve(&runs)?;
+    runs.db()
+        .execute_batch(
+            "CREATE TEMP TRIGGER interrupted BEFORE UPDATE OF state ON main.local_runs
+             WHEN NEW.state='stopped' BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )
+        .map_err(db_err)?;
+    assert!(runs.stop(f.run).is_err());
+    let current = runs.current()?.unwrap();
+    assert_eq!(
+        (current.id.as_str(), current.state.as_str()),
+        (&*f.run.to_string(), "stopping")
+    );
+    runs.db()
+        .execute_batch("DROP TRIGGER interrupted")
+        .map_err(db_err)?;
+    assert_eq!(runs.stop(f.run)?.state, "stopped");
+    assert!(runs.current()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_refused_coordinator_says_what_to_do() -> io::Result<()> {
+    use super::super::coordinator::Ticket;
+    let f = Fixture::new()?;
+    let chats = f.store.chats()?;
+    let runs = f.runs(&chats)?;
+    f.plan(&runs, vec![])?;
+    let version = runs.review_coordinator(f.run, 1)?.version;
+    runs.begin_coordinator(&Ticket::new(f.run, &version, 1, 100)?, "Lifecycle")?;
+    let other = Ticket::new(f.run, &version, 2, 100)?;
+    let error = runs.begin_coordinator(&other, "Lifecycle").unwrap_err();
+    assert!(error.to_string().contains("stop it"), "{error}");
+
+    let second = Fixture {
+        run: Uuid::new_v4(),
+        ..f
+    };
+    runs.create(second.run, "Second")?;
+    second.plan(&runs, vec![])?;
+    let version = runs.review_coordinator(second.run, 1)?.version;
+    let ticket = Ticket::new(second.run, &version, 1, 100)?;
+    let error = runs.begin_coordinator(&ticket, "Second").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains(&f.run.to_string()), "{error}");
+    Ok(())
+}

@@ -382,6 +382,7 @@ fn command(id: &str, state: State) -> Step {
         background: Some(Background {
             state,
             task: format!("task-{id}"),
+            why: None,
         }),
         ..Step::default()
     }
@@ -479,5 +480,171 @@ fn a_step_says_how_its_background_command_stands_and_an_old_one_reads_as_before(
         assert_eq!(found.count(), count, "{state}");
     }
     assert!(!drawn(&h, "running"));
+    Ok(())
+}
+
+/// Reads the turns again, then waits for what the dock reads beside them.
+fn reread(h: &mut Harness<'static, Window>, done: impl Fn(&Harness<'static, Window>) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        h.state_mut().chat.updated = None;
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(2);
+        if done(h) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the dock never showed it"
+        );
+    }
+}
+
+fn profile(root: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(root.join("profile/sessions/chats.sqlite3")).unwrap()
+}
+
+/// A subagent and two commands that failed just now.
+fn failures() -> Vec<Step> {
+    let mut agent = started("Look", State::Failed, vec![], "Out of room");
+    (agent.id, agent.ended_ms) = (Some("Look".into()), Some(timing::now_ms()));
+    agent.agent.as_mut().unwrap().thread = Some("task-Look".into());
+    let mut steps = vec![agent];
+    for (id, exit) in [("web", 3), ("db", 4)] {
+        let mut step = command(id, State::Failed);
+        (step.failed, step.exit) = (true, Some(exit));
+        step.ended_ms = Some(timing::now_ms());
+        steps.push(step);
+    }
+    steps
+}
+
+/// The turns of a test ended long ago.
+fn lately(db: &rusqlite::Connection) {
+    db.execute(
+        "UPDATE turns SET finished=?",
+        [timing::now_ms().cast_signed()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_failure_stays_in_the_dock_until_it_is_cleared() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut later: Vec<_> = (0..30).map(|_| vec![read("a.rs")]).collect();
+    later.insert(0, failures());
+    let mut h = window(root.path(), &later)?;
+    let db = profile(root.path());
+    lately(&db);
+    reread(&mut h, |h| drawn(h, "3 failed"));
+    click(&mut h, "3 failed");
+    for row in [
+        "Go to Look, failed: Out of room",
+        "Go to serve web, failed: Exit code 3",
+        "Background commands",
+        "Clear failed",
+    ] {
+        assert!(drawn(&h, row), "{row}");
+    }
+    assert!(!drawn(&h, "Stop all"));
+    click(&mut h, "Clear serve db");
+    // From the press on, before it is saved.
+    assert!(!drawn(&h, "serve db") && drawn(&h, "2 failed"));
+    let cleared = || -> u64 {
+        db.query_row("SELECT count(*) FROM chat_dock_cleared", [], |r| r.get(0))
+            .unwrap()
+    };
+    reread(&mut h, |_| cleared() == 1);
+
+    // Its turn is on an earlier page, and its steps are folded.
+    assert!(!h.state().chat.turns.iter().any(|t| t.steps.len() == 3));
+    click(&mut h, "Go to serve web, failed: Exit code 3");
+    steady(&mut h, 4);
+    let row = h.get_by_label("serve web").rect();
+    assert!(row.top() >= 0.0 && row.bottom() < 900.0, "{row}");
+
+    click(&mut h, "2 failed");
+    click(&mut h, "Clear failed");
+    assert!(!drawn(&h, "2 failed") && !drawn(&h, "1 failed"));
+    reread(&mut h, |_| cleared() == 3);
+    // The transcript keeps all of it.
+    assert!(drawn(&h, "Look, General purpose · Failed") && drawn(&h, "serve db"));
+    assert!(h.state().chat.error.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_failure_that_could_not_be_cleared_comes_back_with_the_reason() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[failures()])?;
+    let db = profile(root.path());
+    lately(&db);
+    reread(&mut h, |h| drawn(h, "3 failed"));
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON chat_dock_cleared
+         BEGIN SELECT RAISE(ABORT,'no room'); END;",
+    )
+    .unwrap();
+    click(&mut h, "3 failed");
+    click(&mut h, "Clear failed");
+    reread(&mut h, |h| h.state().chat.error.is_some());
+    let error = h.state().chat.error.clone().unwrap();
+    assert!(error.contains("Try again") && error.contains("no room"));
+    assert!(drawn(&h, "3 failed"));
+    Ok(())
+}
+
+#[test]
+fn a_task_in_another_chat_is_counted_apart_and_leads_there() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[failures()])?;
+    let db = profile(root.path());
+    lately(&db);
+    let chats = Store::at(&root.path().join("profile"))?.chats()?;
+    let bot = |name: &str| {
+        let role = ruca_sessions::chat::bots::Role {
+            name: name.into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        chats.register_bot(root.path(), ruca_sessions::chat::Provider::Claude, role)
+    };
+    let (sender, target) = (bot("Planner")?, bot("Builder")?);
+    let child = chats.open_bot_thread(target, "home")?;
+    // Far in the future, so that the turn still counts as one whose worker is starting.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'','running',4102444800000)",
+        [child.to_string(), Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO bot_handoffs(id,sender,target,grant_generation,parent,child,turn,saved)
+         SELECT 'h',?,?,'g',(SELECT chat FROM turns WHERE number=1),chat,number,'Build it'
+         FROM turns WHERE state='running'",
+        [sender.to_string(), target.to_string()],
+    )
+    .unwrap();
+    let chip = "3 failed, 1 task running in other chats";
+    reread(&mut h, |h| drawn(h, chip));
+    click(&mut h, chip);
+    assert!(drawn(&h, "Other chats") && !drawn(&h, "Stop Builder"));
+    click(&mut h, "Open the chat of Builder · Build it, running");
+    let open = h.state_mut().chat.take_bot_card();
+    let title = "Build it".to_owned();
+    assert_eq!(
+        open,
+        Some(Target::Chat {
+            bot: target,
+            chat: child,
+            title
+        })
+    );
+    db.execute_batch("UPDATE turns SET state='completed',finished=1 WHERE state='running'")
+        .unwrap();
+    reread(&mut h, |h| !drawn(h, chip));
+    assert!(drawn(&h, "3 failed"));
     Ok(())
 }

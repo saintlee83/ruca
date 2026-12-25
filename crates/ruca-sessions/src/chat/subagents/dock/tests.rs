@@ -1,0 +1,223 @@
+use super::*;
+use crate::chat::{
+    Store,
+    bots::Role,
+    subagents,
+    subagents::{Background, Subagent, Text},
+};
+
+struct Fixture {
+    root: tempfile::TempDir,
+    chats: Chats,
+    chat: Uuid,
+}
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        let root = tempfile::tempdir()?;
+        let chats = Store::at(&root.path().join("profile"))?.chats()?;
+        let chat = chats.create(root.path(), Provider::Claude)?;
+        Ok(Self { root, chats, chat })
+    }
+
+    fn turn(&self, chat: Uuid, state: &str, steps: &[Step]) -> (u64, Uuid) {
+        let session = Uuid::new_v4();
+        let steps = serde_json::to_string(steps).unwrap();
+        self.chats
+            .db
+            .execute(
+                "INSERT INTO turns(chat,session,prompt,state,created,steps) VALUES(?,?,'',?,?,?)",
+                params![chat.to_string(), session.to_string(), state, now(), steps],
+            )
+            .unwrap();
+        (self.chats.db.last_insert_rowid() as u64, session)
+    }
+
+    fn failed(&self) -> Vec<(String, String)> {
+        let dock = self.chats.dock(self.chat).unwrap();
+        let failed = dock.failed.into_iter();
+        failed.map(|f| (f.call.1, f.reason)).collect()
+    }
+}
+
+fn agent(id: &str, state: State, answer: &str, steps: Vec<Step>) -> Step {
+    Step {
+        id: Some(id.into()),
+        ended_ms: (state != State::Working).then(now),
+        agent: Some(Box::new(Subagent {
+            name: format!("Look at {id}"),
+            state,
+            steps,
+            answer: Text::of(answer),
+            thread: Some(format!("task-{id}")),
+            ..Subagent::default()
+        })),
+        ..Step::default()
+    }
+}
+
+fn command(id: &str, state: State, exit: Option<i64>, why: Option<&str>) -> Step {
+    Step {
+        id: Some(id.into()),
+        target: format!("serve {id}"),
+        ended_ms: Some(now()),
+        exit,
+        background: Some(Background {
+            state,
+            task: format!("task-{id}"),
+            why: why.map(str::to_owned),
+        }),
+        ..Step::default()
+    }
+}
+
+fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+    let of = of.iter();
+    of.map(|(id, said)| ((*id).into(), (*said).into()))
+        .collect()
+}
+
+#[test]
+fn what_failed_is_listed_until_it_is_cleared_and_the_turn_keeps_it() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut refused = agent("refused", State::Failed, "Not allowed", vec![]);
+    refused.agent.as_mut().unwrap().thread = None;
+    let inner = agent("inner", State::Failed, "Out of room\nmore", vec![]);
+    let mut plain = command("plain", State::Failed, Some(1), None);
+    // A command the turn waited for failed as any tool can.
+    (plain.background, plain.failed) = (None, true);
+    let steps = [
+        plain,
+        refused,
+        agent("outer", State::Completed, "Fine", vec![inner]),
+        command("off", State::Stopped, None, None),
+        command("web", State::Failed, Some(3), None),
+    ];
+    let (turn, session) = f.turn(f.chat, "completed", &steps);
+    let mut found = f.chats.dock(f.chat)?.failed;
+    found.sort_by_key(|failure| failure.background);
+    let [first, second] = &found[..] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        (first.name.as_str(), first.reason.as_str(), &first.place),
+        ("Look at inner", "Out of room", &vec![2, 0])
+    );
+    assert_eq!(
+        (second.name.as_str(), second.reason.as_str(), &second.place),
+        ("serve web", "Exit code 3", &vec![4])
+    );
+    assert_eq!((second.turn, second.background), (turn, true));
+
+    // Another chat's failure is not cleared from here.
+    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    f.chats
+        .clear_failures(other, std::slice::from_ref(&first.call))?;
+    assert_eq!(f.failed().len(), 2);
+    f.chats
+        .clear_failures(f.chat, std::slice::from_ref(&first.call))?;
+    assert_eq!(f.failed(), pairs(&[("web", "Exit code 3")]));
+    // The same id in a later turn is another call, as Codex numbers them.
+    f.turn(
+        f.chat,
+        "failed",
+        &[agent("inner", State::Failed, "", vec![])],
+    );
+    f.chats.clear_failures(f.chat, &[(session, "web".into())])?;
+    // Opened again, it stays so.
+    let again = Store::at(&f.root.path().join("profile"))?.chats()?;
+    assert_eq!(again.dock(f.chat)?.failed.len(), 1);
+    assert_eq!(f.failed(), pairs(&[("inner", "Failed")]));
+    let kept = f.chats.history(f.chat, None, 9)?;
+    assert_eq!(kept[0].steps.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn only_the_newest_failures_are_news_and_not_for_long() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let steps: Vec<_> = (0..6u64)
+        .map(|n| {
+            let mut step = command(&n.to_string(), State::Failed, None, Some("Error: No"));
+            step.ended_ms = Some(now() - n * 60 * 60 * 1000 - 1000);
+            step
+        })
+        .collect();
+    f.turn(f.chat, "completed", &steps);
+    let ids = || -> Vec<String> { f.failed().into_iter().map(|(id, _)| id).collect() };
+    assert_eq!(ids(), ["0", "1", "2", "3"]);
+    assert_eq!(f.failed()[0].1, "Error: No");
+    let session = f.chats.dock(f.chat)?.failed[0].call.0;
+    f.chats.clear_failures(f.chat, &[(session, "1".into())])?;
+    // The fourth hour is over for the one after.
+    assert_eq!(ids(), ["0", "2", "3"]);
+    Ok(())
+}
+
+#[test]
+fn a_task_handed_to_another_bot_is_listed_while_its_worker_lives() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let bot = |name: &str| {
+        let role = Role {
+            name: name.into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        f.chats.register_bot(f.root.path(), Provider::Claude, role)
+    };
+    let (sender, target) = (bot("Planner")?, bot("Builder")?);
+    let parent = f.chats.open_bot_thread(sender, "home")?;
+    let child = f.chats.open_bot_thread(target, "home")?;
+    let (turn, _) = f.turn(child, "running", &[]);
+    f.chats
+        .db
+        .execute(
+            "INSERT INTO bot_handoffs(id,sender,target,grant_generation,parent,child,turn,saved)
+             VALUES('h',?,?,'g',?,?,?,'Build')",
+            params![
+                sender.to_string(),
+                target.to_string(),
+                parent.to_string(),
+                child.to_string(),
+                turn
+            ],
+        )
+        .unwrap();
+    let handed = f.chats.dock(parent)?.handed;
+    let [task] = &handed[..] else {
+        panic!("{handed:?}")
+    };
+    assert_eq!(
+        (task.bot, task.name.as_str(), task.chat, task.saved.as_str()),
+        (target, "Builder", child, "Build")
+    );
+    // It is nobody else's, its own chat's neither.
+    assert!(f.chats.dock(child)?.handed.is_empty() && f.chats.dock(f.chat)?.handed.is_empty());
+    // No worker ever took it, as after a crash while Ruca was closed.
+    f.chats
+        .db
+        .execute("UPDATE turns SET created=1", [])
+        .unwrap();
+    assert!(f.chats.dock(parent)?.handed.is_empty());
+    // What the owner writes in that chat later is not the task.
+    f.turn(child, "running", &[]);
+    assert!(f.chats.dock(parent)?.handed.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_cut_off_turn_leaves_no_failures_behind() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut steps = vec![
+        agent("one", State::Working, "", vec![]),
+        command("web", State::Working, None, None),
+    ];
+    f.turn(f.chat, "interrupted", &steps);
+    assert!(f.failed().is_empty());
+    subagents::ended(&mut steps, "interrupted");
+    f.turn(f.chat, "interrupted", &steps);
+    assert!(f.failed().is_empty());
+    Ok(())
+}

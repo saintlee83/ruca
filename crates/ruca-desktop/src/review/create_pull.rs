@@ -112,3 +112,22 @@ impl Review {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_begun_in_the_list_keeps_its_text_when_the_pane_is_left() {
+        let path = Path::new("project");
+        let mut review = Review {
+            github: Some(Pulls::drafting(path, "Typed by hand")),
+            ..Default::default()
+        };
+        review.leave_pulls();
+        assert!(review.github.is_none());
+        review.enter_pulls(path, || Pulls::unloaded_tasks(path));
+        let title = review.github.as_ref().and_then(Pulls::draft_title);
+        assert_eq!(title, Some("Typed by hand"));
+    }
+}

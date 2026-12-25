@@ -102,6 +102,7 @@ impl Desktop {
             return;
         }
         let quiet = self.form.is_none() && self.prompt.is_none() && self.palette.is_none();
+        let quiet = quiet && ctx.memory(|m| m.top_modal_layer().is_none());
         if quiet && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.board_open = false;
             return;
@@ -164,14 +165,17 @@ impl Desktop {
                     .as_deref()
                     .and_then(parse_color)
                     .unwrap_or([128, 128, 128]);
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                let color = ui.color_edit_button_srgb(&mut rgb);
+                controls::name(&color, &format!("Color of {}", status.label));
+                if color.changed() {
                     status.color = Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
                 }
-                ui.add(
+                let label = ui.add(
                     egui::TextEdit::singleline(&mut status.label)
                         .char_limit(40)
                         .desired_width(150.0),
                 );
+                controls::name(&label, "Status name");
                 let up = ui.add_enabled_ui(at > 0, |ui| {
                     controls::small_icon_button(ui, Icon::ArrowUp, "Move up")
                 });
@@ -294,7 +298,7 @@ impl Desktop {
                 // it covers. Laid first, so the cards above it keep their own drags.
                 let area = ui.available_rect_before_wrap();
                 let background =
-                    ui.interact(area, ui.id().with("board-area"), Sense::click_and_drag());
+                    ui.interact(area, ui.id().with("board-area"), Sense::CLICK | Sense::DRAG);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let height = ui.available_height() - 12.0;

@@ -104,7 +104,7 @@ impl Desktop {
                 // The titlebar's share of the rail moves the window, and the window buttons
                 // reach over it on macOS.
                 let (top, _) = ui.allocate_exact_size(vec2(WIDTH, HEADER_HEIGHT), Sense::hover());
-                let drag = ui.interact(top, ui.id().with("rail-drag"), Sense::click_and_drag());
+                let drag = ui.interact(top, ui.id().with("rail-drag"), Sense::CLICK | Sense::DRAG);
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
