@@ -263,7 +263,7 @@ Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S
 Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M 4 · L 3)
 
 - ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/sections.rs, diff/header.rs` — Both layouts retain manual folding and Viewed for unchanged, complete patches in the same scope.
-- ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor.
+- ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor. It reads and settles off the UI thread, offers what fits each kind of conflict, and leaves a file to the editor when its markers are not certain.
 - ✓ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history/graph.rs` — Follow commit parents, inspect refs and open per-commit or per-file diffs without losing the selected row.
 - ✓ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff/ranges.rs, review.rs` — Quote modified lines within one hunk and retain the range when copying or handing notes to an agent.
 - ✓ [M] Show a Notes section in Source Control with copy and confirmed clear — `review.rs`

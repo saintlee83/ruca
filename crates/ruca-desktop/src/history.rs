@@ -42,15 +42,11 @@ impl GraphAction {
             GraphAction::Branch(name, commit) => {
                 change_branch(
                     &path,
-                    BranchAction::Create {
+                    BranchAction::CreateAndSwitch {
                         name: &name,
                         start: &commit,
                     },
                 )?;
-                // The branch is there now: said, or a second try would only find it taken.
-                change_branch(&path, BranchAction::Switch { name: &name }).map_err(|e| {
-                    std::io::Error::other(format!("Created {name}, but did not switch to it. {e}"))
-                })?;
                 Ok(format!("Created {name}."))
             }
             GraphAction::CherryPick(commit) => {
@@ -492,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_made_but_not_switched_to_is_said_to_be_there() -> std::io::Result<()> {
+    fn a_branch_whose_switch_is_refused_is_not_made() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path();
         git(path, &["init", "-q", "-b", "main"]);
@@ -503,23 +499,25 @@ mod tests {
         }
         let older = history::recent(path, 2)?.remove(1).id;
         std::fs::write(path.join("file"), "unsaved work\n")?;
-        let job = GraphAction::Branch("topic".into(), older).start(path, &Default::default());
-        let refused = loop {
-            if let Some(result) = job.poll() {
-                break result;
+        let make = || {
+            let action = GraphAction::Branch("topic".into(), older.clone());
+            let job = action.start(path, &Default::default());
+            loop {
+                if let Some(result) = job.poll() {
+                    break result;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
         };
-        let said = refused.unwrap_err().to_string();
-        assert!(
-            said.starts_with("Created topic, but did not switch to it. "),
-            "{said}"
-        );
-        git(path, &["rev-parse", "--verify", "topic"]);
+        make().unwrap_err();
         assert_eq!(
             std::fs::read_to_string(path.join("file"))?,
             "unsaved work\n"
         );
+        // The name is still free for the next try.
+        std::fs::write(path.join("file"), "two\n")?;
+        assert_eq!(make()?, "Created topic.");
+        assert_eq!(std::fs::read_to_string(path.join("file"))?, "one\n");
         Ok(())
     }
 
