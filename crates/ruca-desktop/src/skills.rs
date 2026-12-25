@@ -92,7 +92,7 @@ fn front(text: &str) -> (Option<String>, Option<String>) {
 #[derive(Default)]
 pub(crate) struct Listing {
     pub skills: Vec<Skill>,
-    unread: Vec<String>,
+    pub unread: Vec<String>,
 }
 
 impl Listing {
@@ -123,9 +123,14 @@ fn start_of(file: &Path) -> io::Result<Option<(String, bool)>> {
     std::fs::File::open(file)?
         .take(MAX_SKILL + 1)
         .read_to_end(&mut data)?;
+    text_of(&data).map(Some)
+}
+
+/// The text at the start of a SKILL.md, and whether it goes on.
+fn text_of(data: &[u8]) -> io::Result<(String, bool)> {
     let more = data.len() as u64 > MAX_SKILL;
-    data.truncate(MAX_SKILL as usize);
-    let text = match std::str::from_utf8(&data) {
+    let data = &data[..data.len().min(MAX_SKILL as usize)];
+    let text = match std::str::from_utf8(data) {
         Ok(text) => text,
         // Cut inside its last character.
         Err(e) if more && e.error_len().is_none() => {
@@ -138,7 +143,7 @@ fn start_of(file: &Path) -> io::Result<Option<(String, bool)>> {
             ));
         }
     };
-    Ok(Some((text.to_owned(), more)))
+    Ok((text.to_owned(), more))
 }
 
 /// The skills under the home folder and the workspace, sorted by name.
@@ -268,6 +273,21 @@ fn collect(
         }
         Err(e) => found.missed(folder, &e),
     }
+}
+
+/// The skills in `folder`, sorted by name.
+pub(crate) fn inside(folder: &Path) -> Listing {
+    let mut found = Listing::default();
+    collect(folder, "", false, None, &mut found);
+    sort(&mut found.skills);
+    found
+}
+
+/// The name and description of the skill at `folder` whose SKILL.md is `doc`.
+pub(crate) fn described(folder: &Path, doc: &[u8]) -> io::Result<(String, Option<String>)> {
+    let (name, description) = front(&text_of(doc)?.0);
+    let name = name.unwrap_or_else(|| workspace_name(folder));
+    Ok((name, description))
 }
 
 /// What the page lists: the skills of the folders, and those of the enabled plugins.

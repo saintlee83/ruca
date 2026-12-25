@@ -51,6 +51,7 @@ impl Contents {
                 for (n, one, many) in [
                     (bot.items, "item", "items"),
                     (bot.memories, "memory", "memories"),
+                    (bot.skills, "skill", "skills"),
                     (bot.automations, "automation", "automations"),
                     (bot.queued, "unsent message", "unsent messages"),
                 ] {

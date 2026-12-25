@@ -1,19 +1,22 @@
-//! How a turn's agent gets the bot's servers: for this one process, never through a settings file.
+//! How a turn's agent gets the bot's servers and skills: for this one process, never through a
+//! settings file.
 //!
 //! A value travels in a variable of the agent's environment. The command line names only that
 //! variable, because every program on the computer can read it.
-use super::{Server, Tool};
+use super::{super::own_skills, Server, Tool};
 use crate::chat::{
     Chats, Conversation, Provider, Stdio, Uuid,
     delegation::Agent,
     invalid,
     mcp_servers::{self, Status},
+    opencode,
 };
 use serde_json::{Map, Value, json};
 use std::{
     env,
     ffi::OsStr,
     io::{self, Read},
+    path::PathBuf,
     process::Command,
     sync::OnceLock,
 };
@@ -54,6 +57,8 @@ struct Ready {
 pub(in crate::chat) struct Launch {
     ready: Vec<Ready>,
     pub left_out: Vec<mcp_servers::Server>,
+    /// The folder of the bot's skills, if it has any.
+    pub skills: Option<PathBuf>,
 }
 
 fn left_out(name: &str, why: String) -> mcp_servers::Server {
@@ -106,6 +111,9 @@ impl Launch {
     /// Claude replaces `${NAME}` in every text of its config, so an argument that has one goes
     /// through a variable too.
     pub fn claude(&self, cmd: &mut Command) -> io::Result<()> {
+        if let Some(skills) = &self.skills {
+            own_skills::claude(cmd, skills)?;
+        }
         if self.ready.is_empty() {
             return Ok(());
         }
@@ -199,10 +207,18 @@ impl Launch {
     }
 
     /// OpenCode takes a config from its environment and puts it over its files.
-    pub fn open_code(&self, cmd: &mut Command, first: bool) -> io::Result<()> {
+    pub fn open_code(&self, agent: &Agent, cmd: &mut Command, first: bool) -> io::Result<()> {
         const INLINE: &str = "OPENCODE_CONFIG_CONTENT";
-        if self.ready.is_empty() {
+        if self.ready.is_empty() && self.skills.is_none() {
             return Ok(());
+        }
+        let mut folders = vec![];
+        if let Some(skills) = &self.skills {
+            // OpenCode 1 takes only the list in this config, OpenCode 2 also those in its files.
+            if first {
+                folders = opencode::skill_folders(agent)?;
+            }
+            folders.push(own_skills::text(&skills.join(own_skills::SKILLS))?.to_owned());
         }
         let own = cmd.get_envs().find(|(name, _)| *name == INLINE);
         let own = match own {
@@ -210,18 +226,18 @@ impl Launch {
             None => env::var_os(INLINE),
         };
         let config = own.unwrap_or_default().into_string().unwrap_or_default();
-        cmd.env(INLINE, self.open_code_config(&config, first)?);
+        cmd.env(INLINE, self.open_code_config(&config, first, &folders)?);
         Ok(())
     }
 
-    fn open_code_config(&self, own: &str, first: bool) -> io::Result<String> {
+    fn open_code_config(&self, own: &str, first: bool, skills: &[String]) -> io::Result<String> {
         // OpenCode replaces `{env:NAME}` and `{file:PATH}` in the text before it reads the JSON.
         // This stands for the brace of ours, and no text can have it.
         const BRACE: char = '\u{fdd0}';
         let plain = |text: &str| Value::from(text.replace('{', &BRACE.to_string()));
         let refused = || {
             invalid(
-                "This bot's tools cannot be added: OPENCODE_CONFIG_CONTENT is not a plain JSON object. Correct or unset it, then send the message again.",
+                "This bot's tools and skills cannot be added: OPENCODE_CONFIG_CONTENT is not a plain JSON object. Correct or unset it, then send the message again.",
             )
         };
         let mut config: Value = match own.trim() {
@@ -229,6 +245,17 @@ impl Launch {
             own => serde_json::from_str(own).map_err(|_| refused())?,
         };
         let mut place = config.as_object_mut().ok_or_else(refused)?;
+        if !skills.is_empty() {
+            let skills = skills.iter().map(|folder| plain(folder));
+            if first {
+                let own = place.entry("skills").or_insert_with(|| json!({}));
+                let own = own.as_object_mut().ok_or_else(refused)?;
+                own.insert("paths".into(), skills.collect());
+            } else {
+                let own = place.entry("skills").or_insert_with(|| json!([]));
+                own.as_array_mut().ok_or_else(refused)?.extend(skills);
+            }
+        }
         let path: &[&str] = if first { &["mcp"] } else { &["mcp", "servers"] };
         for part in path {
             let next = place.entry(*part).or_insert_with(|| json!({}));
@@ -388,7 +415,8 @@ impl Chats {
     }
 
     pub(in crate::chat) fn tools_of_turn(&self, turn: Uuid) -> io::Result<Launch> {
-        let launch = Launch::new(self.turn_tools(turn)?, value);
+        let mut launch = Launch::new(self.turn_tools(turn)?, value);
+        launch.skills = self.skills_of_turn(turn)?;
         let secrets = launch.ready.iter().flat_map(|ready| &ready.values);
         // Without the scheme too: a server repeats either.
         let secrets =

@@ -1222,7 +1222,12 @@ impl Chats {
         };
         mcp.leave_out(std::mem::take(&mut tools.left_out));
         match provider {
-            Provider::Copilot => copilot = Some(copilot::command(&agent, &mut cmd)?),
+            Provider::Copilot => {
+                copilot = Some(copilot::command(&agent, &mut cmd)?);
+                if let Some(skills) = &tools.skills {
+                    cmd.arg("--plugin-dir").arg(skills);
+                }
+            }
             // `executable` has refused it.
             Provider::Unsupported => {}
             Provider::OpenCode => {
@@ -1241,7 +1246,7 @@ impl Chats {
                         files.add_args(&mut cmd, "--file");
                     }
                 }
-                tools.open_code(&mut cmd, open_code_1)?;
+                tools.open_code(&agent, &mut cmd, open_code_1)?;
             }
             Provider::Codex => {
                 cmd.arg("exec");

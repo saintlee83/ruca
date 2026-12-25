@@ -90,6 +90,7 @@ impl Desktop {
             }
             let panel = &mut self.bot_list.panel;
             let (memories, tools) = (&mut panel.memories, &mut panel.tools);
+            let skills = &mut panel.skills;
             for item in &self.bot_list.rows {
                 let bot = &item.bot;
                 ui.push_id(bot.id, |ui| {
@@ -149,6 +150,15 @@ impl Desktop {
                                 tools.show(ui.ctx(), &self.sessions, bot);
                             }
                         }
+                        let skills = skills.entry(bot.id).or_default();
+                        let label = if skills.open { "Hide skills" } else { "Skills" };
+                        if controls::ghost_button(ui, true, label).clicked() {
+                            if skills.open {
+                                skills.open = false;
+                            } else {
+                                skills.show(ui.ctx(), &self.sessions, bot);
+                            }
+                        }
                         let hidden = self.settings.hidden_bots.contains(&bot.id.to_string());
                         if controls::ghost_button(
                             ui,
@@ -181,6 +191,9 @@ impl Desktop {
                     }
                     if let Some(tools) = tools.get_mut(&bot.id).filter(|tools| tools.open) {
                         tools.ui(ui, &self.sessions, bot);
+                    }
+                    if let Some(skills) = skills.get_mut(&bot.id).filter(|skills| skills.open) {
+                        skills.ui(ui, &self.sessions, bot);
                     }
                 });
             }

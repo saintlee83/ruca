@@ -7,6 +7,7 @@ pub mod import;
 pub mod inbox;
 pub mod lifecycle;
 pub(crate) mod made_in;
+pub mod own_skills;
 pub mod own_tools;
 mod profile;
 pub mod record;

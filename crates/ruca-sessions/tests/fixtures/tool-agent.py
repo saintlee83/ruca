@@ -13,6 +13,9 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("1.19.6")
     sys.exit(0)
+if args == ["debug", "config"]:
+    print(Path("config").read_text())
+    sys.exit(0)
 settings = dict(a.split("=", 1) for a in args if a.startswith("mcp_servers."))
 if args[:2] == ["features", "list"]:
     clash = Path("clash").read_text() if Path("clash").exists() else None

@@ -1,4 +1,4 @@
-//! A bot's own MCP servers, from the saved tool to the agent a turn starts and its servers.
+//! A bot's own MCP servers and skills, from what is saved to the agent a turn starts.
 #![cfg(unix)]
 use ruca_sessions::{
     Store, Uuid,
@@ -46,6 +46,17 @@ impl World {
         let tool = Tool { name, server };
         self.chats.save_bot_tool(self.bot, None, &tool)?;
         Ok(tool)
+    }
+
+    /// Adds a skill and gives the folder an agent is told, the bot's plugin.
+    fn add_skill(&self, name: &str) -> io::Result<String> {
+        let source = self.root.path().join(name);
+        fs::create_dir(&source)?;
+        fs::write(source.join("SKILL.md"), "---\nname: x\n---\n")?;
+        let contents = ruca_workspace::skill_copy::read(&source)?;
+        self.chats.add_bot_skill(self.bot, name, &contents)?;
+        let folder = self.chats.bot_skills_folder(self.bot).canonicalize()?;
+        Ok(folder.parent().unwrap().to_str().unwrap().to_owned())
     }
 
     /// Runs one task of the bot and gives its chat, its turn and what its agent wrote down.
@@ -219,5 +230,79 @@ fn copilot_gets_them_over_its_protocol() -> io::Result<()> {
     assert_eq!(server["name"], "notes");
     assert_eq!(server["headers"][0]["value"], VALUE);
     assert!(!world.kept());
+    Ok(())
+}
+
+#[test]
+fn claude_loads_the_skills_as_a_plugin_it_may_read() -> io::Result<()> {
+    let world = World::new(Provider::Claude, "claude")?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let args: Vec<_> = ran["args"].as_array().unwrap().iter().collect();
+    let at = args
+        .iter()
+        .position(|arg| *arg == "--allowedTools")
+        .unwrap();
+    let rule = format!("Read(/{plugin}/**)");
+    assert_eq!(
+        args[at..at + 4],
+        ["--allowedTools", &rule, "--plugin-dir", &plugin]
+    );
+    let about = fs::read_to_string(Path::new(&plugin).join(".claude-plugin/plugin.json"))?;
+    assert_eq!(serde_json::from_str::<Value>(&about)?["name"], "ruca-bot");
+
+    world.chats.remove_bot_skill(world.bot, "pdf")?;
+    let (_, _, ran) = world.run()?;
+    let args = ran["args"].to_string();
+    assert!(
+        !args.contains("--plugin-dir") && !args.contains("--allowedTools"),
+        "{args}"
+    );
+    Ok(())
+}
+
+#[test]
+fn open_code_gets_the_skills_beside_the_folders_of_the_user_s_settings() -> io::Result<()> {
+    let world = World::new(Provider::OpenCode, "opencode")?;
+    let config = r#"{"model":"a/b","skills":{"paths":["./mine"]}}"#;
+    fs::write(world.root.path().join("config"), config)?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let given = ran["env"]["OPENCODE_CONFIG_CONTENT"].as_str().unwrap();
+    let given: Value = serde_json::from_str(given)?;
+    let paths = serde_json::json!(["./mine", format!("{plugin}/skills")]);
+    assert_eq!(given["skills"]["paths"], paths);
+    assert!(given["model"].is_null());
+
+    // Without the user's folders they would be missing from the turn.
+    fs::write(world.root.path().join("config"), "no JSON")?;
+    let (_, turn, _) = world.run()?;
+    let error = turn.error.unwrap();
+    assert!(error.contains("opencode debug config"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn copilot_loads_the_skills_as_a_plugin() -> io::Result<()> {
+    let world = World::new(Provider::Copilot, "copilot")?;
+    let agent = world.root.path().join("bin/copilot");
+    fs::write(agent, include_bytes!("fixtures/copilot.py"))?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, opened) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let args = serde_json::json!(["--acp", "--plugin-dir", plugin]);
+    assert_eq!(opened["args"], args);
+    Ok(())
+}
+
+#[test]
+fn codex_is_started_as_before() -> io::Result<()> {
+    let world = World::new(Provider::Codex, "codex")?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    assert!(!ran["args"].to_string().contains(&plugin));
     Ok(())
 }
