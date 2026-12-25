@@ -191,6 +191,7 @@ The editor also helps while you type, as Orca’s does:
 - **Enter** keeps the indentation of the line. After an opening bracket, a line such as `if a:` in Python, or a `:` at the end of a line in YAML, the next line goes one step further in. Between two brackets, the closing one moves to a line of its own.
 - **Tab** moves the selected lines one step in, and **Shift+Tab** one step out. No selected text is lost. A step is what the file already uses, a tab or some spaces. In Go files and Makefiles it is always a tab.
 - **Command+/** on macOS, or **Ctrl+/** elsewhere, turns the selected lines into comments and back. Nothing happens in a file whose language has no comments.
+- **Brackets and quotes** close themselves. Type the closing one, and the cursor steps over it. Backspace between the two removes both, as long as you have not left them. With text selected, an opening one goes around it. A quote does not close itself inside a word, a string or a comment.
 
 Each of these is one step for **Undo**. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
 

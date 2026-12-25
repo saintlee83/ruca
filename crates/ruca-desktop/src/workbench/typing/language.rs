@@ -6,6 +6,9 @@ pub(super) struct Language {
     pub line: Option<&'static str>,
     /// Only for a language without a line comment.
     pub block: Option<[&'static str; 2]>,
+    /// The quotes that close themselves, and those that go around a selection.
+    pub quotes: &'static str,
+    pub around: &'static str,
     /// What a line starts with whose `:` at its end opens a block. An empty list is any line.
     colon: Option<&'static [&'static str]>,
     /// Its files are indented with tabs, whatever is in them.
@@ -14,25 +17,33 @@ pub(super) struct Language {
     pub size: usize,
 }
 
+const ALL: &str = "\"'`";
 const PLAIN: Language = Language {
     line: None,
     block: None,
+    quotes: "",
+    around: ALL,
     colon: None,
     tabs: false,
     // Orca's `tabSize`.
     size: 2,
 };
+const QUOTED: Language = Language {
+    quotes: "\"'",
+    around: "\"'",
+    ..PLAIN
+};
 const SLASHES: Language = Language {
     line: Some("//"),
-    ..PLAIN
+    ..QUOTED
 };
 const HASH: Language = Language {
     line: Some("#"),
-    ..PLAIN
+    ..QUOTED
 };
 const MARKUP: Language = Language {
     block: Some(["<!--", "-->"]),
-    ..PLAIN
+    ..QUOTED
 };
 const PYTHON: &[&str] = &[
     "def", "class", "for", "if", "elif", "else", "while", "try", "with", "finally", "except",
@@ -54,24 +65,41 @@ impl Language {
 
     fn named(kind: &str) -> Option<Self> {
         Some(match kind {
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "jsonc"
-            | "json5" | "scala" | "dart" | "proto" | "groovy" | "gradle" | "less" | "scss"
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Language {
+                quotes: ALL,
+                around: ALL,
+                ..SLASHES
+            },
+            "json" | "jsonc" => Language {
+                quotes: "\"",
+                ..SLASHES
+            },
+            "json5" | "scala" | "dart" | "proto" | "groovy" | "gradle" | "less" | "scss"
             | "sol" | "typ" => SLASHES,
-            "rs" | "swift" | "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "m"
-            | "mm" | "cs" | "java" | "kt" | "kts" | "php" | "zig" => {
-                Language { size: 4, ..SLASHES }
-            }
+            "rs" => Language {
+                quotes: "\"",
+                size: 4,
+                ..SLASHES
+            },
+            "c" | "h" | "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" | "m" | "mm" | "cs"
+            | "java" | "kt" | "kts" | "php" | "zig" | "swift" => Language { size: 4, ..SLASHES },
             "go" | "mod" => Language {
+                quotes: ALL,
+                around: ALL,
                 tabs: true,
                 size: 4,
                 ..SLASHES
             },
-            "sh" | "bash" | "zsh" | "ksh" | "fish" | "bashrc" | "zshrc" | "profile" | "toml"
-            | "ini" | "cfg" | "conf" | "properties" | "env" | "editorconfig" | "gitconfig"
-            | "gitattributes" | "gitignore" | "dockerignore" | "dockerfile" | "cmake"
-            | "cmakelists" | "justfile" | "rb" | "gemfile" | "rakefile" | "podfile" | "r"
-            | "pl" | "pm" | "ex" | "exs" | "jl" | "nim" | "graphql" | "gql" | "tf" | "tfvars"
-            | "hcl" | "ps1" => HASH,
+            "sh" | "bash" | "zsh" | "ksh" | "fish" | "bashrc" | "zshrc" | "profile" => Language {
+                quotes: ALL,
+                around: ALL,
+                ..HASH
+            },
+            "toml" | "ini" | "cfg" | "conf" | "properties" | "env" | "editorconfig"
+            | "gitconfig" | "gitattributes" | "gitignore" | "dockerignore" | "dockerfile"
+            | "cmake" | "cmakelists" | "justfile" | "rb" | "gemfile" | "rakefile" | "podfile"
+            | "r" | "pl" | "pm" | "ex" | "exs" | "jl" | "nim" | "graphql" | "gql" | "tf"
+            | "tfvars" | "hcl" | "ps1" => HASH,
             "py" | "pyi" | "pyw" => Language {
                 colon: Some(PYTHON),
                 size: 4,
@@ -88,20 +116,25 @@ impl Language {
             },
             "sql" | "lua" => Language {
                 line: Some("--"),
-                ..PLAIN
+                ..QUOTED
             },
             "bat" | "cmd" => Language {
                 line: Some("REM"),
-                ..PLAIN
+                ..QUOTED
             },
             "css" => Language {
                 block: Some(["/*", "*/"]),
-                ..PLAIN
+                ..QUOTED
             },
-            "html" | "htm" | "xhtml" | "xml" | "svg" | "vue" | "svelte" | "astro" | "md"
-            | "markdown" => MARKUP,
+            "html" | "htm" | "xhtml" | "xml" | "svg" | "vue" | "svelte" | "astro" => MARKUP,
+            "md" | "markdown" => Language {
+                quotes: "",
+                around: "`",
+                ..MARKUP
+            },
             "mdx" => Language {
                 block: Some(["{/*", "*/}"]),
+                around: "`",
                 ..PLAIN
             },
             _ => return None,

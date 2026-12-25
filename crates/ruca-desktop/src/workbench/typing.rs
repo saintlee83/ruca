@@ -1,5 +1,6 @@
 //! What the source editor's keys do beyond a plain text field, as in Orca: Enter keeps the
-//! indentation, Tab moves whole lines in and out, and Cmd+/ comments them.
+//! indentation, Tab moves whole lines in and out, Cmd+/ comments them, and brackets and quotes
+//! close themselves.
 //!
 //! They are taken from the input before egui's field is drawn, and each is one step of the
 //! field's own undo. Everything else is left to egui: pasted text, and all that an input
@@ -8,7 +9,7 @@ mod language;
 
 use super::{Path, egui};
 use egui::{
-    Event, Id, Key, TextEdit, Ui,
+    Event, Id, Key, Modifiers, TextEdit, Ui,
     text::{CCursor, CCursorRange},
     text_edit::TextEditOutput,
 };
@@ -22,10 +23,28 @@ enum Aid {
     Indent,
     Outdent,
     Comment,
+    /// A bracket or a quote.
+    Type(char),
+    Backspace,
+}
+
+/// What has become of a key.
+enum Done {
+    /// It is the field's own.
+    Left,
+    Nothing,
+    Edited,
+    /// The caret goes over the next character.
+    Over,
 }
 
 impl Aid {
     fn of(event: &Event) -> Option<Self> {
+        if let Event::Text(text) = event {
+            let mut typed = text.chars();
+            let c = typed.next().filter(|c| "()[]{}\"'`".contains(*c))?;
+            return typed.next().is_none().then_some(Self::Type(c));
+        }
         let Event::Key {
             key,
             pressed: true,
@@ -40,6 +59,7 @@ impl Aid {
             Key::Enter if !command => Self::Enter,
             Key::Tab if modifiers.shift => Self::Outdent,
             Key::Tab => Self::Indent,
+            Key::Backspace if modifiers.is_none() => Self::Backspace,
             // Shift is part of typing `/` on many keyboards.
             Key::Slash if modifiers.command && !modifiers.alt => Self::Comment,
             _ => return None,
@@ -58,6 +78,9 @@ struct State {
     pass: u64,
     /// The caret behind indentation that Enter put in, until anything else is done.
     blank: Option<usize>,
+    /// The pairs closed here that the caret is still in, the outermost first: how many
+    /// characters are before and behind each.
+    pairs: Vec<[usize; 2]>,
     /// When a key last changed the text.
     edited: Option<f64>,
 }
@@ -85,11 +108,20 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
     if !aids {
         left.append(&mut events);
     }
+    if !state.pairs.is_empty() {
+        let (caret, length) = (caret(ui, id, text), text.chars().count());
+        let caret = caret.as_sorted_char_range();
+        state
+            .pairs
+            .retain(|[before, behind]| *before < caret.start && caret.end + behind < length);
+    }
     let (mut busy, mut changed) = (false, false);
     let mut events = events.into_iter();
-    while let Some(event) = events.next() {
-        match Aid::of(&event) {
-            Some(aid) if !busy => changed |= aid.run(ui, id, path, text, &mut state),
+    while let Some(mut event) = events.next() {
+        let done = match Aid::of(&event) {
+            Some(aid) if !busy => aid.run(ui, id, path, text, &mut state),
+            // Held down, it would fall behind if each press waited for the one before.
+            None | Some(Aid::Backspace) => Done::Left,
             Some(_) => {
                 // egui does not know yet where the caret will be.
                 let (keys, others): (Vec<_>, _) =
@@ -97,21 +129,38 @@ pub(super) fn keys(ui: &mut Ui, id: Id, path: &Path, text: &mut String) -> bool 
                 state.waiting = keys;
                 left.extend(others);
                 ui.ctx().request_repaint();
+                break;
             }
-            None => {
-                busy |= acts(&event);
-                let composed = matches!(event, Event::Ime(_));
-                left.push(event);
-                if composed {
-                    left.extend(&mut events);
+        };
+        match done {
+            Done::Left => {}
+            Done::Nothing => continue,
+            Done::Edited => {
+                changed = true;
+                continue;
+            }
+            Done::Over => {
+                event = Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
                 }
             }
+        }
+        busy |= acts(&event);
+        let composed = matches!(event, Event::Ime(_));
+        left.push(event);
+        if composed {
+            left.extend(&mut events);
         }
     }
     for event in &left {
         match event {
+            // From here on egui takes no arrow keys, which step over a closer.
+            Event::Ime(egui::ImeEvent::Enabled) => state.composing = true,
             Event::Ime(egui::ImeEvent::Preedit(text)) => state.composing = !text.is_empty(),
-            Event::Ime(egui::ImeEvent::Enabled) => {}
             Event::Ime(_) | Event::Text(_) | Event::Paste(_) => state.composing = false,
             _ => {}
         }
@@ -188,13 +237,20 @@ struct Edit {
     select: Range<usize>,
 }
 
+fn caret(ui: &Ui, id: Id, text: &str) -> CCursorRange {
+    let field = TextEdit::load_state(ui.ctx(), id);
+    field
+        .and_then(|field| field.cursor.char_range())
+        // Where egui has the caret of a field nobody clicked.
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(text.chars().count())))
+}
+
 impl Aid {
-    fn run(self, ui: &Ui, id: Id, path: &Path, text: &mut String, state: &mut State) -> bool {
-        let mut field = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let before = field.cursor.char_range().unwrap_or_else(|| {
-            // Where egui has the caret of a field nobody clicked.
-            CCursorRange::one(CCursor::new(text.chars().count()))
-        });
+    fn run(self, ui: &Ui, id: Id, path: &Path, text: &mut String, state: &mut State) -> Done {
+        if self == Self::Backspace && state.pairs.is_empty() {
+            return Done::Left;
+        }
+        let before = caret(ui, id, text);
         let [anchor, head] = [before.secondary, before.primary].map(|c| byte(text, c.index));
         let select = anchor.min(head)..anchor.max(head);
         let language = Language::of(path);
@@ -204,9 +260,57 @@ impl Aid {
             Self::Indent => indent(text, select, Step::of(text, &language)),
             Self::Outdent => outdent(text, select, Step::of(text, &language)),
             Self::Comment => comment(text, select, &language),
+            Self::Type(c) if select.is_empty() => {
+                let (at, caret) = (select.start, before.primary.index);
+                let behind = text[at..].chars().count();
+                let next = text[at..].chars().next();
+                let escaped = is_quote(c) && text[..at].ends_with('\\');
+                if next == Some(c)
+                    && !escaped
+                    && state.pairs.last().is_some_and(|pair| pair[1] + 1 == behind)
+                {
+                    state.pairs.pop();
+                    return Done::Over;
+                }
+                let Some(close) = closes(path, text, at, c, &language) else {
+                    return Done::Left;
+                };
+                state.pairs.push([caret, behind]);
+                Edit {
+                    range: select,
+                    with: format!("{c}{close}"),
+                    select: at + 1..at + 1,
+                }
+            }
+            Self::Type(c) => match surround(text, select, c, &language) {
+                Some(edit) => edit,
+                None => return Done::Left,
+            },
+            Self::Backspace => {
+                let at = select.start;
+                let (behind, caret) = (text[at..].chars().count(), before.primary.index);
+                let here = select.is_empty()
+                    && state
+                        .pairs
+                        .last()
+                        .is_some_and(|pair| [pair[0] + 1, pair[1] + 1] == [caret, behind]);
+                // Another program may have written the file since.
+                let open = text[..at].chars().last().filter(|_| here);
+                let Some(close) = open.and_then(closer) else {
+                    return Done::Left;
+                };
+                if !text[at..].starts_with(close) {
+                    return Done::Left;
+                }
+                Edit {
+                    range: at - 1..at + 1,
+                    with: String::new(),
+                    select: at - 1..at - 1,
+                }
+            }
         };
         if text[edit.range.clone()] == edit.with {
-            return false;
+            return Done::Nothing;
         }
         let old = (before, text.clone());
         text.replace_range(edit.range, &edit.with);
@@ -221,6 +325,7 @@ impl Aid {
             state.blank = Some(end.index);
         }
         let new = (after, text.clone());
+        let mut field = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         let mut undo = field.undoer();
         undo.add_undo(&old);
         // Fed first, it forgets what could be done again.
@@ -229,7 +334,7 @@ impl Aid {
         field.set_undoer(undo);
         field.cursor.set_char_range(Some(after));
         field.store(ui.ctx(), id);
-        true
+        Done::Edited
     }
 }
 
@@ -565,4 +670,62 @@ fn is_one_comment(inner: &str, open: &str, close: &str) -> bool {
         }
     }
     true
+}
+
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
+}
+
+fn closer(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        c => is_quote(c).then_some(c),
+    }
+}
+
+/// What is put in behind `c` when it is typed at `at`, by Monaco's rules.
+fn closes(path: &Path, text: &str, at: usize, c: char, language: &Language) -> Option<char> {
+    let close = closer(c)?;
+    let quote = is_quote(c);
+    if let Some(next) = text[at..].chars().next()
+        && !next.is_ascii_whitespace()
+        && !";:.,=}])>".contains(next)
+        && (quote || !is_quote(next))
+    {
+        return None;
+    }
+    if !quote {
+        return Some(close);
+    }
+    let line = &text[line_start(text, at)..at];
+    let word = |last: char| last.is_alphanumeric() || last == '_';
+    if !language.quotes.contains(c)
+        || line.ends_with('\\')
+        || c != '`' && line.ends_with(word)
+        // The third one of `"""`.
+        || line.ends_with(&format!("{c}{c}"))
+        || line.replace(&format!("\\{c}"), "").matches(c).count() % 2 == 1
+    {
+        return None;
+    }
+    let code = super::brackets::is_code(path, text, at)
+        .unwrap_or_else(|| language.line.is_none_or(|token| !line.contains(token)));
+    code.then_some(close)
+}
+
+fn surround(text: &str, select: Range<usize>, c: char, language: &Language) -> Option<Edit> {
+    let close = closer(c).filter(|_| !is_quote(c) || language.around.contains(c))?;
+    let inner = &text[select.clone()];
+    // A quote is typed over another to change it.
+    let other = is_quote(c) && matches!(inner, "\"" | "'" | "`");
+    if other || inner.trim().is_empty() {
+        return None;
+    }
+    let changes = Changes(vec![
+        (select.start..select.start, c.into()),
+        (select.end..select.end, close.into()),
+    ]);
+    Some(changes.select(text, select.start + 1..select.end + 1))
 }

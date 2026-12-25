@@ -219,7 +219,7 @@ fn tab_moves_the_selected_lines_and_never_takes_text_away() -> io::Result<()> {
             (
                 TAB,
                 "a\n   b\n      c\na\n   b\n^c|",
-                "a\n   b\n      c\na\n   b\n   ^c|",
+                "a\n   b\n      c\na\n   b\n^   c|",
             ),
         ],
     )?;
@@ -294,6 +294,153 @@ fn the_comment_key_uses_what_the_language_has() -> io::Result<()> {
     table("note.txt", &[(COMMENT, "^a|", "^a|")])
 }
 
+/// Types into a file of that name. `<` is Backspace.
+#[track_caller]
+fn typed(name: &str, cases: &[(&str, &str, &str)]) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), name, "")?;
+    for (keys, before, after) in cases {
+        set(&mut h, name, before);
+        // A pause, as egui takes letters typed at once for one step.
+        h.run_steps(6);
+        for key in keys.chars() {
+            if key == '<' {
+                press(&mut h, (NONE, Key::Backspace));
+            } else {
+                type_text(&mut h, &key.to_string());
+            }
+        }
+        assert_eq!(shown(&h, name), *after, "{keys} in {name}: {before:?}");
+        // What was before the only key is one step away, with the selection.
+        if keys.chars().count() == 1 {
+            press(&mut h, UNDO);
+            assert_eq!(shown(&h, name), *before, "{keys} in {name}");
+            press(&mut h, REDO);
+            assert_eq!(shown(&h, name), *after, "{keys} in {name}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn brackets_and_quotes_close_themselves_where_that_helps() -> io::Result<()> {
+    typed(
+        "code.rs",
+        &[
+            ("(", "a|", "a(|)"),
+            ("(", "|a", "(|a"),
+            ("(", "|\"a\"", "(|)\"a\""),
+            ("[{", "|;", "[{|}];"),
+            ("(1)", "a|", "a(1)|"),
+            ("(()", "|", "(()|)"),
+            ("())", "|", "())|"),
+            // Only what was put in here is stepped over, or goes with its opener.
+            (")", "(|)", "()|)"),
+            ("<", "(|)", "|)"),
+            ("(<", "a|b", "a|b"),
+            ("(<", "a|", "a|"),
+            ("(1<<", "a|", "a|"),
+            ("(<", "a|\r\n", "a|\r\n"),
+            ("\"", "let a = |;", "let a = \"|\";"),
+            ("\"한\"", "|", "\"한\"|"),
+            ("\"\\\"\"", "|", "\"\\\"\"|"),
+            ("\"", "a|", "a\"|"),
+            ("\"", "\"a b| c\"", "\"a b\"| c\""),
+            ("\"", "\"a |", "\"a \"|"),
+            ("\"", "// a |", "// a \"|"),
+            ("\"", "/* a\n |\n*/", "/* a\n \"|\n*/"),
+            // A lifetime.
+            ("'", "&|", "&'|"),
+            ("(", "a ^b|", "a (^b|)"),
+            ("{", "|한\n글^", "{|한\n글^}"),
+            ("'", "^a|", "'^a|'"),
+            ("\"", "^'|a'", "\"|a'"),
+            ("(", "^  |a", "(|a"),
+            (")", "^a|", ")|"),
+        ],
+    )?;
+    typed(
+        "code.ts",
+        &[
+            ("`", "a = |", "a = `|`"),
+            ("'", "// don|", "// don'|"),
+            ("\"", "`a ${|}`", "`a ${\"|\"}`"),
+            ("\"", "`a |`", "`a \"|`"),
+        ],
+    )?;
+    typed(
+        "code.py",
+        &[("\"\"\"", "|", "\"\"\"|"), ("'", "# it |", "# it '|")],
+    )?;
+    typed("data.json", &[("\"", "{|}", "{\"|\"}"), ("'", "|", "'|")])?;
+    // The rules for other files are not known here, but the line tells enough.
+    typed(
+        "page.tsx",
+        &[
+            ("\"", "<a b=|>", "<a b=\"|\">"),
+            ("\"", "<a b=\"c |>", "<a b=\"c \"|>"),
+            ("'", "a // it |", "a // it '|"),
+        ],
+    )?;
+    typed(
+        "note.md",
+        &[
+            ("\"", "|", "\"|"),
+            ("(", "a |", "a (|)"),
+            ("`", "^a|", "`^a|`"),
+            ("\"", "^a|", "\"|"),
+        ],
+    )
+}
+
+#[test]
+fn a_closer_is_stepped_over_until_the_caret_leaves() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "")?;
+    // A syllable is composed between the two.
+    type_text(&mut h, "(");
+    let compose = |event| Event::Ime(event);
+    frame(
+        &mut h,
+        &[
+            compose(ImeEvent::Enabled),
+            compose(ImeEvent::Preedit("한".into())),
+        ],
+    );
+    frame(&mut h, &[compose(ImeEvent::Commit("한".into()))]);
+    type_text(&mut h, ")");
+    assert_eq!(shown(&h, "code.rs"), "(한)|");
+    // Enter puts it on a line of its own.
+    set(&mut h, "code.rs", "|");
+    type_text(&mut h, "{");
+    press(&mut h, ENTER);
+    assert_eq!(shown(&h, "code.rs"), "{\n    |\n}");
+    press(&mut h, OUTDENT);
+    press(&mut h, (NONE, Key::ArrowDown));
+    type_text(&mut h, "}");
+    assert_eq!(shown(&h, "code.rs"), "{\n\n}|");
+    set(&mut h, "code.rs", "a|");
+    type_text(&mut h, "(");
+    for key in [Key::ArrowLeft, Key::ArrowRight] {
+        press(&mut h, (NONE, key));
+    }
+    type_text(&mut h, ")");
+    assert_eq!(shown(&h, "code.rs"), "a()|)");
+    // Another program writes the file meanwhile.
+    set(&mut h, "code.rs", "|");
+    type_text(&mut h, "(");
+    h.state_mut().explorer.as_mut().unwrap().documents[1].text = "한글".into();
+    press(&mut h, (NONE, Key::Backspace));
+    assert_eq!(shown(&h, "code.rs"), "|글");
+    // All in one frame.
+    set(&mut h, "code.rs", "|");
+    let text = |text: &str| Event::Text(text.into());
+    frame(&mut h, &["(", "[", "1", "]", ")", ";"].map(text));
+    h.run_steps(5);
+    assert_eq!(shown(&h, "code.rs"), "([1]);|");
+    Ok(())
+}
+
 #[test]
 fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -318,6 +465,14 @@ fn composed_and_pasted_text_is_taken_as_it_is() -> io::Result<()> {
     frame(&mut h, &[preedit(""), Event::Ime(ImeEvent::Disabled)]);
     press(&mut h, ENTER);
     assert_eq!(shown(&h, "code.rs"), "  a\n  |");
+
+    // egui takes no arrow keys from here on, which would step over the closer.
+    set(&mut h, "code.rs", "|");
+    type_text(&mut h, "(");
+    frame(&mut h, &[Event::Ime(ImeEvent::Enabled)]);
+    type_text(&mut h, ")");
+    assert_eq!(shown(&h, "code.rs"), "()|)");
+    frame(&mut h, &[Event::Ime(ImeEvent::Disabled)]);
 
     for text in ["(", "\"", "{\n\t(x\n"] {
         let composed = vec![Event::Ime(ImeEvent::Enabled), commit(text)];
@@ -427,8 +582,8 @@ fn an_edit_of_many_lines_is_shown_saved_and_moves_the_folds() -> io::Result<()> 
         let state = egui::TextEdit::load_state(&h.ctx, view.id).unwrap();
         let row = state.cursor.char_range().unwrap().primary.index as f32;
         assert_eq!(row, 60.);
-        let height = h.ctx.style().text_styles[&egui::TextStyle::Monospace].size;
-        let y = view.rect.top() + row * height;
+        let rows = texts(&h)[1].split('\n').count() as f32;
+        let y = view.rect.top() + view.rect.height() * (row + 0.5) / rows;
         assert!(view.interact_rect.y_range().contains(y), "{y} with {wrap}");
     }
     let path = h.state().workspace.clone().unwrap().join("code.rs");
@@ -486,8 +641,13 @@ fn any_row_of_keys_is_undone_to_the_first_text() -> io::Result<()> {
             select(&mut h, name, if selected { anchor } else { head }, head);
             let (before, at) = (ink(&h), shown(&h, name));
             let keys = [ENTER, TAB, OUTDENT, COMMENT, TAB];
-            let Some(keys) = keys.get(dice.below(keys.len() + 1)) else {
-                type_text(&mut h, "글");
+            let Some(keys) = keys.get(dice.below(keys.len() + 3)) else {
+                let text = ["글", "(", ")", "{", "\"", "'", "\u{8}"][dice.below(7)];
+                if text == "\u{8}" {
+                    press(&mut h, (NONE, Key::Backspace));
+                } else {
+                    type_text(&mut h, text);
+                }
                 continue;
             };
             press(&mut h, *keys);
