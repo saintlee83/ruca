@@ -210,6 +210,20 @@ pub fn source<'a>(remotes: &'a [Remote], target: &str) -> Option<(&'a Remote, St
     }
     owner
 }
+/// The folders of refs that `remotes` fetch branches to. An old commit can also be in thousands
+/// of tags, which name no remote.
+fn fetched(remotes: &[Remote]) -> BTreeSet<&str> {
+    remotes
+        .iter()
+        .flat_map(|r| &r.specs)
+        .filter_map(|spec| spec.trim_start_matches('+').split_once(':'))
+        .filter(|(src, dst)| src.starts_with("refs/heads/") && dst.starts_with("refs/"))
+        .filter_map(|(_, dst)| {
+            let fixed = dst.split('*').next()?;
+            Some(&fixed[..=fixed.rfind('/')?])
+        })
+        .collect()
+}
 /// A remote with a branch that holds the commit `head`, and that commit, or else what
 /// [`select_file_target`] falls back to.
 fn file_target(path: &Path, head: Option<String>) -> io::Result<Option<(Remote, String)>> {
@@ -246,20 +260,18 @@ fn file_target(path: &Path, head: Option<String>) -> io::Result<Option<(Remote, 
         .as_deref()
         .and_then(|s| s.split_once(" \0"))
         .unwrap_or(("", ""));
-    let containing = if let Some(ref sha) = head {
+    let fetched = fetched(&remotes);
+    let containing = if let Some(sha) = head.as_ref().filter(|_| !fetched.is_empty()) {
         check_oid(sha)?;
-        let rows = lines(
-            path,
-            &[
-                "for-each-ref",
-                "--count=5001",
-                &format!("--contains={sha}"),
-                "--format=%(refname)%00%(symref)",
-                // Not the tags, of which an old commit can have thousands: they name no remote.
-                "refs/heads/",
-                "refs/remotes/",
-            ],
-        )?;
+        let holds = format!("--contains={sha}");
+        let mut args = vec![
+            "for-each-ref",
+            "--count=5001",
+            &holds,
+            "--format=%(refname)%00%(symref)",
+        ];
+        args.extend(fetched);
+        let rows = lines(path, &args)?;
         if rows.lines().count() > 5000 {
             return Err(invalid("Source link lookup exceeds 5,000 refs"));
         }
@@ -486,9 +498,19 @@ mod tests {
         // The branch that is checked out goes to the upstream, not to the fork.
         git(&["branch", "-q", "--set-upstream-to=upstream/main"]);
         assert_eq!(url(&shared)?, page(&shared));
-        for unknown in [&elsewhere, &commit("local")] {
+        let local = commit("local");
+        for unknown in [&elsewhere, &local] {
             assert!(url(unknown).unwrap_err().to_string().contains("Push it"));
         }
+        // A remote can keep its branches in a place of its own.
+        let mirror = "+refs/heads/*:refs/mirror/up-*";
+        git(&["config", "--add", "remote.upstream.fetch", mirror]);
+        git(&["update-ref", "refs/mirror/up-topic", &local]);
+        assert_eq!(url(&local)?, page(&local));
+        git(&["remote", "remove", "origin"]);
+        git(&["remote", "remove", "upstream"]);
+        git(&["remote", "remove", "own"]);
+        assert!(url(&shared).unwrap_err().to_string().contains("Push it"));
         assert!(url("main").is_err());
         Ok(())
     }
