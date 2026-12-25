@@ -631,6 +631,45 @@ fn the_tab_key_reaches_the_turns_out_of_sight() -> io::Result<()> {
 }
 
 #[test]
+fn a_message_that_find_unfolded_gives_its_room_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    // Matches in the first message, which Find unfolds, and in the last one, which it shows.
+    let sql = "UPDATE turns SET prompt=prompt||? WHERE number IN (1,25)";
+    let prompt = "\nneedle".repeat(20);
+    fixture.db.execute(sql, [prompt]).unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.run(4, vec![]);
+    let folded = h.chat.transcript.measured[0].size.y;
+    h.chat.open_find();
+    h.run(2, vec![]);
+    h.run(1, vec![Event::Text("needle".into())]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !h.chat.find.expand(1, 0) {
+        assert!(Instant::now() < until, "Find found nothing");
+        std::thread::sleep(Duration::from_millis(8));
+        h.run(1, vec![]);
+    }
+    // Back from the first match is the last one.
+    let back = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    h.run(3, vec![]);
+    if h.offset(None) < 600. {
+        h.run(3, vec![back]);
+    }
+    assert!(h.offset(None) > 600.);
+    h.chat.find.close();
+    h.run(3, vec![]);
+    assert_eq!(h.chat.transcript.measured[0].size.y, folded);
+    Ok(())
+}
+
+#[test]
 fn a_message_of_the_rail_is_shown_from_the_end_of_the_chat() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::new(root.path(), 25)?;
