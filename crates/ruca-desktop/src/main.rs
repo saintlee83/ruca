@@ -7784,6 +7784,7 @@ mod tests {
         visit(&mut harness, 1);
         wait_for(&mut harness, "docs");
         let ctx = harness.ctx.clone();
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         harness.state_mut().save_state(&ctx);
         *harness.state_mut() = Desktop::new(store.clone())?;
         wait_for(&mut harness, "docs");
@@ -7793,6 +7794,7 @@ mod tests {
         switch(&mut harness, "View as list");
         assert!(harness.query_by_label("src").is_none());
         assert!(harness.query_by_label("View as list").is_none());
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         harness.state_mut().save_state(&ctx);
         *harness.state_mut() = Desktop::new(store)?;
         wait_for(&mut harness, "src/lib.rs");
