@@ -142,14 +142,14 @@ mod tests {
             assert_eq!(options.reasoning_effort.as_deref(), level("low"));
             if provider == Provider::Codex {
                 let elsewhere = Selection {
-                    model: Some("three".into()),
+                    model: Some("gpt-5.6-sol".into()),
                     effort: None,
                 };
                 chats.pick_codex(None, &elsewhere)?;
                 let retry = made.chat(&chats, root.path(), provider, None, None, None)?;
                 assert_eq!(retry, first);
                 let options = chats.options(first, None, None)?;
-                assert_eq!(options.model.as_deref(), Some("three"));
+                assert_eq!(options.model.as_deref(), Some("gpt-5.6-sol"));
             }
             // Another agent cannot go on in it.
             assert_ne!(open(Provider::Gemini, "two", None, None)?, first);
