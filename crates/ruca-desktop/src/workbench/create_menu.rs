@@ -469,7 +469,8 @@ impl Desktop {
             }
             Action::Create(path) => {
                 self.prompt = Some(crate::sidebar::Prompt::Create {
-                    target: Some((workspace.to_owned(), second)),
+                    workspace: workspace.to_owned(),
+                    second: Some(second),
                     directory: path.parent().map(Path::to_owned).unwrap_or_default(),
                     folder: false,
                     name: path

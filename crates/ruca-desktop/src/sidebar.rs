@@ -28,7 +28,7 @@ pub(crate) mod sleeping;
 use lineage::nest;
 use project_badges::monogram;
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
-pub(crate) use saves::{AfterSave, Save};
+pub(crate) use saves::{AfterSave, END_LIMIT, Save};
 
 use crate::activity::ThreadKey;
 use crate::controls::{self, RowFill};
@@ -139,15 +139,18 @@ pub(crate) enum Prompt {
     Delete(Removal, Option<Box<force_delete::ForceDelete>>),
     RemoveProject(Project),
     DeleteQuickCommand(crate::state::QuickCommand),
-    /// A file or a folder to create in `directory` of the open workspace.
+    /// A file or a folder to create in `directory` of `workspace`. A file for the plus menu
+    /// opens in the `second` group or the first.
     Create {
-        target: Option<(PathBuf, bool)>,
+        workspace: PathBuf,
+        second: Option<bool>,
         directory: PathBuf,
         folder: bool,
         name: String,
     },
-    /// An entry of the open workspace to give another name.
+    /// An entry of `workspace` to give another name.
     Rename {
+        workspace: PathBuf,
         path: PathBuf,
         name: String,
     },
@@ -156,15 +159,22 @@ pub(crate) enum Prompt {
         id: String,
         name: String,
     },
-    /// An entry of the open workspace to move into another of its folders.
+    /// An entry of `workspace` to move into another of its folders.
     Move {
+        workspace: PathBuf,
         path: PathBuf,
         folder: String,
     },
-    /// An entry of the open workspace to move to the system trash.
-    Trash(PathBuf),
+    /// An entry of `workspace` to move to the system trash.
+    Trash {
+        workspace: PathBuf,
+        path: PathBuf,
+    },
     /// Orca's batch delete: the selected entries, to the system trash together.
-    TrashMany(Vec<PathBuf>),
+    TrashMany {
+        workspace: PathBuf,
+        paths: Vec<PathBuf>,
+    },
 }
 
 /// What a card's or a project's menu asked for, carried out after the list is drawn.
@@ -2939,7 +2949,13 @@ impl Desktop {
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && !control_clicked && !selects && card.double_clicked() {
+                if current
+                    && !control_clicked
+                    && !selects
+                    && card.double_clicked()
+                    // It would start from, and save again, the name before that change.
+                    && !self.saves_notes()
+                {
                     renaming = Some((w.path.clone(), repeated, card_title(w, meta).to_owned()));
                 }
                 if let Some((path, occurrence, text)) = &mut renaming
@@ -3598,7 +3614,7 @@ impl Desktop {
         if let Some((target, archived)) = archive_change
             && let Some(project) = self.project.clone()
         {
-            self.save_change(AfterSave::Refresh, move |store| {
+            self.save_change(AfterSave::Rows(project.clone()), move |store| {
                 store.set_archived(&project, &target, archived).map(drop)
             });
         }
@@ -3801,8 +3817,8 @@ impl Desktop {
         let more = self.palette_more;
         // Orca's skeleton stands in while the projects' worktree lists are first read: till
         // they come, finding nothing is no answer yet.
-        let loading =
-            !self.projects.is_empty() && self.listings.is_empty() && self.listings_job.is_some();
+        let read = |project: &Project| self.listings.contains_key(&project.path);
+        let loading = self.listings_job.is_some() && !self.projects.iter().all(read);
         let (chosen, closed) = controls::palette(
             ctx,
             "jump-palette",
@@ -4382,13 +4398,13 @@ impl Desktop {
                         confirmed |= name_field(ui, name);
                         (Some("Rename"), false)
                     }
-                    Prompt::Rename { path, name } => {
+                    Prompt::Rename { path, name, .. } => {
                         ui.heading("Rename");
                         ui.monospace(path.display().to_string());
                         confirmed |= name_field(ui, name);
                         (Some("Rename"), false)
                     }
-                    Prompt::Move { path, folder } => {
+                    Prompt::Move { path, folder, .. } => {
                         ui.heading("Move");
                         ui.monospace(path.display().to_string());
                         let into = field(ui, "Into folder", folder, "the top of the workspace");
@@ -4398,7 +4414,7 @@ impl Desktop {
                         confirmed |= ui.input(|i| i.key_pressed(egui::Key::Enter));
                         (Some("Move"), false)
                     }
-                    Prompt::TrashMany(paths) => {
+                    Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
                         for path in paths.iter().take(6) {
                             ui.monospace(path.display().to_string());
@@ -4409,7 +4425,7 @@ impl Desktop {
                         quiet(ui, "They can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
-                    Prompt::Trash(path) => {
+                    Prompt::Trash { path, .. } => {
                         ui.heading("Move to trash?");
                         ui.monospace(path.display().to_string());
                         quiet(ui, "It can be put back from the system trash.".into());

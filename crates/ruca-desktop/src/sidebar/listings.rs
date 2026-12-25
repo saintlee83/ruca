@@ -66,7 +66,8 @@ impl Desktop {
                 Job::start(ctx, move || store.partition_workspaces(&project)),
             ));
         }
-        let Some((project, job)) = &self.rows_job else {
+        // The answer can open another workspace, and a dialog may be about this one.
+        let Some((project, job)) = self.rows_job.as_ref().filter(|_| !self.asking()) else {
             return;
         };
         let Some(result) = job.poll() else { return };
@@ -86,11 +87,14 @@ impl Desktop {
                 return;
             }
         }
-        let gone = |open: &Path| self.workspaces.iter().all(|w| w.path != open);
-        if !self.workspaces.is_empty() && self.workspace.as_deref().is_none_or(gone) {
+        let gone = match &self.workspace {
+            Some(open) => self.workspaces.iter().all(|w| w.path != *open),
+            None => !self.workspaces.is_empty(),
+        };
+        if gone {
             if self.has_edits() {
                 // Asks about them first.
-                self.next.get_or_insert(super::Navigation::Refresh);
+                self.next = Some(super::Navigation::Refresh);
             } else {
                 self.select_project(self.project.clone(), None);
             }
@@ -291,7 +295,7 @@ mod tests {
         loop {
             app.load_rows(ctx);
             app.finish_adding();
-            if app.rows_job.is_none() && app.adding.is_none() && !app.rows_stale {
+            if app.rows_job.is_none() && app.adding.is_empty() && !app.rows_stale {
                 return;
             }
             assert!(Instant::now() < deadline);
@@ -367,6 +371,77 @@ mod tests {
         app.add_project(&ctx, third);
         settle(&mut app, &ctx);
         assert!(app.workspace.as_ref().unwrap().ends_with("third"));
+        Ok(())
+    }
+
+    /// Adds a folder called `name`, and takes it in after `meanwhile`.
+    fn add(app: &mut Desktop, root: &Path, name: &str, meanwhile: impl FnOnce(&mut Desktop)) {
+        let ctx = egui::Context::default();
+        std::fs::create_dir(root.join(name)).unwrap();
+        app.add_project(&ctx, root.join(name));
+        meanwhile(app);
+        settle(app, &ctx);
+        assert!(app.projects.iter().any(|p| p.name == name));
+    }
+
+    #[test]
+    fn a_folder_that_was_added_does_not_take_the_user_from_where_they_went() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, other) = app(root.path())?;
+        let trash = |app: &Desktop| super::super::Prompt::Trash {
+            workspace: app.workspace.clone().unwrap(),
+            path: "notes".into(),
+        };
+        let open = app.workspace.clone();
+        add(&mut app, root.path(), "dialog", |app| {
+            app.prompt = Some(trash(app));
+        });
+        assert_eq!(app.workspace, open);
+        app.prompt = None;
+        // A form opened after it keeps what is typed.
+        add(&mut app, root.path(), "form", |app| {
+            app.open_project_step(crate::AddStep::Clone);
+        });
+        assert!(app.form.is_some());
+        app.form = None;
+        add(&mut app, root.path(), "away", |app| {
+            app.select_project(Some(other), None);
+        });
+        assert!(app.workspace.as_ref().unwrap().ends_with("other"));
+        // Of two folders none is lost, and the last one opens.
+        add(&mut app, root.path(), "one", |app| {
+            let two = root.path().join("two");
+            std::fs::create_dir(&two).unwrap();
+            app.add_project(&egui::Context::default(), two);
+            assert!(app.next.is_none());
+        });
+        assert!(app.projects.iter().any(|p| p.name == "two"));
+        assert!(app.workspace.as_ref().unwrap().ends_with("two"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_without_the_open_workspace_waits_for_a_dialog() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, _) = app(root.path())?;
+        let ctx = egui::Context::default();
+        let (project, open) = (app.project.clone().unwrap(), app.workspace.clone());
+        app.prompt = Some(super::super::Prompt::Trash {
+            workspace: open.clone().unwrap(),
+            path: "notes".into(),
+        });
+        // The project's only workspace, archived meanwhile.
+        app.store.set_archived(&project, &project.path, true)?;
+        app.rows_stale = true;
+        let until = Instant::now() + std::time::Duration::from_millis(500);
+        while Instant::now() < until {
+            app.load_rows(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.workspace, open);
+        app.prompt = None;
+        settle(&mut app, &ctx);
+        assert_eq!(app.workspace, None);
         Ok(())
     }
 }

@@ -2,7 +2,13 @@
 //! after another in the order they were made.
 use super::{Desktop, Job, Navigation, Patch, Project, Workspace, egui};
 use crate::Store;
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+/// How long quitting waits for changes that are still being written.
+pub(crate) const END_LIMIT: Duration = Duration::from_secs(30);
 
 pub(crate) type Save = Box<dyn FnOnce(&Store) -> io::Result<()> + Send>;
 
@@ -10,10 +16,12 @@ pub(crate) type Save = Box<dyn FnOnce(&Store) -> io::Result<()> + Send>;
 pub(crate) enum AfterSave {
     /// Nothing: the workspace to open next time.
     Visit,
+    /// Nothing: an unread mark the window has cleared already.
+    Seen,
     /// What is noted about the project's workspaces.
     Notes(Project),
     /// The worktrees too.
-    Refresh,
+    Rows(Project),
 }
 
 impl Desktop {
@@ -46,7 +54,12 @@ impl Desktop {
                 unread: Some(false),
                 ..Default::default()
             };
-            self.save_notes(project.clone(), workspace.clone(), patch);
+            let (project, workspace) = (project.clone(), workspace.clone());
+            self.save_change(AfterSave::Seen, move |store| {
+                store
+                    .workspace_metadata(&project, &workspace, patch)
+                    .map(drop)
+            });
         }
         if opened {
             // Of the visits that still wait, only the last one counts.
@@ -74,10 +87,8 @@ impl Desktop {
             match (result, after) {
                 (Err(error), _) => self.error = Some(error.to_string()),
                 (Ok(()), Some(AfterSave::Notes(project))) => self.reload_metadata(&project),
-                (Ok(()), Some(AfterSave::Refresh)) if self.next.is_none() => {
-                    self.next = Some(Navigation::Refresh);
-                }
-                (Ok(()), Some(AfterSave::Refresh)) => {
+                (Ok(()), Some(AfterSave::Rows(project))) => {
+                    self.reload_metadata(&project);
                     self.rows_stale = true;
                     self.listings_stale = true;
                 }
@@ -95,24 +106,38 @@ impl Desktop {
     pub(crate) fn busy(&self) -> bool {
         self.saving.is_some()
             || !self.saves.is_empty()
-            || self.rows_job.is_some()
+            // Its answer waits for a dialog that is open.
+            || self.rows_job.is_some() && !self.asking()
             || self.rows_stale
             || self.removal.is_some()
-            || self.adding.is_some()
+            || !self.adding.is_empty()
             || self.base_search.is_some()
             || matches!(self.next, Some(Navigation::Refresh))
     }
 
-    /// Writes what still waits when no frame will come any more.
-    pub(crate) fn end_saves(&mut self) {
-        if let Some(job) = self.adding.take() {
-            job.settle(std::time::Duration::from_secs(10));
+    /// Writes what still waits when no frame will come any more, for at most `limit`: a Git that
+    /// hangs keeps the catalog locked, and what waits for it is lost.
+    pub(crate) fn end_saves(&mut self, limit: Duration) {
+        let until = Instant::now() + limit;
+        let left = || until.saturating_duration_since(Instant::now());
+        let saves = std::mem::take(&mut self.saves);
+        for (_, job) in self.adding.drain(..) {
+            job.settle(left());
         }
-        if let Some((_, job)) = self.saving.take() {
-            job.settle(std::time::Duration::from_secs(30));
+        if let Some((_, job)) = self.saving.take()
+            && job.settle(left()).is_none()
+        {
+            return;
         }
-        for (_, change) in self.saves.drain(..) {
-            let _ = change(&self.store);
+        if !saves.is_empty() {
+            let store = self.store.clone();
+            let rest = Job::start(&egui::Context::default(), move || {
+                for (_, change) in saves {
+                    let _ = change(&store);
+                }
+                Ok(())
+            });
+            rest.settle(left());
         }
     }
 }
@@ -123,6 +148,56 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn a_change_that_hangs_does_not_hold_the_end() -> io::Result<()> {
+        for running in [true, false] {
+            let root = tempfile::tempdir()?;
+            let mut app = Desktop::new(Store::new(root.path().to_owned()))?;
+            let (written, order) = mpsc::channel();
+            let (_never, waits) = mpsc::channel::<()>();
+            app.save_change(AfterSave::Visit, move |_| {
+                waits.recv().map_err(io::Error::other)
+            });
+            app.save_change(AfterSave::Visit, move |_| {
+                written.send(()).map_err(io::Error::other)
+            });
+            if running {
+                app.finish_saves(&egui::Context::default());
+            }
+            let began = Instant::now();
+            app.end_saves(Duration::from_millis(50));
+            assert!(began.elapsed() < Duration::from_secs(20));
+            assert!(order.try_recv().is_err() && app.saves.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_archived_workspace_leaves_the_list_and_asks_about_no_other() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().to_owned()))?;
+        let folder = tempfile::tempdir()?;
+        std::fs::write(folder.path().join("notes"), "saved")?;
+        let project = app.store.add(folder.path())?;
+        app.refresh(None);
+        let explorer = app.explorer.as_mut().unwrap();
+        explorer.preview("notes".into())?;
+        explorer.documents[0].text = "typed meanwhile".into();
+        (app.rows_stale, app.listings_stale) = (false, false);
+        app.saves.clear();
+        app.save_change(AfterSave::Rows(project), |_| Ok(()));
+        let ctx = egui::Context::default();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !app.rows_stale {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+            app.finish_saves(&ctx);
+            assert!(app.next.is_none());
+        }
+        assert!(app.listings_stale);
+        Ok(())
+    }
+
+    #[test]
     fn changes_are_written_in_order_beside_the_frames_and_none_is_lost_at_the_end() -> io::Result<()>
     {
         let root = tempfile::tempdir()?;
@@ -131,12 +206,12 @@ mod tests {
         let (written, order) = mpsc::channel();
         let (go, waits) = mpsc::channel::<()>();
         let first = written.clone();
-        app.save_change(AfterSave::Refresh, move |_| {
+        app.save_change(AfterSave::Visit, move |_| {
             let _ = waits.recv();
             first.send("archive").map_err(io::Error::other)
         });
         let last = written.clone();
-        app.save_change(AfterSave::Refresh, move |_| {
+        app.save_change(AfterSave::Visit, move |_| {
             last.send("restore").map_err(io::Error::other)
         });
         for _ in 0..3 {
@@ -144,14 +219,14 @@ mod tests {
         }
         assert!(order.try_recv().is_err() && app.next.is_none());
         go.send(()).unwrap();
-        app.end_saves();
+        app.end_saves(END_LIMIT);
         assert_eq!(order.try_iter().collect::<Vec<_>>(), ["archive", "restore"]);
         assert!(!app.busy());
 
         // So is a folder just added.
         let folder = tempfile::tempdir()?;
         app.add_project(&ctx, folder.path().to_owned());
-        app.end_saves();
+        app.end_saves(END_LIMIT);
         assert_eq!(app.store.list()?.len(), 1);
         Ok(())
     }
@@ -164,7 +239,7 @@ mod tests {
         let project = app.project.clone().unwrap();
         let workspace = app.workspaces[0].clone();
         let (go, waits) = mpsc::channel::<()>();
-        app.save_change(AfterSave::Refresh, move |_| {
+        app.save_change(AfterSave::Visit, move |_| {
             let _ = waits.recv();
             Ok(())
         });

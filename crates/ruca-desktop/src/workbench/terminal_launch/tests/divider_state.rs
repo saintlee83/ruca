@@ -239,7 +239,7 @@ fn two_workspaces_keep_independent_group_widths_across_switches_and_restart() ->
     same_size(first, frame(&mut app, &ctx, SIZE, vec![], first_ids));
     app.save_state(&ctx);
     // Quitting waits for the note of the workspace opened last.
-    app.end_saves();
+    app.end_saves(crate::sidebar::END_LIMIT);
     drop(app);
     let (mut app, ctx, first_frame) = reopen(root.path(), first_ids)?;
     same_size(first, first_frame);

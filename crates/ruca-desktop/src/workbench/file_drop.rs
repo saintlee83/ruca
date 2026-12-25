@@ -362,7 +362,7 @@ impl Desktop {
         if let Target::Move(folder) = target {
             for (path, _) in rows {
                 if path.parent() != Some(&folder) {
-                    self.move_dragged(path, &folder)?;
+                    self.move_dragged(workspace.to_owned(), path, &folder)?;
                 }
             }
             self.tree_keys = true;

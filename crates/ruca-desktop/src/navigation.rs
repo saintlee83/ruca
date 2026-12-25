@@ -532,7 +532,7 @@ impl Desktop {
     /// process only after the replacement was successfully started.
     fn restart(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
         // The replacement reads the catalog when it opens.
-        self.end_saves();
+        self.end_saves(crate::sidebar::END_LIMIT);
         if !cfg!(test) {
             std::process::Command::new(std::env::current_exe()?).spawn()?;
         }

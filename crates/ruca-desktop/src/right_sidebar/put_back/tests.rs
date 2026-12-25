@@ -61,14 +61,62 @@ fn undo(h: &mut Window) {
 
 fn throw(h: &mut Window, paths: &[&str]) -> io::Result<()> {
     let paths = paths.iter().map(PathBuf::from).collect();
-    h.state_mut().change_entry(Prompt::TrashMany(paths))
+    let workspace = h.state().workspace.clone().unwrap();
+    h.state_mut()
+        .change_entry(Prompt::TrashMany { workspace, paths })
+}
+
+#[test]
+fn a_dialog_changes_nothing_in_a_workspace_opened_since() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, trash) = window(root.path())?;
+    let workspace = root.path().join("elsewhere");
+    let (path, name) = (PathBuf::from("notes"), String::from("other"));
+    for prompt in [
+        Prompt::Trash {
+            workspace: workspace.clone(),
+            path: path.clone(),
+        },
+        Prompt::TrashMany {
+            workspace: workspace.clone(),
+            paths: vec![path.clone(), "docs".into()],
+        },
+        Prompt::Rename {
+            workspace: workspace.clone(),
+            path: path.clone(),
+            name: name.clone(),
+        },
+        Prompt::Move {
+            workspace: workspace.clone(),
+            path,
+            folder: "docs".into(),
+        },
+        Prompt::Create {
+            workspace: workspace.clone(),
+            second: None,
+            directory: PathBuf::new(),
+            folder: false,
+            name,
+        },
+    ] {
+        let refused = h.state_mut().change_entry(prompt).unwrap_err().to_string();
+        assert!(refused.contains("nothing was changed"), "{refused}");
+        assert!(h.state().prompt.is_some());
+    }
+    assert_eq!(fs::read_to_string(dir.join("notes"))?, "first");
+    assert_eq!(fs::read_dir(&dir)?.count(), 2);
+    assert_eq!(fs::read_dir(trash)?.count(), 0);
+    Ok(())
 }
 
 #[test]
 fn undo_puts_back_a_deleted_file_and_a_batch_with_a_folder() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir, trash) = window(root.path())?;
-    h.state_mut().change_entry(Prompt::Trash("notes".into()))?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let path = "notes".into();
+    h.state_mut()
+        .change_entry(Prompt::Trash { workspace, path })?;
     assert!(!dir.join("notes").exists());
     undo(&mut h);
     assert_eq!(h.state().error, None);
@@ -108,7 +156,7 @@ fn a_batch_that_stops_part_way_can_be_undone() -> io::Result<()> {
     assert!(!dir.join("notes").exists());
     // The dialog stays for what is left.
     assert!(
-        matches!(&h.state().prompt, Some(Prompt::TrashMany(left)) if left == &[PathBuf::from("docs")])
+        matches!(&h.state().prompt, Some(Prompt::TrashMany { paths, .. }) if paths == &[PathBuf::from("docs")])
     );
     h.state_mut().prompt = None;
     undo(&mut h);

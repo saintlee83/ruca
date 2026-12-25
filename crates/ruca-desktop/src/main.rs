@@ -835,6 +835,9 @@ fn env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// A folder's project, its worktrees, and the one of them to open.
+type Added = (Project, sidebar::Rows, Option<PathBuf>);
+
 struct Creation {
     /// Workspaces open here whose folder was gone when this began.
     gone: Vec<PathBuf>,
@@ -1020,8 +1023,8 @@ struct Desktop {
     rows_stale: bool,
     /// What the worktree chosen for deletion holds, looked up before the dialog asks.
     removal: Option<(Project, job::Job<ruca_workspace::lineage::Removal>)>,
-    /// A folder being added: its project, the worktrees, and the one to open.
-    adding: Option<job::Job<(Project, sidebar::Rows, Option<PathBuf>)>>,
+    /// The folders being added, in order, with the workspace that was open then.
+    adding: std::collections::VecDeque<(Option<PathBuf>, job::Job<Added>)>,
     /// The branch search of the new worktree form that runs, and the project and text it is for.
     base_search: Option<(PathBuf, String, job::Job<Vec<String>>)>,
     /// The catalog change being written and those that wait for it, in order.
@@ -1361,7 +1364,7 @@ impl Desktop {
             rows_job: None,
             rows_stale: false,
             removal: None,
-            adding: None,
+            adding: Default::default(),
             base_search: None,
             saving: None,
             saves: Default::default(),
@@ -1639,6 +1642,7 @@ impl Desktop {
         if self.search.select(project, &path) {
             self.plus_files = None;
             self.renaming_entry = None;
+            self.header_rename = None;
             self.tree_scroll = None;
             self.tree_selection.clear();
             self.tree_anchor = None;
@@ -2314,13 +2318,8 @@ impl Desktop {
     }
 
     fn add_project(&mut self, ctx: &egui::Context, path: PathBuf) {
-        // The one being added is listed first.
-        if self.adding.is_some() {
-            self.next = Some(Navigation::AddProject(path));
-            return;
-        }
         let store = self.store.clone();
-        self.adding = Some(job::Job::start(ctx, move || {
+        let job = job::Job::start(ctx, move || {
             let project = store.add(&path)?;
             let rows = store.partition_workspaces(&project)?;
             // A folder inside a linked worktree opens that worktree, not the main one.
@@ -2333,14 +2332,15 @@ impl Desktop {
                     .cloned()
             });
             Ok((project, rows, inside))
-        }));
+        });
+        self.adding.push_back((self.workspace.clone(), job));
     }
 
     fn finish_adding(&mut self) {
-        let Some(result) = self.adding.as_ref().and_then(job::Job::poll) else {
+        let Some(result) = self.adding.front().and_then(|(_, job)| job.poll()) else {
             return;
         };
-        self.adding = None;
+        let open = self.adding.pop_front().and_then(|(open, _)| open);
         let (project, rows, inside) = match result {
             Ok(added) => added,
             Err(e) => {
@@ -2348,9 +2348,6 @@ impl Desktop {
                 return;
             }
         };
-        if matches!(self.form, Some(Form::Project { .. })) {
-            self.form = None;
-        }
         match self.store.list() {
             Ok(projects) => self.projects = projects,
             Err(e) => self.error = Some(e.to_string()),
@@ -2359,8 +2356,9 @@ impl Desktop {
         self.listings_stale = true;
         let listing = self.listings.entry(project.path.clone()).or_default();
         (listing.workspaces, listing.archived) = rows;
-        // Another way taken or edits made meanwhile are not lost: the project is in the list.
-        if self.next.is_none() && !self.has_edits() {
+        // Whoever went elsewhere, typed or has a dialog open meanwhile stays there: the project is
+        // in the list. Of several folders the last one opens.
+        if self.adding.is_empty() && self.workspace == open && !self.asking() && !self.has_edits() {
             self.select_project(Some(project), inside);
         }
     }
@@ -3966,7 +3964,7 @@ impl eframe::App for Desktop {
         self.finish_deletion();
         self.end_creation();
         self.end_provision();
-        self.end_saves();
+        self.end_saves(sidebar::END_LIMIT);
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -5188,7 +5186,14 @@ mod tests {
         let (answer, asked) = std::sync::mpsc::channel::<()>();
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
+        // The open project's own list is there already.
+        let open = app.project.clone().unwrap();
+        app.projects.push(Project {
+            path: root.path().join("unread"),
+            ..open.clone()
+        });
         app.listings.clear();
+        app.listings.insert(open.path, Default::default());
         app.listings_job = Some(job::Job::start(&ctx, move || {
             let _ = asked.recv();
             Ok(HashMap::new())
@@ -7251,6 +7256,7 @@ mod tests {
         harness.run_steps(3);
         for (into, moved) in [("missing", false), (" docs/ ", true)] {
             harness.state_mut().prompt = Some(sidebar::Prompt::Move {
+                workspace: folder.clone(),
                 path: "notes".into(),
                 folder: into.into(),
             });
@@ -10192,7 +10198,7 @@ mod tests {
         harness.key_press(egui::Key::Delete);
         harness.run_steps(2);
         assert!(
-            matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany { paths, .. }) if paths.len() == 2)
         );
         harness.state_mut().prompt = None;
         harness.run_steps(1);
@@ -10381,6 +10387,20 @@ mod tests {
             renamed.contains("two") && renamed.contains("alpha"),
             "{renamed}"
         );
+
+        // While a change is still being written, the name shown can be the one before it.
+        let (go, waits) = std::sync::mpsc::channel::<()>();
+        let project = harness.state().project.clone().unwrap();
+        harness
+            .state_mut()
+            .save_change(sidebar::AfterSave::Notes(project), move |_| {
+                let _ = waits.recv();
+                Ok(())
+            });
+        double_click(&mut harness, at);
+        assert!(harness.state().renaming.is_none());
+        go.send(()).unwrap();
+        idle(&mut harness);
 
         double_click(&mut harness, at);
         harness
@@ -10779,7 +10799,7 @@ mod tests {
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
         assert!(
-            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash(path)) if path == Path::new("deep/guide.md"))
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash { path, .. }) if path == Path::new("deep/guide.md"))
         );
         harness.key_press(egui::Key::Escape);
         harness.run_steps(3);

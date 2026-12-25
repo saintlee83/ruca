@@ -463,15 +463,22 @@ impl Desktop {
         }
     }
 
-    /// Carries out a confirmed file prompt in the open workspace. A refused one stays open.
+    /// Carries out a confirmed file prompt in the workspace it was made for, which must be the
+    /// open one. A refused one stays open.
     pub(crate) fn change_entry(&mut self, prompt: Prompt) -> io::Result<()> {
         self.change_entry_at(prompt, None)
     }
 
     /// A drop uses the folder's literal name, including surrounding spaces.
-    pub(crate) fn move_dragged(&mut self, path: PathBuf, folder: &Path) -> io::Result<()> {
+    pub(crate) fn move_dragged(
+        &mut self,
+        workspace: PathBuf,
+        path: PathBuf,
+        folder: &Path,
+    ) -> io::Result<()> {
         let result = self.change_entry_at(
             Prompt::Move {
+                workspace,
                 path,
                 folder: String::new(),
             },
@@ -494,23 +501,37 @@ impl Desktop {
         let mut undo = None;
         let mut trashed = vec![];
         let result = match &prompt {
+            // The same path can be another file there.
             Prompt::Create {
-                target: Some((owner, _)),
-                ..
-            } if owner != workspace => Err(io::Error::other(
-                "The workspace changed before the file was created.",
-            )),
+                workspace: owner, ..
+            }
+            | Prompt::Rename {
+                workspace: owner, ..
+            }
+            | Prompt::Move {
+                workspace: owner, ..
+            }
+            | Prompt::Trash {
+                workspace: owner, ..
+            }
+            | Prompt::TrashMany {
+                workspace: owner, ..
+            } if owner != workspace => Err(io::Error::other(format!(
+                "Another workspace is open now, so nothing was changed. Open {} and try again.",
+                owner.display()
+            ))),
             Prompt::Create {
+                workspace,
+                second,
                 directory,
                 folder,
                 name,
-                target,
             } => explorer
                 .create(directory, name.trim(), *folder)
                 .map(|path| {
                     if !folder {
-                        self.next = Some(match target {
-                            Some((workspace, second)) => Navigation::FileInGroup {
+                        self.next = Some(match second {
+                            Some(second) => Navigation::FileInGroup {
                                 workspace: workspace.clone(),
                                 path,
                                 second: *second,
@@ -573,10 +594,10 @@ impl Desktop {
             }
             // Each in turn; the first that cannot go stops the rest. What lies in a folder
             // picked with it goes with the folder.
-            Prompt::Trash(_) | Prompt::TrashMany(_) => {
+            Prompt::Trash { .. } | Prompt::TrashMany { .. } => {
                 let paths = match &prompt {
-                    Prompt::TrashMany(paths) => paths.as_slice(),
-                    Prompt::Trash(path) => std::slice::from_ref(path),
+                    Prompt::TrashMany { paths, .. } => paths.as_slice(),
+                    Prompt::Trash { path, .. } => std::slice::from_ref(path),
                     _ => unreachable!("matched above"),
                 };
                 paths.iter().try_for_each(|path| {
@@ -597,7 +618,8 @@ impl Desktop {
         };
         // The next try is for what is still there: what went would stop it again.
         if result.is_err()
-            && let Prompt::TrashMany(paths) = &mut prompt
+            && let Prompt::TrashMany { workspace, paths } = &mut prompt
+            && self.workspace.as_ref() == Some(workspace)
         {
             paths.retain(|path| explorer.root.symlink_metadata(path).is_ok());
         }
@@ -625,7 +647,7 @@ impl Desktop {
                 .clone()
                 .map(|here| (here, Undo::Trashed(trashed)));
         }
-        if matches!(prompt, Prompt::TrashMany(_)) && result.is_ok() {
+        if matches!(prompt, Prompt::TrashMany { .. }) && result.is_ok() {
             self.tree_selection.clear();
         }
         if result.is_err() {
@@ -722,15 +744,19 @@ impl Desktop {
                 .filter(|(made, _)| Some(made) == here.as_ref());
             if let Some((here, Undo::Trashed(items))) = undo {
                 self.put_back(ui.ctx(), here, items);
-            } else if let Some((_, Undo::Moved(now, was))) = undo {
+            } else if let Some((here, Undo::Moved(now, was))) = undo {
                 let undone = if now.parent() == was.parent() {
                     let name = was
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    self.change_entry(Prompt::Rename { path: now, name })
+                    self.change_entry(Prompt::Rename {
+                        workspace: here,
+                        path: now,
+                        name,
+                    })
                 } else {
-                    self.move_dragged(now, was.parent().unwrap_or(Path::new("")))
+                    self.move_dragged(here, now, was.parent().unwrap_or(Path::new("")))
                 };
                 // The undo is not itself undone by the next Command-Z.
                 self.tree_undo = None;
@@ -768,14 +794,15 @@ impl Desktop {
             } else {
                 Navigation::File(path)
             });
-        } else if pressed(ui, Modifiers::NONE, Key::Delete)
-            || pressed(ui, Modifiers::COMMAND, Key::Backspace)
+        } else if (pressed(ui, Modifiers::NONE, Key::Delete)
+            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
+            && let Some(workspace) = self.workspace.clone()
         {
-            let picked = self.tree_selection.clone();
-            self.prompt = Some(if picked.len() > 1 {
-                Prompt::TrashMany(picked)
+            let paths = self.tree_selection.clone();
+            self.prompt = Some(if paths.len() > 1 {
+                Prompt::TrashMany { workspace, paths }
             } else {
-                Prompt::Trash(path)
+                Prompt::Trash { workspace, path }
             });
         }
     }
@@ -1103,7 +1130,8 @@ impl Desktop {
                             for (label, folder) in [("New File", false), ("New Folder", true)] {
                                 if ui.button(label).clicked() {
                                     request = Some(Prompt::Create {
-                                        target: None,
+                                        workspace: workspace.clone(),
+                                        second: None,
                                         directory: display_root.to_owned(),
                                         folder,
                                         name: String::new(),
@@ -1158,7 +1186,11 @@ impl Desktop {
                 .is_some_and(|n| n.to_string_lossy() != name.trim())
         {
             let name = name.trim().to_owned();
-            if let Err(e) = self.change_entry(Prompt::Rename { path, name }) {
+            if let Err(e) = self.change_entry(Prompt::Rename {
+                workspace: workspace.clone(),
+                path,
+                name,
+            }) {
                 self.error = Some(e.to_string());
             }
         }
@@ -1205,7 +1237,8 @@ impl Desktop {
         match ask {
             RowAsk::Create(directory, folder) => {
                 self.prompt = Some(Prompt::Create {
-                    target: None,
+                    workspace: workspace.to_owned(),
+                    second: None,
                     directory,
                     folder,
                     name: String::new(),
@@ -1260,10 +1293,24 @@ impl Desktop {
             }
             RowAsk::Move(path) => {
                 let folder = path.parent().unwrap_or(Path::new("")).display().to_string();
-                self.prompt = Some(Prompt::Move { path, folder });
+                self.prompt = Some(Prompt::Move {
+                    workspace: workspace.to_owned(),
+                    path,
+                    folder,
+                });
             }
-            RowAsk::Delete(path) => self.prompt = Some(Prompt::Trash(path)),
-            RowAsk::DeleteMany(paths) => self.prompt = Some(Prompt::TrashMany(paths)),
+            RowAsk::Delete(path) => {
+                self.prompt = Some(Prompt::Trash {
+                    workspace: workspace.to_owned(),
+                    path,
+                });
+            }
+            RowAsk::DeleteMany(paths) => {
+                self.prompt = Some(Prompt::TrashMany {
+                    workspace: workspace.to_owned(),
+                    paths,
+                });
+            }
             RowAsk::AddProject(path) => self.next = Some(Navigation::AddProject(path)),
             RowAsk::Terminal(folder) => {
                 self.new_terminal_at(
@@ -1293,7 +1340,11 @@ impl Desktop {
                 {
                     self.renaming_entry = Some((path, name));
                 } else {
-                    self.prompt = Some(Prompt::Rename { path, name });
+                    self.prompt = Some(Prompt::Rename {
+                        workspace: workspace.to_owned(),
+                        path,
+                        name,
+                    });
                 }
             }
         }

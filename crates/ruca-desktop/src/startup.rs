@@ -45,6 +45,8 @@ impl Desktop {
         if !self.session_starts.is_empty()
             || self.creation.is_some()
             || self.next.is_some()
+            // The folder of this launch, which opens instead.
+            || !self.adding.is_empty()
             || self.explorer.is_none()
             || ctx.input(|i| i.viewport().close_requested())
         {
@@ -169,6 +171,25 @@ mod tests {
         app.select_project(Some(second.clone()), None);
         assert_eq!(request(&mut app, &ctx), Some(second.path));
         assert_eq!(request(&mut app, &ctx), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_is_still_being_added_goes_before_a_shell_elsewhere() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(project(root.path())?)?;
+        let ctx = egui::Context::default();
+        let first = app.workspace.clone().unwrap();
+        let second = root.path().join("second");
+        fs::create_dir(&second)?;
+        app.add_project(&ctx, second);
+        assert_eq!(request(&mut app, &ctx), None);
+        while !app.adding.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.finish_adding();
+        }
+        assert_ne!(app.workspace, Some(first));
+        assert_eq!(request(&mut app, &ctx), app.workspace);
         Ok(())
     }
 

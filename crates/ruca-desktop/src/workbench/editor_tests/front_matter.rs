@@ -162,7 +162,9 @@ fn front_matter_visibility_belongs_to_the_open_file_across_groups_rename_and_res
     toggle(&mut h, false);
     assert!(h.query_by_label("title: Left").is_none());
     h.get_by_label("title = \"Right\"");
+    let workspace = h.state().workspace.clone().unwrap();
     h.state_mut().change_entry(crate::sidebar::Prompt::Rename {
+        workspace,
         path: "one.md".into(),
         name: "moved.md".into(),
     })?;
