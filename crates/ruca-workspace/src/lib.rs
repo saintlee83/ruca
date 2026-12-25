@@ -435,7 +435,7 @@ impl Store {
         let base = if existing {
             git::Start::Existing
         } else {
-            git::Start::New(base.or(settings.base_ref.as_deref()).unwrap_or("HEAD"))
+            git::Start::New(settings.start(base))
         };
         let workspace = if let Some(path) = destination {
             git::add_worktree(
