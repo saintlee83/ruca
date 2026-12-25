@@ -191,32 +191,39 @@ pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usi
     let name = crate::terminal_session::decode_uri_path(name)?.to_lowercase();
     let dropped = regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern");
     let mut taken = std::collections::HashMap::<String, usize>::new();
-    for (index, section) in sections(text, first_line).iter().enumerate() {
-        let (mut title, mut heading, mut image) = (String::new(), false, false);
-        for event in parser(&section.rendered_source()) {
-            match event {
-                Event::Start(Tag::Heading { .. }) => heading = true,
-                Event::Start(Tag::Image { .. }) => image = true,
-                Event::End(TagEnd::Image) => image = false,
-                Event::Text(run) | Event::Code(run) if heading && !image => title.push_str(&run),
-                Event::SoftBreak if heading => title.push(' '),
-                Event::End(TagEnd::Heading(_)) => {
-                    heading = false;
-                    let title = std::mem::take(&mut title).to_lowercase();
-                    let plain = dropped.replace_all(&title, "").replace(' ', "-");
-                    let mut anchor = plain.clone();
-                    while taken.contains_key(&anchor) {
-                        let count = taken.entry(plain.clone()).or_default();
-                        *count += 1;
-                        anchor = format!("{plain}-{count}");
-                    }
-                    if anchor == name {
-                        return Some((index, section.line));
-                    }
-                    taken.insert(anchor, 0);
+    let (mut title, mut heading, mut image) = (String::new(), false, false);
+    let sections = sections(text, first_line);
+    let (mut index, mut end) = (0, sections.first()?.text.len());
+    // The whole text once: what a section renders repeats every definition it refers to.
+    for (event, span) in parser(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                heading = true;
+                while span.start >= end {
+                    index += 1;
+                    end += sections[index].text.len();
                 }
-                _ => {}
             }
+            Event::Start(Tag::Image { .. }) => image = true,
+            Event::End(TagEnd::Image) => image = false,
+            Event::Text(run) | Event::Code(run) if heading && !image => title.push_str(&run),
+            Event::SoftBreak if heading => title.push(' '),
+            Event::End(TagEnd::Heading(_)) => {
+                heading = false;
+                let title = std::mem::take(&mut title).to_lowercase();
+                let plain = dropped.replace_all(&title, "").replace(' ', "-");
+                let mut anchor = plain.clone();
+                while taken.contains_key(&anchor) {
+                    let count = taken.entry(plain.clone()).or_default();
+                    *count += 1;
+                    anchor = format!("{plain}-{count}");
+                }
+                if anchor == name {
+                    return Some((index, sections[index].line));
+                }
+                taken.insert(anchor, 0);
+            }
+            _ => {}
         }
     }
     None
@@ -441,6 +448,12 @@ mod tests {
         ] {
             assert_eq!(anchored(text, 11, name), found, "{name}");
         }
+        // A long definition that every section refers to is not read again for each.
+        let long = format!("[g]:{}https://x\n\n", " ".repeat(1 << 20));
+        let text = long + &"## See [Guide][g]\n".repeat(3000);
+        let began = std::time::Instant::now();
+        assert_eq!(anchored(&text, 1, "see-guide-2999"), Some((3000, 3002)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

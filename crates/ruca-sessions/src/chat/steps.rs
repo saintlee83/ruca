@@ -63,7 +63,30 @@ pub struct Step {
     /// if nobody can tell whether the agent read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer: Option<Steer>,
+    /// The picture the agent made, kept with those of the chat's messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<super::Uuid>,
+    /// The same as it came, in base64, until it is kept.
+    #[serde(skip)]
+    pub made: Option<String>,
+    /// The pictures a tool gave back, kept in the same place, and why there is one that is not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<super::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<String>,
+    /// The same as they came, in base64, until they are kept.
+    #[serde(skip)]
+    pub gave: Vec<String>,
+    /// The path of the picture the agent opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewed: Option<String>,
 }
+
+/// Orca's words for a picture the agent makes, made, could not make, and one that cannot be shown.
+const GENERATING: &str = "Generating image…";
+const GENERATED: &str = "Generated image";
+const NOT_GENERATED: &str = "Image generation failed";
+pub(super) const NO_PREVIEW: &str = "Image generated: preview unavailable";
 
 pub const STEERED: &str = "Steered";
 
@@ -74,9 +97,16 @@ pub struct Steer {
     pub after: usize,
 }
 
-/// A tool's result: the id of the call it answers, what came back, whether it was an error, and
-/// what it says about an edit and about a subagent or a command in the background.
-type Answer = (String, String, bool, edits::Outcome, subagents::Reply);
+/// A tool's result: the id of the call it answers, what came back in words and in pictures,
+/// whether it was an error, and what it says about an edit and about a subagent or a command in
+/// the background.
+type Answer = (
+    String,
+    (String, Vec<String>),
+    bool,
+    edits::Outcome,
+    subagents::Reply,
+);
 
 /// The most of a tool's output that is kept.
 const OUTPUT_LIMIT: usize = 4 * 1024;
@@ -91,6 +121,29 @@ pub(super) fn output(text: &str) -> Option<String> {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     })
+}
+
+/// The pictures among the parts a tool gave back, in base64: as MCP and its Codex client say it,
+/// as Claude does, wrapped as the Agent Client Protocol does, and OpenCode's file parts. One that
+/// is only named by an address is left alone.
+pub(super) fn pictures(parts: &Value) -> Vec<String> {
+    let parts = parts.as_array().into_iter().flatten();
+    let found = parts.filter_map(|part| {
+        let part = match part["type"].as_str()? {
+            "content" => &part["content"],
+            _ => part,
+        };
+        match part["type"].as_str()? {
+            "image" => part["data"].as_str().or(part["source"]["data"].as_str()),
+            "file" => {
+                let whole = part["url"].as_str().or(part["uri"].as_str())?;
+                let (_, data) = whole.strip_prefix("data:image/")?.split_once(";base64,")?;
+                Some(data)
+            }
+            _ => None,
+        }
+    });
+    found.map(str::to_owned).collect()
 }
 
 /// Keeps what an event read at `now` adds to a turn's steps. Reports whether anything changed.
@@ -124,7 +177,8 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
         let id = event["tool_id"].as_str().map(str::to_owned);
         let failed = event["status"] == "error";
         let (outcome, reply) = (edits::Outcome::Unsaid, subagents::reply(&Value::Null, text));
-        let answer = id.map(|id| (id, text.to_owned(), failed, outcome, reply));
+        let said = (text.to_owned(), vec![]);
+        let answer = id.map(|id| (id, said, failed, outcome, reply));
         return answer.into_iter().collect();
     }
     if provider != Provider::Claude || event["type"] != "user" {
@@ -157,7 +211,8 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
             };
             let outcome = edits::outcome(structured, &text);
             let reply = subagents::reply(structured, &text);
-            Some((id, text, block["is_error"] == true, outcome, reply))
+            let said = (text, pictures(&block["content"]));
+            Some((id, said, block["is_error"] == true, outcome, reply))
         })
         .collect()
 }
@@ -169,8 +224,8 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
     let mut changed = false;
     for step in found {
         let outcome = [COMPACTED, COMPACTION_FAILED].contains(&step.action.as_str());
-        // A turn's pull request often comes last, after more steps than are kept.
-        let opens = step.creates.is_some() || !step.pulls.is_empty();
+        // A turn's pull request or picture often comes last, after more steps than are kept.
+        let opens = step.creates.is_some() || !step.pulls.is_empty() || step.made.is_some();
         let room = steps.len() < if opens { 2 * LIMIT } else { LIMIT };
         match steps.iter_mut().rev().find(|kept| {
             (kept.id.is_some() && kept.id == step.id)
@@ -181,11 +236,22 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
                 // What a subagent did so far is not in the call that is told again.
                 let agent = kept.agent.take().or(step.agent);
                 let background = kept.background.take().or(step.background);
+                // Nor are its pictures kept twice.
+                let shown = !kept.returned.is_empty() || kept.withheld.is_some();
+                let gave = match step.gave {
+                    _ if shown => vec![],
+                    gave if gave.is_empty() => std::mem::take(&mut kept.gave),
+                    gave => gave,
+                };
                 *kept = Step {
                     agent,
                     background,
                     started_ms: kept.started_ms.or(step.started_ms),
                     ended_ms: kept.ended_ms.or(step.ended_ms),
+                    image: kept.image.or(step.image),
+                    returned: std::mem::take(&mut kept.returned),
+                    withheld: kept.withheld.take(),
+                    gave,
                     ..step
                 };
             }
@@ -271,7 +337,7 @@ pub fn tokens(count: u64) -> String {
 /// Puts each result on the step of the call it answers, which ended with it.
 pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool {
     let mut changed = false;
-    for (id, text, failed, outcome, reply) in results {
+    for (id, (text, gave), failed, outcome, reply) in results {
         if let Some((step, _)) = subagents::find(steps, &id, 0) {
             if let Some(agent) = &mut step.agent {
                 agent.settle(reply, failed);
@@ -282,6 +348,9 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool
                 step.pulls = opened_pulls::opened(&command, &text, failed);
             }
             (step.output, step.failed, changed) = (output(&text), failed, true);
+            if step.returned.is_empty() && step.withheld.is_none() {
+                step.gave = gave;
+            }
             step.ended_ms.get_or_insert(now);
             if let Some(task) = reply.task {
                 step.background.get_or_insert(Background::of(task));
@@ -468,9 +537,19 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     .map(thought)
                     .into_iter()
                     .collect(),
+                "image_generation" => vec![generated(id, item)],
+                "image_view" => {
+                    let path = item["path"].as_str().unwrap_or("");
+                    vec![Step {
+                        id,
+                        viewed: picture(path),
+                        ..step("Viewed image", file_name(path))
+                    }]
+                }
                 "mcp_tool_call" => vec![Step {
                     id,
                     failed: item["status"] == "failed",
+                    gave: pictures(&item["result"]["content"]),
                     ..step("Called", item["tool"].as_str().unwrap_or(""))
                 }],
                 _ => vec![],
@@ -478,6 +557,38 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         }
         _ => vec![],
     }
+}
+
+/// A picture the agent makes. Codex gives it whole, and says where it saved it too.
+fn generated(id: Option<String>, item: &Value) -> Step {
+    let status = item["status"].as_str().unwrap_or("");
+    let failed = status == "failed" || !item["failure"].is_null();
+    let made = item["result"].as_str().filter(|data| !data.is_empty());
+    let made = made.filter(|_| status == "completed" && !failed);
+    let action = match status {
+        _ if failed => NOT_GENERATED,
+        "in_progress" | "inProgress" | "generating" => GENERATING,
+        _ if made.is_some() => GENERATED,
+        _ => NO_PREVIEW,
+    };
+    Step {
+        id,
+        failed,
+        output: output(item["saved_path"].as_str().unwrap_or("")),
+        made: made.map(str::to_owned),
+        ..step(action, "")
+    }
+}
+
+/// The path of a file, if it is a picture that can be shown.
+pub(super) fn picture(path: &str) -> Option<String> {
+    let (_, extension) = file_name(path).rsplit_once('.')?;
+    let shown = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    let known = shown
+        .iter()
+        .any(|kind| extension.eq_ignore_ascii_case(kind));
+    // One that was cut short would lead to another file.
+    (known && path.len() <= 4096).then(|| path.to_owned())
 }
 
 /// A named tool call, put in Orca's words where it has them.
@@ -520,7 +631,10 @@ fn tool(name: &str, input: &Value) -> Step {
             .find_map(|key| input[key].as_str())
             .unwrap_or(""),
     };
-    step(action, target)
+    Step {
+        viewed: path.filter(|_| action == "Read").and_then(picture),
+        ..step(action, target)
+    }
 }
 
 pub(super) fn step(action: &str, target: &str) -> Step {
@@ -789,5 +903,61 @@ mod tests {
         for (count, written) in said {
             assert_eq!(tokens(count), written, "{count}");
         }
+    }
+
+    #[test]
+    fn the_pictures_a_tool_gave_back_are_found_in_each_agent_s_words() {
+        // As `codex exec` 0.180.0 and `opencode run` 1.19.6 print them.
+        let codex = json!({"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call",
+            "server":"pics","tool":"shot","arguments":{},"result":{"content":[
+                {"type":"text","text":"a shot"},{"type":"image","data":"QQ==","mimeType":"image/png"}],
+                "structured_content":null},"error":null,"status":"completed"}});
+        let file = json!({"type":"file","mime":"image/png","url":"data:image/png;base64,QQ==",
+            "id":"prt_2","sessionID":"ses_1","messageID":"msg_1"});
+        let one = json!({"type":"tool_use","part":{"type":"tool","tool":"pics_shot","callID":"call_1",
+            "state":{"status":"completed","input":{},"output":"a shot","metadata":{"truncated":false},
+                "title":"","time":{"start":1,"end":2},"attachments":[file]}}});
+        // OpenCode 2 has the parts beside the tool's metadata.
+        let two = json!({"type":"tool_use","part":{"type":"tool","tool":"pics_shot","id":"call_1",
+            "state":{"status":"completed","input":{},"output":"a shot","metadata":{"metadata":{},
+                "content":[{"type":"text","text":"a shot"},
+                    {"type":"file","uri":"data:image/png;base64,QQ==","mime":"image/png"}]}}}});
+        for (provider, event) in [
+            (Provider::Codex, codex),
+            (Provider::OpenCode, one),
+            (Provider::OpenCode, two),
+        ] {
+            assert_eq!(of(provider, &event)[0].gave, ["QQ=="], "{event}");
+        }
+        // Nothing is read or fetched from where a part leads, and other files are no pictures.
+        for address in [
+            "file:///etc/a.png",
+            "https://a.example/a.png",
+            "data:application/pdf;base64,QQ==",
+        ] {
+            let parts = json!([{"type":"file","mime":"image/png","url":address},
+                {"type":"image","source":{"type":"url","url":address}}]);
+            assert!(pictures(&parts).is_empty(), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_was_read_leads_to_its_file() {
+        let read = |path: &str| {
+            let call = json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","id":"a","name":"Read","input":{"file_path":path}}]}});
+            of(Provider::Claude, &call).pop().unwrap().viewed
+        };
+        assert_eq!(read("/work/A b.PNG").as_deref(), Some("/work/A b.PNG"));
+        assert_eq!(read("/work/a.svg"), None);
+        assert_eq!(read("/work/png"), None);
+        let part = |tool: &str| {
+            let part = json!({"type":"tool","tool":tool,"callID":"a","state":{"status":"completed",
+                "input":{"filePath":"/work/a.webp","path":"/work/a.webp"},"output":""}});
+            let event = json!({"type":"tool_use","part":part});
+            of(Provider::OpenCode, &event).pop().unwrap().viewed
+        };
+        assert_eq!(part("read").as_deref(), Some("/work/a.webp"));
+        assert_eq!(part("list"), None);
     }
 }

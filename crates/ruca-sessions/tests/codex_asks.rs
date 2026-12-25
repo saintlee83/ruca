@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "asks/codex_pictures.rs"]
+mod pictures;
 #[path = "asks/codex_steers.rs"]
 mod steers;
 #[path = "asks/subagent_tree.rs"]

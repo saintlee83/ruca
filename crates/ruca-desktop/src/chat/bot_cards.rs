@@ -11,7 +11,7 @@ use std::collections::HashSet;
 const PREVIEW: usize = 200;
 
 /// What a row leads to, for the window to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Item {
         bot: Uuid,

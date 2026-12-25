@@ -1,9 +1,7 @@
 //! An OpenCode 1 turn that can ask the user, over `opencode serve`. One server runs one turn. What
 //! it reports is put in the words of `opencode run --format json`, so that all that reads a turn
 //! stays the same, and both go on with the same sessions.
-use super::{
-    Command, Provider, RESULT_LIMIT, Store, Uuid, asks::opencode::Asker, invalid, subagents,
-};
+use super::{Command, Provider, Store, Uuid, asks::opencode::Asker, invalid, subagents};
 use reqwest::blocking::{Client, Response};
 use serde_json::{Value, json};
 use std::{
@@ -301,7 +299,7 @@ impl Read for Events {
             if let Some(event) = self.told(&event) {
                 self.line = format!("{event}\n").into_bytes();
                 // What a subagent wrote does not end the turn by its size.
-                if event["type"] == subagents::INSIDE && self.line.len() > 4 * RESULT_LIMIT {
+                if event["type"] == subagents::INSIDE && self.line.len() > FRAME_LIMIT {
                     self.line.clear();
                 }
             }
