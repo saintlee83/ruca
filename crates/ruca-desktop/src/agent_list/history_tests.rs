@@ -1,5 +1,6 @@
 use super::{fixture, view::Group, *};
 use crate::{Desktop, right_sidebar::Activity, tests::window};
+use eframe::egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use ruca_sessions::chat::Provider;
 use std::{fs, io};
@@ -50,7 +51,9 @@ fn options_survive_reopening_and_hide_only_empty_or_disabled_sessions() -> io::R
     assert!(h.state().settings.agent_history.empty());
     assert!(h.query_by_label("Task 1").is_none());
     click(&mut h, "Codex");
-    click(&mut h, "Agent");
+    // The composer's agent menu has the same name.
+    h.get_by_role_and_label(Role::RadioButton, "Agent").click();
+    h.run_steps(3);
     click(&mut h, "Hide empty sessions");
     click(&mut h, "Created");
     h.key_press(eframe::egui::Key::Escape);

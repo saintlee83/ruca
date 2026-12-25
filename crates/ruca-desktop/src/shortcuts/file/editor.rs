@@ -197,6 +197,7 @@ impl Desktop {
                             .min_size(egui::vec2(0., height))
                             .font(theme::mono(13.)),
                     );
+                    controls::name(&text, "Keyboard shortcuts file");
                     if std::mem::take(&mut draft.focus) {
                         text.request_focus();
                     }

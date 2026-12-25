@@ -24,6 +24,7 @@ mod document;
 mod explorer;
 mod file_icons;
 mod find;
+mod focus;
 mod format;
 mod github_refresh;
 mod history;
@@ -3581,6 +3582,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        focus::begin(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
@@ -3832,6 +3834,7 @@ impl Desktop {
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -6082,9 +6085,15 @@ mod tests {
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
-        // The page reports on the machine and on the open workspace.
+        // The page reports on the machine and on the open workspace, once that was looked at.
         harness.get_by_label("Diagnostics");
-        harness.get_by_label_contains("available on the workspace volume");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let space = "available on the workspace volume";
+        while harness.query_by_label_contains(space).is_none() {
+            assert!(std::time::Instant::now() < until, "no diagnostics");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         harness.state_mut().settings_pane = settings::Pane::Agents;
         // The rows are below the texts of the page, and only what is in view can be clicked.
         harness.set_size(egui::vec2(1280.0, 1200.0));
@@ -10007,6 +10016,7 @@ mod tests {
             matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
         );
         harness.state_mut().prompt = None;
+        harness.run_steps(1);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());

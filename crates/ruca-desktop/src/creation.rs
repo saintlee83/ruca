@@ -158,7 +158,7 @@ impl Desktop {
                         CreationSource::Desktop,
                     )
                 }) {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not save its source: {error}"),
                     );
@@ -170,7 +170,7 @@ impl Desktop {
                     && let Err(error) =
                         store.attach_created_worktree(folder, &target, &workspace, &pin)
                 {
-                    toast::info(
+                    toast::warning(
                         &notices,
                         format!("Created worktree. Folder attachment failed: {error}"),
                     );
@@ -178,7 +178,7 @@ impl Desktop {
                 if let Err(error) =
                     source.link(&store, &target, &workspace, progress.checkout().as_ref())
                 {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not save the task link: {error}"),
                     );
@@ -186,7 +186,7 @@ impl Desktop {
                 if let Some(parent) = parent
                     && let Err(error) = store.set_parent(&target, &workspace.path, Some(&parent))
                 {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not set its parent: {error}"),
                     );
@@ -202,7 +202,7 @@ impl Desktop {
                         ..Default::default()
                     };
                     if let Err(error) = store.workspace_metadata(&target, &workspace, patch) {
-                        crate::toast::info(
+                        crate::toast::warning(
                             &notices,
                             format!("Workspace created. Could not save its details: {error}"),
                         );
