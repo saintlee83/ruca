@@ -400,6 +400,7 @@ impl Desktop {
             );
         }
         self.listings_stale = true;
+        self.rows_stale = true;
         // Seed the tab before selecting the workspace. Its first visit must
         // never trigger the startup shell, prompt execution or setup scripts.
         self.open_chat_draft_in_group(path.clone(), false)
@@ -451,6 +452,7 @@ impl Desktop {
                 {
                     self.workspaces = active;
                     self.archived = hidden;
+                    self.rows_stale |= self.rows_job.is_some();
                 }
                 outcome.result
             });

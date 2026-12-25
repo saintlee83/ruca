@@ -557,13 +557,7 @@ impl Desktop {
                     },
                     _ => continue,
                 };
-                let saved = self
-                    .store
-                    .workspace_metadata(&item.project, &item.workspace, patch);
-                match saved {
-                    Ok(_) => self.reload_metadata(&item.project),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+                self.save_notes(item.project.clone(), item.workspace.clone(), patch);
             }
         }
     }

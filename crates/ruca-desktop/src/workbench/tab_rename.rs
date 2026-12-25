@@ -253,9 +253,11 @@ impl Desktop {
                     self.error = Some("The file changed or closed during rename.".to_owned());
                     return;
                 }
-                if let Err(e) =
-                    self.change_entry(crate::sidebar::Prompt::Rename { path: file, name })
-                {
+                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename {
+                    workspace: path.clone(),
+                    path: file,
+                    name,
+                }) {
                     self.error = Some(e.to_string());
                     return;
                 }

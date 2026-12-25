@@ -2949,9 +2949,14 @@ impl Desktop {
             if path
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy() != name.trim())
+                && let Some(workspace) = self.workspace.clone()
             {
                 let name = name.trim().to_owned();
-                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename { path, name }) {
+                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename {
+                    workspace,
+                    path,
+                    name,
+                }) {
                     self.error = Some(e.to_string());
                 }
             }

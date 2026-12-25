@@ -319,7 +319,8 @@ mod tests {
         let good = fs::read(&list)?;
         fs::write(&list, b"broken")?;
         let workspace = h.state().workspace.clone().unwrap();
-        h.state_mut().add_project(&workspace);
+        let ctx = h.ctx.clone();
+        h.state_mut().add_project(&ctx, workspace);
         wait(&mut h, |h| h.state().catalog_recovery.unreadable());
         assert_eq!(h.state().projects.len(), 1);
         fs::write(&list, good)?;

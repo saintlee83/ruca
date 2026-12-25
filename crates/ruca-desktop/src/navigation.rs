@@ -388,7 +388,7 @@ impl Desktop {
             return;
         }
         match self.next.take().unwrap() {
-            Navigation::AddProject(path) => self.add_project(&path),
+            Navigation::AddProject(path) => self.add_project(ctx, path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, thread) => self.visit_activity(path, thread),
             Navigation::ChatActivity(path, ChatTarget::Conversation(id)) => {
@@ -531,6 +531,8 @@ impl Desktop {
     /// Resolve unsaved documents before launching a replacement. Leave this
     /// process only after the replacement was successfully started.
     fn restart(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+        // The replacement reads the catalog when it opens.
+        self.end_saves(crate::sidebar::END_LIMIT);
         if !cfg!(test) {
             std::process::Command::new(std::env::current_exe()?).spawn()?;
         }
