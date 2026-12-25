@@ -399,7 +399,7 @@ fn the_inventory_keeps_split_panes_distinct_and_end_only_targets_the_confirmed_i
     app.benches.insert(path.clone(), Tabs::new(vec![split], 0));
     // A workspace without a terminal costs nothing, however many there are.
     app.benches
-        .insert(root.path().join("quiet"), Tabs::new(vec![Tab::Browser], 0));
+        .insert(path.join("quiet"), Tabs::new(vec![Tab::Browser], 0));
     SEARCHES.set(0);
     let rows = app.resource_inventory();
     assert_eq!(rows.len(), 2);
