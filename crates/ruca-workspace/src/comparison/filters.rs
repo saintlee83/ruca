@@ -44,7 +44,8 @@ pub fn off(path: &Path, nested: bool) -> io::Result<Off> {
         true => git::root(path)?,
         false => None,
     };
-    let search = env::var_os("PATH").unwrap_or_default();
+    let search = git::search_path(path).or_else(|| env::var_os("PATH"));
+    let search = search.unwrap_or_default();
     filters.off(|program| {
         let root = root.as_deref();
         root.is_some_and(|root| installed(program, &search, root))

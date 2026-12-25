@@ -80,7 +80,9 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 pub use changes::{ChangeView, Changes, read_changes, read_changes_against};
-pub use git::{checkouts, create_worktree, output_within, workspaces};
+pub use git::{
+    checkouts, create_worktree, git_program, output_within, set_git_search_path, workspaces,
+};
 pub use import::{ImportReport, ProfileReport};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

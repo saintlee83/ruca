@@ -905,7 +905,7 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
 /// The branch to rebase onto, by name, and the commit it points at once its remote was fetched.
 fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = ruca_workspace::git_program(path)
             .arg("-C")
             .arg(path)
             .args(args)

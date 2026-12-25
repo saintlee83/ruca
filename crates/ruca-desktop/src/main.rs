@@ -3632,12 +3632,16 @@ impl Desktop {
             self.review.invalidate_worktree(path);
         }
         if workspace_changed {
-            self.review.invalidate();
-            self.blame.again();
-            self.refresh_pictures(ctx);
-            if let Some(explorer) = &mut self.explorer {
-                explorer.refresh();
-            }
+            self.read_again(ctx);
+        }
+    }
+
+    fn read_again(&mut self, ctx: &egui::Context) {
+        self.review.invalidate();
+        self.blame.again();
+        self.refresh_pictures(ctx);
+        if let Some(explorer) = &mut self.explorer {
+            explorer.refresh();
         }
     }
 
@@ -3786,6 +3790,8 @@ impl Desktop {
         self.sync_agent_hooks(ctx);
         if ruca_sessions::chat::shell_env::take_fresh() {
             self.find_agents();
+            // Git may have failed for the lack of a helper that it finds now.
+            self.read_again(ctx);
         }
         self.poll_sessions(ctx);
         self.poll_transcript_chat(ctx);

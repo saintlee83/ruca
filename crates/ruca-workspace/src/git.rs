@@ -1,13 +1,17 @@
 use std::{
-    ffi::OsStr,
+    env,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{PoisonError, RwLock},
     time::Duration,
 };
 
-use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
+use crate::{
+    Project, ProjectKind, Workspace, canonical_path, diagnostics::locate, directory, invalid,
+};
 mod fork;
 pub(crate) mod missing;
 
@@ -18,8 +22,38 @@ pub(super) enum Start<'a> {
     Fork(&'a Workspace, &'a crate::lineage::Checkout),
 }
 
+/// The PATH of the login shell, once it is known. An app started from the Finder or a launcher has
+/// a shorter one, without the helpers that the user's Git configuration names.
+static SEARCH_PATH: RwLock<Option<OsString>> = RwLock::new(None);
+
+pub fn set_git_search_path(path: OsString) {
+    *SEARCH_PATH.write().unwrap_or_else(PoisonError::into_inner) = Some(path);
+}
+
+/// The PATH for a Git that works in `path`. A folder of its repository could hold any program, and
+/// a relative one leads there.
+pub(crate) fn search_path(path: &Path) -> Option<OsString> {
+    let set = SEARCH_PATH.read().unwrap_or_else(PoisonError::into_inner);
+    let set = set.clone()?;
+    let path = canonical_path(path).unwrap_or_else(|_| path.to_owned());
+    let root = path.ancestors().find(|dir| dir.join(".git").exists());
+    let root = root.unwrap_or(&path);
+    let outside = |dir: &Path| canonical_path(dir).is_ok_and(|dir| !dir.starts_with(root));
+    env::join_paths(env::split_paths(&set).filter(|dir| dir.is_absolute() && outside(dir))).ok()
+}
+
+/// Git, to work in `path`. What it starts itself is looked for on the PATH that was set.
+pub fn git_program(path: &Path) -> Command {
+    let Some(search) = search_path(path) else {
+        return Command::new("git");
+    };
+    let mut command = Command::new(locate("git", &search).unwrap_or_else(|| "git".into()));
+    command.env("PATH", search);
+    command
+}
+
 pub(super) fn git(path: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = git_program(path);
     command
         .arg("-C")
         .arg(path)
