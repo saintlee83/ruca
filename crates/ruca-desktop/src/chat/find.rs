@@ -511,7 +511,11 @@ impl Find {
                     .disabled(),
             );
             measure.set_clip_rect(egui::Rect::EVERYTHING);
-            let origin = draw(&mut measure).rect.min;
+            // A screen reader would meet the text twice in this pass.
+            let ctx = ui.ctx();
+            ctx.accesskit_node_builder(layer.id, |node| node.set_hidden());
+            let drawn = ctx.with_accessibility_parent(layer.id, || draw(&mut measure));
+            let origin = drawn.rect.min;
             let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
             let rendered;
             let source = match body {
