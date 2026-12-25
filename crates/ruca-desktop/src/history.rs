@@ -62,12 +62,11 @@ impl GraphAction {
             GraphAction::Branch(name, commit) => {
                 change_branch(
                     &path,
-                    BranchAction::Create {
+                    BranchAction::CreateAndSwitch {
                         name: &name,
                         start: &commit,
                     },
                 )?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
                 Ok(format!("Created {name}."))
             }
             GraphAction::CherryPick(commit) => {

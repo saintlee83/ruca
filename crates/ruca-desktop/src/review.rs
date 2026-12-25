@@ -469,9 +469,9 @@ impl SwitchTo {
         let name = self.name();
         let mut done = format!("Switched to {name}.");
         match self {
-            Self::Local(_) => {}
+            Self::Local(_) => change_branch(path, BranchAction::Switch { name })?,
             Self::Track(_, start) => {
-                change_branch(path, BranchAction::Create { name, start })?;
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
             Self::New(_) => {
                 let head = GitInspect::History {
@@ -481,11 +481,11 @@ impl SwitchTo {
                 };
                 let log = inspect_git(path, head)?;
                 let start = log.text.split(' ').next().unwrap_or_default();
-                change_branch(path, BranchAction::Create { name, start })?;
                 done = format!("Created {name}.");
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
-        }
-        change_branch(path, BranchAction::Switch { name }).map(|_| done)
+        };
+        Ok(done)
     }
 }
 
@@ -3224,6 +3224,45 @@ esac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_branch_is_only_made_when_the_checkout_moves_to_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        };
+        let commit = |text: &str| {
+            std::fs::write(path.join("file"), text).unwrap();
+            assert!(git(&["add", "."]).0 && git(&["commit", "-qm", "step"]).0);
+        };
+        assert!(git(&["init", "-q", "-b", "main"]).0);
+        commit("base\n");
+        assert!(git(&["switch", "-qc", "side"]).0);
+        commit("side\n");
+        let side = git(&["rev-parse", "HEAD"]).1.trim().to_owned();
+        assert!(git(&["switch", "-q", "main"]).0);
+        std::fs::write(path.join("file"), "edited\n")?;
+        let track = SwitchTo::Track("tracked".into(), side);
+        assert!(track.switch(&path).is_err());
+        commit("main\n");
+        assert!(!git(&["merge", "side"]).0);
+        let new = SwitchTo::New("new".into());
+        assert!(new.switch(&path).is_err());
+        let names = || git(&["branch", "--format=%(refname:short)"]).1;
+        assert_eq!(names(), "main\nside\n");
+        assert!(git(&["merge", "--abort"]).0);
+        assert_eq!(new.switch(&path)?, "Created new.");
+        assert_eq!(track.switch(&path)?, "Switched to tracked.");
+        assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
 
     #[test]
     fn source_control_only_refreshes_details_for_a_new_successful_status() -> io::Result<()> {

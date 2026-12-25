@@ -144,6 +144,35 @@ fn staging_everything_leaves_the_project_s_shared_links_out() -> io::Result<()> 
 }
 
 #[test]
+fn a_refused_switch_leaves_no_new_branch_and_no_branch_is_taken_over() -> io::Result<()> {
+    let (_dir, repo, _store) = repository()?;
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("file"), "next\n")?;
+    git(&repo, &["commit", "-qam", "next"]);
+    fs::write(repo.join("file"), "edited\n")?;
+    let create = |name: &str| {
+        let start = base.trim();
+        change_branch(&repo, BranchAction::CreateAndSwitch { name, start })
+    };
+    let refused = create("side").unwrap_err().to_string();
+    assert!(refused.contains("would be overwritten"), "{refused}");
+    assert_eq!(
+        git(&repo, &["branch", "--format=%(refname:short)"]),
+        "main\n"
+    );
+    // The same name works once nothing is in the way.
+    git(&repo, &["restore", "file"]);
+    assert_eq!(create("side")?, base.trim());
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "side\n");
+    // A branch that was there keeps its commits.
+    let main = git(&repo, &["rev-parse", "main"]);
+    let refused = create("main").unwrap_err().to_string();
+    assert!(refused.contains("already exists"), "{refused}");
+    assert_eq!(git(&repo, &["rev-parse", "main"]), main);
+    Ok(())
+}
+
+#[test]
 fn unmerged_paths_have_the_letters_git_status_gives_them() -> io::Result<()> {
     let (_dir, repo, _store) = repository()?;
     let names = ["both", "ours gone", "theirs-gone", "moved"];
