@@ -94,11 +94,12 @@ fn read_bytes(file: impl Read) -> io::Result<Vec<u8>> {
 /// The bytes of a regular file no larger than `limit`, for a viewer.
 pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    regular_file(root, path, false)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::Error::other("This file is too large to show."));
+    // A preview asks again on every frame: a file known to be too large is not read for it.
+    if file.metadata()?.len() <= limit as u64 {
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() <= limit {
+            return Ok(bytes);
+        }
     }
     Ok(bytes)
 }
