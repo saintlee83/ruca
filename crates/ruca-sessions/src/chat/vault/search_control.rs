@@ -56,7 +56,8 @@ pub(super) fn status(db: &Connection) -> io::Result<Value> {
         }
         due = db
             .query_row(
-                "SELECT count(DISTINCT chat) FROM turns JOIN chat_search_dirty ON number=turn",
+                "SELECT count(DISTINCT chat) FROM turns JOIN chat_search_dirty ON number=turn
+                 WHERE chat IN (SELECT id FROM chats)",
                 [],
                 |r| r.get(0),
             )
@@ -64,7 +65,7 @@ pub(super) fn status(db: &Connection) -> io::Result<Value> {
     } else if enabled {
         due = db
             .query_row(
-                "SELECT count(DISTINCT chat) FROM turns WHERE chat!=''",
+                "SELECT count(DISTINCT chat) FROM turns WHERE chat IN (SELECT id FROM chats)",
                 [],
                 |r| r.get(0),
             )

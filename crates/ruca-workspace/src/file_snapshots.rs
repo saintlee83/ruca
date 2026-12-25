@@ -22,8 +22,10 @@ use std::{
 use uuid::Uuid;
 
 mod access;
+mod listed;
 mod restore;
 use access::Rights;
+pub use listed::{Changed, Does, Listed};
 pub use restore::Restored;
 
 /// A larger file is neither kept nor touched.
@@ -72,9 +74,13 @@ struct Change {
 /// What putting a snapshot back does to the files as they are now.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    /// All files as they are now.
+    /// All files as they are now, what is there but was not kept, and the permissions.
     now: String,
+    left_now: Vec<u8>,
+    modes_now: Vec<u8>,
     changes: Vec<Change>,
+    /// The changes as the user is shown them.
+    pub files: Vec<Listed>,
     /// The permissions of the snapshot. An older one has none.
     modes: Option<Vec<u8>>,
     /// Files of the snapshot that can't be put back: too large by now, behind a link, in a
@@ -95,8 +101,9 @@ impl Plan {
         self.changes.iter().filter(|c| c.then.is_none()).count()
     }
 
+    /// Whether both do the same to the same files. What the others are like is no matter.
     fn same(&self, other: &Self) -> bool {
-        (&self.now, &self.changes) == (&other.now, &other.changes)
+        self.changes == other.changes
     }
 }
 
@@ -211,6 +218,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What Git names an object of this size by, up to its content. The name is as long as `id`.
+fn naming(id: &str, kind: &str, size: u64) -> ring::digest::Context {
+    let mut digest = ring::digest::Context::new(if id.len() == 40 {
+        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+    } else {
+        &ring::digest::SHA256
+    });
+    digest.update(format!("{kind} {size}\0").as_bytes());
+    digest
+}
+
 /// An object as `cat-file --batch` gives it. Git does not look whether its content belongs to its
 /// name, and an agent can replace what the user's repository lends.
 struct Object<'a, R> {
@@ -228,16 +246,10 @@ impl<'a, R: BufRead> Object<'a, R> {
             .strip_prefix(&format!("{id} {kind} "))
             .and_then(|size| size.parse::<u64>().ok())
             .ok_or_else(|| invalid(GONE))?;
-        let mut digest = ring::digest::Context::new(if id.len() == 40 {
-            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
-        } else {
-            &ring::digest::SHA256
-        });
-        digest.update(format!("{kind} {size}\0").as_bytes());
         Ok(Self {
             from: from.take(size),
             id,
-            digest,
+            digest: naming(id, kind, size),
         })
     }
 
@@ -287,6 +299,17 @@ fn lock(place: &Path, until: Instant) -> io::Result<File> {
             Err(fs::TryLockError::WouldBlock) => return Err(ErrorKind::TimedOut.into()),
         }
     }
+}
+
+/// See [`Listed::touched`].
+fn touched(dir: &Dir, path: &[u8]) -> Option<[u64; 2]> {
+    use cap_std::fs::MetadataExt as _;
+    let meta = dir.symlink_metadata(local(path)).ok()?;
+    let ms = |s: i64, ns: i64| s.max(0) as u64 * 1000 + ns as u64 / 1_000_000;
+    Some([
+        ms(meta.mtime(), meta.mtime_nsec()),
+        ms(meta.ctime(), meta.ctime_nsec()),
+    ])
 }
 
 /// Opens the folder that a canonical path names: one with a link in it leads elsewhere by now.
@@ -817,15 +840,40 @@ impl Snapshots {
                 left.insert(path.to_vec());
             }
         }
-        let list = joined(left.iter().map(Vec::as_slice));
-        let left = self.line(&["hash-object", "-w", "--stdin"], &list)?;
-        let modes = self.line(&["hash-object", "-w", "--stdin"], &modes)?;
-        let all = format!(
-            "040000 tree {files}\tfiles\0100644 blob {left}\tleft\0100644 blob {modes}\tmodes\0"
-        );
+        let left = joined(left.iter().map(Vec::as_slice));
+        self.name(name, &files, &[("left", &left), ("modes", &modes)])
+    }
+
+    /// Keeps a tree of files under this name, with what else is known of them.
+    fn name(&self, name: Uuid, files: &str, parts: &[(&str, &[u8])]) -> io::Result<()> {
+        let mut all = format!("040000 tree {files}\tfiles\0");
+        for (part, content) in parts {
+            let id = self.line(&["hash-object", "-w", "--stdin"], content)?;
+            all += &format!("100644 blob {id}\t{part}\0");
+        }
         let all = self.line(&["mktree", "-z"], all.as_bytes())?;
         self.ask(&["update-ref", &format!("{REFS}{name}"), &all], &[])?;
         Ok(())
+    }
+
+    /// Keeps the files as they were before `now` was carried out, for an undo of that alone:
+    /// `after` has the paths it changes, each with the content it gives them.
+    fn keep_before(&self, name: Uuid, now: &Plan) -> io::Result<()> {
+        let mut after = vec![];
+        for change in &now.changes {
+            if let Some((_, id)) = &change.then {
+                after.extend(id.bytes());
+            }
+            after.push(b'\t');
+            after.extend(&change.path);
+            after.push(0);
+        }
+        let parts: [(&str, &[u8]); 3] = [
+            ("left", &now.left_now),
+            ("modes", &now.modes_now),
+            ("after", &after),
+        ];
+        self.name(name, &now.now, &parts)
     }
 
     /// What putting this snapshot back would do now.
@@ -850,12 +898,21 @@ impl Snapshots {
         let before_left: BTreeSet<Vec<u8>> = paths(&before_left).map(<[u8]>::to_vec).collect();
         let modes = kept.contains_key(b"modes".as_slice());
         let modes = modes.then(|| list(b"modes").map_err(gone)).transpose()?;
+        let after = kept.contains_key(b"after".as_slice());
+        let after = after.then(|| list(b"after").map_err(gone)).transpose()?;
+        let after: Option<BTreeMap<&[u8], &[u8]>> = after.as_deref().map(|list| {
+            let entries = paths(list).filter_map(|entry| {
+                let tab = entry.iter().position(|b| *b == b'\t')?;
+                Some((&entry[tab + 1..], &entry[..tab]))
+            });
+            entries.collect()
+        });
         let files: BTreeMap<&[u8], &Content> = kept
             .iter()
             .filter_map(|(path, content)| Some((path.strip_prefix(b"files/")?, content)))
             .collect();
         let had = joined(files.keys().copied());
-        let (now, now_left, _) = self.keep(&had)?;
+        let (now, now_left, modes_now) = self.keep(&had)?;
         let index = self.ask(&["ls-files", "--stage", "-z"], &[])?;
         let index: BTreeMap<&[u8], Content> = paths(&index)
             .map(|entry| {
@@ -870,6 +927,7 @@ impl Snapshots {
         let all: BTreeSet<&[u8]> = index.keys().chain(files.keys()).copied().collect();
         let mut changes: Vec<Change> = all
             .into_iter()
+            .filter(|path| after.as_ref().is_none_or(|after| after.contains_key(path)))
             .filter(|path| index.get(path) != files.get(path).copied())
             .map(|path| Change {
                 path: path.to_vec(),
@@ -919,8 +977,24 @@ impl Snapshots {
             }),
             Err(_) => None,
         };
+        let listed = changes.iter().map(|c| Listed {
+            path: String::from_utf8_lossy(&c.path).into_owned(),
+            does: match (&c.now, &c.then) {
+                (_, None) => Does::Deleted,
+                (None, _) => Does::BroughtBack,
+                _ => Does::PutBack,
+            },
+            touched: c.now.as_ref().and_then(|_| touched(dir, &c.path)),
+            foreign: after.as_ref().is_some_and(|after| {
+                let now = c.now.as_ref().map_or(&[][..], |(_, id)| id.as_bytes());
+                after.get(c.path.as_slice()) != Some(&now)
+            }),
+        });
         Ok(Plan {
             now,
+            left_now: joined(now_left.iter().map(Vec::as_slice)),
+            modes_now,
+            files: listed.collect(),
             changes,
             modes,
             left,

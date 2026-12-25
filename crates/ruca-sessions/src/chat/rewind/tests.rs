@@ -64,6 +64,39 @@ impl Fixture {
         Ok((number, session))
     }
 
+    /// Goes back to before a turn, with no way to undo it.
+    pub fn back_for_good(&self, chat: Uuid, turn: u64) -> io::Result<()> {
+        self.chats.rewind(&self.chats.review_rewind(chat, turn)?)?;
+        end(&self.chats.db, &chat.to_string())?;
+        self.chats.tidy_files();
+        Ok(())
+    }
+
+    /// Everything in the chat database, a line for each row.
+    pub fn dump(&self) -> Vec<String> {
+        let names = "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name";
+        let mut names = self.chats.db.prepare(names).unwrap();
+        let names = names.query_map([], |r| r.get(0)).unwrap();
+        let names: Vec<String> = names.collect::<Result<_, _>>().unwrap();
+        let mut rows = vec![];
+        for table in names {
+            let mut all = (self.chats.db)
+                .prepare(&format!("SELECT * FROM {table}"))
+                .unwrap();
+            let columns = all.column_count();
+            let mut all = all.query([]).unwrap();
+            while let Some(row) = all.next().unwrap() {
+                let of = |at| row.get::<_, rusqlite::types::Value>(at).unwrap();
+                rows.push(format!(
+                    "{table} {:?}",
+                    (0..columns).map(of).collect::<Vec<_>>()
+                ));
+            }
+        }
+        rows.sort();
+        rows
+    }
+
     pub fn picture(&self) -> io::Result<Uuid> {
         super::super::attachments::store(&self.chats.db, self.chat, "a.png", b"not empty")
     }
@@ -155,7 +188,7 @@ fn a_new_table_about_turns_goes_or_is_listed_as_staying() {
 }
 
 #[test]
-fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result<()> {
+fn all_that_belongs_to_the_turns_comes_back_or_goes_with_them_and_nothing_else() -> io::Result<()> {
     let f = Fixture::new()?;
     let (chats, chat) = (&f.chats, f.chat);
     let other = chats.create(f.root.path(), Provider::Claude)?;
@@ -207,7 +240,25 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
             "INSERT INTO chat_context_clears VALUES(?,?,'v',?)",
             params![item, of, turn],
         );
+        f.sql(
+            "INSERT INTO chat_file_snapshots(session) VALUES(?)",
+            [&session],
+        );
+        f.sql(
+            "INSERT INTO chat_tool_outputs VALUES(?,'a',3,0,'all','')",
+            [&session],
+        );
     }
+    chats.db.execute_batch("CREATE TABLE chat_context_usage(chat TEXT PRIMARY KEY,used INTEGER,window INTEGER,model TEXT,picked TEXT)").unwrap();
+    f.sql(
+        "INSERT INTO chat_context_usage VALUES(?,9,99,'m','p')",
+        [chat.to_string()],
+    );
+    // It is a fork, and that came along up to the third turn.
+    f.sql(
+        "INSERT INTO chat_forks VALUES(?,?,?)",
+        params![chat.to_string(), other.to_string(), three.0],
+    );
     f.sql("INSERT INTO chat_plans(id) VALUES(?)", [chat.to_string()]);
     f.sql(
         "INSERT INTO chat_prompt_cache VALUES(?,1,?)",
@@ -225,8 +276,22 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
     );
     // The context was cleared just before, so there is nothing to fork.
     assert!(shown.starts_over());
+    let before = f.dump();
     chats.rewind(&shown)?;
+    let undo = chats.rewind_undo(chat)?.unwrap();
+    assert_eq!(
+        (undo.prompt.as_str(), &undo.images[..]),
+        ("two", &[returned][..])
+    );
+    assert_eq!(chats.undo_rewind(&undo, None)?, None);
+    let after = f.dump();
+    let gone: Vec<_> = before.iter().filter(|row| !after.contains(row)).collect();
+    let new: Vec<_> = after.iter().filter(|row| !before.contains(row)).collect();
+    assert!(gone.is_empty() && new.is_empty(), "{gone:#?} {new:#?}");
+    assert_eq!(chats.rewind_undo(chat)?, None);
 
+    let shown = chats.review_rewind(chat, two.0)?;
+    f.back_for_good(chat, shown.turn)?;
     let left = chats.history(chat, None, 9)?;
     assert_eq!((left.len(), left[0].number), (1, one.0));
     assert_eq!(chats.history(other, None, 9)?.len(), 1);

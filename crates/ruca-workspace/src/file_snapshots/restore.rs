@@ -44,7 +44,46 @@ fn way(dir: &Dir, path: &[u8]) -> io::Result<Vec<Dir>> {
     Ok(way)
 }
 
-fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
+/// Fails if something else is in the place of this file than what its change takes away: what
+/// somebody writes while the others are replaced is in no list and in no copy. Where nothing is,
+/// nothing can be lost.
+// shortcut: a program that writes between this and the rename or deletion goes unseen, exchange
+// the two files and look at the old one if that is ever reported.
+fn check(at: &Dir, change: &Change) -> io::Result<()> {
+    let name = name(&change.path);
+    let meta = match at.symlink_metadata(name) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        meta => meta?,
+    };
+    let content = match &change.now {
+        Some((kind, _)) if meta.is_symlink() && kind == LINK => {
+            use std::os::unix::ffi::OsStringExt;
+            Some(at.read_link_contents(name)?.into_os_string().into_vec())
+        }
+        Some((kind, _)) if meta.is_file() && kind != LINK => {
+            let mut content = vec![];
+            let file = access::open(at, name)?;
+            file.take(FILE_LIMIT + 1).read_to_end(&mut content)?;
+            Some(content)
+        }
+        _ => None,
+    };
+    let same = content
+        .zip(change.now.as_ref())
+        .is_some_and(|(content, (_, id))| {
+            let mut digest = naming(id, "blob", content.len() as u64);
+            digest.update(&content);
+            hex(digest.finish().as_ref()) == *id
+        });
+    if same {
+        Ok(())
+    } else {
+        Err(invalid("somebody changed it at this moment"))
+    }
+}
+
+fn delete(dir: &Dir, change: &Change) -> io::Result<()> {
+    let path = &change.path;
     let mut way = match way(dir, path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         way => way?,
@@ -54,11 +93,17 @@ fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
     if at.symlink_metadata(name_in).is_ok_and(|meta| meta.is_dir()) {
         return Ok(());
     }
+    check(at, change)?;
     match at.remove_file(name_in) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => (),
     }
-    // Git knows no empty folders. One that holds something stays.
+    leave(&mut way, path);
+    Ok(())
+}
+
+/// Git knows no empty folders. One that holds something stays.
+fn leave(way: &mut Vec<Dir>, path: &[u8]) {
     let mut folders: Vec<_> = parents(path).collect();
     while let Some(folder) = folders.pop() {
         way.pop();
@@ -66,7 +111,6 @@ fn delete(dir: &Dir, path: &[u8]) -> io::Result<()> {
             break;
         }
     }
-    Ok(())
 }
 
 /// A new file that nobody else can read until it gets its own permissions.
@@ -130,8 +174,9 @@ fn enter(dir: &Dir, path: &[u8], from: &Path) -> io::Result<(Dir, u32)> {
 const LOOKUP: Duration = Duration::from_secs(5);
 
 /// Puts the file, or link, that is below `from` in its place, whole or not at all.
-fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
-    let (dir, allowed) = enter(dir, path, from)?;
+fn put(top: &Dir, change: &Change, kind: &str, from: &Path) -> io::Result<()> {
+    let path = &change.path;
+    let (dir, allowed) = enter(top, path, from)?;
     let from = &from.join(local(path));
     let at = name(path);
     if dir.symlink_metadata(at).is_ok_and(|meta| meta.is_dir()) {
@@ -154,35 +199,46 @@ fn put(dir: &Dir, path: &[u8], kind: &str, from: &Path) -> io::Result<()> {
             rights.mode &= allowed;
             rights.give(&to)?;
         }
+        check(&dir, change)?;
         dir.rename(&new, &dir, at)
     })();
     if written.is_err() {
         let _ = dir.remove_file(&new);
+        if let Ok(mut way) = way(top, path) {
+            leave(&mut way, path);
+        }
     }
     written
 }
 
-/// Deletes first, since a file can be where a folder was.
-fn apply(dir: &Dir, changes: &[Change], from: &Path, all: bool) -> io::Result<()> {
-    let mut failed = Ok(());
-    for puts in [false, true] {
-        for change in changes.iter().filter(|c| c.then.is_some() == puts) {
-            let done = match &change.then {
-                None => delete(dir, &change.path),
-                Some((kind, _)) => put(dir, &change.path, kind, from),
-            };
-            if let Err(e) = done
-                && failed.is_ok()
-            {
-                let path = String::from_utf8_lossy(&change.path);
-                failed = Err(io::Error::new(e.kind(), format!("{path}: {e}")));
-                if !all {
-                    return failed;
-                }
-            }
+/// Deletes first, since a file can be where a folder was. Gives the changes that were made, and the
+/// first failure. After that one it only goes on if `all` are to be tried.
+pub(super) fn apply(
+    dir: &Dir,
+    mut changes: Vec<Change>,
+    from: &Path,
+    all: bool,
+) -> (Vec<Change>, io::Result<()>) {
+    changes.sort_by_key(|change| change.then.is_some());
+    let (mut made, mut failed) = (vec![], Ok(()));
+    for change in changes {
+        let done = match &change.then {
+            None => delete(dir, &change),
+            Some((kind, _)) => put(dir, &change, kind, from),
+        };
+        let Err(e) = done else {
+            made.push(change);
+            continue;
+        };
+        if failed.is_ok() {
+            let path = String::from_utf8_lossy(&change.path);
+            failed = Err(io::Error::new(e.kind(), format!("{path}: {e}")));
+        }
+        if !all {
+            break;
         }
     }
-    failed
+    (made, failed)
 }
 
 /// The files are back. Until this is finished, they can still be as they were before.
@@ -193,7 +249,8 @@ pub struct Restored<'a> {
 }
 
 impl Restored<'_> {
-    /// Leaves the files as they were before the snapshot was put back.
+    /// Leaves the files as they were before the snapshot was put back. One that somebody changed
+    /// since stays as it is.
     pub fn undo(self) -> io::Result<()> {
         let back: Vec<_> = self
             .changes
@@ -204,12 +261,12 @@ impl Restored<'_> {
                 then: c.now,
             })
             .collect();
-        match apply(&self.snapshots.dir, &back, &self.before, true) {
-            Ok(()) => {
+        match apply(&self.snapshots.dir, back, &self.before, true) {
+            (_, Ok(())) => {
                 let _ = fs::remove_dir_all(&self.before);
                 Ok(())
             }
-            Err(e) => Err(io::Error::other(format!(
+            (_, Err(e)) => Err(io::Error::other(format!(
                 "Not all files could be put back as they were ({e}). Copies of them are in {}.",
                 self.before.display()
             ))),
@@ -344,8 +401,14 @@ impl Snapshots {
         Ok(())
     }
 
-    /// Puts the snapshot back as `shown`, all of it or nothing.
-    pub fn restore(&self, name: Uuid, shown: &Plan) -> io::Result<Restored<'_>> {
+    /// Puts the snapshot back as `shown`, all of it or nothing. With `undo`, the files as they are
+    /// before stay under that name: putting it back changes only those files again.
+    pub fn restore(
+        &self,
+        name: Uuid,
+        shown: &Plan,
+        undo: Option<Uuid>,
+    ) -> io::Result<Restored<'_>> {
         let dir = &self.dir;
         let staged = self.place.join("staged");
         match fs::remove_dir_all(&staged) {
@@ -365,12 +428,12 @@ impl Snapshots {
             self.copy(dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.
-        let same = self.plan(name).map(|now| now.same(shown));
-        let ready = match same {
-            Ok(false) => Err(invalid(
-                "The files in this workspace changed since you were asked. Nothing was changed. Choose Rewind to here again to see what it would do now.",
-            )),
-            Ok(true) => ready,
+        let ready = match self.plan(name) {
+            Ok(now) if !now.same(shown) => Err(io::Error::other(Changed)),
+            Ok(now) => ready.and_then(|()| match undo {
+                Some(undo) => self.keep_before(undo, &now),
+                None => Ok(()),
+            }),
             Err(e) => Err(e),
         };
         if let Err(e) = ready {
@@ -378,11 +441,11 @@ impl Snapshots {
             let _ = fs::remove_dir_all(&staged);
             return Err(e);
         }
-        let applied = apply(dir, &shown.changes, &staged, false);
+        let (changes, applied) = apply(dir, shown.changes.clone(), &staged, false);
         let _ = fs::remove_dir_all(&staged);
         let restored = Restored {
             snapshots: self,
-            changes: shown.changes.clone(),
+            changes,
             before,
         };
         let Err(e) = applied else {

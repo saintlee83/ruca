@@ -784,6 +784,7 @@ impl Chat {
             self.thread = chats.thread(id)?;
             self.rewind.offered = chats.rewinds(id)?;
             self.rewind.fork = chats.pending_fork(id)?.is_some();
+            self.rewind.undo.offer(chats.rewind_undo(id)?);
             self.fork.from = chats.forked_from(id)?;
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
@@ -1354,7 +1355,7 @@ impl Chat {
         let mut continue_turn = false;
         let mut open_find = false;
         let mut reply_to = None;
-        let mut rewind_to = None;
+        let (mut rewind_to, mut undo_rewind) = (None, false);
         let (mut fork_from, mut open_original) = (None, false);
         let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
@@ -1409,6 +1410,8 @@ impl Chat {
                             editable && !active,
                             self.behavior.continue_limits,
                         );
+                        let can = can_rewind == Some(true);
+                        undo_rewind = self.rewind.undo.row(ui, self.current, can);
                     }
                     let mut text = plan::Text {
                         cache: &mut self.markdown,
@@ -2891,6 +2894,9 @@ impl Chat {
         }
         if let Some(turn) = rewind_to {
             self.ask_rewind(ui.ctx(), sessions, turn);
+        }
+        if undo_rewind {
+            self.ask_undo(ui.ctx(), sessions);
         }
         if open_find {
             self.open_find();

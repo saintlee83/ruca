@@ -197,17 +197,17 @@ fn a_fork_has_pictures_and_files_of_its_own() -> io::Result<()> {
         assert_eq!(granted(chat), [rule(folder(&first.path).parent().unwrap())]);
     }
     let again = chats.fork(fork, turn.number)?;
-    chats.rewind(&chats.review_rewind(chat, one.0)?)?;
+    f.back_for_good(chat, one.0)?;
     assert!(chats.attachments(chat)?.is_empty());
     for id in shown {
         chats.verified_attachment(fork, id, 9)?;
     }
     assert!(Path::new(&first.path).exists());
-    chats.rewind(&chats.review_rewind(fork, turn.number)?)?;
+    f.back_for_good(fork, turn.number)?;
     assert!(Path::new(&first.path).exists() && !Path::new(&own.path).exists());
     assert_eq!(granted(again).len(), 3);
     let turn = chats.history(again, None, 1)?[0].number;
-    chats.rewind(&chats.review_rewind(again, turn)?)?;
+    f.back_for_good(again, turn)?;
     assert!(!Path::new(&first.path).exists() && !Path::new(&steered.path).exists());
     assert_eq!(f.count("SELECT count(*) FROM chat_fork_files"), 0);
     Ok(())
@@ -363,7 +363,7 @@ fn a_fork_shows_the_outputs_of_tools_also_once_the_chat_is_taken_back() -> io::R
     };
     let kept = |table: &str| f.count(&format!("SELECT count(*) FROM {table}"));
     let end = |chat: Uuid| Ok::<_, io::Error>(chats.history(chat, None, 1)?[0].number);
-    let back = |chat: Uuid| chats.rewind(&chats.review_rewind(chat, end(chat)?)?);
+    let back = |chat: Uuid| f.back_for_good(chat, end(chat)?);
     let fork = chats.fork(chat, last)?;
     let again = chats.fork(fork, end(fork)?)?;
     // They take their room once.
@@ -465,7 +465,7 @@ fn a_new_message_is_not_taken_for_one_that_came_along() -> io::Result<()> {
     // As when an import with later turns is removed, whose numbers SQLite gives out again.
     let import = chats.create(f.root.path(), Provider::Claude)?;
     f.turn(import, "old", &[])?;
-    chats.rewind(&chats.review_rewind(fork, copied)?)?;
+    f.back_for_good(fork, copied)?;
     f.sql("DELETE FROM turns WHERE chat=?", [import.to_string()]);
     let new = f.turn(fork, "new", &[])?;
     assert_eq!(new.0, copied);

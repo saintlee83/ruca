@@ -516,7 +516,8 @@ impl Chats {
         let used: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=?1
-                 UNION ALL SELECT 1 FROM chat_prompts WHERE chat=?1)",
+                 UNION ALL SELECT 1 FROM chat_prompts WHERE chat=?1
+                 UNION ALL SELECT 1 FROM chat_rewind_undos WHERE of_chat=?1)",
                 [&id],
                 |r| r.get(0),
             )
@@ -612,7 +613,7 @@ impl Chats {
             .db
             .prepare(&format!(
                 "SELECT chat,state,finished FROM turns t
-                 WHERE finished>? AND NOT {} ORDER BY finished",
+                 WHERE finished>? AND NOT {} AND chat IN (SELECT id FROM chats) ORDER BY finished",
                 rewind::COPIED
             ))
             .map_err(db_err)?;
@@ -1099,6 +1100,8 @@ pub(super) fn run_turn_if_requested() -> bool {
         let scrub = bots::own_tools::launch::scrub;
         // Without one the turn goes ahead, and Rewind says that there is none.
         let _ = chats.snapshot_files(sid);
+        // Before the agent could find the files of messages that it does not know any more.
+        let _ = chats.tidy_undos();
         let result = chats
             .run_provider(sid)
             .map_err(|e| io::Error::new(e.kind(), scrub(&e.to_string())));
