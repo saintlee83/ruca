@@ -970,16 +970,20 @@ impl Chat {
         {
             self.updated = None;
         }
+        let mut fresh = false;
         if self
             .updated
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
         {
             self.updated = Some(Instant::now());
+            fresh = true;
             if let Err(e) = self.load(sessions, cwd) {
                 self.queue_state = Default::default();
                 self.error = Some(e.to_string());
             }
         }
+        self.subagents
+            .refresh(ui.ctx(), sessions, self.current, fresh);
         // Neither a bot nor a goal takes attachments, nor does a chat that can no longer be
         // written to: a long paste goes back into the draft.
         if self.bot.is_some() || self.goal_mode || self.documents.homeless() {
@@ -2111,7 +2115,7 @@ impl Chat {
                     area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
-                let dock = subagents::dock::running(&self.turns, &self.subagents);
+                let dock = subagents::dock::rows(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
                     let origin = ui.max_rect().top();
@@ -2588,6 +2592,14 @@ impl Chat {
                     geometry
                 });
                 subagents::dock::show(ui, dock, shown.inner_rect, &mut self.subagents);
+                if let Some(chat) = self.subagents.chat.take() {
+                    self.bot_cards.open = Some(chat);
+                }
+                if let Some(turn) = self.subagents.leads_to()
+                    && !(self.turns.iter()).any(|t| t.number == turn && is_active(t))
+                {
+                    self.unfolded.insert(turn);
+                }
                 if self.transcript.finish(
                     ui,
                     sessions,
@@ -2603,6 +2615,13 @@ impl Chat {
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
             });
+        if let Some(turn) = self.subagents.leads_to()
+            && !self.turns.iter().any(|t| t.number == turn)
+        {
+            self.before = Some(turn.saturating_add(1));
+            self.transcript.reset();
+            self.updated = None;
+        }
 
         self.pictures.finish(ui);
 
@@ -2630,7 +2649,10 @@ impl Chat {
             self.error = Some(e.to_string());
         }
         if let Some(id) = self.current
-            && let Err(error) = self.subagents.stop(sessions, id)
+            && let Err(error) =
+                self.subagents
+                    .stop(sessions, id)
+                    .and(self.subagents.clear(ui.ctx(), sessions, id))
         {
             self.error = Some(error.to_string());
         }
@@ -3078,6 +3100,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
         "Ran" | "Monitor" => Icon::Terminal,
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
+        "Workflow" => Icon::Bot,
         ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
         _ => Icon::File,
     };
