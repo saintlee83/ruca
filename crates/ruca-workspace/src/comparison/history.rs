@@ -315,8 +315,12 @@ pub fn details(worktree: &Path, id: &str) -> io::Result<Details> {
 
 pub fn patch(worktree: &Path, id: &str) -> io::Result<Changes> {
     let path = root(worktree)?;
-    complete_patch(diff(&path, &metadata(&path, id)?, &["--patch"]))
-        .map_err(|_| invalid("This commit's patch is unavailable locally."))
+    complete_patch(diff(
+        &path,
+        &metadata(&path, id)?,
+        &["--patch", "--full-index"],
+    ))
+    .map_err(|_| invalid("This commit's patch is unavailable locally."))
 }
 
 pub(super) fn file_patch(path: &Path, id: &str) -> io::Result<Command> {
