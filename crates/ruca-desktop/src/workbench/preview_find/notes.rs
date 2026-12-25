@@ -1,6 +1,6 @@
 //! Markdown annotations use a displayed excerpt and an original-file block.
 //! The preview keeps its native links, clipboard and text selection handlers.
-use super::{CommonMarkCache, Content, Id, Key, Modifiers, Ui, egui, layout, markdown};
+use super::{CommonMarkCache, Content, Id, Key, Modifiers, Page, Ui, egui, layout, markdown};
 use crate::diff::{Note, NoteDraft};
 use crate::workbench::markdown_notes;
 use egui::{Event, Galley, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
@@ -52,12 +52,13 @@ struct Map {
 impl Map {
     fn measure(
         ui: &Ui,
-        id: Id,
+        page: Page,
         cache: &mut CommonMarkCache,
         content: &Content<'_>,
         bounds: Rect,
     ) -> Option<Self> {
-        let (geometry, list) = layout::measure(ui, id.with("notes"), cache, content, bounds);
+        let notes = page.id.with("notes");
+        let (geometry, list) = layout::measure(ui, notes, cache, content, bounds, page);
         if ui.ctx().will_discard() {
             return None;
         }
@@ -67,7 +68,9 @@ impl Map {
         // or swallowed line breaks, and section-local reference definitions
         // can add invisible lines. Neither may change source coordinates.
         let (_, body) = markdown::split_front_matter(content.source);
-        let Projection { blocks, labels } = Projection::new(body, content.first_line);
+        let open = markdown::page::open_sections(ui.ctx(), page.id);
+        let open = |section, asked| page.unfold || open(section, asked);
+        let Projection { blocks, labels } = Projection::new(body, content.first_line, open);
         let mut labels = labels.into_iter();
         let mut runs = vec![];
         let mut controls = vec![];
@@ -346,12 +349,13 @@ impl Content<'_> {
     pub(super) fn annotate(
         &self,
         ui: &mut Ui,
-        id: Id,
+        page: Page,
         shortcut: bool,
         cache: &mut CommonMarkCache,
         bounds: Rect,
         geometry: &markdown::Geometry,
     ) -> Option<Note> {
+        let id = page.id;
         // Only one preview owns a user selection.
         let key = Id::new("focused-markdown-annotation");
         let frame = ui.ctx().cumulative_frame_nr();
@@ -385,6 +389,7 @@ impl Content<'_> {
             let stamp = Id::new((
                 document,
                 self.text,
+                (page.unfold, markdown::page::sections_stamp(ui.ctx(), id)),
                 bounds.width().to_bits(),
                 ui.min_rect().height().round().to_bits(),
                 ui.ctx().pixels_per_point().to_bits(),
@@ -398,7 +403,7 @@ impl Content<'_> {
             });
             let map = cached.unwrap_or_else(|| {
                 state.hover = None;
-                Map::measure(ui, id, cache, self, bounds).map(Arc::new)
+                Map::measure(ui, page, cache, self, bounds).map(Arc::new)
             });
             if !ui.ctx().will_discard() {
                 ui.memory_mut(|m| m.caches.cache::<ActiveMap>().set((), (stamp, map.clone())));
@@ -460,7 +465,7 @@ fn preview_note_mismatches_do_not_shift_duplicate_labels_to_another_block() {
                 };
                 let measured = Map::measure(
                     ui,
-                    Id::new(index),
+                    content.page(Id::new(index), false),
                     &mut cache,
                     &content,
                     ui.available_rect_before_wrap(),

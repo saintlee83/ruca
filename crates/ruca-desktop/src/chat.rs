@@ -49,7 +49,7 @@ pub(crate) mod mentions;
 mod message;
 pub(crate) use message::{
     FileAction, links::external as web_link, links::resolve as file_link,
-    links::resolve_from as file_link_from,
+    links::resolve_from as file_link_from, open_link,
 };
 pub(crate) mod claude_choice;
 pub(crate) mod model_choice;

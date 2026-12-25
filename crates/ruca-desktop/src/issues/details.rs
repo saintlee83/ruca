@@ -4,7 +4,7 @@
 use super::{Issue, Job, Start, controls, images::Images, people, start, theme};
 use crate::{icons::Icon, toast};
 use eframe::egui::{self, RichText, Ui};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     issues::{COMMENTS_PER_PAGE, Operation, Remote},
@@ -768,9 +768,7 @@ fn comment_card(ui: &mut Ui, markdown: &mut CommonMarkCache, comment: &Value) {
 }
 
 fn render(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &str) {
-    CommonMarkViewer::new()
-        .explicit_image_uri_scheme(true)
-        .show(ui, markdown, body);
+    crate::markdown::text(ui, markdown, body);
 }
 
 #[cfg(test)]

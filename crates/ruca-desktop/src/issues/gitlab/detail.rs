@@ -183,11 +183,7 @@ impl Details {
                             ui.weak("No description.");
                         }
                         _ => {
-                            egui_commonmark::CommonMarkViewer::new().show(
-                                ui,
-                                markdown,
-                                &item.description,
-                            );
+                            crate::markdown::text(ui, markdown, &item.description);
                         }
                     }
                     ui.add_space(14.0);

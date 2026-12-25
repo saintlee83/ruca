@@ -1,7 +1,7 @@
 //! Keep the source location of each rendered label. A Markdown note quotes
 //! selected *display* text but belongs to its enclosing source block. Never
 //! search for the quote in the file (repeated phrases, links, entities, …).
-use super::{Event, Tag, TagEnd, parser};
+use super::{Event, Tag, TagEnd, events, html};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -36,8 +36,9 @@ impl Projection {
 
     /// Mirror CommonMark's label boundaries, including merged link runs
     /// and code blocks. A caller must verify the entire sequence against
-    /// what was painted before trusting any position.
-    pub fn new(body: &str, first_line: usize) -> Self {
+    /// what was painted before trusting any position. `open` tells whether
+    /// a section by its number is unfolded: the others are not painted.
+    pub fn new(body: &str, first_line: usize, open: impl Fn(usize, bool) -> bool) -> Self {
         let breaks = body
             .match_indices('\n')
             .map(|(at, _)| at)
@@ -54,7 +55,45 @@ impl Projection {
         let mut grouped = None;
         let mut quote_start = false;
         let mut alert = None;
-        for (event, span) in parser(body).into_offset_iter() {
+        let mut sections = 0;
+        // How many sections are around, from the outermost folded one on.
+        let mut folded = 0;
+        let mut summary = false;
+        for (event, span) in events(body) {
+            if let Some(asked) = html::section(&event) {
+                if folded > 0 || !open(sections, asked) {
+                    folded += 1;
+                }
+                sections += 1;
+                continue;
+            }
+            if let Event::Html(tag) = &event {
+                match &**tag {
+                    // The line that unfolds a section is there all the same.
+                    "<summary>" if folded < 2 => {
+                        summary = true;
+                        stack.push(owner);
+                        out.blocks[owner].annotatable &= !out.blocks[owner].list_item;
+                        owner = out.blocks.len();
+                        out.blocks.push(Block {
+                            first: line(span.start),
+                            last: line(span.start + body[span].trim_end().len()),
+                            annotatable: true,
+                            ..Default::default()
+                        });
+                    }
+                    "</summary>" if summary => {
+                        summary = false;
+                        owner = stack.pop().unwrap_or_default();
+                    }
+                    "</details>" => folded = usize::saturating_sub(folded, 1),
+                    _ => {}
+                }
+                continue;
+            }
+            if folded > 0 && !summary {
+                continue;
+            }
             if matches!(event, Event::Start(Tag::Image { .. })) {
                 image += 1;
             }
@@ -148,11 +187,7 @@ impl Projection {
                     }
                     owner = stack.pop().unwrap_or_default();
                 }
-                Event::Text(text)
-                | Event::Code(text)
-                | Event::Html(text)
-                | Event::InlineHtml(text)
-                | Event::FootnoteReference(text) => {
+                Event::Text(text) | Event::Code(text) | Event::FootnoteReference(text) => {
                     let block = &mut out.blocks[owner];
                     let from = block.text.len();
                     block.text.push_str(&text);
@@ -173,7 +208,7 @@ impl Projection {
 
 #[test]
 fn preview_note_outer_list_items_never_include_their_nested_children() {
-    let projected = Projection::new("- parent\n  - child\n- other\n", 5);
+    let projected = Projection::new("- parent\n  - child\n- other\n", 5, |_, open| open);
     let spans = projected
         .blocks
         .iter()

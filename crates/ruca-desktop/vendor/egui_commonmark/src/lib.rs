@@ -73,13 +73,14 @@
 #![cfg_attr(feature = "document-features", doc = document_features::document_features!())]
 
 use egui::{self, Id};
+use std::ops::Range;
 
 mod parsers;
 
 pub use egui_commonmark_backend::RenderHtmlFn;
 pub use egui_commonmark_backend::RenderMathFn;
 pub use egui_commonmark_backend::alerts::{Alert, AlertBundle};
-pub use egui_commonmark_backend::misc::CommonMarkCache;
+pub use egui_commonmark_backend::misc::{CommonMarkCache, Image};
 
 #[cfg(feature = "macros")]
 pub use egui_commonmark_macros::*;
@@ -236,6 +237,35 @@ impl<'f> CommonMarkViewer<'f> {
             cache,
             &self.options,
             text,
+            None,
+        );
+
+        response
+    }
+
+    /// Shows events the caller took from the parser. Three kinds mean more here than in a text:
+    ///
+    /// - `<details>` or `<details open>`, and `</details>`, each as [`Event::Html`], hold a
+    ///   section that opens and closes. `<summary>` and `</summary>` can follow the first, with
+    ///   the text of the line that opens it. See [`CommonMarkCache::render_details`].
+    /// - `<ins>` and `</ins>`, each as [`Event::InlineHtml`], hold underlined text.
+    /// - The `id` of an inline image is the size it asks for. See [`Image::size`].
+    ///
+    /// [`Event::Html`]: pulldown_cmark::Event::Html
+    /// [`Event::InlineHtml`]: pulldown_cmark::Event::InlineHtml
+    pub fn show_events(
+        self,
+        ui: &mut egui::Ui,
+        cache: &mut CommonMarkCache,
+        events: Vec<(pulldown_cmark::Event<'_>, Range<usize>)>,
+    ) -> egui::InnerResponse<()> {
+        egui_commonmark_backend::prepare_show(cache, ui.ctx());
+
+        let (response, _) = parsers::pulldown::CommonMarkViewerInternal::new().show_events(
+            ui,
+            cache,
+            &self.options,
+            events.into_iter(),
             None,
         );
 

@@ -82,6 +82,8 @@ pub struct CommonMarkViewerInternal {
     def_list: DefinitionList,
     is_table: bool,
     is_blockquote: bool,
+    /// How many sections that open and close came so far.
+    details: usize,
     checkbox_events: Vec<CheckboxClickEvent>,
 }
 
@@ -105,6 +107,7 @@ impl CommonMarkViewerInternal {
             html_block: String::new(),
             is_table: false,
             is_blockquote: false,
+            details: 0,
             checkbox_events: Vec::new(),
         }
     }
@@ -129,6 +132,20 @@ impl CommonMarkViewerInternal {
         text: &str,
         split_points_id: Option<Id>,
     ) -> (egui::InnerResponse<()>, Vec<CheckboxClickEvent>) {
+        let events =
+            pulldown_cmark::Parser::new_ext(text, parser_options_math(options.math_fn.is_some()))
+                .into_offset_iter();
+        self.show_events(ui, cache, options, events, split_points_id)
+    }
+
+    pub(crate) fn show_events<'e>(
+        &mut self,
+        ui: &mut egui::Ui,
+        cache: &mut CommonMarkCache,
+        options: &CommonMarkOptions,
+        events: impl Iterator<Item = (pulldown_cmark::Event<'e>, Range<usize>)>,
+        split_points_id: Option<Id>,
+    ) -> (egui::InnerResponse<()>, Vec<CheckboxClickEvent>) {
         let max_width = options.max_width(ui);
         let layout = egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_wrap(true);
 
@@ -137,13 +154,7 @@ impl CommonMarkViewerInternal {
             let height = ui.text_style_height(&TextStyle::Body);
             ui.set_row_height(height);
 
-            let mut events = pulldown_cmark::Parser::new_ext(
-                text,
-                parser_options_math(options.math_fn.is_some()),
-            )
-            .into_offset_iter()
-            .enumerate()
-            .peekable();
+            let mut events = events.enumerate().peekable();
 
             while let Some((index, (e, src_span))) = events.next() {
                 let start_position = ui.next_widget_position();
@@ -295,6 +306,11 @@ impl CommonMarkViewerInternal {
         options: &CommonMarkOptions,
         max_width: f32,
     ) {
+        if cache.render_details.is_some() && details_step(&event) > 0 {
+            let open = matches!(&event, pulldown_cmark::Event::Html(tag) if &**tag == "<details open>");
+            self.details(events, open, max_width, cache, options, ui);
+            return;
+        }
         self.event(ui, event, src_span, cache, options, max_width);
 
         self.def_list_def_wrapping(events, max_width, cache, options, ui);
@@ -376,24 +392,120 @@ impl CommonMarkViewerInternal {
             self.is_list_item = false;
 
             let item_events = delayed_events_list_item(events);
-            let mut events_iter = item_events.into_iter().enumerate().peekable();
 
             // Required to ensure that the content of the list item is aligned with
             // the * or - when wrapping
             ui.horizontal_wrapped(|ui| {
-                while let Some((_, (e, src_span))) = events_iter.next() {
-                    self.process_event(
-                        ui,
-                        &mut events_iter,
-                        e,
-                        src_span,
-                        cache,
-                        options,
-                        max_width,
-                    );
-                }
+                self.inside(item_events, max_width, cache, options, ui);
             });
         }
+    }
+
+    /// Draws events that another container has collected.
+    fn inside<'e>(
+        &mut self,
+        inside: Vec<(pulldown_cmark::Event<'e>, Range<usize>)>,
+        max_width: f32,
+        cache: &mut CommonMarkCache,
+        options: &CommonMarkOptions,
+        ui: &mut Ui,
+    ) {
+        // What is last in here is not last in the document.
+        let last = self.line.should_end_newline_forced;
+        let mut events = inside.into_iter().enumerate().peekable();
+        while let Some((_, (e, src_span))) = events.next() {
+            self.process_event(ui, &mut events, e, src_span, cache, options, max_width);
+        }
+        self.line.should_end_newline_forced = last;
+    }
+
+    /// A section that opens and closes, and the line that does it.
+    fn details<'e>(
+        &mut self,
+        events: &mut Peekable<impl Iterator<Item = EventIteratorItem<'e>>>,
+        open: bool,
+        max_width: f32,
+        cache: &mut CommonMarkCache,
+        options: &CommonMarkOptions,
+        ui: &mut Ui,
+    ) {
+        use pulldown_cmark::Event;
+        let Some(render) = cache.render_details else {
+            return;
+        };
+        let is = |event: Option<&(Event, _)>, name: &str| {
+            matches!(event, Some((Event::Html(tag), _)) if &**tag == name)
+        };
+        let mut body = nested_events(events, details_step);
+        let mut summary = Vec::new();
+        if is(body.first(), "<summary>") {
+            let end = (0..body.len()).find(|&i| is(body.get(i), "</summary>"));
+            summary = body.drain(..=end.unwrap_or(0)).skip(1).collect();
+            summary.pop();
+        }
+        let mut name = String::new();
+        for (event, _) in &summary {
+            match event {
+                Event::Text(text) | Event::Code(text) => name.push_str(text),
+                Event::SoftBreak => name.push(' '),
+                _ => {}
+            }
+        }
+        let at = self.details;
+        self.details += 1;
+
+        self.line.try_insert_start(ui);
+        // In a list that does nothing, and the line that came before is still open.
+        if ui.cursor().left() > ui.max_rect().left() + 0.5 {
+            newline(ui);
+        }
+        let line = std::mem::take(&mut self.line);
+        let list = std::mem::take(&mut self.list);
+        let style = std::mem::take(&mut self.text_style);
+        ui.vertical(|ui| {
+            ui.set_min_width(ui.available_width());
+            let mut draw = |ui: &mut Ui| {
+                for (e, src_span) in std::mem::take(&mut summary) {
+                    self.event(ui, e, src_span, cache, options, max_width);
+                }
+            };
+            if !render(ui, at, open, name.trim(), &mut draw) {
+                self.details += body.iter().filter(|(e, _)| details_step(e) > 0).count();
+                return;
+            }
+            let margin = egui::Margin {
+                left: 18,
+                ..Default::default()
+            };
+            egui::Frame::new().outer_margin(margin).show(ui, |ui| {
+                let max_width = ui.available_width();
+                let layout = egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_wrap(true);
+                ui.allocate_ui_with_layout(egui::vec2(max_width, 0.0), layout, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.set_row_height(ui.text_style_height(&TextStyle::Body));
+                    let mut events = body.into_iter().enumerate().peekable();
+                    while let Some((index, (e, src_span))) = events.next() {
+                        if events.peek().is_none() {
+                            self.line.should_end_newline_forced = false;
+                        }
+                        self.process_event(ui, &mut events, e, src_span, cache, options, max_width);
+                        if index == 0 {
+                            self.line.should_not_start_newline_forced = false;
+                        }
+                    }
+                });
+            });
+        });
+        self.line = line;
+        self.list = list;
+        self.text_style = style;
+
+        // What comes first in the document starts no line of its own. This did.
+        self.line.should_not_start_newline_forced = false;
+        if events.peek().is_none() {
+            self.line.should_end_newline_forced = false;
+        }
+        self.line.try_insert_end(ui);
     }
 
     fn blockquote<'e>(
@@ -405,8 +517,11 @@ impl CommonMarkViewerInternal {
         ui: &mut Ui,
     ) {
         if self.is_blockquote {
-            let mut collected_events = delayed_events(events, |tag| {
-                matches!(tag, pulldown_cmark::TagEnd::BlockQuote(_))
+            self.is_blockquote = false;
+            let mut collected_events = nested_events(events, |event| match event {
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::BlockQuote(_)) => 1,
+                pulldown_cmark::Event::End(pulldown_cmark::TagEnd::BlockQuote(_)) => -1,
+                _ => 0,
             });
             self.line.try_insert_start(ui);
 
@@ -416,17 +531,13 @@ impl CommonMarkViewerInternal {
             self.line.should_not_start_newline_forced = false;
             if let Some(alert) = parse_alerts(&options.alerts, &mut collected_events) {
                 egui_commonmark_backend::alert_ui(alert, ui, |ui| {
-                    for (event, src_span) in collected_events {
-                        self.event(ui, event, src_span, cache, options, max_width);
-                    }
+                    self.inside(collected_events, max_width, cache, options, ui);
                 })
             } else {
                 blockquote(ui, ui.visuals().weak_text_color(), |ui| {
-                    self.text_style.quote = true;
-                    for (event, src_span) in collected_events {
-                        self.event(ui, event, src_span, cache, options, max_width);
-                    }
-                    self.text_style.quote = false;
+                    let outer = std::mem::replace(&mut self.text_style.quote, true);
+                    self.inside(collected_events, max_width, cache, options, ui);
+                    self.text_style.quote = outer;
                 });
             }
 
@@ -435,7 +546,6 @@ impl CommonMarkViewerInternal {
             }
 
             self.line.try_insert_end(ui);
-            self.is_blockquote = false;
         }
     }
 
@@ -456,38 +566,19 @@ impl CommonMarkViewerInternal {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 let Table { header, rows } = parse_table(events);
 
-                egui::Grid::new(id).striped(true).show(ui, |ui| {
+                // Without this, a picture has only the width its column had before.
+                let room = ui.available_width() / header.len().max(1) as f32;
+                let grid = egui::Grid::new(id).striped(true).max_col_width(room);
+                grid.show(ui, |ui| {
                     for col in header {
-                        ui.horizontal(|ui| {
-                            for (e, src_span) in col {
-                                let tmp_start =
-                                    std::mem::replace(&mut self.line.should_start_newline, false);
-                                let tmp_end =
-                                    std::mem::replace(&mut self.line.should_end_newline, false);
-                                self.event(ui, e, src_span, cache, options, max_width);
-                                self.line.should_start_newline = tmp_start;
-                                self.line.should_end_newline = tmp_end;
-                            }
-                        });
+                        self.cell(col, cache, options, ui, max_width);
                     }
 
                     ui.end_row();
 
                     for row in rows {
                         for col in row {
-                            ui.horizontal(|ui| {
-                                for (e, src_span) in col {
-                                    let tmp_start = std::mem::replace(
-                                        &mut self.line.should_start_newline,
-                                        false,
-                                    );
-                                    let tmp_end =
-                                        std::mem::replace(&mut self.line.should_end_newline, false);
-                                    self.event(ui, e, src_span, cache, options, max_width);
-                                    self.line.should_start_newline = tmp_start;
-                                    self.line.should_end_newline = tmp_end;
-                                }
-                            });
+                            self.cell(col, cache, options, ui, max_width);
                         }
 
                         ui.end_row();
@@ -502,6 +593,35 @@ impl CommonMarkViewerInternal {
 
             self.line.try_insert_end(ui);
         }
+    }
+
+    /// A table's cell. A line break in it starts another row of the cell.
+    fn cell(
+        &mut self,
+        col: Vec<(pulldown_cmark::Event<'_>, Range<usize>)>,
+        cache: &mut CommonMarkCache,
+        options: &CommonMarkOptions,
+        ui: &mut Ui,
+        max_width: f32,
+    ) {
+        let mut col = col.into_iter().peekable();
+        ui.vertical(|ui| {
+            while col.peek().is_some() {
+                ui.horizontal(|ui| {
+                    for (e, src_span) in col.by_ref() {
+                        if matches!(e, pulldown_cmark::Event::HardBreak) {
+                            break;
+                        }
+                        let tmp_start =
+                            std::mem::replace(&mut self.line.should_start_newline, false);
+                        let tmp_end = std::mem::replace(&mut self.line.should_end_newline, false);
+                        self.event(ui, e, src_span, cache, options, max_width);
+                        self.line.should_start_newline = tmp_start;
+                        self.line.should_end_newline = tmp_end;
+                    }
+                });
+            }
+        });
     }
 
     fn event(
@@ -524,9 +644,11 @@ impl CommonMarkViewerInternal {
                 self.event_text(text, ui);
                 self.text_style.code = false;
             }
-            pulldown_cmark::Event::InlineHtml(text) => {
-                self.event_text(text, ui);
-            }
+            pulldown_cmark::Event::InlineHtml(text) => match &*text {
+                "<ins>" => self.text_style.underline = true,
+                "</ins>" => self.text_style.underline = false,
+                _ => self.event_text(text, ui),
+            },
 
             pulldown_cmark::Event::Html(text) => {
                 if options.html_fn.is_some() {
@@ -676,8 +798,17 @@ impl CommonMarkViewerInternal {
                     text: Vec::new(),
                 });
             }
-            pulldown_cmark::Tag::Image { dest_url, .. } => {
-                self.image = Some(crate::Image::new(&dest_url, options));
+            pulldown_cmark::Tag::Image {
+                link_type,
+                dest_url,
+                id,
+                ..
+            } => {
+                let mut image = crate::Image::new(&dest_url, options);
+                if link_type == pulldown_cmark::LinkType::Inline {
+                    image.size = id.into_string();
+                }
+                self.image = Some(image);
             }
             pulldown_cmark::Tag::HtmlBlock => {
                 self.line.try_insert_start(ui);
@@ -700,8 +831,8 @@ impl CommonMarkViewerInternal {
             pulldown_cmark::Tag::DefinitionListDefinition => {
                 self.def_list.is_def_list_def = true;
             }
-            // Not yet supported
-            pulldown_cmark::Tag::Superscript | pulldown_cmark::Tag::Subscript => {}
+            pulldown_cmark::Tag::Superscript => self.text_style.superscript = true,
+            pulldown_cmark::Tag::Subscript => self.text_style.subscript = true,
         }
     }
 
@@ -762,13 +893,21 @@ impl CommonMarkViewerInternal {
                 self.text_style.strikethrough = false;
             }
             pulldown_cmark::TagEnd::Link => {
-                if let Some(link) = self.link.take() {
+                // A picture alone in a link is drawn already.
+                if let Some(link) = self.link.take()
+                    && link.text.iter().any(|text| !text.text().trim().is_empty())
+                {
                     link.end(ui, cache);
                 }
             }
             pulldown_cmark::TagEnd::Image => {
                 if let Some(image) = self.image.take() {
-                    image.end(ui, options);
+                    if let Some(render) = cache.render_image {
+                        let link = self.link.as_ref().map(|link| link.destination.as_str());
+                        render(ui, &image, link);
+                    } else {
+                        image.end(ui, options);
+                    }
                 }
             }
             pulldown_cmark::TagEnd::HtmlBlock => {
@@ -783,7 +922,8 @@ impl CommonMarkViewerInternal {
             pulldown_cmark::TagEnd::DefinitionList => self.line.try_insert_end(ui),
             pulldown_cmark::TagEnd::DefinitionListTitle
             | pulldown_cmark::TagEnd::DefinitionListDefinition => {}
-            pulldown_cmark::TagEnd::Superscript | pulldown_cmark::TagEnd::Subscript => {}
+            pulldown_cmark::TagEnd::Superscript => self.text_style.superscript = false,
+            pulldown_cmark::TagEnd::Subscript => self.text_style.subscript = false,
         }
     }
 
