@@ -845,9 +845,11 @@ fn a_worker_that_could_not_be_stopped_says_why_and_a_failed_one_s_error_is_copie
     let stop = h.get_by_label("Stop Builder · Build");
     assert!(!stop.accesskit_node().is_disabled());
 
+    // Another read finds that nothing runs, which moves the rows.
+    steady(&mut h, 2);
     h.get_by_label("Copy the error of Builder · Test").click();
     let copied = (0..4).any(|_| {
-        h.run_steps(1);
+        steady(&mut h, 1);
         let whole = egui::OutputCommand::CopyText("Out of room\nmore".into());
         h.output().platform_output.commands.contains(&whole)
     });
