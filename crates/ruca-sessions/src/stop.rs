@@ -26,7 +26,10 @@ impl Store {
         let unavailable =
             || io::Error::new(io::ErrorKind::WouldBlock, "terminal_liveness_unavailable");
         let rows = if target_only {
-            self.list()?
+            // One whose record cannot be read must not keep another from being stopped.
+            let mut rows = self.list()?;
+            rows.retain(|i| !i.unread());
+            rows
         } else {
             self.placed().map_err(|_| unavailable())?
         };

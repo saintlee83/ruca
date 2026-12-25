@@ -211,8 +211,7 @@ impl Desktop {
             self.saved.workspaces.remove(&key);
             self.window_writes.ahead = true;
         }
-        self.review.notes.remove(workspace);
-        self.review.comparisons.remove(workspace);
+        self.review.forget(workspace);
         self.graphs.remove(workspace);
         self.conflict_reviews.remove(workspace);
         if let Some(key) = workspace.to_str() {
