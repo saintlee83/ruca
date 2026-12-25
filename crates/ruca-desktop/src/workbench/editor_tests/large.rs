@@ -246,7 +246,7 @@ fn every_change_of_a_text_is_shown_at_once() -> io::Result<()> {
     command(&mut h, Key::S);
     for text in ["one\r\ntwo\r\n", "", "no last newline"] {
         fs::write(&file, text)?;
-        h.state_mut().explorer.as_mut().unwrap().refresh()?;
+        h.state_mut().explorer.as_mut().unwrap().refresh();
         h.step();
         assert_eq!(texts(&h)[1], text.replace("\r\n", "\n"));
         assert_shows_the_text(&h);
