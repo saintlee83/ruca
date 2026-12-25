@@ -174,6 +174,25 @@ fn added_deleted_and_renamed_pictures_say_which_side_is_missing() {
 }
 
 #[test]
+fn a_new_picture_in_a_submodule_shows() {
+    let ((_lib, lib), (_tmp, path)) = (repo(), repo());
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&path, &[&add[..], &[lib.to_str().unwrap(), "lib"]].concat());
+    git(&path, &["commit", "-qam", "lib"]);
+    write(&path.join("lib"), "new.png", 7);
+    let source = Source::Submodule {
+        root: "lib".into(),
+        staged: false,
+        view: comparison::file::SubmoduleView::Untracked,
+    };
+    let mut h = window(&path, |state| {
+        state.file = Some(View::new(target("lib/new.png", source), false));
+    });
+    wait(&mut h, "Modified lib/new.png: 7 × 7");
+    h.get_by_label("Original lib/new.png: No preview");
+}
+
+#[test]
 fn corrupt_and_oversized_pictures_say_why_beside_the_readable_side() {
     let (_tmp, path) = repo();
     let huge = raster(image::ImageFormat::Png, 8193, 1);
