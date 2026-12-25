@@ -2,10 +2,12 @@ mod base_ref;
 mod create_pull;
 pub(crate) mod custom_command;
 pub(crate) mod file;
+mod file_rows;
 mod pull_policy;
 mod recovery;
 pub(crate) mod sections;
 mod submodules;
+mod totals;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -18,7 +20,7 @@ use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Revision, Scope, history};
+use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
@@ -1096,6 +1098,7 @@ pub struct Review {
     counts_job: Option<Job<LineCounts>>,
     counts_for: Option<u64>,
     submodules: submodules::Modules,
+    totals: totals::Counting,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
     picked_anchor: Option<(String, ChangeView)>,
@@ -1262,6 +1265,7 @@ impl Default for Review {
             counts_job: None,
             counts_for: None,
             submodules: Default::default(),
+            totals: Default::default(),
             picked_anchor: None,
             commits_job: None,
             commits_for: None,
@@ -2187,7 +2191,23 @@ impl Review {
                         // left its base.
                         ui.add_space(6.0);
                         let scopes = [(false, "Uncommitted"), (true, "All changes")];
-                        if let Some(all) = controls::segmented(ui, selection.all_changes, &scopes) {
+                        let base = selection.target(self.upstream, Scope::CommittedFiles).base;
+                        let truncated = matches!(&self.status.result, Some(Ok(data)) if data.truncated);
+                        let generation = self.status.generation;
+                        let chosen = controls::segmented(ui, selection.all_changes, &scopes);
+                        let against = if selection.all_changes {
+                            Against::Base(base)
+                        } else {
+                            Against::Head
+                        };
+                        // Files that are not listed would be missing from the count.
+                        if !truncated
+                            && let Some(totals) =
+                                self.totals.poll(ui.ctx(), worktree, (generation, status), against)
+                        {
+                            totals::chip(ui, totals);
+                        }
+                        if let Some(all) = chosen {
                             selection.all_changes = all;
                             self.comparisons
                                 .entry(worktree.to_owned())

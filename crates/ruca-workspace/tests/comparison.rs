@@ -679,3 +679,37 @@ fn picture_sides_come_from_the_named_version_and_never_from_outside_the_workspac
     assert!(read(path, Some("library"), &Side::Index, "file").is_err());
     Ok(())
 }
+
+#[test]
+fn working_totals_count_each_line_once_with_untracked_files() -> io::Result<()> {
+    use comparison::numstat::{Against, Counted, changed};
+    let tmp = repo()?;
+    let path = tmp.path();
+    let main = Against::Base(Base::Primary);
+    let mut counted = Counted::default();
+    let mut lines = |against: &Against, untracked: &[&str]| -> io::Result<Option<(u64, u64)>> {
+        let untracked: Vec<_> = untracked.iter().map(|name| name.to_string()).collect();
+        let totals = changed(path, against, &untracked, &mut counted)?;
+        Ok(totals.map(|totals| (totals.all().added, totals.all().removed)))
+    };
+    // The same line is staged and then edited: one line, not two.
+    fs::write(path.join("file"), "base\ncommitted\nstaged\n")?;
+    git(path, &["add", "file"]);
+    fs::write(path.join("file"), "base\ncommitted\nedited\n")?;
+    fs::write(path.join("new"), "a\nb")?;
+    fs::write(path.join("empty"), "")?;
+    fs::write(path.join("blob"), [0, 10, 10])?;
+    let untracked = ["new", "empty", "blob", "gone"];
+    assert_eq!(lines(&Against::Head, &untracked)?, Some((3, 0)));
+    assert_eq!(lines(&main, &untracked)?, Some((4, 0)));
+    fs::write(path.join("new"), "a\nb\nc\nd\n")?;
+    assert_eq!(lines(&main, &untracked)?, Some((6, 0)));
+    // Removed from the index only, the file would count as deleted and as new.
+    git(path, &["rm", "-q", "--cached", "-f", "file"]);
+    assert_eq!(lines(&main, &["file"])?, None);
+    git(path, &["reset", "-q", "--hard"]);
+    // Nothing to compare with before the first commit.
+    git(path, &["switch", "-q", "--orphan", "fresh"]);
+    assert_eq!(lines(&Against::Head, &[])?, None);
+    Ok(())
+}

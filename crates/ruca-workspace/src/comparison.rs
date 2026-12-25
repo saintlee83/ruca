@@ -4,6 +4,7 @@
 pub mod editor;
 pub mod file;
 pub mod history;
+pub mod numstat;
 pub mod picture;
 pub mod pull_text;
 
