@@ -3,7 +3,7 @@
 use crate::{
     Desktop, Page, Project, Store, egui,
     job::Job,
-    sidebar::{FormatterFields, ProjectPage},
+    sidebar::{FormatterFields, ProjectPage, marks},
     state::Settings,
 };
 use ruca_workspace::formatter::Formatter;
@@ -43,6 +43,9 @@ pub(crate) struct Saving {
     /// What it saves, and whether that chooses the formatter.
     fields: Fields,
     chosen: bool,
+    /// Set in the window once the rest is saved.
+    setup: super::setup::Editor,
+    icon: marks::Editor,
     /// The page, when it was left meanwhile.
     page: Option<ProjectPage>,
     job: Job<()>,
@@ -155,8 +158,6 @@ impl Desktop {
         // Only Save itself, or another command typed, trusts a program that changed on disk.
         let edited = |saved: &Fields| saved.2 != fields.2;
         let chosen = asked || page.saved.as_ref().is_none_or(edited);
-        page.setup.apply(&mut self.settings, &page.project);
-        page.icon.apply(&mut self.settings, &page.project);
         let formatter = chosen.then(|| page.formatter.clone());
         let before = page.saved.as_ref().map(|saved| saved.2[0].clone());
         let (store, project) = (self.store.clone(), page.project.clone());
@@ -165,6 +166,8 @@ impl Desktop {
             project,
             fields,
             chosen,
+            setup: page.setup.submit(),
+            icon: page.icon.submit(),
             page: None,
             job: Job::start(ctx, move || {
                 let formatter = formatter
@@ -188,19 +191,31 @@ impl Desktop {
         }
     }
 
-    fn finish_project_save(&mut self, ctx: &egui::Context, saving: Saving, result: io::Result<()>) {
+    fn finish_project_save(
+        &mut self,
+        ctx: &egui::Context,
+        mut saving: Saving,
+        result: io::Result<()>,
+    ) {
         let path = &saving.project.path;
         if !self.projects.iter().any(|p| p.path == *path) {
             return;
         }
         let mut left = saving.page;
+        let open = self.settings_project.as_mut();
+        let shown = left.as_mut().or(open.filter(|p| p.project.path == *path));
         if let Err(e) = result {
+            if let Some(page) = shown {
+                page.setup.dirty |= saving.setup.dirty;
+            }
             match left {
                 Some(page) => self.keep_refused(page, &e),
                 None => self.error = Some(e.to_string()),
             }
             return;
         }
+        saving.setup.apply(&mut self.settings, &saving.project);
+        saving.icon.apply(&mut self.settings, &saving.project);
         // Not a refresh, which opens the workspace again and asks about unsaved files.
         let name = saving.fields.0.trim();
         let known = self.project.iter_mut().chain(&mut self.projects);
@@ -208,8 +223,7 @@ impl Desktop {
             known.name = name.to_owned();
         }
         self.listings_stale = true;
-        let open = self.settings_project.as_mut();
-        if let Some(page) = left.as_mut().or(open.filter(|p| p.project.path == *path)) {
+        if let Some(page) = shown {
             page.formatter.changed &= !saving.chosen;
             page.project.name = name.to_owned();
             page.saved = Some(saving.fields);

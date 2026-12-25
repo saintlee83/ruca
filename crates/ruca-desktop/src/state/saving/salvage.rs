@@ -1,7 +1,7 @@
 //! Reads a `desktop.json` in which another version of Ruca, or a person, left a value that this
 //! one cannot read. That value alone falls back to its default.
 use super::Saved;
-use serde_json::Value;
+use serde_json::{Error, Map, Value};
 
 // shortcut: reads the file again for each value left out, find them in one pass if a file ever holds
 // thousands.
@@ -9,17 +9,16 @@ pub(super) fn read(bytes: &[u8]) -> Option<Saved> {
     let raw = serde_json::from_slice::<Value>(bytes).ok();
     let mut raw = raw.filter(Value::is_object)?;
     loop {
-        // Each value stands on a line of its own, so the line of an error names the value.
-        let text = serde_json::to_string_pretty(&raw).ok()?;
-        let error = match serde_json::from_str(&text) {
+        match parse(&raw) {
             Ok(saved) => return Some(saved),
-            Err(error) => error,
-        };
-        // Valid JSON is only out of order for a list of a set length that has more.
-        if !cut(&mut raw, error.line().checked_sub(1)?, error.is_syntax()) {
-            return None;
+            Err(error) => leave_out(&mut raw, &error)?,
         }
     }
+}
+
+/// Each value stands on a line of its own, so the line of an error names the value.
+fn parse(raw: &Value) -> Result<Saved, Error> {
+    serde_json::from_str(&serde_json::to_string_pretty(raw)?)
 }
 
 /// How many lines `value` takes.
@@ -31,45 +30,68 @@ fn lines(value: &Value) -> usize {
     }
 }
 
-/// Takes the value on `line` out of `value`, or the whole list it stands in when that is too
-/// `long`. False when it is `value` itself.
-fn cut(value: &mut Value, line: usize, long: bool) -> bool {
-    let mut next = 1;
-    let mut within = |child: &Value| {
-        let from = next;
-        next += lines(child);
-        (from..next).contains(&line).then(|| line - from)
+/// The way to the innermost value that `line` is of, and the line it opens on.
+fn on_line(value: &Value, line: usize) -> (Vec<String>, usize) {
+    let children: Vec<(String, &Value)> = match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, child)| (key.clone(), child))
+            .collect(),
+        Value::Array(list) => (0..).map(|at: usize| at.to_string()).zip(list).collect(),
+        _ => vec![],
     };
-    match value {
-        Value::Object(map) => {
-            let mut fields = map.iter();
-            let Some((key, line)) =
-                fields.find_map(|(key, child)| Some((key.clone(), within(child)?)))
-            else {
-                return false;
-            };
-            if !map
-                .get_mut(&key)
-                .is_some_and(|child| cut(child, line, long))
-            {
-                map.remove(&key);
-            }
+    let mut opens = 2;
+    for (name, child) in children {
+        let next = opens + lines(child);
+        if (opens..next).contains(&line) {
+            let (mut way, at) = on_line(child, line + 1 - opens);
+            way.insert(0, name);
+            return (way, opens + at - 1);
         }
-        Value::Array(list) => {
-            let mut items = list.iter().enumerate();
-            let Some((at, line)) = items.find_map(|(at, child)| Some((at, within(child)?))) else {
-                return false;
-            };
-            if !cut(&mut list[at], line, long) {
-                if long {
-                    return false;
-                }
-                list.remove(at);
-            }
-        }
-        _ => return false,
+        opens = next;
     }
-    true
+    (vec![], 1)
+}
+
+fn at<'a>(raw: &'a mut Value, way: &[String]) -> Option<&'a mut Value> {
+    way.iter().try_fold(raw, |value, name| match value {
+        Value::Object(map) => map.get_mut(name),
+        Value::Array(list) => list.get_mut(name.parse::<usize>().ok()?),
+        _ => None,
+    })
+}
+
+/// Takes the value that `error` is about out of `raw`.
+fn leave_out(raw: &mut Value, error: &Error) -> Option<()> {
+    let (mut way, opens) = on_line(raw, error.line());
+    // A list of a set length that has more is told at the first one too many.
+    if error.to_string().starts_with("trailing characters") {
+        way.pop();
+    } else if let Value::Object(map) = at(raw, &way)?.clone() {
+        // Of a flattened field it is told at the end of the object. Those that can be read alone
+        // stay, which are none if the object lacks what it needs.
+        let mut kept = Map::new();
+        for (key, value) in &map {
+            let alone = Value::from(Map::from_iter([(key.clone(), value.clone())]));
+            let closes = opens + lines(&alone) - 1;
+            *at(raw, &way)? = alone;
+            if parse(raw).map_or_else(|error| error.line() > closes, |_| true) {
+                kept.insert(key.clone(), value.clone());
+            }
+        }
+        let some = !kept.is_empty() && kept.len() < map.len();
+        *at(raw, &way)? = Value::from(if some { kept } else { map });
+        if some {
+            return Some(());
+        }
+    }
+    let name = way.pop()?;
+    match at(raw, &way)? {
+        Value::Object(map) => _ = map.remove(&name)?,
+        Value::Array(list) => _ = list.remove(name.parse::<usize>().ok()?),
+        _ => return None,
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -95,6 +117,8 @@ mod tests {
             "zoom": "large",
             "settings": {
                 "terminal_font_size": 18,
+                "workspace_sort": 7,
+                "skip_setup": ["/w"],
                 "autosave": "sometimes",
                 "sidebar_tint": [1, 2],
                 "keep_awake": "on",
@@ -117,6 +141,9 @@ mod tests {
         assert_eq!(saved.zoom, None);
         assert_eq!(saved.settings.terminal_font_size, 18.);
         assert_eq!(saved.settings.keep_awake, "on");
+        // Told at the end of the settings, as the field is one of a flattened struct.
+        assert!(saved.settings.view == Default::default());
+        assert!(saved.settings.skip_setup.contains("/w"));
         assert!(!saved.settings.autosave);
         assert_eq!(saved.settings.muted_workspaces, ["/a", "/b"]);
         // A note keeps its text without its first line, but is none without its path.

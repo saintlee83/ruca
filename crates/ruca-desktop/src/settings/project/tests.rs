@@ -16,6 +16,28 @@ fn page<'a>(h: &'a mut Harness<'_, Desktop>) -> &'a mut ProjectPage {
     h.state_mut().settings_project.as_mut().unwrap()
 }
 
+fn repository(h: &mut Harness<'_, Desktop>, root: &Path) -> io::Result<Project> {
+    let folder = root.join("repo");
+    std::fs::create_dir(&folder)?;
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&folder)
+        .status()?;
+    assert!(made.success());
+    let project = h.state().store.add(&folder)?;
+    h.state_mut().projects.push(project.clone());
+    Ok(project)
+}
+
+/// A save waits while this is locked, as it would for a slow Git.
+fn projects_lock(store: &Store) -> io::Result<std::fs::File> {
+    std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.profile_dir().join("projects.lock"))
+}
+
 #[test]
 fn leaving_a_project_page_by_any_way_saves_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -119,15 +141,7 @@ fn only_save_trusts_a_formatter_that_changed_on_disk() -> io::Result<()> {
 fn a_preset_without_a_name_is_not_dropped() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
-    let folder = root.path().join("repo");
-    std::fs::create_dir(&folder)?;
-    let made = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&folder)
-        .status()?;
-    assert!(made.success());
-    let project = h.state().store.add(&folder)?;
-    h.state_mut().projects.push(project.clone());
+    let project = repository(&mut h, root.path())?;
     open(&mut h, &project);
     let typed = [("app", "src"), ("", "docs")];
     page(&mut h).presets = typed.map(|(n, d)| (n.to_owned(), d.to_owned())).into();
@@ -154,12 +168,7 @@ fn a_page_left_while_it_is_saved_keeps_what_was_typed_last() -> io::Result<()> {
     let project = h.state().projects[0].clone();
     let store = h.state().store.clone();
     let ctx = h.ctx.clone();
-    // The save waits for this lock, as it would for a slow Git.
-    let lock = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(store.profile_dir().join("projects.lock"))?;
+    let lock = projects_lock(&store)?;
     lock.lock()?;
     open(&mut h, &project);
     page(&mut h).name = "First".into();
@@ -192,5 +201,61 @@ fn a_page_left_while_it_is_saved_keeps_what_was_typed_last() -> io::Result<()> {
     page(&mut h).name = "Third".into();
     h.state_mut().finish_project_saves();
     assert_eq!(store.get(&project.path)?.name, "Third");
+    Ok(())
+}
+
+#[test]
+fn the_icon_and_the_setup_wait_for_the_save_and_go_with_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let project = repository(&mut h, root.path())?;
+    let store = h.state().store.clone();
+    let key = project.path.to_string_lossy().into_owned();
+    let before = h.state().settings.clone();
+    // As if both had been chosen on the page.
+    let choose = |h: &mut Harness<'_, Desktop>, glyph: &str| {
+        let mut chosen = before.clone();
+        let mark = serde_json::from_value(serde_json::json!({ "glyph": glyph })).unwrap();
+        chosen.project_marks.insert(key.clone(), mark);
+        chosen.skip_setup.insert(key.clone());
+        let page = page(h);
+        page.icon = marks::Editor::read(&chosen, &project);
+        page.setup = super::super::setup::Editor::read(&store, &chosen, &project);
+        page.setup.dirty = true;
+        chosen
+    };
+    let same = |h: &Harness<'_, Desktop>, wanted: &Settings| {
+        let now = &h.state().settings;
+        now.project_marks == wanted.project_marks && now.skip_setup == wanted.skip_setup
+    };
+    open(&mut h, &project);
+    let chosen = choose(&mut h, "A");
+    let missing = root.path().join("no-such-program").display().to_string();
+    page(&mut h).formatter.program = missing;
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    project_saved(&mut h);
+    let said = h.state_mut().error.take().unwrap_or_default();
+    assert!(said.contains("Name the files"), "{said}");
+    assert!(same(&h, &before));
+
+    // Put right, both are saved as they were when Save was pressed.
+    page(&mut h).formatter.program.clear();
+    let lock = projects_lock(&store)?;
+    lock.lock()?;
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    assert_eq!(h.state().saving_projects.len(), 1);
+    let later = choose(&mut h, "B");
+    assert!(same(&h, &before));
+    lock.unlock()?;
+    project_saved(&mut h);
+    assert_eq!(h.state().error, None);
+    assert!(same(&h, &chosen));
+    // What was chosen since is not lost.
+    let ctx = h.ctx.clone();
+    h.state_mut().leave_project_page(&ctx);
+    project_saved(&mut h);
+    assert!(same(&h, &later));
     Ok(())
 }

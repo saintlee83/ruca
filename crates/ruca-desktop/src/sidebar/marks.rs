@@ -147,6 +147,14 @@ impl Editor {
         value
     }
 
+    /// What a save takes along.
+    pub(crate) fn submit(&self) -> Self {
+        Self {
+            mark: self.typed(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn apply(&self, settings: &mut crate::state::Settings, project: &Project) {
         let key = project.path.to_string_lossy().into_owned();
         let value = self.typed();
