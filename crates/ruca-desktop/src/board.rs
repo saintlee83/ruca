@@ -661,13 +661,13 @@ mod tests {
 
     #[test]
     fn the_tab_key_goes_through_the_cards_out_of_sight() -> std::io::Result<()> {
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable};
         let root = tempfile::tempdir()?;
         let mut h = crate::tests::window(root.path())?;
         cards(&mut h, root.path(), 60);
         h.get_by_label("card-10, project").focus();
         h.run_steps(2);
-        let end = h.get_by_label("card-50, project").rect();
+        let end = h.get_by_label("card-50, project").accesskit_node().id();
         let ctx = h.ctx.clone();
         ctx.disable_accesskit();
         // Each card and its project's icon.
@@ -686,7 +686,9 @@ mod tests {
             }
         }
         let focus = ctx.memory(|m| m.focused()).unwrap();
-        assert_eq!(ctx.read_response(focus).unwrap().rect, end);
+        assert_eq!(egui::accesskit::NodeId(focus.value()), end);
+        // It has come into view.
+        assert!(ctx.read_response(focus).unwrap().rect.bottom() < 800.0);
         Ok(())
     }
 
