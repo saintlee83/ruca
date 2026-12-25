@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     configure_style,
     issues::{
-        Start,
+        Source, Start,
         pick::{Hit, Next, Reader},
         workspaces::Task,
     },
@@ -102,6 +102,25 @@ fn linked(h: &Window, workspace: &Workspace) -> Vec<(String, bool)> {
         .collect()
 }
 
+fn second() -> Hit {
+    Hit {
+        label: "ENG-2 Fix layout".into(),
+        detail: "Started".into(),
+        next: Next::Read("ENG-2".into()),
+    }
+}
+
+fn start(_: Source, _: &Path, _: &str) -> io::Result<Start> {
+    Ok(Start {
+        task: Some(Task {
+            url: SECOND.into(),
+            review: None,
+        }),
+        branch: "eng-2".into(),
+        prompt: "Text of the issue".into(),
+    })
+}
+
 fn offline() -> Reader {
     Reader {
         find: |_, _, _, _| Err(io::Error::other("Could not reach the service.")),
@@ -116,22 +135,9 @@ fn links_are_changed_with_the_name_and_reach_the_card_once_saved() -> io::Result
     let found = Reader {
         find: |_, _, _, query| {
             assert_eq!(query, SECOND);
-            Ok(vec![Hit {
-                label: "ENG-2 Fix layout".into(),
-                detail: "Started".into(),
-                next: Next::Read("ENG-2".into()),
-            }])
+            Ok(vec![second()])
         },
-        start: |_, _, _| {
-            Ok(Start {
-                task: Some(Task {
-                    url: SECOND.into(),
-                    review: None,
-                }),
-                branch: "eng-2".into(),
-                prompt: "Text of the issue".into(),
-            })
-        },
+        start,
     };
     open(&mut h, &topic, found);
     press(&mut h, "Unlink GitLab #3, gitlab.com/team/app/-/issues/3");
@@ -274,6 +280,48 @@ fn escape_closes_the_lookup_first_and_an_item_left_in_it_holds_the_save() -> io:
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().prompt.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_item_chosen_without_typing_holds_the_save_too() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    // Linear lists the user's issues before anything is typed.
+    let recent = Reader {
+        find: |_, _, _, _| Ok(vec![second()]),
+        start,
+    };
+    open(&mut h, &topic, recent);
+    press(&mut h, "Add link…");
+    press(&mut h, "Linear");
+    wait(&mut h, |h| h.query_by_label("ENG-2 Fix layout").is_some());
+    press(&mut h, "ENG-2 Fix layout");
+    wait(&mut h, |h| h.query_by_label("Add link").is_some());
+    press(&mut h, "Save");
+    h.get_by_label_contains("The item in the lookup is not linked yet.");
+    press(&mut h, "Add link");
+    press(&mut h, "Save");
+    wait(&mut h, |h| h.state().prompt.is_none() && !h.state().busy());
+    assert!(linked(&h, &topic).contains(&(SECOND.into(), true)));
+    Ok(())
+}
+
+#[test]
+fn enter_in_the_name_saves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, topic) = window(root.path())?;
+    open(&mut h, &topic, offline());
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Display Name")
+        .focus();
+    h.run_steps(2);
+    let typed = egui::Event::Text("Layout".into());
+    h.input_mut().events.push(typed);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait(&mut h, |h| h.state().prompt.is_none() && !h.state().busy());
+    let saved = h.state().metadata[&topic.path].name.clone();
+    assert_eq!(saved.as_deref(), Some("Layout"));
     Ok(())
 }
 

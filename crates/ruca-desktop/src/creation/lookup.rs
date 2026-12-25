@@ -300,9 +300,10 @@ impl Lookup {
         }
     }
 
-    /// Whether something was typed that is not in use yet.
-    pub(crate) fn typed(&self) -> bool {
-        self.active && !self.query.trim().is_empty()
+    /// Whether something was typed or chosen that is not in use yet.
+    pub(crate) fn unused(&self) -> bool {
+        self.active
+            && (!self.query.trim().is_empty() || self.pending.is_some() || self.preview.is_some())
     }
 
     fn enter(&mut self, ui: &mut egui::Ui, project: &Project) {

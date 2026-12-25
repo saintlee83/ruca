@@ -8596,9 +8596,14 @@ mod tests {
             .push(egui::Event::Text("Scratch".into()));
         harness.run_steps(2);
         harness.get_by_label("Save").click();
-        harness.run_steps(3);
+        // The dialog waits until its changes are written off the UI thread.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while harness.state().prompt.is_some() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let app = harness.state();
-        assert!(app.prompt.is_none());
         let named: Vec<_> = app
             .metadata
             .values()

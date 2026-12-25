@@ -201,6 +201,9 @@ impl Details {
                     .desired_width(f32::INFINITY),
             )
             .labelled_by(label.id);
+        // Enter in the name saves; the notes take it as a new line. Asked before the focus is
+        // given back, which hides that Enter ended it.
+        let confirmed = display.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             controls::emoji_picker(ui, &mut self.name);
             let place = "Shown in the sidebar. The folder name stays the same.";
@@ -212,8 +215,6 @@ impl Details {
         if !self.links.lookup.active && ui.memory(|memory| memory.focused().is_none()) {
             display.request_focus();
         }
-        // Enter in the name saves; the notes take it as a new line.
-        let confirmed = display.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         // The board's statuses, and the one in use when it is another.
         let label = ui.add(title("Status"));
         let status = &mut self.status;
@@ -293,7 +294,7 @@ impl Desktop {
 
     /// Writes what was changed off the UI thread. The dialog stays until that is done.
     pub(super) fn save_details(&mut self, mut draft: Box<Details>) -> io::Result<()> {
-        if draft.links.lookup.typed() {
+        if draft.links.lookup.unused() {
             draft.links.refused = Some(
                 "The item in the lookup is not linked yet. Add it or close the lookup, then save."
                     .to_owned(),
