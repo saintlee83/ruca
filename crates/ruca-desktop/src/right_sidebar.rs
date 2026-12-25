@@ -18,7 +18,7 @@ use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use put_back::{Trashed, Undo};
+use put_back::{Moved, Trashed, Undo};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -626,8 +626,14 @@ impl Desktop {
                     *picked = now;
                 }
             }
+            let entry = crate::explorer::copy::entry(&explorer.root, &to).ok();
+            let moved = Undo::Moved(Moved {
+                now: to,
+                was: from,
+                entry,
+            });
             self.tree_undo
-                .insert(workspace.clone(), (explorer.id, Undo::Moved(to, from)));
+                .insert(workspace.clone(), (explorer.id, moved));
         }
         if !trashed.is_empty() {
             // Command-Z works right after, also for an item deleted from its menu.
@@ -759,26 +765,8 @@ impl Desktop {
             let undo = here.and_then(|here| self.tree_undo.remove_entry(here));
             if let Some((here, (root, Undo::Trashed(items)))) = undo {
                 self.put_back(ui.ctx(), here, root, items);
-            } else if let Some((here, (_, Undo::Moved(now, was)))) = undo {
-                let undone = if now.parent() == was.parent() {
-                    let name = was
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.change_entry(Prompt::Rename {
-                        workspace: here.clone(),
-                        path: now,
-                        name,
-                    })
-                } else {
-                    let folder = was.parent().unwrap_or(Path::new(""));
-                    self.move_dragged(here.clone(), now, folder)
-                };
-                // The undo is not itself undone by the next Command-Z.
-                self.tree_undo.remove(&here);
-                if let Err(e) = undone {
-                    self.error = Some(e.to_string());
-                }
+            } else if let Some((here, (root, Undo::Moved(moved)))) = undo {
+                self.move_back(here, root, moved);
             }
             return;
         }

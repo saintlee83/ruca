@@ -411,6 +411,66 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     Ok(())
 }
 
+#[test]
+fn an_undone_rename_or_move_takes_only_what_was_moved_and_can_be_tried_again() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let said = |h: &Window, text: &str| {
+        let error = h.state().error.clone().unwrap_or_default();
+        assert!(error.contains(text) && h.state().tree_can_undo(), "{error}");
+    };
+    let text = |name: &str| fs::read_to_string(dir.join(name));
+    h.state_mut().change_entry(Prompt::Rename {
+        workspace: workspace.clone(),
+        path: "notes".into(),
+        name: "second".into(),
+    })?;
+    fs::write(dir.join("notes"), "new")?;
+    undo(&mut h);
+    said(&h, "That name is taken");
+    assert!(h.state().prompt.is_none());
+    fs::remove_file(dir.join("notes"))?;
+
+    // Another file has the name by now. The user decides about that one.
+    fs::rename(dir.join("second"), dir.join("third"))?;
+    undo(&mut h);
+    said(&h, "Could not undo the change to second");
+    fs::write(dir.join("second"), "other")?;
+    undo(&mut h);
+    said(&h, "not what you renamed");
+    let asked = h.state_mut().prompt.take();
+    assert!(matches!(asked, Some(Prompt::Rename { path, name, .. })
+        if path == Path::new("second") && name == "notes"));
+    assert_eq!(text("second")?, "other");
+    assert!(!dir.join("notes").exists());
+    fs::remove_file(dir.join("second"))?;
+    fs::rename(dir.join("third"), dir.join("second"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(text("notes")?, "first");
+    assert!(!h.state().tree_can_undo());
+
+    h.state_mut().change_entry(Prompt::Move {
+        workspace,
+        path: "notes".into(),
+        folder: "docs".into(),
+    })?;
+    fs::rename(dir.join("docs/notes"), dir.join("docs/kept"))?;
+    fs::write(dir.join("docs/notes"), "other")?;
+    undo(&mut h);
+    said(&h, "not what you moved");
+    let asked = h.state_mut().prompt.take();
+    assert!(matches!(asked, Some(Prompt::Move { path, folder, .. })
+        if path == Path::new("docs/notes") && folder.is_empty()));
+    assert_eq!(text("docs/notes")?, "other");
+    fs::rename(dir.join("docs/kept"), dir.join("docs/notes"))?;
+    undo(&mut h);
+    assert_eq!(h.state().error, None);
+    assert_eq!(text("notes")?, "first");
+    Ok(())
+}
+
 /// Opens the workspace at `path` as a click on its card does.
 fn visit(h: &mut Window, path: &Path) {
     let project = h.state().projects.iter().find(|p| p.path == path);
