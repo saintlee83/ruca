@@ -5,8 +5,8 @@ use super::{
     params, protocol, thread,
 };
 use crate::chat::{
-    Conversation, RESULT_LIMIT, codex_server::FRAME_LIMIT, context_usage, limits, mcp_servers,
-    rewind, steps, stopped, usage,
+    Conversation, RESULT_LIMIT, claude_said, codex_server::FRAME_LIMIT, context_usage, limits,
+    mcp_servers, rewind, steps, stopped, usage, wire,
 };
 use rusqlite::{Transaction, TransactionBehavior};
 use serde_json::{Value, json};
@@ -67,9 +67,20 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
             return Err(invalid("Claude frame exceeds 32 MiB"));
         }
         if !line.iter().all(u8::is_ascii_whitespace) {
-            return Ok(serde_json::from_slice(&line)?);
+            return Ok(wire::parse(&line)?);
         }
     }
+}
+
+fn add(answer: &mut String, text: &str) -> io::Result<()> {
+    if !answer.is_empty() {
+        answer.push_str("\n\n");
+    }
+    answer.push_str(text);
+    if answer.len() > RESULT_LIMIT {
+        return Err(invalid("Invalid Claude answer"));
+    }
+    Ok(())
 }
 
 impl Drop for Turn<'_> {
@@ -271,6 +282,7 @@ impl Turn<'_> {
         let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut limit = limits::Detector::default();
         let mut taken = Vec::new();
+        let mut answer = String::new();
         loop {
             let frame = self.next()?;
             let kind = frame["type"].as_str().ok_or_else(disconnected)?;
@@ -312,6 +324,13 @@ impl Turn<'_> {
                 "assistant" => {
                     self.save_session()?;
                     self.observe(&frame)?;
+                    if let Some(text) = claude_said(&frame) {
+                        add(&mut answer, &text)?;
+                        self.chats.keep(
+                            "UPDATE turns SET answer=? WHERE session=?",
+                            params![answer, self.sid.to_string()],
+                        )?;
+                    }
                 }
                 "user" => self.result(&frame)?,
                 "result" => {
@@ -322,10 +341,13 @@ impl Turn<'_> {
                             "Claude did not complete the interactive turn",
                         ));
                     }
-                    let answer = frame["result"]
+                    let result = frame["result"]
                         .as_str()
-                        .filter(|s| s.len() <= RESULT_LIMIT)
                         .ok_or_else(|| invalid("Invalid Claude answer"))?;
+                    // It repeats the last message.
+                    if !answer.trim_end().ends_with(result.trim_end()) {
+                        add(&mut answer, result)?;
+                    }
                     capture.observe(Provider::Claude, &frame);
                     // A result can come without any response before it.
                     self.save_session()?;
