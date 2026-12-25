@@ -186,26 +186,32 @@ fn a_paused_queue_and_a_worker_that_cannot_be_reached_change_nothing() -> io::Re
 }
 
 #[test]
-fn only_a_turn_that_takes_no_messages_can_be_interrupted() -> io::Result<()> {
-    for (provider, asks, offered) in [
-        (Provider::Claude, false, true),
-        // It takes messages, or will once Claude has started.
-        (Provider::Claude, true, false),
-        (Provider::Codex, false, true),
-        (Provider::Codex, true, false),
-        (Provider::Copilot, true, true),
-        (Provider::Gemini, true, true),
-        (Provider::OpenCode, true, true),
+fn only_a_turn_of_an_agent_that_takes_no_messages_can_be_interrupted() -> io::Result<()> {
+    for (provider, offered) in [
+        // Not even in a turn that takes none: the user's key means Steer there.
+        (Provider::Claude, false),
+        (Provider::Codex, false),
+        (Provider::Copilot, true),
+        (Provider::Gemini, true),
+        (Provider::OpenCode, true),
     ] {
         let f = waiting(provider, &["next"])?;
         let chats = f.chats();
-        if asks {
-            chats.enable_asks(f.turn)?;
-        }
         let turn = offered.then_some(f.turn);
-        assert_eq!(chats.interruptible(f.chat)?, turn, "{provider:?} {asks}");
-        let seen = chats.queue_review(f.chat)?.delivery.version;
-        chats.set_queue_paused(f.chat, true, &seen)?;
+        assert_eq!(chats.interruptible(f.chat)?, turn, "{provider:?}");
+        let pause = |paused| -> io::Result<()> {
+            let seen = chats.queue_review(f.chat)?.delivery.version;
+            chats.set_queue_paused(f.chat, paused, &seen).map(drop)
+        };
+        pause(true)?;
+        assert_eq!(chats.interruptible(f.chat)?, None);
+        pause(false)?;
+        // It is ending for one message already, which a second would otherwise pass.
+        f.set(&format!(
+            "CREATE TABLE chat_send_now(session TEXT PRIMARY KEY, asked INTEGER NOT NULL);
+             INSERT INTO chat_send_now VALUES('{}',1)",
+            f.turn
+        ));
         assert_eq!(chats.interruptible(f.chat)?, None);
     }
     // The worker of a run gets its messages from the run.

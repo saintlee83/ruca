@@ -198,6 +198,26 @@ fn a_row_goes_where_it_is_let_go_and_nowhere_else() -> io::Result<()> {
 }
 
 #[test]
+fn a_long_queue_scrolls_under_the_dragged_row() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let texts: Vec<String> = (0..20).map(|n| format!("m{n}")).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let (sessions, id, mut h) = window(root.path(), "running", &texts)?;
+    let top = h.get_by_label("Clear all").rect().bottom();
+    for (from, y, first, last) in [(0, 195., "m1", "m0"), (19, 0., "m0", "m19")] {
+        let to = egui::pos2(300., top + y);
+        drag(&mut h, from, to);
+        h.run_steps(60);
+        drop_at(&mut h, to);
+        let order = order(&sessions, id);
+        assert_eq!([&*order[0], &*order[19]], [first, last]);
+        h.run_steps(10);
+    }
+    assert_eq!(h.state().error, None);
+    Ok(())
+}
+
+#[test]
 fn a_paused_queue_can_be_reordered_but_not_one_that_is_edited_or_was_changed() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (sessions, id, mut h) = window(root.path(), "failed", &["a", "b", "c"])?;

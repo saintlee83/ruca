@@ -1793,6 +1793,10 @@ impl Chat {
                                 picker: !picks.is_empty(),
                                 command: workspace.active && !self.find.open && self.editing.is_none(),
                             };
+                            // As in Orca, a held key does not go on to the queue once it sent the text.
+                            let repeats = ui.input(|i| i.events.iter().any(|event| {
+                                matches!(event, egui::Event::Key { key: egui::Key::Enter, repeat: true, .. })
+                            }));
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             self.recovery.before(&self.prompt);
                             if let Some(selection) = replaced {
@@ -1825,7 +1829,7 @@ impl Chat {
                             let chord = submit == Some(composer::Submit::Chord);
                             steer &= chord == self.behavior.queue_follow_ups;
                             interrupt = chord && interrupts;
-                            if chord && queues && replyable && !submitting && !has_text
+                            if chord && !repeats && queues && replyable && !submitting && !has_text
                                 && self.pictures.is_empty() && self.documents.is_empty()
                             {
                                 queue_action = queue_action.take().or(self.steer_first());
@@ -1937,16 +1941,16 @@ impl Chat {
                                         // nothing written it stops the turn, and what is
                                         // written queues.
                                         if active && !has_text && self.pictures.is_empty() && self.documents.is_empty() {
-                                            if round_button(
+                                            let button = round_button(
                                                 ui,
                                                 Icon::Square,
                                                 "Stop the agent",
                                                 true,
-                                            )
-                                            .clicked()
-                                            {
-                                                stop = true;
-                                            }
+                                            );
+                                            // The rest of a double click on Send, whose place it took, is not for it.
+                                            stop |= button.clicked()
+                                                && !button.double_clicked()
+                                                && !button.triple_clicked();
                                         } else {
                                             let holds = self.behavior.queue_follow_ups;
                                             let (label, enter, chord) = match (queues, steers) {

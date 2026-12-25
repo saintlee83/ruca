@@ -3,6 +3,7 @@
 use super::{
     Chats, Connection, EditHold, OptionalExtension, Queued, Uuid, db_err, invalid, io, now, params,
 };
+use crate::chat::codex::has_table;
 use ring::digest::{SHA256, digest};
 use rusqlite::{Transaction, TransactionBehavior};
 use serde::Serialize;
@@ -209,8 +210,9 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
-    /// The turn that a new message can stop to go next. Not one whose agent takes messages while
-    /// it works, or will once it has started: those are steered.
+    /// The turn that a new message can stop to go next. As in Orca, not one of Claude or Codex,
+    /// which have the same key put the message into the turn. Nor one that is being stopped for a
+    /// message already: a second one would go before it.
     pub fn interruptible(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
         if self.check_manual(chat).is_err() || paused(&self.db, chat)? {
             return Ok(None);
@@ -220,14 +222,24 @@ impl Chats {
             .query_row(
                 "SELECT t.session FROM turns t JOIN chats c ON c.id=t.chat
                  WHERE t.chat=? AND t.state IN ('queued','running')
-                    AND NOT (c.provider IN ('claude','codex')
-                        AND EXISTS(SELECT 1 FROM chat_ask_turns WHERE session=t.session))",
+                    AND c.provider IN ('gemini','opencode','copilot')",
                 [chat.to_string()],
                 |row| row.get(0),
             )
             .optional()
             .map_err(db_err)?;
-        turn.map(|id| id.parse().map_err(io::Error::other))
+        let Some(turn) = turn else { return Ok(None) };
+        let stopping = has_table(&self.db, "chat_send_now")?
+            && self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_send_now WHERE session=?)",
+                    [&turn],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+        (!stopping)
+            .then(|| turn.parse().map_err(io::Error::other))
             .transpose()
     }
 

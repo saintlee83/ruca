@@ -47,7 +47,8 @@ pub(super) fn keep_times(db: &Connection, chat: Uuid) -> io::Result<()> {
     .map_err(db_err)?;
     db.execute(
         "INSERT OR IGNORE INTO chat_prompt_times(id,written)
-         SELECT id,created FROM chat_prompts WHERE chat=?",
+         SELECT id,created FROM chat_prompts WHERE chat=?1
+         UNION ALL SELECT id,created FROM chat_steers WHERE chat=?1",
         [chat.to_string()],
     )
     .map_err(db_err)?;

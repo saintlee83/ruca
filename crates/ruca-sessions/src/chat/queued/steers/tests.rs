@@ -152,6 +152,39 @@ fn an_unread_message_comes_back_before_one_queued_after_it() -> io::Result<()> {
 }
 
 #[test]
+fn an_unread_message_keeps_its_place_when_the_others_change_theirs() -> io::Result<()> {
+    let f = running(false)?;
+    let chats = f.chats();
+    let add = |text: &str| chats.queue_add(f.chat, text.into()).unwrap();
+    let (first, unread) = (add("first"), add("unread"));
+    assert!(chats.steer(f.chat, unread.id, 1, f.session)?);
+    let (second, third) = (add("second"), add("third"));
+    assert_eq!(chats.queue_move(f.chat, first.id, 1, Some(second.id))?, 1);
+    assert_eq!(chats.queue_move(f.chat, first.id, 1, None)?, 2);
+    assert_eq!(chats.queue_move(f.chat, third.id, 2, Some(second.id))?, 3);
+    // It was written after the user stopped the turn, so it goes in any order.
+    let written: u64 = chats
+        .db
+        .query_row(
+            "SELECT written FROM chat_prompt_times WHERE id=?",
+            [unread.id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    super::super::upcoming::stop_asked(&chats.db, f.session)?;
+    chats
+        .db
+        .execute("UPDATE chat_stops SET asked=?", [written - 1])
+        .map_err(db_err)?;
+    f.end();
+    let queue: Vec<_> = f.queue().into_iter().map(|row| row.0).collect();
+    assert_eq!(queue, ["unread", "third", "second", "first"]);
+    let next = chats.queue_upcoming(f.chat, 1)?.next.unwrap();
+    assert_eq!(next.id, unread.id);
+    Ok(())
+}
+
+#[test]
 fn a_read_message_is_kept_past_the_step_limit_and_found() -> io::Result<()> {
     let f = running(false)?;
     let chats = f.chats();

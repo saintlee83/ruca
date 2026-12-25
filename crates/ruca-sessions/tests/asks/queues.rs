@@ -131,7 +131,8 @@ fn a_new_message_stops_the_turn_and_goes_before_all_that_waits() -> io::Result<(
         "queues::a_new_message_stops_the_turn_and_goes_before_all_that_waits",
         |f| {
             let chats = f.chats()?.attended();
-            // As the composer does it, and then the windows until the queue is empty.
+            // As the composer does it with other agents, and then the windows until the queue is
+            // empty.
             let interrupt = |text: &str| -> io::Result<()> {
                 let turn = chats.history(f.id, None, 1)?[0].session;
                 let mine = chats.queue_add(f.id, text.into())?;

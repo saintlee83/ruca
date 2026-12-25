@@ -135,7 +135,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
         (
             &mut behavior.queue_follow_ups,
             QUEUE,
-            "Hold messages and images until the turn ends. Cmd/Ctrl+Enter reverses this for one message. With an empty box, it sends the first queued message now. Only Claude and Codex take messages while they work. In a turn that takes none, Cmd/Ctrl+Enter stops the agent and sends your message next.",
+            "Hold messages and images until the turn ends. Cmd/Ctrl+Enter reverses this for one message. With an empty box, it sends the first queued message now. Only Claude and Codex take messages while they work. With Gemini, OpenCode and Copilot, Cmd/Ctrl+Enter stops the agent and sends your message next.",
         ),
         (
             &mut behavior.scroll_on_send,

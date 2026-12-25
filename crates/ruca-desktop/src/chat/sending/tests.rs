@@ -220,7 +220,7 @@ fn stopping_a_turn_that_is_still_starting_does_not_hold_the_window() -> io::Resu
 /// `queued` ends without one.
 fn working(root: &Path, state: &str) -> io::Result<(Store, rusqlite::Connection, Uuid)> {
     let (sessions, db) = open(root)?;
-    let id = sessions.chats()?.create(root, Provider::Codex)?;
+    let id = sessions.chats()?.create(root, Provider::Gemini)?;
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
     // A turn that never started counts as ended after some seconds.
     let sent = if state == "queued" { now + 10_000 } else { FAR };
@@ -394,11 +394,12 @@ fn the_button_says_and_does_what_the_chord_does_while_its_key_is_held() -> io::R
     assert!(!offered(&mut h));
     let chat = h.state_mut();
     chat.queue_action(&ctx, &sessions, Action::Cancel)?;
-    // It takes messages itself once it has started.
-    db.execute_batch("INSERT INTO chat_ask_turns SELECT session FROM turns")
+    // There the key is for Steer, and queues in a turn that takes no messages.
+    db.execute_batch("UPDATE chats SET provider='codex'")
         .unwrap();
     assert!(!offered(&mut h));
-    db.execute_batch("DELETE FROM chat_ask_turns").unwrap();
+    db.execute_batch("UPDATE chats SET provider='gemini'")
+        .unwrap();
     assert!(offered(&mut h));
 
     hold(&mut h, true);
@@ -407,5 +408,41 @@ fn the_button_says_and_does_what_the_chord_does_while_its_key_is_held() -> io::R
     until(&mut h, "the stop", |h| h.state().stopping.is_none());
     assert_eq!(state(&sessions, id), "canceled");
     assert_eq!(texts(&sessions, id), ["go left instead", "before"]);
+    Ok(())
+}
+
+#[test]
+fn a_double_click_on_send_does_not_stop_the_agent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (sessions, _db, id) = working(root.path(), "running")?;
+    let mut h = window(&sessions, root.path(), Chat::of(id));
+    write(&mut h, "after it");
+    let pos = h.get_by_label("Queue").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    let click = |h: &mut Window| {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+    };
+    click(&mut h);
+    // The new row in the queue moves the box for a frame or two.
+    h.run_steps(3);
+    // Stop has taken its place.
+    let button = h.get_by_label("Stop the agent").rect();
+    assert!(button.contains(pos), "{button} {pos}");
+    click(&mut h);
+    click(&mut h);
+    assert!(h.state().stopping.is_none());
+    assert_eq!(texts(&sessions, id), ["before", "after it"]);
+    h.run_steps(60);
+    click(&mut h);
+    assert!(h.state().stopping.is_some());
     Ok(())
 }

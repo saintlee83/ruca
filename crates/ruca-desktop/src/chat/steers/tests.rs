@@ -215,6 +215,33 @@ fn the_chord_steers_and_enter_queues_until_the_setting_turns_them_round() -> io:
 }
 
 #[test]
+fn a_held_chord_does_not_steer_what_it_has_just_queued() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let f = Fixture::new(root.path(), Provider::Claude)?;
+    let behavior = Behavior {
+        queue_follow_ups: false,
+        ..Default::default()
+    };
+    let mut h = f.window(root.path(), Provider::Claude, behavior);
+    h.state_mut().prompt = "for later".into();
+    h.state_mut().focus_composer = true;
+    h.run_steps(3);
+    for _ in 0..3 {
+        // egui tells a press that repeats by the release that is missing.
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.run_steps(3);
+    }
+    assert_eq!((f.queue(), f.steers().len()), (vec!["for later".into()], 0));
+    Ok(())
+}
+
+#[test]
 fn the_queue_card_steers_its_message_and_a_second_window_changes_nothing() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let f = Fixture::new(root.path(), Provider::Claude)?;

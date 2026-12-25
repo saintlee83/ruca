@@ -50,13 +50,9 @@ pub(super) fn chord_held(ui: &egui::Ui, field: egui::Id, active: bool) -> bool {
 }
 
 impl Chat {
-    /// Whether Cmd/Ctrl+Enter stops the running turn for what is written. A turn that takes
-    /// messages is steered instead.
+    /// Whether Cmd/Ctrl+Enter stops the running turn for what is written.
     pub(super) fn interrupts(&self) -> bool {
-        self.queue_state.interruptible.is_some()
-            && self.steerable().is_none()
-            && self.editing.is_none()
-            && !self.goal_mode
+        self.queue_state.interruptible.is_some() && self.editing.is_none() && !self.goal_mode
     }
 
     /// Has `message` sent next in place of the turn `turn`. The composer stays open meanwhile.
