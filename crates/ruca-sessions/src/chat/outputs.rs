@@ -7,7 +7,7 @@
 //! only a part of a long output and put all of it into a file, which is read as the tool ends.
 use super::{
     Chats, Connection, OptionalExtension, Provider, Uuid, attachments, db_err, images, invalid,
-    params, steps,
+    params, rewind, steps,
     steps::Step,
     subagents::{self, find},
 };
@@ -17,7 +17,8 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     iter::Peekable,
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
     str::Chars,
 };
 
@@ -28,8 +29,10 @@ const END: usize = 1536 * 1024;
 /// The most that is kept of all outputs together. Beyond it the oldest go.
 const TOTAL: usize = 256 * 1024 * 1024;
 
-/// `chat_tool_outputs`: the long outputs of a turn's steps, by the step's id. An earlier Ruca does
-/// not know the table, but removes the rows with their turn all the same.
+/// `chat_tool_outputs`: the long outputs of a turn's steps, by the step's id.
+/// `chat_fork_outputs`: a turn that a fork has from another chat, and the turn whose outputs it
+/// shows. They are kept once, until both turns are gone. An earlier Ruca does not know the tables,
+/// but removes the rows with their turn all the same.
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_tool_outputs(
@@ -37,8 +40,17 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             left_out INTEGER NOT NULL,first TEXT NOT NULL,last TEXT NOT NULL,
             PRIMARY KEY(session,step));
          CREATE INDEX IF NOT EXISTS chat_tool_output_bytes ON chat_tool_outputs(bytes);
+         CREATE TABLE IF NOT EXISTS chat_fork_outputs(session TEXT PRIMARY KEY,origin TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS chat_fork_output_origin ON chat_fork_outputs(origin);
          CREATE TRIGGER IF NOT EXISTS drop_chat_tool_outputs AFTER DELETE ON turns
-         BEGIN DELETE FROM chat_tool_outputs WHERE session=OLD.session; END;",
+         BEGIN
+            DELETE FROM chat_tool_outputs WHERE session=coalesce(
+                    (SELECT origin FROM chat_fork_outputs WHERE session=OLD.session),OLD.session)
+                AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.session=chat_tool_outputs.session)
+                AND NOT EXISTS(SELECT 1 FROM chat_fork_outputs f
+                    WHERE f.origin=chat_tool_outputs.session AND f.session!=OLD.session);
+            DELETE FROM chat_fork_outputs WHERE session=OLD.session;
+         END;",
     )
     .map_err(db_err)
 }
@@ -70,8 +82,20 @@ impl Output {
     }
 
     fn read(path: &Path) -> io::Result<Self> {
-        let mut file = File::open(path)?;
-        let length = file.metadata()?.len();
+        let mut options = File::options();
+        options.read(true);
+        // Something else can have taken the file's place: a link, or a pipe that nobody writes to.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
+        let mut file = options.open(path)?;
+        let about = file.metadata()?;
+        if !about.is_file() {
+            return Err(invalid("The output is not in a file"));
+        }
+        let length = about.len();
         let mut part = |from: u64, most: usize| -> io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
             file.seek(SeekFrom::Start(from))?;
@@ -90,9 +114,14 @@ impl Output {
             String::from_utf8_lossy(&start),
             String::from_utf8_lossy(&end),
         );
+        let mut start = plain(start.trim_end_matches(cut));
+        let end = plain(end.trim_start_matches(cut));
+        // What is no text takes more room than its bytes did.
+        start.truncate(start.floor_char_boundary(START));
+        let from = end.ceil_char_boundary(end.len().saturating_sub(END));
         Ok(Self {
-            start: plain(start.trim_end_matches(cut)),
-            end: plain(end.trim_start_matches(cut)).trim_end().to_owned(),
+            start,
+            end: end[from..].trim_end().to_owned(),
             left_out: length - (START + END) as u64,
         })
     }
@@ -140,14 +169,29 @@ pub(super) fn printed(text: &str) -> (Option<String>, Option<Output>) {
     (start, long.then(|| Output::of(text.trim_end())))
 }
 
-/// Takes all of an output from the file its agent put it in. `home` is Claude's. Reports whether
-/// a step changed.
+/// The folder of the agent started by `cmd` in which it puts long outputs, if it does that.
+pub(super) fn folder(provider: Provider, cmd: &Command, cwd: &Path) -> Option<PathBuf> {
+    match provider {
+        Provider::Claude => Some(rewind::claude_home(cmd, cwd)?.join("projects")),
+        Provider::OpenCode => {
+            let data = rewind::folder(cmd, cwd, "XDG_DATA_HOME", ".local/share")?;
+            Some(data.join("opencode/tool-output"))
+        }
+        _ => None,
+    }
+}
+
+/// Takes all of an output from the file its agent put it in, below `folder`. Reports whether a
+/// step changed.
 pub(super) fn saved(
     steps: &mut [Step],
     provider: Provider,
     event: &Value,
-    home: Option<&Path>,
+    folder: Option<&Path>,
 ) -> bool {
+    let Some(folder) = folder else {
+        return false;
+    };
     let event = match event["type"].as_str() {
         Some(subagents::INSIDE) => &event["event"],
         _ => event,
@@ -179,8 +223,7 @@ pub(super) fn saved(
             continue;
         };
         let path = path.or_else(|| claude_s(&said)).unwrap_or("");
-        let own = (Path::new(path).canonicalize().ok())
-            .filter(|path| path.is_file() && belongs(path, provider, &event["session_id"], home));
+        let own = own_file(path, provider, &event["session_id"], folder);
         if let Some(mut all) = own.and_then(|path| Output::read(&path).ok()) {
             // OpenCode says behind it why it ended the command. The file does not have that.
             let told = step.all.as_ref().map_or(&*said, |told| &*told.start);
@@ -192,8 +235,9 @@ pub(super) fn saved(
                 };
                 last.push_str(&told[why..]);
             }
-            step.output = steps::output(&all.start);
-            let long = step.output.as_deref().is_some_and(steps::cut);
+            // The start alone can be blank, of a file that begins with what is no text.
+            step.output = steps::output(&all.start).or(Some(said));
+            let long = all.left_out > 0 || step.output.as_deref().is_some_and(steps::cut);
             step.all = long.then_some(all);
             changed = true;
         }
@@ -213,23 +257,25 @@ fn claude_s(reported: &str) -> Option<&str> {
     path.lines().next().map(|path| path.trim_end_matches('.'))
 }
 
-/// Whether the agent keeps its long outputs there. What a tool printed, and what an MCP server
-/// told, could name any file.
-fn belongs(path: &Path, provider: Provider, session: &Value, home: Option<&Path>) -> bool {
-    let within = match provider {
-        Provider::Claude => home
-            .and_then(|home| home.join("projects").canonicalize().ok())
-            .and_then(|root| path.strip_prefix(root).ok()),
-        _ => Some(path),
-    };
-    let names: Option<Vec<_>> = within.map(|path| path.iter().filter_map(|n| n.to_str()).collect());
-    match (provider, names.as_deref()) {
-        (Provider::Claude, Some([_, of, .., "tool-results", _])) => *session == **of,
-        (Provider::OpenCode, Some([.., "opencode", "tool-output", name])) => {
-            name.starts_with("tool_")
+/// The file at `path`, if it is one of the agent's long outputs in `folder`. What a tool printed,
+/// and what an MCP server told, could name any file. So nothing is touched before its name is
+/// checked: on Windows a mere look at a path of another computer signs in there.
+fn own_file(path: &str, provider: Provider, session: &Value, folder: &Path) -> Option<PathBuf> {
+    let within = |path: &Path, folder: &Path| {
+        let names = path.strip_prefix(folder).ok()?.iter();
+        let names: Option<Vec<_>> = names.map(|name| name.to_str()).collect();
+        match (provider, names?.as_slice()) {
+            (Provider::Claude, [_, of, .., "tool-results", _]) => *session == **of,
+            (Provider::OpenCode, [name]) => name.starts_with("tool_"),
+            _ => false,
         }
-        _ => false,
-    }
+        .then_some(())
+    };
+    let path = Path::new(path);
+    within(path, folder)?;
+    let path = path.canonicalize().ok()?;
+    within(&path, &folder.canonicalize().ok()?)?;
+    Some(path)
 }
 
 /// Keeps the long outputs of a turn. One that cannot be kept costs the turn nothing: its step
@@ -281,12 +327,25 @@ fn store(db: &Connection, turn: Uuid, step: &str, all: &Output, total: usize) ->
     tx.commit().map_err(db_err)
 }
 
+/// Has `copy`, a turn that a fork takes along, show the outputs of `turn`.
+pub(super) fn share(tx: &Connection, copy: &str, turn: &str) -> io::Result<()> {
+    tx.execute(
+        "INSERT INTO chat_fork_outputs(session,origin)
+         SELECT DISTINCT ?1,session FROM chat_tool_outputs WHERE session=
+            coalesce((SELECT origin FROM chat_fork_outputs WHERE session=?2),?2)",
+        [copy, turn],
+    )
+    .map_err(db_err)
+    .map(drop)
+}
+
 impl Chats {
     /// All that is kept of what the tool of a step printed. None once newer outputs took its room.
     pub fn tool_output(&self, turn: Uuid, step: &str) -> io::Result<Option<Output>> {
         self.db
             .query_row(
-                "SELECT first,last,left_out FROM chat_tool_outputs WHERE session=? AND step=?",
+                "SELECT first,last,left_out FROM chat_tool_outputs WHERE step=?2 AND session=
+                    coalesce((SELECT origin FROM chat_fork_outputs WHERE session=?1),?1)",
                 [&turn.to_string(), step],
                 |r| {
                     Ok(Output {

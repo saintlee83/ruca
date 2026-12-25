@@ -452,3 +452,18 @@ fn a_wait_is_told_and_no_longer_once_it_asks_again() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn an_output_that_opencode_put_in_a_file_is_kept_whole() -> io::Result<()> {
+    opencode("an_output_that_opencode_put_in_a_file_is_kept_whole", |f| {
+        start(f)?;
+        f.send("log")?;
+        let turn = f.settled()?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert!(turn.steps[0].whole, "{turn:?}");
+        let all = f.chats()?.tool_output(turn.session, "c1")?.unwrap();
+        assert_eq!(all.start.lines().count(), 9001);
+        assert!(all.start.ends_with("THE END"));
+        Ok(())
+    })
+}

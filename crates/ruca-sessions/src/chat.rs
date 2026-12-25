@@ -1416,6 +1416,7 @@ impl Chats {
         let claude = (provider == Provider::Claude)
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
+        let put = outputs::folder(provider, &cmd, &info.cwd);
         let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
@@ -1615,7 +1616,7 @@ impl Chats {
                 limit.observe(provider, &e);
                 waiting.observe(&self.db, sid, provider, &e);
                 let mut changed = reader.observe(&mut taken, provider, &e, crate::now());
-                changed |= outputs::saved(&mut taken, provider, &e, claude.as_deref());
+                changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
                 if changed {
                     self.store_steps(sid, &mut taken)?;
                 }

@@ -7,7 +7,8 @@ use super::{
     Chats, Point, Provider, Uuid, accounts, check_session, codex, db_err, inbox, invalid, params,
 };
 use crate::chat::{
-    attachments, files::DIRECTORY, idle_compaction::COMMAND, now, steps::COMPACTING, titles,
+    attachments, files::DIRECTORY, idle_compaction::COMMAND, now, outputs, steps::COMPACTING,
+    titles,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -111,6 +112,7 @@ fn copy_turn(tx: &Transaction, turn: CopiedTurn, id: &str) -> io::Result<()> {
         [&session, &turn.old],
     )
     .map_err(db_err)?;
+    outputs::share(tx, &session, &turn.old)?;
     // Codex counts what the whole thread spent, so the first new turn is what comes on top.
     if inbox::has(tx, "chat_token_usage")? {
         tx.execute(

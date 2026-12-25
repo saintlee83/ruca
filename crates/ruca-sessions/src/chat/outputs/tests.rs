@@ -194,7 +194,12 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
     fs::create_dir_all(&other)?;
     fs::write(other.join("b2.txt"), long("other", "other"))?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&secret, folder.join("link.txt"))?;
+    for (file, link) in [
+        (&secret, folder.join("link.txt")),
+        (&folder.join("b1.txt"), root.path().join("in.txt")),
+    ] {
+        std::os::unix::fs::symlink(file, link)?;
+    }
 
     let told = |path: &Path| {
         let mut steps = vec![];
@@ -210,7 +215,8 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
                 {"type":"tool_result","tool_use_id":"a","content":said,"is_error":false}]}}),
         ] {
             steps::observe(&mut steps, Provider::Claude, &event, 1);
-            saved(&mut steps, Provider::Claude, &event, Some(&home));
+            let projects = home.join("projects");
+            saved(&mut steps, Provider::Claude, &event, Some(&projects));
         }
         steps.remove(0)
     };
@@ -221,6 +227,8 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
         secret.clone(),
         other.join("b2.txt"),
         folder.join("link.txt"),
+        // Nothing but its name is looked at, wherever it leads.
+        root.path().join("in.txt"),
         folder.join("../../../../../secret.txt"),
         folder.join("gone.txt"),
         folder.clone(),
@@ -243,7 +251,14 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
     fs::create_dir_all(&folder)?;
     let file = folder.join("tool_2ad572258001Xwy2ivVRZiJOF2");
     fs::write(&file, &whole)?;
-    for (path, read) in [(&file, true), (&secret, false)] {
+    let like = root.path().join("repository/opencode/tool-output/tool_1");
+    fs::create_dir_all(like.parent().unwrap())?;
+    fs::write(&like, &whole)?;
+    let taken = |steps: &mut Vec<Step>, event: &Value| {
+        steps::observe(steps, Provider::OpenCode, event, 1);
+        saved(steps, Provider::OpenCode, event, Some(&folder))
+    };
+    for (path, read) in [(&file, true), (&secret, false), (&like, false)] {
         for metadata in [
             json!({"outputPath":path}),
             json!({"metadata":{"outputPath":path}}),
@@ -251,8 +266,7 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
             let event = json!({"type":"tool_use","part":{"tool":"bash","callID":"a","state":{
                 "status":"completed","input":{},"output":"...output truncated...","metadata":metadata}}});
             let mut steps = vec![];
-            steps::observe(&mut steps, Provider::OpenCode, &event, 1);
-            assert_eq!(saved(&mut steps, Provider::OpenCode, &event, None), read);
+            assert_eq!(taken(&mut steps, &event), read);
             assert_eq!(steps[0].all.is_some(), read);
         }
     }
@@ -263,12 +277,36 @@ fn an_output_the_agent_put_in_a_file_is_read_from_its_own_folder_only() -> io::R
             "status":"completed","input":{},"output":format!("{shown}\n\n{why}"),
             "metadata":{"outputPath":file}}}});
         let mut steps = vec![];
-        steps::observe(&mut steps, Provider::OpenCode, &event, 1);
-        assert!(saved(&mut steps, Provider::OpenCode, &event, None));
+        assert!(taken(&mut steps, &event));
         let all = steps[0].all.take().unwrap();
         assert_eq!(all.start, format!("{whole}\n\n{why}"));
     }
+    // Of one that begins with what is no text, the end is kept, and what the agent said of it.
+    fs::write(&file, [vec![0; START + END], b"the end".to_vec()].concat())?;
+    let event = json!({"type":"tool_use","part":{"tool":"bash","callID":"a","state":{
+        "status":"completed","input":{},"output":"the end","metadata":{"outputPath":file}}}});
+    let mut steps = vec![];
+    assert!(taken(&mut steps, &event));
+    assert_eq!(steps[0].output.as_deref(), Some("the end"));
+    assert_eq!(steps[0].all.take().unwrap().end, "the end");
     Ok(())
+}
+
+#[test]
+fn long_outputs_are_looked_for_where_the_agent_was_told_to_keep_its_files() {
+    let mut cmd = Command::new("agent");
+    let of = |cmd: &Command, provider| folder(provider, cmd, Path::new("/w"));
+    cmd.env("CLAUDE_CONFIG_DIR", "/c")
+        .env("XDG_DATA_HOME", "data");
+    assert_eq!(of(&cmd, Provider::Claude), Some("/c/projects".into()));
+    let data = "/w/data/opencode/tool-output";
+    assert_eq!(of(&cmd, Provider::OpenCode), Some(data.into()));
+    assert_eq!(of(&cmd, Provider::Codex), None);
+    cmd.env_remove("CLAUDE_CONFIG_DIR").env("XDG_DATA_HOME", "");
+    let home = |path: &str| Some(dirs::home_dir().unwrap().join(path));
+    assert_eq!(of(&cmd, Provider::Claude), home(".claude/projects"));
+    let data = ".local/share/opencode/tool-output";
+    assert_eq!(of(&cmd, Provider::OpenCode), home(data));
 }
 
 #[test]
@@ -285,6 +323,18 @@ fn a_huge_file_is_read_at_its_ends() -> io::Result<()> {
     // What is no text is shown as such, not refused.
     fs::write(&path, b"a\xff\xfeb")?;
     assert_eq!(Output::read(&path)?.start, "a\u{fffd}\u{fffd}b");
+    // It does not take more room than text.
+    fs::write(&path, b"\xff\xff\xffa".repeat(END))?;
+    let all = Output::read(&path)?;
+    assert!(all.start.len() <= START && all.end.len() <= END);
+    // Nobody waits for what another program put in the file's place.
+    #[cfg(unix)]
+    {
+        let (pipe, link) = (root.path().join("pipe"), root.path().join("link"));
+        assert!(Command::new("mkfifo").arg(&pipe).status()?.success());
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(Output::read(&pipe).is_err() && Output::read(&link).is_err());
+    }
     Ok(())
 }
 

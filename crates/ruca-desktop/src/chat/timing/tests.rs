@@ -66,7 +66,7 @@ fn times_are_the_stored_ones_and_never_made_up() {
 /// As the database holds it.
 fn retry(cause: &str, tries: Option<(u64, u64)>, next_ms: Option<u64>) -> serde_json::Value {
     serde_json::json!({"cause":cause,"tries":tries,"next_ms":next_ms,"said":"429 rate limit",
-        "told_ms":4_102_444_800_000_u64})
+        "told_ms":0})
 }
 
 #[test]
@@ -109,9 +109,12 @@ fn the_running_turn_says_that_its_agent_waits_until_it_goes_on() -> io::Result<(
         [&id.to_string(), &turn],
     )
     .unwrap();
-    let retry = retry("rate_limited", Some((1, 5)), None).to_string();
-    let wait = "INSERT INTO chat_turn_retries(session,retry) VALUES(?,?)";
-    db.execute(wait, [&turn, &retry]).unwrap();
+    let wait = |next_ms| {
+        let retry = retry("rate_limited", Some((1, 5)), Some(next_ms)).to_string();
+        let wait = "INSERT OR REPLACE INTO chat_turn_retries(session,retry) VALUES(?,?)";
+        db.execute(wait, [&turn, &retry]).unwrap();
+    };
+    wait(4_102_444_800_000);
     let mut chat = Chat::of(id);
     chat.providers = Some(vec![Provider::Claude]);
     let (cwd, mut width) = (root.path().to_owned(), "comfortable".to_owned());
@@ -122,7 +125,11 @@ fn the_running_turn_says_that_its_agent_waits_until_it_goes_on() -> io::Result<(
             chat,
         );
     h.run_steps(4);
-    let line = h.get_by_label("Rate limited · retrying (1/5)").rect();
+    let waits = |text: Option<String>| {
+        text.is_some_and(|t| t.starts_with("Rate limited · retrying in ") && t.ends_with(" (1/5)"))
+    };
+    let line = h.query_all_by(|node| waits(node.value())).next();
+    let line = line.unwrap().rect();
     assert!(h.query_by_label_contains("Working for").is_none());
     let over = egui::Event::PointerMoved(line.center());
     h.input_mut().events.push(over);
@@ -131,11 +138,16 @@ fn the_running_turn_says_that_its_agent_waits_until_it_goes_on() -> io::Result<(
         assert!(std::time::Instant::now() < until, "no reason is shown");
         h.run_steps(4);
     }
-    db.execute_batch("DELETE FROM chat_turn_retries").unwrap();
-    h.state_mut().updated = None;
-    h.run_steps(4);
-    h.get_by_label_contains("Working for");
-    assert!(h.query_by_label_contains("Rate limited").is_none());
+    // It asked again long ago, or went on.
+    let long_ago = || wait(1);
+    let went_on = || db.execute_batch("DELETE FROM chat_turn_retries").unwrap();
+    for over in [&long_ago as &dyn Fn(), &went_on] {
+        over();
+        h.state_mut().updated = None;
+        h.run_steps(4);
+        h.get_by_label_contains("Working for");
+        assert!(h.query_by_label_contains("Rate limited").is_none());
+    }
     Ok(())
 }
 

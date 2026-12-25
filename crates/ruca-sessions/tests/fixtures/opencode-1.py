@@ -268,6 +268,14 @@ def turn(prompt):
         tell("session.status", status={"type": "busy"})
         await_file("go")
         return finish()
+    if prompt == "log":
+        # As 1.19.6 tells of an output longer than it gives the model.
+        file = Path(os.environ["XDG_DATA_HOME"]) / "opencode/tool-output/tool_1"
+        file.parent.mkdir(parents=True)
+        file.write_text("a line of the build\n" * 9000 + "THE END\n")
+        cut = {"truncated": True, "outputPath": str(file)}
+        call("c1", "bash", "completed", output="...output truncated...", metadata=cut)
+        return finish()
     part("step-start")
     if prompt == "command":
         call("c1", "bash", "pending")

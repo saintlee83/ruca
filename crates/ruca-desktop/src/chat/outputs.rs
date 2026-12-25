@@ -1,19 +1,25 @@
 //! What a tool printed, folded under its step. Once opened, all of it is read from the chat's
-//! database and stands in Orca's box, which scrolls by the wheel and the keys. Only the rows in
-//! sight are laid out, so megabytes and lines without an end cost no more than a page.
+//! database and stands in Orca's box, which scrolls by the wheel and the keys. Only the rows
+//! around the view are laid out, so megabytes and lines without an end cost no more than some
+//! pages.
 use super::{Job, Store, Uuid, appearance, controls, edit_cards::Place, egui, steps};
 use crate::{focus, icons::Icon, toast};
-use egui::{Context, EventFilter, Key, Modifiers, RichText, Sense, TextStyle, Ui, vec2};
+use egui::{
+    Context, EventFilter, Key, Modifiers, Rect, RichText, Sense, TextStyle, Ui, text::LayoutJob,
+    vec2,
+};
 use ruca_sessions::chat::{
     files::size,
     outputs::{Output, plain},
     steps::Step,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 /// The most of the box's height that shows text.
 const HEIGHT: f32 = 256.;
 const PAD: f32 = 8.;
+/// About how many rows are laid out as one label.
+const TOGETHER: usize = 64;
 
 /// Those that are open, by their turn and step.
 #[derive(Default)]
@@ -28,8 +34,8 @@ struct View {
     reading: Option<Job<Option<Output>>>,
     unread: bool,
     rows: Vec<usize>,
-    /// The room and the width of a letter that the rows were made for.
-    laid: (f32, f32),
+    /// The room, the width of a letter and the pixels in a point that the rows were made for.
+    laid: (f32, f32, f32),
     offset: f32,
     /// The tool failed, and what went wrong stands last.
     fails: bool,
@@ -95,7 +101,7 @@ impl View {
             reading,
             unread: false,
             rows: vec![],
-            laid: (0., 0.),
+            laid: Default::default(),
             offset: 0.,
             fails: step.failed,
             to_end: step.failed,
@@ -121,7 +127,7 @@ impl View {
                     let gap = size(all.left_out);
                     self.text += &format!("\n\n[… {gap} left out …]\n\n{}", all.end);
                 }
-                self.laid = (0., 0.);
+                self.laid = Default::default();
                 self.to_end = self.fails;
             }
             Ok(None) => {
@@ -166,18 +172,18 @@ impl View {
         let room = width - 2. * PAD - ui.spacing().scroll.allocated_width();
         let scale = ui.pixels_per_point();
         ui.fonts(|f| {
-            // A glyph ends on a pixel.
-            let wide = |c: char| (f.glyph_width(&font, c) * scale).round() / scale;
+            let wide = |c: char| f.glyph_width(&font, c);
             let cell = wide(' ');
-            if self.laid != (room, cell) {
-                self.laid = (room, cell);
-                self.rows = rows(&self.text, room, |c| match c {
+            if self.laid != (room, cell, scale) {
+                self.laid = (room, cell, scale);
+                self.rows = rows(&self.text, room, scale, |c| match c {
                     ' '..='~' => cell,
                     c => wide(c),
                 });
             }
         });
-        let row = ui.fonts(|f| f.row_height(&font));
+        // As high as egui makes the rows of a label.
+        let row = (ui.fonts(|f| f.row_height(&font)) * scale).round() / scale;
         let all = row * self.rows.len() as f32;
         let height = all.min(HEIGHT);
         let last = all - height;
@@ -209,13 +215,33 @@ impl View {
         if let Some(to) = to {
             area = area.vertical_scroll_offset(to.clamp(0., last));
         }
+        let lay = |ui: &Ui, rows: &Range<usize>, room: f32| {
+            let end = self.rows.get(rows.end).copied().unwrap_or(self.text.len());
+            let text = &self.text[self.rows[rows.start]..end];
+            let text = text.strip_suffix('\n').unwrap_or(text).to_owned();
+            let mut job = LayoutJob::simple(text, font.clone(), p.muted_foreground, room);
+            job.wrap.break_anywhere = true;
+            ui.fonts(|f| f.layout_job(job))
+        };
         let shown = area.show_rows(&mut inside, row, self.rows.len(), |ui, seen| {
-            for at in seen {
-                let end = self.rows.get(at + 1).copied().unwrap_or(self.text.len());
-                let line = self.text[self.rows[at]..end].trim_end_matches('\n');
-                let line = RichText::new(line).font(font.clone());
-                let line = egui::Label::new(line.color(p.muted_foreground));
-                ui.add(line.extend().selectable(true));
+            let top = ui.max_rect().min - vec2(0., seen.start as f32 * row);
+            let (mut at, mut next) = (seen.start, seen.start);
+            while at < seen.end {
+                let mut rows = together(&self.text, &self.rows, at);
+                // egui adds the half point.
+                let mut galley = lay(ui, &rows, room - 0.5);
+                if galley.rows.len() != rows.len() {
+                    // It breaks a line elsewhere, by a rounding.
+                    rows = at..at + 1;
+                    galley = lay(ui, &rows, f32::INFINITY);
+                }
+                let place = top + vec2(0., rows.start as f32 * row);
+                let place = Rect::from_min_size(place, vec2(room, rows.len() as f32 * row));
+                // The id goes by the last row, so that it stays the same while the view scrolls.
+                ui.skip_ahead_auto_ids(rows.end - next);
+                ui.new_child(egui::UiBuilder::new().max_rect(place))
+                    .add(egui::Label::new(galley).selectable(true));
+                (at, next) = (rows.end, rows.end + 1);
             }
         });
         self.offset = shown.state.offset.y;
@@ -247,8 +273,9 @@ fn keys(ui: &Ui, held: egui::Id, (row, page, last): (f32, f32, f32), from: f32) 
     })
 }
 
-/// Where each row of the text begins when lines longer than `room` go on in the next one.
-fn rows(text: &str, room: f32, wide: impl Fn(char) -> f32) -> Vec<usize> {
+/// Where each row of the text begins when lines longer than `room` go on in the next one, as egui
+/// breaks them.
+fn rows(text: &str, room: f32, scale: f32, wide: impl Fn(char) -> f32) -> Vec<usize> {
     let mut rows = vec![0];
     let mut used = 0.;
     for (at, c) in text.char_indices() {
@@ -262,10 +289,30 @@ fn rows(text: &str, room: f32, wide: impl Fn(char) -> f32) -> Vec<usize> {
             rows.push(at);
             used = 0.;
         }
-        used += wide;
+        // The next letter begins on a pixel.
+        used = ((used + wide) * scale).round() / scale;
     }
     rows
 }
 
+/// The rows that are one label with row `at`. What is selected in a label is copied as it was
+/// printed, but between two of them egui puts a line break, so a line is only parted if it is long.
+fn together(text: &str, rows: &[usize], at: usize) -> Range<usize> {
+    let begins = |row: &usize| match rows.get(*row) {
+        Some(0) | None => true,
+        Some(from) => text.as_bytes()[from - 1] == b'\n',
+    };
+    let start = |part: usize| {
+        let from = part * TOGETHER;
+        let line = (from..from + TOGETHER).find(begins);
+        line.unwrap_or(from).min(rows.len())
+    };
+    let part = at / TOGETHER;
+    match start(part) {
+        from if from <= at => from..start(part + 1),
+        to => start(part - 1)..to,
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

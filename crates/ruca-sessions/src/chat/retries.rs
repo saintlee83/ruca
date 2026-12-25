@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io;
 
-/// The longest a wait is believed whose end was not told. Codex waits for seconds, and `codex exec`
-/// is silent while the model then answers.
+/// How long a wait is believed after it was to end, or after it was told by who does not say when
+/// it ends. Not each agent tells that it went on: Codex waits for seconds, and `codex exec` is
+/// silent while the model then answers.
 const UNSURE_MS: u64 = 60_000;
 /// The most that is kept of the reason.
 const REASON: usize = 280;
@@ -68,9 +69,11 @@ impl Retry {
         }
     }
 
-    /// Whether the agent can still be taken to wait at `now`.
+    /// Whether the agent can still be taken to wait at `now`. Before it was told, the clock was
+    /// set back, and nobody knows how long is left.
     pub fn holds(&self, now: u64) -> bool {
-        self.next_ms.is_some() || now < self.told_ms.saturating_add(UNSURE_MS)
+        let end = self.next_ms.unwrap_or(self.told_ms);
+        (self.told_ms..end.saturating_add(UNSURE_MS)).contains(&now)
     }
 }
 

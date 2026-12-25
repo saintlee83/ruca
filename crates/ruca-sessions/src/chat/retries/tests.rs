@@ -127,9 +127,13 @@ fn a_wait_without_an_end_is_not_believed_for_long() {
     );
     assert!(codex.holds(NOW + UNSURE_MS - 1));
     assert!(!codex.holds(NOW + UNSURE_MS));
-    // Claude says when its model answers.
+    // Claude says when it asks again, but not that it was heard: the model can then think for long.
     let claude = waits(Provider::Claude, claude(json!(529), "overloaded"));
-    assert!(claude.holds(NOW + 10 * UNSURE_MS));
+    let again = NOW + 3521;
+    assert!(claude.holds(NOW) && claude.holds(again + UNSURE_MS - 1));
+    assert!(!claude.holds(again + UNSURE_MS));
+    // The clock was set back, which would make a long wait of a short one.
+    assert!(!claude.holds(NOW - 1));
 }
 
 #[test]

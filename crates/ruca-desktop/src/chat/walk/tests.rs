@@ -1,4 +1,6 @@
-use crate::chat::{Chat, Provider, Queued, Store, Turn, Uuid, edit_cards, steps::Step};
+use crate::chat::{
+    Chat, Provider, Queued, Store, Turn, Uuid, edit_cards, outputs::tests::seen, steps::Step,
+};
 use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Rect, vec2};
 use egui_kittest::{
     Harness,
@@ -146,16 +148,16 @@ fn a_tool_s_output_has_the_arrows_to_itself_and_tab_goes_on_from_it() -> io::Res
     press(&mut h, Modifiers::NONE, Key::Enter);
     h.run_steps(20);
     reach(&mut h, "Tool output");
-    assert!(painted(&h, "row 1.").is_some());
+    assert!(seen(&h, "row 1.").is_some());
     let place = h.get_by_label("Tool output").rect();
     for key in [Key::ArrowDown, Key::PageDown] {
         press(&mut h, Modifiers::NONE, key);
         assert_eq!(focused(&h), "Tool output");
         assert_eq!(h.get_by_label("Tool output").rect(), place);
     }
-    assert!(painted(&h, "row 1.").is_none() && painted(&h, "row 20.").is_some());
+    assert!(seen(&h, "row 1.").is_none() && seen(&h, "row 20.").is_some());
     press(&mut h, Modifiers::NONE, Key::End);
-    assert!(painted(&h, "row 300.").is_some());
+    assert!(seen(&h, "row 300.").is_some());
     assert_eq!(h.get_by_label("Tool output").rect(), place);
     press(&mut h, Modifiers::NONE, Key::Tab);
     assert_eq!(focused(&h), "Copy output");

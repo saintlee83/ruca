@@ -51,6 +51,7 @@ fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> i
     let output = Command::new(env::current_exe()?)
         .env("RUCA_ASKS_FIXTURE", "1")
         .env("HOME", &dir)
+        .env("XDG_DATA_HOME", dir.join("data"))
         .env("RUCA_HOME", dir.join("profile"))
         .env("PATH", path)
         .current_dir(&dir)
