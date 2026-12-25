@@ -58,6 +58,7 @@ impl Desktop {
             if let Some(upper) = upper {
                 self.settings.jira_uppercase_key = upper;
             }
+            crate::creation::naming::setting(ui, &mut self.settings.workspace_auto_name);
         });
         group(ui, "Source Control", |ui| {
             let bases = [(false, "Repository default"), (true, "Branch upstream")];
@@ -109,7 +110,7 @@ impl Desktop {
             row(
                 ui,
                 "Source Control agent",
-                "Writes commit messages, pull request titles and descriptions, and chat names, and tidies bot memory. Claude and Codex can, or a command of your own.",
+                "Writes commit messages, pull request titles and descriptions, and chat and workspace names, and tidies bot memory. Claude and Codex can, or a command of your own.",
                 |ui| {
                     let chosen = &mut self.settings.source_control_agent;
                     let shown = match chosen.as_str() {

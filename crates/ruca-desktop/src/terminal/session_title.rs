@@ -563,6 +563,9 @@ impl Terminal {
             return;
         }
         for (line, sure) in self.typed.submitted(bytes) {
+            if agent {
+                self.typed_work(&line, sure);
+            }
             if switches(&line) {
                 // One that says where it went is still there until then.
                 if self.told.is_none() {

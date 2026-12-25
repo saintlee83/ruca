@@ -155,7 +155,7 @@ pub(super) struct Chat {
     made: creation::Made,
     stopping: Option<(Uuid, Job<()>)>,
     /// The conversation whose message was just sent, for the window to name, and whether it was
-    /// the user's from the composer rather than one that waited in the queue.
+    /// the user's from the composer or a new workspace rather than one that waited in the queue.
     sent: Option<(Uuid, bool)>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
@@ -925,11 +925,13 @@ impl Chat {
     fn poll_send(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
+            // What was queued while the workspace was made is the user's as well.
+            let typed = sent.typed.is_some() || !self.creation_queue.is_empty();
             self.settle_workspace_queue(result.is_ok());
             self.updated = None;
             match result {
                 Ok(id) => {
-                    self.sent = Some((id, sent.typed.is_some()));
+                    self.sent = Some((id, typed));
                     self.made = Default::default();
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {

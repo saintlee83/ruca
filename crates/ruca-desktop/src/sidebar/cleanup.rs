@@ -206,6 +206,11 @@ impl Cleanup {
             .is_some_and(|run| run.deleting().is_some())
     }
 
+    /// Whether it goes by the worktrees as it has shown them.
+    pub(crate) fn shows(&self) -> bool {
+        self.open || self.deleting()
+    }
+
     /// Shows in the list what became of the branch of the worktree that was at `path`. Without
     /// the list it comes back.
     pub(super) fn branch_ended(&mut self, path: PathBuf, branch: Branch) -> Option<Branch> {

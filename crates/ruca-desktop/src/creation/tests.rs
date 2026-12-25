@@ -67,6 +67,7 @@ fn asked(app: &Desktop, name: &str) -> NewWorktree {
         sparse: None,
         note: "Task note".into(),
         name: "Review 7".into(),
+        made_up: false,
         existing: false,
     }
 }

@@ -375,6 +375,9 @@ impl Desktop {
         tabs.asleep = false;
         // The setting may have changed while the worker was starting.
         terminal.set_scrollback_rows(self.settings.scrollback_rows);
+        if !self.settings.workspace_auto_name {
+            terminal.forget_work();
+        }
         if let Some(title) = launch.title {
             terminal.title = title;
         }

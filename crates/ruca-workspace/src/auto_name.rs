@@ -1,5 +1,6 @@
 //! Durable eligibility for a branch name picked by Ruca's automatic creator.
 //! Retired names are a collision registry and cannot prove who chose a name.
+mod made_up;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -11,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+pub use made_up::Named;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +44,8 @@ pub struct Target {
     project: Project,
     path: PathBuf,
     checkout: Checkout,
-    registration: String,
+    /// The sharing grant a paired client acts under. The desktop needs none.
+    registration: Option<String>,
     identity: Uuid,
     branch: String,
 }
@@ -64,10 +68,11 @@ pub(crate) fn remember(
     let Some(branch) = workspace.branch.as_ref() else {
         return;
     };
+    let reserved = retired_names::generated_name(branch)
+        && workspace.path.file_name().and_then(|s| s.to_str()) == Some(branch);
     if project.kind != ProjectKind::Git
         || workspace.is_main
-        || !retired_names::generated_name(branch)
-        || workspace.path.file_name().and_then(|s| s.to_str()) != Some(branch)
+        || !(reserved || made_up::prefix(branch).is_some())
         || !catalog
             .projects
             .iter()
@@ -124,7 +129,7 @@ impl Target {
             project: project.clone(),
             path: path.to_owned(),
             checkout,
-            registration: registration.to_owned(),
+            registration: Some(registration.to_owned()),
             identity: record.identity,
             branch: record.original.clone(),
         };
@@ -142,11 +147,12 @@ impl Target {
             .projects
             .iter()
             .any(|p| p.path == *project && p.kind == ProjectKind::Git)
-            || catalog
-                .repo_settings
-                .get(project)
-                .and_then(|s| s.sharing_registration.as_deref())
-                != Some(&self.registration)
+            || self.registration.is_some()
+                && catalog
+                    .repo_settings
+                    .get(project)
+                    .and_then(|s| s.sharing_registration.as_ref())
+                    != self.registration.as_ref()
             || catalog
                 .archived
                 .get(project)
@@ -266,19 +272,28 @@ impl Target {
             };
             self.record(catalog)?.state = state;
             if result == Publication::Renamed {
-                let mut title = name.replace('-', " ");
-                title[..1].make_ascii_uppercase();
-                catalog
-                    .metadata
-                    .entry(self.project.path.clone())
-                    .or_default()
-                    .entry(self.path.clone())
-                    .or_default()
-                    .name = Some(title);
+                self.show(catalog, title(name));
             }
             Ok((Some(result), true))
         })
     }
+
+    fn show(&self, catalog: &mut Catalog, title: String) {
+        catalog
+            .metadata
+            .entry(self.project.path.clone())
+            .or_default()
+            .entry(self.path.clone())
+            .or_default()
+            .name = Some(title);
+    }
+}
+
+/// How the lists show a name made for a branch.
+fn title(slug: &str) -> String {
+    let mut title = slug.replace('-', " ");
+    title[..1].make_ascii_uppercase();
+    title
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +329,10 @@ pub fn valid_slug(name: &str) -> bool {
                 | "aux"
                 | "nul"
         )
+        // Windows keeps these for its ports.
+        && !(name.len() == 4
+            && (name.starts_with("com") || name.starts_with("lpt"))
+            && name.ends_with(|c: char| c.is_ascii_digit()))
         && !(name.len() >= 7 && name.bytes().all(|b| b.is_ascii_hexdigit()))
         && !retired_names::generated_name(name)
 }

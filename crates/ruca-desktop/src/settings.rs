@@ -233,6 +233,7 @@ impl Pane {
             Self::Git => &[
                 "Branch prefix",
                 "Keep local main up to date",
+                crate::creation::naming::LABEL,
                 "Draft by default",
                 "Open pull request after creation",
                 "Source Control agent",

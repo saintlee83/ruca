@@ -660,6 +660,8 @@ struct NewWorktree {
     /// The note it is made with, and the name it goes by in the sidebar.
     note: String,
     name: String,
+    /// Ruca made the branch's name up, and may replace it after the first prompt.
+    made_up: bool,
     /// It checks out a branch the repository already has, instead of a new one.
     existing: bool,
 }
@@ -703,6 +705,14 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
         ["/bin/sh", "-c", &script, "sh"].map(Into::into).into();
     command.extend(argv);
     command
+}
+
+/// The agent's own command when [`after_setup`] runs a setup script before it.
+fn without_setup(argv: &[std::ffi::OsString]) -> &[std::ffi::OsString] {
+    match argv {
+        [sh, c, _, name, agent @ ..] if sh == "/bin/sh" && c == "-c" && name == "sh" => agent,
+        _ => argv,
+    }
 }
 
 /// Address and search syntax use slashes even when the filesystem uses backslashes.
@@ -990,6 +1000,7 @@ struct Desktop {
     file_launched: Option<job::Job<Navigation>>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     chat_naming: chat::naming::Naming,
+    workspace_naming: creation::naming::Naming,
     chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
@@ -1352,6 +1363,7 @@ impl Desktop {
             file_launched: None,
             chat_panes: HashMap::new(),
             chat_naming: Default::default(),
+            workspace_naming: Default::default(),
             chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
@@ -3441,6 +3453,9 @@ impl Desktop {
                                     let stamp = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map_or(0, |d| d.as_secs());
+                                    let made_up = self.settings.workspace_auto_name
+                                        && !*existing_branch
+                                        && creation::naming::unnamed(name, branch, &prefix);
                                     let branch = &branch_for(
                                         name,
                                         branch,
@@ -3492,6 +3507,7 @@ impl Desktop {
                                                 sparse: sparse.clone(),
                                                 note: note.clone(),
                                                 name: name.clone(),
+                                                made_up,
                                                 existing: *existing_branch,
                                             })
                                         }
@@ -3988,6 +4004,7 @@ impl eframe::App for Desktop {
         self.finish_automation_starts();
         self.finish_tidy_ups();
         self.agent_runs.finish();
+        self.workspace_naming.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();

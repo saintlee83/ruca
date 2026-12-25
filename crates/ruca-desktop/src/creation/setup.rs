@@ -135,6 +135,18 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    #[cfg(all(test, unix))]
+    pub(super) fn never_ready(target: Target) -> Self {
+        Self {
+            target,
+            composer: Composer::new(ruca_sessions::chat::Provider::Codex, false, String::new()),
+            ready: mpsc::channel().1,
+            session: None,
+            poll: None,
+            last: None,
+        }
+    }
+
     fn outcome(&mut self, ctx: &egui::Context, store: &ruca_sessions::Store) -> Option<bool> {
         if self.session.is_none() {
             self.session = Some(match self.ready.try_recv() {

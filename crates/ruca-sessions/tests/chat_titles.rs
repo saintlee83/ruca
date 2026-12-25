@@ -207,3 +207,35 @@ fn an_agent_s_name_never_replaces_a_typed_one() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn the_work_is_what_the_first_message_that_tells_it_says() -> Result<()> {
+    let root = tempdir()?;
+    let profile = root.path().join("profile");
+    let chats = Store::at(&profile)?.chats()?;
+    let id = chats.create(root.path(), Provider::Claude)?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    let turn = |prompt: &str| {
+        db.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,?,'completed',1000)",
+            rusqlite::params![id.to_string(), Uuid::new_v4().to_string(), prompt],
+        )
+    };
+    let work = || chats.work_prompt(id, |text| text.contains(' '));
+    assert_eq!(work()?, None);
+    // A queue handed over with the workspace starts with it.
+    chats.queue_add(id, "Fix the queue".into())?;
+    chats.queue_add(id, "Then test it".into())?;
+    assert_eq!(work()?.as_deref(), Some("Fix the queue"));
+    turn("/init")?;
+    assert_eq!(work()?, None);
+    turn("<system-reminder>Hidden words</system-reminder>hi")?;
+    assert_eq!(work()?, None);
+    turn("Fix the\nlogin page")?;
+    assert_eq!(work()?.as_deref(), Some("Fix the login page"));
+    turn("ok")?;
+    assert_eq!(work()?, None);
+    turn("Now the docs")?;
+    assert_eq!(work()?, None);
+    Ok(())
+}
