@@ -72,10 +72,7 @@ fn fold(text: &str) -> String {
 /// `wbrs` finds `workbench.rs`.
 fn rank(path: &Path, query: &str) -> Option<u8> {
     let whole = fold(&crate::slash_path(path));
-    let name = path
-        .file_name()
-        .map(|name| fold(&name.to_string_lossy()))
-        .unwrap_or_default();
+    let name = whole.rsplit('/').next().unwrap_or_default();
     if name.starts_with(query) {
         Some(0)
     } else if name.contains(query) {
@@ -91,19 +88,31 @@ fn rank(path: &Path, query: &str) -> Option<u8> {
     }
 }
 
+fn wanted(query: &str) -> String {
+    fold(&crate::slash_path(Path::new(query.trim())))
+}
+
 /// The best `limit` answers to `query`, best first and shorter paths before longer ones.
 pub fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let query = fold(&crate::slash_path(Path::new(query.trim())));
+    best(files, query, limit).0
+}
+
+/// The best `limit` answers to `query` in order, and how many there are in all.
+fn best(files: &[PathBuf], query: &str, limit: usize) -> (Vec<PathBuf>, usize) {
+    let query = wanted(query);
     let mut ranked: Vec<_> = files
         .iter()
         .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
         .collect();
+    let total = ranked.len();
+    // Putting 50,000 paths in order takes far longer than finding the few that are shown.
+    if limit < total {
+        ranked.select_nth_unstable(limit);
+        ranked.truncate(limit);
+    }
     ranked.sort();
-    ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, path)| path.clone())
-        .collect()
+    let paths = ranked.into_iter().map(|(_, _, path)| path.clone());
+    (paths.collect(), total)
 }
 
 #[derive(Debug, PartialEq)]
@@ -298,7 +307,7 @@ type FileRows = Vec<(PathBuf, &'static str)>;
 /// recent files that match, then the best other matches; and how many more match.
 fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) -> (FileRows, usize) {
     let query = query.trim();
-    let wanted = fold(query);
+    let wanted = wanted(query);
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
@@ -313,14 +322,18 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
         .take(5)
         .collect();
     rows.extend(recent.iter().map(|path| ((*path).clone(), "Recent")));
-    let best = matches(files, query, 12 + recent.len());
+    let (best, total) = best(files, query, 12 + recent.len());
     let rest: Vec<PathBuf> = best
         .into_iter()
         .filter(|path| !recent.contains(&path))
         .take(12)
         .collect();
-    let total = files.iter().filter(|p| rank(p, &wanted).is_some()).count();
-    let listed = rest.len() + files.iter().filter(|p| recent.contains(p)).count();
+    // Paths are slow to compare, their lengths are not.
+    let is_recent = |path: &&PathBuf| {
+        let mut recent = recent.iter();
+        recent.any(|r| r.as_os_str().len() == path.as_os_str().len() && r == path)
+    };
+    let listed = rest.len() + files.iter().filter(is_recent).count();
     rows.extend(rest.into_iter().map(|path| (path, "Files")));
     (rows, total.saturating_sub(listed))
 }
@@ -1740,6 +1753,9 @@ mod tests {
             1
         );
         assert_eq!(rows.len() + more, files.len());
+        // Only what is shown is put in order, and it is the same as of a whole ordered list.
+        let ordered = matches(&files, "", usize::MAX);
+        assert_eq!(matches(&files, "", 5), ordered[..5]);
         // A recent file that does not match stays out.
         let (rows, _) = file_rows(root.path(), &files, &recent, "main");
         assert_eq!(rows, [(PathBuf::from("main.rs"), "Files")]);
