@@ -666,6 +666,8 @@ impl Desktop {
     /// Whether the tree takes the keys: a row was clicked, and nothing else has the keyboard.
     fn tree_takes_keys(&self, ctx: &egui::Context) -> bool {
         self.tree_keys
+            // The menu bar of macOS is there for a minimized window too.
+            && ctx.input(|i| i.focused)
             && (ctx.memory(|m| m.focused().is_none()) || self.search.tree_focused(ctx))
             && self.renaming_entry.is_none()
             && self.prompt.is_none()

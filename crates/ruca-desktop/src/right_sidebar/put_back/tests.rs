@@ -331,6 +331,12 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     h.state_mut().right_sidebar_open = false;
     assert!(!allowed(&h, Action::Undo));
     h.state_mut().right_sidebar_open = true;
+    // Nor does it in a window that is minimized or behind another.
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    assert!(!allowed(&h, Action::Undo));
+    h.input_mut().focused = true;
+    h.run_steps(1);
     let made = h.state().tree_undo.clone().unwrap();
     h.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
     assert!(!allowed(&h, Action::Undo));
