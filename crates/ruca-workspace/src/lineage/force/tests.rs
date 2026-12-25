@@ -56,7 +56,8 @@ impl Fixture {
         self.store.preview_force_removal(&self.project, &self.path)
     }
     fn delete(&self, shown: &ForcePlan) -> io::Result<Option<String>> {
-        self.store.force_remove_worktree(&self.project, shown)
+        self.store
+            .force_remove_worktree(&self.project, shown, || Ok(()))
     }
     fn refusal(&self) -> String {
         let error = self.show().err().expect("a refusal").to_string();
@@ -468,5 +469,26 @@ fn a_program_that_runs_in_the_folder_does_not_fail_the_ordinary_deletion() -> io
     removed?;
     assert!(!f.listed()?);
     assert!(fs::read_dir(&f.path).map_or(true, |mut rows| cfg!(windows) && rows.next().is_none()));
+    Ok(())
+}
+
+#[test]
+fn what_comes_first_runs_only_when_no_git_works_in_the_worktree() -> io::Result<()> {
+    let f = fixture()?;
+    let (shown, profile) = (f.show()?, f.store.profile_dir());
+    let fetch = activity::begin_in(profile, &f.path)?;
+    let refused = f
+        .store
+        .force_remove_worktree(&f.project, &shown, || panic!("Git still works in it"));
+    assert!(refused.is_err());
+    drop(fetch);
+
+    let failed = f.store.force_remove_worktree(&f.project, &shown, || {
+        assert!(activity::try_exclusive(profile, &f.path).is_err());
+        Err(io::Error::other("a terminal goes on"))
+    });
+    let why = failed.unwrap_err().to_string();
+    assert_eq!(why, "Nothing was deleted: a terminal goes on");
+    assert!(f.path.join(".git").exists() && f.listed()?);
     Ok(())
 }

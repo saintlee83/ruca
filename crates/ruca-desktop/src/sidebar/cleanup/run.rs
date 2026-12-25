@@ -165,9 +165,10 @@ pub(super) fn delete(
                 "It was changed since it was confirmed. Review it again.",
             ));
         }
-        force_delete::stop_first(sessions, terminals, || Ok(true))?;
         begun = true;
-        store.force_remove_worktree(project, &now)
+        store.force_remove_worktree(project, &now, || {
+            force_delete::stop_first(sessions, terminals, || Ok(true))
+        })
     });
     let why = match result {
         Ok(unrecorded) => return Outcome::Deleted(unrecorded),

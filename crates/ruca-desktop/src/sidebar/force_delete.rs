@@ -306,11 +306,12 @@ impl ForceDelete {
                 let untouched =
                     |e: io::Error| io::Error::other(format!("Nothing was deleted: {e}."));
                 let _closed = close(&store, &sessions, &path, &shown).map_err(untouched)?;
-                stop_first(&sessions, &shown, || {
-                    Ok(store.preview_force_removal(&project, &path)? == *approved)
+                store.force_remove_worktree(&project, &approved, || {
+                    stop_first(&sessions, &shown, || {
+                        Ok(store.preview_force_removal(&project, &path)? == *approved)
+                    })
+                    .map_err(|e| io::Error::other(format!("{e}.")))
                 })
-                .map_err(untouched)?;
-                store.force_remove_worktree(&project, &approved)
             }),
             plan,
         );
