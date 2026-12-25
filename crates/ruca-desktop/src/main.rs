@@ -20,6 +20,8 @@ mod conflicts;
 mod controls;
 mod creation;
 mod diff;
+#[cfg(target_os = "macos")]
+mod dock_badge;
 mod document;
 mod explorer;
 mod file_icons;
@@ -1197,6 +1199,9 @@ struct Desktop {
     /// and whether it shows only the unread ones.
     activity_view: bool,
     inbox: activity::Inbox,
+    /// What the Dock icon's badge says.
+    #[cfg(target_os = "macos")]
+    dock_badge: String,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
@@ -1472,6 +1477,8 @@ impl Desktop {
             new_bot: None,
             renaming_bot: None,
             inbox: Default::default(),
+            #[cfg(target_os = "macos")]
+            dock_badge: String::new(),
             agent_search: String::new(),
             clearing_search: false,
             automations: Default::default(),
@@ -3972,6 +3979,8 @@ impl Desktop {
         self.finish_terminal_keys(ctx);
         self.stop_hidden_tidy_ups();
         self.sync_window_title(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_dock_badge();
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
         focus::finish(ctx, self.app_menu.is_open(ctx));

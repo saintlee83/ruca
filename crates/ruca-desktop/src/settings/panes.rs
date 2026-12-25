@@ -673,6 +673,15 @@ impl Desktop {
                     quiet(ui, about);
                 }
             });
+            #[cfg(target_os = "macos")]
+            {
+                let badge = &mut self.settings.dock_unread_badge;
+                controls::switch_row(ui, badge, crate::dock_badge::LABEL);
+                quiet(
+                    ui,
+                    "How many agents and chats are unread in Activity, also while notifications are off. Off by default.",
+                );
+            }
             controls::rule(ui);
             crate::notify::test_button(ui, &self.settings);
         });

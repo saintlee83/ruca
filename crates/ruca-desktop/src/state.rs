@@ -269,6 +269,8 @@ pub struct Settings {
     pub notify_suppress_focused: bool,
     /// Orca's Notify about hidden workspaces: those of projects hidden from the sidebar.
     pub notify_hidden: bool,
+    /// Orca's Unread count on Dock icon, on macOS.
+    pub dock_unread_badge: bool,
     /// Orca's notification sound: `system`, `none`, or a sound file's path, and its volume
     /// out of 100.
     pub notify_sound: String,
@@ -584,6 +586,7 @@ impl Default for Settings {
             notify_bell: false,
             notify_suppress_focused: true,
             notify_hidden: false,
+            dock_unread_badge: false,
             notify_sound: "system".to_owned(),
             notify_volume: 100,
             disk_space_notices: true,

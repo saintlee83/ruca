@@ -428,7 +428,7 @@ Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. 
 
 A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, Ruca can show a desktop notification when an agent or chat finishes, fails or needs your input, or when a terminal rings the bell. Choose which under **Settings → Notifications**. **Suppress while focused** leaves out the workspace you are looking at. Ruca on Windows shows no notifications yet.
 
-Open **Activity** to filter or group terminal and chat threads across workspaces. A terminal preview is read-only. Clearing an activity item keeps the session running.
+Open **Activity** to filter or group terminal and chat threads across workspaces. A terminal preview is read-only. Clearing an activity item keeps the session running. On macOS, turn on **Settings → Notifications → Unread count on Dock icon** to see on Ruca’s Dock icon how many of these threads are unread. It is off by default and works without notifications too.
 
 In the operating system’s window list, **◌ Ruca** means an agent is working. **● Ruca** takes precedence when an agent rings the bell or a chat failure needs attention. The title uses just the status symbol and application name.
 

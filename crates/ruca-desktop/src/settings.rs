@@ -356,6 +356,8 @@ impl Pane {
                 "Agent needs input",
                 "Terminal bell",
                 "Notify about hidden workspaces",
+                #[cfg(target_os = "macos")]
+                crate::dock_badge::LABEL,
                 "Suppress while focused",
                 "Notification sound",
                 "Notification sound volume",
