@@ -150,6 +150,7 @@ pub(super) fn summary(plan: &ForcePlan, held: &Held) -> Vec<String> {
     if let Some(operation) = plan.unfinished {
         lines.push(format!("An unfinished {operation}"));
     }
+    lines.extend(own_log(plan.only_logged));
     if !held.terminals.is_empty() {
         lines.push(format!(
             "{}, which will be stopped",
@@ -169,6 +170,13 @@ pub(super) fn unrecorded(path: &Path, why: &str) -> String {
         "{} is deleted, but Ruca could not record it: {why}",
         path.display()
     )
+}
+
+/// Commits that only the log of a workspace still has.
+pub(super) fn own_log(commits: u64) -> Option<String> {
+    let what = plural(commits as usize, "commit is", "commits are");
+    let how = "Run git log -g in its folder to see them";
+    (commits > 0).then(|| format!("{what} only in its own log, which goes with it. {how}."))
 }
 
 /// Commits that no branch keeps.

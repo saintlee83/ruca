@@ -8334,6 +8334,14 @@ mod tests {
             egui::PointerButton::Primary,
         );
         deleted(&mut harness);
+        // The dialog is there again, with what is there now.
+        let back = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            idle(harness);
+            assert!(harness.state().prompt.is_some());
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+        };
+        back(&mut harness);
         assert!(moved.path.exists());
         // Its child was not detached for a deletion that did not happen.
         let lineage = harness.state().store.lineage(&project)?;
@@ -8363,6 +8371,7 @@ mod tests {
             .set_parent(&project, &busy_child.path, None)?;
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
         deleted(&mut harness);
+        back(&mut harness);
         assert!(busy.path.exists() && busy_child.path.exists());
         // A parent on no branch is not offered the choices: the store would refuse it.
         let detached = made_after(&harness, "detached/parent", None)?;

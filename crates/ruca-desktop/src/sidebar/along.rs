@@ -208,17 +208,30 @@ pub(super) fn told(error: io::Error) -> String {
     }
 }
 
+/// Why the dialog comes back by itself.
+pub(crate) enum Back {
+    /// The script did not end well.
+    Script(Failed),
+    /// Something else is there than what was confirmed.
+    Changed(String),
+}
+
 /// What the dialog for one workspace offers to take along.
 #[derive(Default)]
 pub(crate) struct Along {
+    /// How many workspaces are below it.
+    pub(super) nested: usize,
+    /// These, if Delete all is offered, each before the one it is nested under. It takes no
+    /// others.
+    pub(super) below: Vec<Removal>,
     script: Option<Script>,
     /// Why there may be one that is not shown.
     unread: Option<String>,
     branch: Option<MergedBranch>,
     /// Starts unticked each time.
     also: bool,
-    /// How the script ended at the last try.
-    failed: Option<Failed>,
+    /// What became of the last try.
+    back: Option<Back>,
 }
 
 impl Along {
@@ -228,17 +241,19 @@ impl Along {
         project: &Project,
         plan: &Removal,
         trusted: Option<&str>,
-        failed: Option<Failed>,
+        back: Option<Back>,
     ) -> Self {
         let (mut script, unread) = match Script::read(store, project, trusted) {
             Ok(script) => (script, None),
             Err(why) => (None, Some(why)),
         };
-        if let Some(script) = script.as_mut().filter(|_| failed.is_some()) {
+        if let (Some(script), Some(Back::Script(_))) = (&mut script, &back) {
             script.run = false;
         }
         let at = &plan.workspace;
         Self {
+            nested: 0,
+            below: vec![],
             script,
             unread,
             branch: merged(
@@ -249,7 +264,7 @@ impl Along {
                 at.head.as_deref(),
             ),
             also: false,
-            failed,
+            back,
         }
     }
 
@@ -265,19 +280,37 @@ impl Along {
         offered.filter(|_| self.also)
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Why the dialog is there again.
+    pub fn show_back(&self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        if let Some(failed) = &self.failed {
-            let folder = failed.folder.display();
-            ui.colored_label(p.destructive, format!("{failed} in {folder}."));
-            if !failed.output.trim().is_empty() {
-                monospaced(ui, "archive-output", failed.output.trim());
+        match &self.back {
+            Some(Back::Script(failed)) => {
+                let folder = failed.folder.display();
+                ui.colored_label(p.destructive, format!("{failed} in {folder}."));
+                if !failed.output.trim().is_empty() {
+                    monospaced(ui, "archive-output", failed.output.trim());
+                }
+                quiet(
+                    ui,
+                    "The workspace is still there. Delete it without the script, or tick the script to try again.",
+                );
             }
-            quiet(
-                ui,
-                "The workspace is still there. Delete it without the script, or tick the script to try again.",
-            );
+            Some(Back::Changed(why)) => {
+                ui.colored_label(p.destructive, why);
+                quiet(ui, "This is what is there now.");
+            }
+            None => (),
         }
+    }
+
+    /// The folders that Delete all takes along.
+    pub fn show_below(&self, ui: &mut Ui) {
+        let folders = self.below.iter().map(|w| w.workspace.path.display());
+        let folders: Vec<_> = folders.map(|path| path.to_string()).collect();
+        monospaced(ui, "below", &folders.join("\n"));
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
         if let Some(why) = &self.unread {
             quiet(ui, why);
         }
@@ -523,7 +556,7 @@ impl Desktop {
     pub(super) fn script_failed(&mut self, ctx: &egui::Context, path: PathBuf, failed: Failed) {
         let notice = format!("{failed}. The workspace stays.");
         self.card_notices.insert(path.clone(), notice);
-        self.look(ctx, path, Some(failed));
+        self.look(ctx, path, Some(Back::Script(failed)));
     }
 }
 

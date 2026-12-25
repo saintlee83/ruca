@@ -35,6 +35,9 @@ pub struct Removal {
     /// Git removes no worktree with a submodule that is, or was, checked out. Not looked for in
     /// one that is dirty.
     pub submodules: bool,
+    /// Commits that only its own log still has. They go with it, and only a caller that says so
+    /// may remove it.
+    pub only_logged: u64,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +169,12 @@ impl Store {
             Some(value) => (value, false),
             None => local_files(path)?,
         };
+        let only_logged = match &ws.head {
+            Some(head) if dirty.is_none() && !ws.is_main => {
+                branch::only_in_own_log(&p.path, path, head)?
+            }
+            _ => 0,
+        };
         let locked = locked(path)?;
         let pinned = c
             .metadata
@@ -186,6 +195,7 @@ impl Store {
             locked,
             pinned,
             submodules,
+            only_logged,
             nested: nested.into_iter().collect(),
             children,
             dirty_or_ignored,
@@ -263,11 +273,13 @@ impl Store {
             })
             .collect())
     }
+    /// At most `logged` commits that only its own log has may go with it.
     pub fn remove_linked_worktree(
         &self,
         p: &Project,
         path: &Path,
         head: &str,
+        logged: u64,
     ) -> io::Result<Removal> {
         self.change_catalog(|c| {
             let plan = self.removal(c, p, path, None)?;
@@ -275,6 +287,12 @@ impl Store {
                 return Err(invalid(
                     "Removal refused. Review the current plan and full HEAD with preview-removal.",
                 ));
+            }
+            if plan.only_logged > logged {
+                return Err(invalid(format!(
+                    "{} To let them go, delete the workspace in the desktop app, which asks first.",
+                    only_logged(path, plan.only_logged)
+                )));
             }
             let removed = git::checked(
                 git::git(&p.path)
@@ -354,6 +372,14 @@ fn only_folder_left(p: &Project, path: &Path) -> io::Result<bool> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(true)
+}
+
+fn only_logged(path: &Path, commits: u64) -> String {
+    format!(
+        "Commits found only in the log of {}, which goes with it: {commits}. Run git log -g there \
+         to see them, and git branch <name> <commit> to keep one.",
+        path.display()
+    )
 }
 
 /// A removal of `path` must not take along a worktree that no plan can name.

@@ -1000,18 +1000,30 @@ fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_b
         .status
         .success()
     );
-    ok(
-        root,
-        &[
-            "worktree",
-            "remove",
-            "--worktree",
-            "alpha",
-            "--expect-head",
-            head,
-        ],
+    let alpha = root.join("alpha");
+    let remove = [
+        "worktree",
+        "remove",
+        "--worktree",
+        "alpha",
+        "--expect-head",
+        head,
+    ];
+    // A commit that only its own log has goes only once something else has it.
+    git(&alpha, &["checkout", "-q", "--detach"]);
+    git(&alpha, &["commit", "-q", "--allow-empty", "-m", "left"]);
+    let left = git(&alpha, &["rev-parse", "HEAD"]);
+    git(&alpha, &["checkout", "-q", "alpha"]);
+    let refused = run(root, &remove);
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && why.contains("git log -g"),
+        "{why}"
     );
-    assert!(!root.join("alpha").exists());
+    assert!(alpha.exists());
+    git(&alpha, &["branch", "left", &left]);
+    ok(root, &remove);
+    assert!(!alpha.exists());
     // Nobody was shown the script here.
     assert!(!root.join("ran").exists());
     assert!(

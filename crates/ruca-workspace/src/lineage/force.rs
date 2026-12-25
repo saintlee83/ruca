@@ -40,6 +40,8 @@ pub struct ForcePlan {
     pub head: String,
     /// Commits that only this branch, or this detached HEAD, holds.
     pub only_here: u64,
+    /// Commits that only its own log still has. They go with it.
+    pub only_logged: u64,
     pub lost: Vec<Lost>,
     pub unfinished: Option<&'static str>,
     /// They stay, no longer nested under it.
@@ -75,6 +77,7 @@ impl ForcePlan {
             && self.checkout == shown.checkout
             && (&self.branch, &self.head) == (&shown.branch, &shown.head)
             && self.only_here <= shown.only_here
+            && self.only_logged <= shown.only_logged
             && self.unfinished == shown.unfinished
             && self.children == shown.children
             && self.index == shown.index
@@ -423,6 +426,7 @@ impl Store {
         Ok(ForcePlan {
             path: path.to_owned(),
             only_here: only_here(&p.path, &head, plan.workspace.branch.as_deref())?,
+            only_logged: branch::only_in_own_log(&p.path, path, &head)?,
             branch: plan.workspace.branch,
             head,
             lost: lost(path, &index)?,

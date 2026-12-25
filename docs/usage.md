@@ -113,7 +113,8 @@ Right-click a card and choose **Delete**. Ruca removes the checkout from disk. I
 - If the workspace holds changed, untracked or ignored files, unsaved edits or an unfinished merge or rebase, the dialog says so and offers **Force delete**. It lists what is lost for good. Any child workspaces stay, as does the branch unless you tick its box, and terminals open in its tabs are stopped.
 - Git removes commits that are on no branch after a while. The dialog shows a `git branch` command that keeps them. Choose **Copy command** and run it in the repository first.
 - Force delete refuses a workspace that is locked, pinned or contains other checkouts, and one where an agent or terminal outside its tabs still runs. A primary checkout cannot be deleted.
-- If only child workspaces hold it back, choose **Delete all** or **Detach and keep child workspaces**.
+- If only child workspaces hold it back, choose **Delete all** or **Detach and keep child workspaces**. **Delete all** takes the workspaces the dialog lists and no others. If another one comes up below it before or during the deletion, or one of them changes, Ruca deletes nothing more and opens the dialog again with what is there now.
+- Commits made on a detached HEAD that was left again can be in the workspace’s own log only, which goes with it. The dialog counts those that no branch, remote branch, tag or stash has. Run `git log -g` in the workspace to see them, and `git branch <name> <commit>` to keep one.
 - A workspace with a submodule that is, or was, checked out in it cannot be deleted here: Git does not remove such a checkout, and Force delete refuses the submodule’s own Git data. Once nothing in it is needed any more, run `git worktree remove --force <folder>` yourself. Submodules that were never fetched do not matter.
 
 If the project’s `orca.yaml` has an archive script (`scripts.archive`), the dialog shows it. It runs only if you tick **Run archive script first**. **Always trust** ticks that box in later dialogs while the script stays exactly the same, until you delete a workspace without it.
@@ -122,7 +123,7 @@ If the project’s `orca.yaml` has an archive script (`scripts.archive`), the di
 - If the script fails, takes longer than 2 minutes or is stopped with **Stop script**, the workspace stays. The dialog comes back with the end of the script’s output, and you can delete without the script.
 - The workspace also stays if files were added or changed, or a commit was made, while the script ran. With **Force delete**, files that the script removes do not matter.
 - When the script ends, Ruca stops the programs it left in the background. A program that detached itself completely goes on. Closing Ruca stops a script that still runs, and the workspace stays.
-- Removing a plain folder from Ruca and `ruca worktree remove` never run the script.
+- Removing a plain folder from Ruca and `ruca worktree remove` never run the script. The command also refuses a workspace with commits that only its own log has.
 
 **Also delete the branch** appears if every commit of the branch is in the project’s base branch. It is never ticked for you. If you leave it unticked, a notice offers **Delete branch…** once more after the deletion, and asks before it deletes.
 

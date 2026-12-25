@@ -484,6 +484,26 @@ fn an_edit_git_was_told_not_to_see_keeps_the_worktree() -> io::Result<()> {
     );
     assert!(matches!(outcome, run::Outcome::Kept(why) if why.contains("changed since")));
     assert_eq!(fs::read(path.join("readme"))?, b"only here");
+
+    // Nor one with a commit that only its own log has, until that is named.
+    fs::write(path.join("readme"), "hi")?;
+    git(path, &["update-index", "--no-assume-unchanged", "readme"])?;
+    let plan = run::plan(&app.store, &app.sessions, &project, path, &[])?;
+    git(path, &["checkout", "-q", "--detach"])?;
+    git(path, &["commit", "-q", "--allow-empty", "-m", "left"])?;
+    git(path, &["checkout", "-q", "topic"])?;
+    let outcome = run::delete(
+        &app.store,
+        &app.sessions,
+        &project,
+        path,
+        &[],
+        &plan.approval,
+        None,
+    );
+    assert!(matches!(outcome, run::Outcome::Kept(why) if why.contains("changed since")));
+    let plan = run::plan(&app.store, &app.sessions, &project, path, &[])?;
+    assert!(plan.lost[0].starts_with("1 commit is only in its own log"));
     Ok(())
 }
 

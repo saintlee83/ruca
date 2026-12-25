@@ -47,11 +47,24 @@ fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
     ))
 }
 
-/// How many commits only the log of the branch `full` has, as after an amend or a reset.
-fn only_logged(repo: &Path, full: &str) -> io::Result<u64> {
-    let log = ask(repo, &["rev-list", "-g", full, "--"])?.unwrap_or_default();
+/// How many commits only the log of the worktree at `path` has, which goes with it: as after work
+/// on a detached HEAD that was left again. The logs of branches and of the stash stay.
+pub(super) fn only_in_own_log(repo: &Path, path: &Path, head: &str) -> io::Result<u64> {
+    // Seen from `repo`, the logs are those of all refs and of its own HEAD.
+    only_logged(
+        (path, "HEAD"),
+        repo,
+        &["--single-worktree", "--reflog", head],
+    )
+}
+
+/// How many commits the log of a name, as it is in a checkout, has that no ref and none of
+/// `others` has, as after an amend or a reset.
+fn only_logged(log: (&Path, &str), repo: &Path, others: &[&str]) -> io::Result<u64> {
+    let log = ask(log.0, &["rev-list", "-g", log.1, "--"])?.unwrap_or_default();
     let mut child = plain(repo)
         .args(["rev-list", "--count", "--stdin", "--not", "--glob=refs/*"])
+        .args(others)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -153,7 +166,7 @@ impl Store {
             name: name.to_owned(),
             head: head.to_owned(),
             base: target.short().to_owned(),
-            logged: only_logged(repo, &full)?,
+            logged: only_logged((repo, &full), repo, &[])?,
             first,
         }))
     }

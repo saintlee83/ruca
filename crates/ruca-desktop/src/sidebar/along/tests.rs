@@ -141,6 +141,10 @@ fn what_the_script_adds_keeps_the_workspace_and_what_it_takes_away_does_not() ->
         let notice = &h.state().card_notices[path];
         assert!(notice.contains("while the archive script ran"), "{notice}");
         assert!(path.join("readme").is_file());
+        until(&mut h, |h| along(h).is_some());
+        assert!(says(&h, "while the archive script ran"));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
         let _ = fs::remove_file(path.join("left"));
     }
 
@@ -180,6 +184,7 @@ fn a_forced_deletion_asks_again_after_a_failed_script() -> io::Result<()> {
     press(&mut h, "Force delete");
     until(&mut h, |h| says(h, "failed with exit code 3 in "));
     assert!(says(&h, "out42") && topic.path.join("notes").is_file());
+    until(&mut h, |h| h.query_by_label(RUN).is_some());
     assert_eq!(ticked(&h), (false, false));
     tick(&mut h, "Also delete the branch topic");
     assert!(!says(&h, "The branch topic stays"));
@@ -331,5 +336,37 @@ fn a_config_that_cannot_be_read_is_said_and_does_not_hold_the_deletion() -> io::
     assert!(says(&h, "could not be read and does not run"));
     delete(&mut h, "Delete");
     assert!(!topic.path.exists());
+    Ok(())
+}
+
+#[test]
+fn delete_all_stops_when_a_workspace_comes_up_below_while_it_runs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    let (mut h, topic) = window(root)?;
+    let project = h.state().project.clone().unwrap();
+    let store = h.state().store.clone();
+    let (one, two) = (added(&mut h, root, "one")?, added(&mut h, root, "two")?);
+    for child in [&one, &two] {
+        store.set_parent(&project, child, Some(&topic.path))?;
+    }
+    let waits = "touch ../at; while ! test -e ../go; do sleep 0.1; done";
+    archive_script(
+        root,
+        &format!("test $ORCA_WORKSPACE_NAME != two || {{ {waits}; }}"),
+    )?;
+    ask(&mut h, &topic.path);
+    tick(&mut h, RUN);
+    press(&mut h, "Delete all");
+    until(&mut h, |_| root.join("at").exists());
+    let late = store.create_worktree(&project, "late", Some(&root.join("late")))?;
+    store.set_parent(&project, &late.path, Some(&topic.path))?;
+    fs::write(root.join("go"), "")?;
+    until(&mut h, |h| along(h).is_some());
+    for path in [&topic.path, &one, &two, &late.path] {
+        assert!(path.join("readme").is_file(), "{}", path.display());
+    }
+    assert!(says(&h, "are not the ones you confirmed any more"));
+    assert!(says(&h, "3 workspaces are nested under it."));
     Ok(())
 }

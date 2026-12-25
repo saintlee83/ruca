@@ -1,10 +1,10 @@
 //! The ordinary deletion of a worktree, off the UI thread: by itself, with its children, or
 //! after its children were detached.
-use super::along::{Along, Branch, Watch};
-use super::force_delete::{check_runs, close, stop_first};
+use super::along::{Along, Back, Branch, Watch};
+use super::force_delete::{check_runs, close, own_log, stop_first};
 use super::*;
 use ruca_sessions::{Uuid, chat::archive_script::Failed};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 /// What the dialog opens with.
 pub(crate) type Look = (Removal, Box<Along>);
@@ -21,29 +21,49 @@ pub(crate) struct Deletion {
 /// one that was chosen.
 type Done = (Vec<PathBuf>, io::Result<Option<Branch>>);
 
-/// What Delete all takes besides the worktree itself.
-#[derive(Default)]
-pub(super) struct Below {
-    pub worktrees: usize,
-    terminals: usize,
+/// What Delete all takes besides the worktree itself, with the open terminals in there.
+pub(super) fn go_too(along: &Along, terminals: usize) -> String {
+    let mut text = format!(
+        "Delete all also removes {} from disk",
+        plural(along.below.len(), "child workspace", "child workspaces")
+    );
+    if terminals > 0 {
+        let terminals = plural(terminals, "open terminal", "open terminals");
+        text += &format!(" and stops {terminals} in there");
+    }
+    let stay = match along.also() {
+        Some(_) => ". Their branches and all commits stay in the repository. These go:",
+        None => ". The branches and commits stay in the repository. These go:",
+    };
+    text + stay
 }
 
-impl Below {
-    pub(super) fn go_too(&self, along: &Along) -> String {
-        let mut text = format!(
-            "Delete all also removes {} from disk",
-            plural(self.worktrees, "child workspace", "child workspaces")
-        );
-        if self.terminals > 0 {
-            let terminals = plural(self.terminals, "open terminal", "open terminals");
-            text += &format!(" and stops {terminals} in there");
-        }
-        let stay = match along.also() {
-            Some(_) => ". Their branches and all commits stay in the repository.",
-            None => ". The branches and commits stay in the repository.",
-        };
-        text + stay
+/// Commits that go with the log of a worktree or, with Delete all, of one below it.
+pub(super) fn logs(plan: &Removal, below: &[Removal]) -> Vec<String> {
+    let mut lines = Vec::from_iter(own_log(plan.only_logged));
+    lines.extend(below.iter().filter_map(|child| {
+        let line = own_log(child.only_logged)?;
+        Some(format!("{}: {line}", child.workspace.path.display()))
+    }));
+    lines
+}
+
+/// The worktrees below the one at `path`, each before the one it is nested under.
+fn below(store: &crate::Store, project: &Project, path: &Path) -> io::Result<Vec<PathBuf>> {
+    let parents = store.lineage(project)?;
+    let mut found = vec![path.to_owned()];
+    let mut at = 0;
+    while let Some(parent) = found.get(at).cloned() {
+        let children = parents.iter().filter(|(_, of)| **of == parent);
+        let children = children.map(|(child, _)| child);
+        let children = children.filter(|child| !found.contains(child)).cloned();
+        let children: Vec<_> = children.collect();
+        found.extend(children);
+        at += 1;
     }
+    found.remove(0);
+    found.reverse();
+    Ok(found)
 }
 
 pub(super) fn stopped(terminals: usize) -> String {
@@ -62,21 +82,54 @@ struct Worker {
     /// The archive script to run in each worktree before it goes.
     script: Option<String>,
     watch: Arc<Watch>,
+    /// With Delete all, the chosen worktree and what is to go before it.
+    below: Option<(PathBuf, BTreeSet<PathBuf>)>,
     gone: Vec<PathBuf>,
 }
 
-const CHANGED: &str = "It changed since it was chosen for deletion: open the dialog again.";
+const CHANGED: &str = "it changed since it was chosen";
+
+/// Why nothing more was deleted: something else is there than what was confirmed.
+#[derive(Debug)]
+struct Changed(String);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Changed {}
+
+fn changed(path: &Path, what: &str) -> io::Error {
+    let path = path.display();
+    io::Error::other(Changed(format!("{path} was not deleted: {what}.")))
+}
+
+/// Whether nothing goes with a worktree as it is `now` that was not `shown`.
+fn same(now: &Removal, shown: &Removal) -> bool {
+    now.workspace == shown.workspace && now.only_logged <= shown.only_logged
+}
 
 impl Worker {
-    /// Deletes a worktree that has children: with `delete_all` they go first, each as it
-    /// would be deleted alone, else they are detached and stay as workspaces of their own.
-    fn with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
+    /// Deletes a worktree that has children: with `delete_all` those `below` it go first, each as
+    /// it would be deleted alone, else they are detached and stay as workspaces of their own.
+    fn with_children(
+        &mut self,
+        plan: Removal,
+        below: Vec<Removal>,
+        delete_all: bool,
+    ) -> io::Result<()> {
         let path = &plan.workspace.path;
+        if delete_all {
+            let below = below.iter().map(|child| child.workspace.path.clone());
+            self.below = Some((path.clone(), below.collect()));
+        }
         // Every worktree is checked before any is touched.
         let checked = || {
             self.still_chosen(&plan)?;
             if delete_all {
-                self.check_below(&plan.children)?;
+                self.check_below(&below)?;
             }
             io::Result::Ok(())
         };
@@ -90,37 +143,28 @@ impl Worker {
             checked()?;
         }
         if delete_all {
-            // They go deepest first.
-            self.delete_below(&plan.children)?;
+            for child in &below {
+                self.delete(child, self.script.clone())?;
+            }
         } else {
             for child in &plan.children {
                 self.store.set_parent(&self.project, child, None)?;
             }
         }
-        // Read again: with its children gone or detached, it can go as any other, as long as
-        // it is still the checkout that was chosen.
-        let again = self.store.preview_removal(&self.project, path)?;
-        if again.workspace != plan.workspace {
-            return Err(io::Error::other(CHANGED));
-        }
-        if !again.removable {
-            return Err(io::Error::other(
-                "It still cannot be deleted: resolve what holds it.",
-            ));
-        }
-        self.delete(&again, None)
+        // With its children gone or detached, it can go as any other.
+        self.delete(&plan, None)
     }
 
     /// Refuses unless the worktree is still the one chosen, with the same children, and nothing
     /// but them holding it, unsaved edits included.
     fn still_chosen(&self, plan: &Removal) -> io::Result<()> {
         let path = &plan.workspace.path;
-        let now = self.store.preview_removal(&self.project, path)?;
-        let (mut was, mut is) = (plan.children.clone(), now.children);
+        let mut now = self.store.preview_removal(&self.project, path)?;
+        let mut was = plan.children.clone();
         was.sort();
-        is.sort();
-        if now.workspace != plan.workspace || was != is {
-            return Err(io::Error::other(CHANGED));
+        now.children.sort();
+        if !same(&now, plan) || was != now.children {
+            return Err(changed(path, CHANGED));
         }
         if !now.removable_without_children || self.unsaved.as_ref() == Some(path) {
             return Err(io::Error::other(
@@ -132,36 +176,36 @@ impl Worker {
 
     /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
     /// as the store judges, and with unsaved edits in the editor.
-    fn check_below(&self, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(&self.project, child)?;
-            if !plan.removable_without_children || self.unsaved.as_ref() == Some(child) {
+    fn check_below(&self, below: &[Removal]) -> io::Result<()> {
+        self.same_below()?;
+        for shown in below {
+            let child = &shown.workspace.path;
+            let now = self.store.preview_removal(&self.project, child)?;
+            if !now.removable_without_children || self.unsaved.as_ref() == Some(child) {
                 return Err(io::Error::other(format!(
                     "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
                     child.display()
                 )));
             }
+            if !same(&now, shown) {
+                return Err(changed(child, CHANGED));
+            }
             self.unused(child)?;
-            self.check_below(&plan.children)?;
         }
         Ok(())
     }
 
-    /// Deletes the worktrees below, each after its own children.
-    fn delete_below(&mut self, children: &[PathBuf]) -> io::Result<()> {
-        for child in children {
-            let plan = self.store.preview_removal(&self.project, child)?;
-            self.delete_below(&plan.children)?;
-            let plan = self.store.preview_removal(&self.project, child)?;
-            if !plan.removable {
-                return Err(io::Error::other(format!(
-                    "{} cannot be deleted: resolve what holds it, then delete again.",
-                    child.display()
-                )));
-            }
-            self.delete(&plan, self.script.clone())?;
+    /// Refuses when Delete all would leave behind, or take along, a worktree that was not shown.
+    fn same_below(&self) -> io::Result<()> {
+        let Some((chosen, left)) = &self.below else {
+            return Ok(());
+        };
+        let now = below(&self.store, &self.project, chosen)?;
+        if BTreeSet::from_iter(now) == *left {
+            return Ok(());
         }
-        Ok(())
+        let what = "the workspaces below it are not the ones you confirmed any more";
+        Err(changed(chosen, what))
     }
 
     fn shown(&self, path: &Path) -> &[Uuid] {
@@ -182,27 +226,29 @@ impl Worker {
         // A chat or a terminal elsewhere may work in it, and none starts while it goes.
         let _closed = close(&self.store, &self.sessions, path, self.shown(path))
             .map_err(|e| kept(path, &e))?;
+        let still = |what: &str| -> io::Result<()> {
+            self.same_below()?;
+            let now = self.store.preview_removal(&self.project, path)?;
+            if now.removable && same(&now, plan) {
+                return Ok(());
+            }
+            Err(changed(path, what))
+        };
+        // The script does not run for a deletion that is refused.
+        still(CHANGED)?;
         if let Some(script) = script {
-            let still = |when: &str| -> io::Result<()> {
-                let now = self.store.preview_removal(&self.project, path)?;
-                if now.removable && now.workspace == plan.workspace {
-                    return Ok(());
-                }
-                let why = format!("it changed {when}. Open the dialog again to see what is there");
-                Err(kept(path, &io::Error::other(why)))
-            };
-            // It does not run for a deletion that is refused.
-            still("since it was chosen")?;
             self.watch.run(&script, &self.project, path)?;
-            still("while the archive script ran")?;
+            still("it changed while the archive script ran")?;
         }
         stop_first(&self.sessions, self.shown(path), || {
-            let now = self.store.preview_removal(&self.project, path)?;
-            Ok(now.removable && now.workspace.head == plan.workspace.head)
+            Ok(still(CHANGED).is_ok())
         })
         .map_err(|e| kept(path, &e))?;
         self.store
-            .remove_linked_worktree(&self.project, path, head)?;
+            .remove_linked_worktree(&self.project, path, head, plan.only_logged)?;
+        if let Some((_, left)) = &mut self.below {
+            left.remove(path);
+        }
         self.gone.push(path.clone());
         Ok(())
     }
@@ -218,8 +264,8 @@ impl Desktop {
         self.look(ctx, path, None);
     }
 
-    /// The same after its archive script `failed`.
-    pub(super) fn look(&mut self, ctx: &egui::Context, path: PathBuf, failed: Option<Failed>) {
+    /// The same for a dialog that comes `back`.
+    pub(super) fn look(&mut self, ctx: &egui::Context, path: PathBuf, back: Option<Back>) {
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -230,7 +276,15 @@ impl Desktop {
             project.clone(),
             Job::start(ctx, move || {
                 let plan = store.preview_removal(&project, &path)?;
-                let along = Along::look(&store, &project, &plan, trusted.as_deref(), failed);
+                let below = below(&store, &project, &path)?;
+                let trusted = trusted.as_deref();
+                let mut along = Along::look(&store, &project, &plan, trusted, back);
+                along.nested = below.len();
+                if plan.removable_without_children {
+                    let below = below.iter();
+                    let below = below.map(|path| store.preview_removal(&project, path));
+                    along.below = below.collect::<io::Result<_>>()?;
+                }
                 Ok((plan, Box::new(along)))
             }),
         ));
@@ -263,7 +317,7 @@ impl Desktop {
         ctx: &egui::Context,
         plan: Removal,
         children: Option<bool>,
-        along: Box<Along>,
+        mut along: Box<Along>,
     ) -> io::Result<()> {
         let path = plan.workspace.path.clone();
         if children.is_none() && self.unsaved_in(&path) {
@@ -276,6 +330,7 @@ impl Desktop {
             return Err(io::Error::other("No project is open."));
         };
         let agreed = along.agreed(&mut self.settings, &project);
+        let below = std::mem::take(&mut along.below);
         let watch = Watch::new(ctx);
         let mut worker = Worker {
             store: self.store.clone(),
@@ -289,11 +344,12 @@ impl Desktop {
                 .map(|path| (path.clone(), self.held_in(path).terminals))
                 .collect(),
             unsaved: self.workspace.clone().filter(|_| self.has_edits()),
+            below: None,
             gone: vec![],
         };
         let job = Job::start(ctx, move || {
             let result = match children {
-                Some(delete_all) => worker.with_children(plan, delete_all),
+                Some(delete_all) => worker.with_children(plan, below, delete_all),
                 None => worker.delete(&plan, worker.script.clone()),
             };
             let result = result.map(|()| agreed.branch(&worker.store, &worker.project));
@@ -342,7 +398,10 @@ impl Desktop {
             Err(Ok(failed)) => self.script_failed(ctx, path, failed),
             // A failure is told on its card, as Orca's.
             Err(Err(e)) => {
-                self.card_notices.insert(path, e.to_string());
+                self.card_notices.insert(path.clone(), e.to_string());
+                if let Ok(Changed(why)) = e.downcast() {
+                    self.look(ctx, path, Some(Back::Changed(why)));
+                }
             }
         }
         if let Some(project) = self.project.clone() {
@@ -354,33 +413,6 @@ impl Desktop {
         }
         self.listings_stale = true;
         false
-    }
-
-    /// The worktrees below this one, at any depth, and their open terminals.
-    pub(super) fn below(&self, plan: &Removal) -> Below {
-        let parents: BTreeMap<&Path, &Path> = self
-            .metadata
-            .iter()
-            .filter_map(|(path, meta)| Some((&**path, meta.parent.as_deref()?)))
-            .collect();
-        let mut below = plan.children.clone();
-        for w in self.workspaces.iter().chain(&self.archived) {
-            if !below.contains(&w.path)
-                && plan
-                    .children
-                    .iter()
-                    .any(|child| descends_from(&w.path, child, &parents))
-            {
-                below.push(w.path.clone());
-            }
-        }
-        Below {
-            worktrees: below.len(),
-            terminals: below
-                .iter()
-                .map(|path| self.held_in(path).terminals.len())
-                .sum(),
-        }
     }
 
     /// Whether this worktree is being deleted. Its files go one by one.

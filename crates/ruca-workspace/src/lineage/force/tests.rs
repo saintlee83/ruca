@@ -114,7 +114,7 @@ fn everything_that_goes_is_named_and_the_branch_stays() -> io::Result<()> {
     // The ordinary deletion is as strict as before.
     assert!(
         f.store
-            .remove_linked_worktree(&f.project, &f.path, &head)
+            .remove_linked_worktree(&f.project, &f.path, &head, 0)
             .is_err()
     );
     f.delete(&shown)?;
@@ -127,7 +127,11 @@ fn everything_that_goes_is_named_and_the_branch_stays() -> io::Result<()> {
 fn anything_added_or_changed_after_it_was_shown_stops_the_deletion() -> io::Result<()> {
     let f = fixture()?;
     fs::write(f.path.join("draft"), "first")?;
-    let changes: [&dyn Fn() -> io::Result<()>; 6] = [
+    let child = f
+        .store
+        .create_worktree(&f.project, "child", Some(&f.dir.path().join("child")))?;
+    let changes: [&dyn Fn() -> io::Result<()>; 7] = [
+        &|| f.store.set_parent(&f.project, &child.path, Some(&f.path)),
         &|| fs::write(f.path.join("late"), "x"),
         // The same name and the same length, so Git's status reads as before.
         &|| fs::write(f.path.join("draft"), "other"),
@@ -463,7 +467,9 @@ fn a_program_that_runs_in_the_folder_does_not_fail_the_ordinary_deletion() -> io
     let mut said = String::new();
     BufReader::new(reader.stdout.take().unwrap()).read_line(&mut said)?;
     assert!(said.starts_with(&head), "{said}");
-    let removed = f.store.remove_linked_worktree(&f.project, &f.path, &head);
+    let removed = f
+        .store
+        .remove_linked_worktree(&f.project, &f.path, &head, 0);
     drop(input);
     reader.wait()?;
     removed?;
@@ -547,7 +553,82 @@ fn only_a_submodule_that_git_would_keep_the_worktree_for_is_in_the_way() -> io::
     let plan = look()?;
     assert!(plan.removable && !plan.submodules);
     f.store
-        .remove_linked_worktree(&f.project, &f.path, &plan.workspace.head.unwrap())?;
+        .remove_linked_worktree(&f.project, &f.path, &plan.workspace.head.unwrap(), 0)?;
     assert!(!f.listed()? && !f.path.join("kept").exists());
+    Ok(())
+}
+
+#[test]
+fn commits_that_only_its_own_log_has_go_only_when_that_was_said() -> io::Result<()> {
+    let f = fixture()?;
+    let commit = |message: &str| {
+        git(&f.path, &["commit", "-q", "--allow-empty", "-m", message])?;
+        git(&f.path, &["rev-parse", "HEAD"])
+    };
+    let logged = || -> io::Result<_> {
+        let ordinary = f.store.preview_removal(&f.project, &f.path)?.only_logged;
+        assert_eq!(f.show()?.only_logged, ordinary);
+        Ok(ordinary)
+    };
+    // The log of the branch has it, and stays.
+    commit("first")?;
+    git(
+        &f.path,
+        &["commit", "-q", "--amend", "--allow-empty", "-m", "amended"],
+    )?;
+    assert_eq!(logged()?, 0);
+    git(&f.path, &["checkout", "-q", "--detach"])?;
+    commit("one")?;
+    let two = commit("two")?;
+    // Named as those of the detached HEAD.
+    let shown = f.show()?;
+    assert_eq!((shown.only_here, shown.only_logged), (2, 0));
+    git(&f.path, &["checkout", "-q", "topic"])?;
+    assert_eq!(logged()?, 2);
+    for (hold, release) in [
+        (["tag", "held", "HEAD"], ["tag", "-d", "held"]),
+        (["branch", "held", "HEAD"], ["branch", "-D", "held"]),
+        (
+            ["update-ref", "refs/remotes/origin/held", "HEAD"],
+            ["update-ref", "-d", "refs/remotes/origin/held"],
+        ),
+    ] {
+        git(&f.project.path, &[hold[0], hold[1], &two])?;
+        assert_eq!(logged()?, 0, "{hold:?}");
+        git(&f.project.path, &release)?;
+    }
+    // An older stash has one, and only the log of the stashes has that.
+    git(&f.path, &["checkout", "-q", "--detach"])?;
+    commit("stashed on")?;
+    for branch in ["topic", "-"] {
+        fs::write(f.path.join("kept"), branch)?;
+        git(&f.path, &["stash", "push", "-q"])?;
+        git(&f.path, &["checkout", "-q", branch])?;
+    }
+    git(&f.path, &["checkout", "-q", "topic"])?;
+    assert_eq!(logged()?, 2);
+
+    let shown = f.show()?;
+    let head = shown.head.clone();
+    let remove = |logged| {
+        f.store
+            .remove_linked_worktree(&f.project, &f.path, &head, logged)
+    };
+    let refused = remove(0).err().unwrap().to_string();
+    assert!(
+        refused.contains("goes with it: 2. Run git log -g"),
+        "{refused}"
+    );
+    git(&f.path, &["checkout", "-q", "--detach"])?;
+    commit("three")?;
+    git(&f.path, &["checkout", "-q", "topic"])?;
+    assert!(remove(2).is_err());
+    let error = f.delete(&shown).unwrap_err().to_string();
+    assert!(error.starts_with("Nothing was deleted"), "{error}");
+    let now = f.show()?;
+    assert!(shown.within(&now) && !now.within(&shown));
+    assert!(f.path.join("kept").is_file());
+    remove(3)?;
+    assert!(!f.listed()?);
     Ok(())
 }

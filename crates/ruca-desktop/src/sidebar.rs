@@ -4240,11 +4240,12 @@ impl Desktop {
             _ => None,
         };
         let mut held = force_delete::Held::default();
-        let mut below = deletion::Below::default();
-        if let Some(Prompt::Delete(plan, force, _)) = &self.prompt {
+        let mut terminals_below = 0;
+        if let Some(Prompt::Delete(plan, force, along)) = &self.prompt {
             let path = plan.workspace.path.clone();
             held = self.held_in(&path);
-            below = self.below(plan);
+            let below = along.below.iter().map(|w| self.held_in(&w.workspace.path));
+            terminals_below = below.map(|held| held.terminals.len()).sum();
             // Only once the ordinary deletion is known to be refused, and by more than children.
             if force.is_none() && (!plan.removable_without_children || !held.unsaved.is_empty()) {
                 let opened = force_delete::ForceDelete::open(ctx, self, &path, &held);
@@ -4400,6 +4401,7 @@ impl Desktop {
                         let meta = self.metadata.get(&plan.workspace.path);
                         ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
+                        along.show_back(ui);
                         if plan.removable && force.is_none() {
                             let stay = match along.also() {
                                 Some(_) => "Its commits stay",
@@ -4413,6 +4415,9 @@ impl Desktop {
                             );
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
+                            }
+                            for line in deletion::logs(plan, &[]) {
+                                ui.colored_label(p.destructive, line);
                             }
                             along.show(ui);
                             (Some("Delete"), true)
@@ -4441,7 +4446,7 @@ impl Desktop {
                                     ui,
                                     format!(
                                         "{} nested under it.",
-                                        plural(below.worktrees, "workspace is", "workspaces are")
+                                        plural(along.nested, "workspace is", "workspaces are")
                                     ),
                                 );
                             }
@@ -4464,7 +4469,11 @@ impl Desktop {
                                 if !held.terminals.is_empty() {
                                     quiet(ui, deletion::stopped(held.terminals.len()));
                                 }
-                                quiet(ui, below.go_too(along));
+                                quiet(ui, deletion::go_too(along, terminals_below));
+                                along.show_below(ui);
+                                for line in deletion::logs(plan, &along.below) {
+                                    ui.colored_label(p.destructive, line);
+                                }
                                 along.show(ui);
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
