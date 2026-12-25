@@ -19,6 +19,7 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use put_back::{Moved, Trashed, Undo};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -591,12 +592,9 @@ impl Desktop {
                     Prompt::Trash { path, .. } => std::slice::from_ref(path),
                     _ => unreachable!("matched above"),
                 };
+                let picked: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 paths.iter().try_for_each(|path| {
-                    if path
-                        .ancestors()
-                        .skip(1)
-                        .any(|a| paths.iter().any(|p| p == a))
-                    {
+                    if path.ancestors().skip(1).any(|a| picked.contains(a)) {
                         return Ok(());
                     }
                     self.file_copy.allow_moving(workspace, path)?;
@@ -820,9 +818,10 @@ impl Desktop {
     /// at. What is folded away with its folder is not among them.
     fn picked_rows(&self, order: &[(PathBuf, bool, bool)]) -> Vec<PathBuf> {
         let rows = order.iter().map(|(path, ..)| path);
+        let selected: HashSet<&PathBuf> = self.tree_selection.iter().collect();
         let mut picked: Vec<_> = rows
             .clone()
-            .filter(|path| self.tree_selection.contains(path))
+            .filter(|path| selected.contains(path))
             .cloned()
             .collect();
         if picked.is_empty() {
@@ -943,6 +942,7 @@ impl Desktop {
         };
         // Orca's selection: the rows picked, in the order the tree lists them.
         let selection = &self.tree_selection;
+        let selected: HashSet<&PathBuf> = selection.iter().collect();
         let scroll_to = self.tree_scroll.take();
         let mut order: Vec<(PathBuf, bool, bool)> = vec![];
         let mut clicked = None::<(PathBuf, egui::Modifiers)>;
@@ -973,7 +973,7 @@ impl Desktop {
                             let entry = row.entry;
                             let name = entry.name.to_string_lossy();
                             order.push((row.path.clone(), entry.is_dir, row.expanded));
-                            let picked = selection.contains(&row.path);
+                            let picked = selected.contains(&row.path);
                             let size = vec2(ui.available_width(), 24.0);
                             let (_, rect) = ui.allocate_space(size);
                             // By its path: its menu stays open when a row comes in above.
@@ -1107,7 +1107,7 @@ impl Desktop {
                             response.context_menu(|ui| {
                                 let picked: Vec<_> = rows
                                     .iter()
-                                    .filter(|r| selection.contains(&r.path))
+                                    .filter(|r| selected.contains(&r.path))
                                     .map(|r| r.path.clone())
                                     .collect();
                                 row_ask = explorer_row_menu(
