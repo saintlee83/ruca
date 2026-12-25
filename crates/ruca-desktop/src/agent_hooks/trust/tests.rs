@@ -367,7 +367,13 @@ fn a_project_s_settings_choose_whether_its_agents_ask() -> io::Result<()> {
     let choose = |h: &mut Harness<'_, Desktop>, label: &str| {
         let page = h.state().project_page(project.clone());
         h.state_mut().settings_project = Some(page);
-        h.run_steps(3);
+        // The page's configs are read meanwhile, and move what is to be pressed.
+        h.run_steps(1);
+        let until = Instant::now() + Duration::from_secs(90);
+        while h.query_by_label_contains(" detected · ").is_none() {
+            assert!(Instant::now() < until, "the configs were never read");
+            h.run_steps(1);
+        }
         h.get_by_label("Agent folder trust");
         h.get_by_label(label).click();
         h.run_steps(3);

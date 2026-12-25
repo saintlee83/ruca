@@ -517,7 +517,11 @@ mod tests {
         // The name is still free for the next try.
         std::fs::write(path.join("file"), "two\n")?;
         assert_eq!(make()?, "Created topic.");
-        assert_eq!(std::fs::read_to_string(path.join("file"))?, "one\n");
+        // Git for Windows ends the lines its own way.
+        assert_eq!(
+            std::fs::read_to_string(path.join("file"))?.trim_end(),
+            "one"
+        );
         Ok(())
     }
 

@@ -523,7 +523,10 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
     }
     let p = theme::palette(ui.ctx());
     let (mut asked, mut pressed, mut halted, mut clear) = (None, vec![], vec![], vec![]);
-    egui::Area::new(ui.id().with("subagent-dock"))
+    let size = |id| egui::AreaState::load(ui.ctx(), id).and_then(|area| area.size);
+    let dock = ui.id().with("subagent-dock");
+    let chip = size(dock);
+    egui::Area::new(dock)
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(viewport.center_bottom() - vec2(0.0, GAP))
         .movable(false)
@@ -550,8 +553,7 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
             let menu = egui::Popup::menu(&chip).align(RectAlign::TOP).gap(GAP);
             let menu = menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             let id = menu.get_id();
-            let size = |ctx| egui::AreaState::load(ctx, id).and_then(|area| area.size);
-            let before = size(ui.ctx());
+            let before = size(id);
             menu.show(|ui| {
                 ui.set_width(300.0);
                 head(ui, &rows, &mut pressed, &mut clear);
@@ -613,11 +615,15 @@ pub(in crate::chat) fn show(ui: &Ui, rows: Vec<Row>, viewport: Rect, folds: &mut
                 });
             });
             // The list is placed by the height it had, so a press would meet another row.
-            if before.is_some() && before != size(ui.ctx()) {
+            if before.is_some() && before != size(id) {
                 ui.ctx()
                     .request_discard("a row came to the dock or left it");
             }
         });
+    // So is the chip, and a new one by no size at all.
+    if chip != size(dock) {
+        ui.ctx().request_discard("the dock's chip got another size");
+    }
     folds.pressed.extend(pressed);
     folds.halted.extend(halted);
     folds.clear.extend(clear);

@@ -1,7 +1,10 @@
 //! A room drawn on its own over a scratch profile. No agent is started: the scripted worker is
 //! a folder, which cannot run, and answers are written straight into the store.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use ruca_sessions::chat::{Provider, bots::Role};
 use rusqlite::{Connection, params};
 
@@ -106,10 +109,25 @@ fn wait(h: &mut Window, condition: impl Fn(&Window) -> bool) {
             h.state().room.notice,
             h.state().room.read_error
         );
-        h.run_steps(2);
+        h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
     h.run_steps(3);
+}
+
+/// Where a text is for a reader. Find lays a post out once more to measure it, hidden from them.
+fn shown(h: &Window, text: &str) -> Vec<egui::Rect> {
+    let nodes = h.query_all_by_label_contains(text).filter(|node| {
+        let mut above = Some(node.accesskit_node());
+        while let Some(node) = above {
+            if node.is_hidden() {
+                return false;
+            }
+            above = node.parent();
+        }
+        true
+    });
+    nodes.map(|node| node.rect()).collect()
 }
 
 impl Fixture {
@@ -588,11 +606,16 @@ fn find_reaches_a_match_in_an_older_post_and_in_an_answer() -> io::Result<()> {
     };
     wait(&mut f.h, settled("2/2"));
     f.h.key_press(egui::Key::Enter);
-    wait(&mut f.h, settled("1/2"));
+    let once = settled("1/2");
+    wait(&mut f.h, |h| {
+        let there = shown(h, "needle at the end").len();
+        assert!(there < 2, "a post is there twice while it is measured");
+        once(h)
+    });
     assert!(f.h.state().room.posts.contains_key(&first));
     let view = f.h.ctx.screen_rect();
-    let shown = f.h.get_by_label_contains("needle at the end").rect();
-    assert!(view.contains(shown.center_bottom()), "{shown:?}");
+    let post = shown(&f.h, "needle at the end");
+    assert!(view.contains(post[0].center_bottom()), "{post:?}");
 
     // An answer under way is searched and shown whole, however long, and the place is kept.
     let long = format!("{}needle", "word ".repeat(1200));
