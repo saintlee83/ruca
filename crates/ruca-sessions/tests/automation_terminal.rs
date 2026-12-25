@@ -821,6 +821,20 @@ fn a_run_goes_on_in_the_idle_terminal_of_the_last_one() -> io::Result<()> {
 }
 
 #[test]
+fn a_run_goes_on_in_the_newest_terminal_also_after_the_clock_went_back() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, terminal())?;
+    let old = f.complete(&job);
+    f.db.execute("UPDATE scheduled_work SET slot=slot+172800000", [])
+        .unwrap();
+    let new = f.complete(&job);
+    assert_ne!(old, new);
+    f.chats.set_schedule_options(job.id, &reuse())?;
+    assert_eq!(f.complete(&job), new);
+    Ok(())
+}
+
+#[test]
 fn a_reused_terminal_counts_once_and_stays_unused() -> io::Result<()> {
     let f = fixture()?;
     let mut job = f.save(Provider::Claude, reuse())?;

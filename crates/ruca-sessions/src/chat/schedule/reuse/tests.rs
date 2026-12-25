@@ -415,5 +415,18 @@ fn the_run_claimed_last_is_the_latest_also_after_the_clock_went_back() -> io::Re
     // A time between two runs reads what is before it.
     let page = read(Some(ahead + 1))?;
     assert_eq!(page["runs"][0]["id"], second.to_string());
-    Ok(())
+
+    let terminal = Options {
+        terminal: true,
+        ..Default::default()
+    };
+    let job = f.save(CREATE, "app", Provider::Claude, terminal)?;
+    let old = claimed(&job, ahead)?;
+    let new = claimed(&job, now())?;
+    let open = |run| {
+        f.chats
+            .claim_terminal(job.id, run, Uuid::new_v4(), &job.prompt)
+    };
+    assert!(open(old).is_err());
+    open(new)
 }

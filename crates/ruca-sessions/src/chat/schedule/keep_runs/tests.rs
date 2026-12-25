@@ -19,7 +19,7 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
     let slot = |n: u64| start + n * MINUTE;
     let run = |n| chats.reserve_run(&job, slot(n), true).map(|run| run.0);
 
-    // A chat with messages, a run that still waits, and one with a terminal.
+    // A chat with messages, a run that still waits, and two that shared a terminal.
     let talked = run(0)?;
     sql(
         "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'Audit','completed',1)",
@@ -30,14 +30,16 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
         "INSERT INTO schedule_run_options(chat,schedule,state) VALUES(?,?,'deferred')",
         &[&waits.to_string(), &job.id.to_string()],
     );
-    let opened = run(2)?;
+    let terminals = [run(2)?, run(3)?];
     let session = Uuid::new_v4();
-    sql(
-        "INSERT INTO schedule_terminal_runs(run,session,state,started,finished) VALUES(?,?,'completed',1,1)",
-        &[&opened.to_string(), &session.to_string()],
-    );
+    for run in terminals {
+        sql(
+            "INSERT INTO schedule_terminal_runs(run,session,state,started,finished) VALUES(?,?,'completed',1,1)",
+            &[&run.to_string(), &session.to_string()],
+        );
+    }
     // One whose terminal never opened.
-    let unopened = run(3)?;
+    let unopened = run(4)?;
     sql(
         "INSERT INTO schedule_terminal_runs(run) VALUES(?)",
         &[&unopened.to_string()],
@@ -64,7 +66,8 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
     for (run, stays) in [
         (talked, true),
         (waits, true),
-        (opened, true),
+        (terminals[0], false),
+        (terminals[1], true),
         (unopened, false),
     ] {
         assert_eq!(kept.contains(&run.to_string()), stays);
@@ -91,7 +94,7 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
             &job.id.to_string(),
         )
     };
-    assert_eq!(slots()?, 139);
+    assert_eq!(slots()?, 140);
     sql("UPDATE bot_schedules SET next_ms=?", &[&slot(20)]);
     assert_eq!(chats.claim_due(slot(20))?.unwrap().dispatch.chat, None);
     assert_eq!(chats.schedule_history(job.id, 1)?[0].slot_ms, slot(139));
