@@ -1,6 +1,6 @@
 //! Word wrap of the source editor. Without it a line stays one row however long it is, and
 //! the pane scrolls sideways while the line numbers stay where they are.
-use super::{Align, Margin, Rangef, Rect, Sense, Ui, egui, text_layout::Layout, vec2};
+use super::{Margin, Rangef, Rect, Sense, Ui, egui, text_layout::Layout, vec2};
 use egui::{
     Event, Id, Key,
     text::{CCursor, CCursorRange},
@@ -86,17 +86,20 @@ impl WordWrap {
     pub fn drawn(&mut self, ui: &Ui, output: &mut TextEditOutput, laid: &Layout) {
         self.pressed = output.response.interact_pointer_pos().is_some();
         self.dragged = output.response.dragged();
-        if !self.on {
+        if self.on {
+            // A pane too narrow for any text scrolls it together with the numbers.
+            self.edge = output.galley_pos.x;
+        } else {
             self.press_beside(ui, output);
-            // The list of an input method opens at this rectangle, not at the cursor's. That
-            // of the field may begin far to the left of the window.
-            let focused = output.response.has_focus();
-            ui.output_mut(|o| {
-                if let Some(ime) = o.ime.as_mut().filter(|_| focused) {
-                    ime.rect = ime.cursor_rect;
-                }
-            });
         }
+        // The list of an input method opens at this rectangle, not at the cursor's. That of the
+        // field is as large as the text and may begin far above or to the left of the window.
+        let focused = output.response.has_focus();
+        ui.output_mut(|o| {
+            if let Some(ime) = o.ime.as_mut().filter(|_| focused) {
+                ime.rect = ime.cursor_rect;
+            }
+        });
         self.keep_top(ui, output, laid);
     }
 
@@ -150,14 +153,14 @@ impl WordWrap {
         ui.data_mut(|d| d.insert_temp(id, first));
     }
 
-    /// Keeps the cursor in view once it moved from `before`, or when a fold opened for it.
-    /// `ui` is what the pane scrolls.
+    /// Keeps the cursor in view once it moved from `before`, or when `asked` to for a fold that
+    /// opened or a bracket jump, even one without a partner. `ui` is what the pane scrolls.
     pub fn follow(
         &mut self,
         ui: &Ui,
         output: &TextEditOutput,
         before: Option<CCursorRange>,
-        unfolded: bool,
+        asked: bool,
     ) {
         let Some(range) = output.state.cursor.char_range() else {
             return;
@@ -183,14 +186,16 @@ impl WordWrap {
             });
         let typed = output.response.changed() || (moved || key) && !self.pressed;
         let clicked = self.pressed && (moved || ui.input(|i| i.pointer.any_pressed()));
-        if !unfolded && (self.on || !typed && !clicked && !self.dragged) {
+        // The menu of a right press opens over the text that is there now.
+        let pointed = (clicked || self.dragged) && !ui.input(|i| i.pointer.secondary_down());
+        if !asked && (self.on || !typed && !pointed) {
             return;
         }
         let at = output.galley.pos_from_cursor(range.primary);
         let at = at.translate(output.galley_pos.to_vec2());
         // egui has set a target of its own for a key, but takes the line numbers for free room.
-        if unfolded || typed {
-            self.scroll_to_row(ui, at.expand(4.), None);
+        if asked || typed {
+            self.scroll_to_row(ui, at.y_range().expand(4.));
         }
         self.sideways = if self.dragged {
             self.drag(ui)
@@ -211,16 +216,19 @@ impl WordWrap {
 
     /// Shows a place in the middle of the pane, but sideways no further than it takes.
     pub fn reveal(&mut self, ui: &Ui, from: Rect, to: Rect) {
-        self.scroll_to_row(ui, from, Some(Align::Center));
+        // A place as high as the pane instead of an `Align`: that would hold for both ways, and
+        // sideways a rounding error is enough for egui to go back to where the pane was.
+        let half = ui.clip_rect().height() / 2. - ui.spacing().item_spacing.y;
+        self.scroll_to_row(ui, Rangef::point(from.center().y).expand(half));
         let same = from.top() == to.top();
         let end = if same { to.right() } else { from.right() };
         self.sideways = self.missing(ui, Rangef::new(from.left(), end), ROOM);
     }
 
-    fn scroll_to_row(&self, ui: &Ui, place: Rect, align: Option<Align>) {
-        // For egui this is in view, and in its middle, however far the pane is scrolled.
-        let still = Rangef::point(self.pane.left() + ui.clip_rect().width() / 2.);
-        ui.scroll_to_rect(Rect::from_x_y_ranges(still, place.y_range()), align);
+    fn scroll_to_row(&self, ui: &Ui, place: Rangef) {
+        // For egui this is in view however far the pane is scrolled.
+        let still = Rangef::point(ui.clip_rect().center().x);
+        ui.scroll_to_rect(Rect::from_x_y_ranges(still, place), None);
     }
 
     /// How far to scroll sideways to have a place in view with some room beside it. Where it
@@ -229,7 +237,9 @@ impl WordWrap {
         if self.on {
             return 0.;
         }
-        let view = Rangef::new(self.edge, ui.clip_rect().right()).shrink(room);
+        let view = Rangef::new(self.edge, ui.clip_rect().right());
+        // Beside long numbers there may be less than that.
+        let view = view.shrink(room.min(view.span() / 2.));
         let right = (place.max - view.max).max(0.);
         right.min(place.min - view.min)
     }
@@ -239,10 +249,12 @@ impl WordWrap {
         let moved = ui.data_mut(|d| {
             let offset = d.get_temp_mut_or_default::<egui::Vec2>(self.scroll);
             let before = *offset;
-            *offset = match self.top {
-                Some(top) => vec2(0., top),
-                None => vec2((before.x + self.sideways).max(0.), before.y),
+            let left = if self.on && self.top.is_some() {
+                0.
+            } else {
+                (before.x + self.sideways).max(0.)
             };
+            *offset = vec2(left, self.top.unwrap_or(before.y));
             *offset != before
         });
         if self.top.is_some() {

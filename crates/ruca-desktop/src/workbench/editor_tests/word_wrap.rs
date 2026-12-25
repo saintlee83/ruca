@@ -122,6 +122,7 @@ fn a_line_stays_one_row_and_the_cursor_in_view_beside_the_numbers() -> io::Resul
     h.key_press(Key::End);
     h.run_steps(3);
     assert_eq!(offset(&h), Vec2::ZERO);
+    assert_cursor_in_view(&h);
     let right = pane(&h).right();
 
     h.state_mut().settings.word_wrap = false;
@@ -234,6 +235,18 @@ fn what_is_looked_for_is_shown_sideways_too() -> io::Result<()> {
     let far = offset(&h).x;
     assert!(far > 5000., "{far}");
     assert!(pane(&h).contains_rect(outline(&h)));
+    // From where the pane is scrolled to by a fraction of a point, and with the switch.
+    scroll(&mut h, vec2(37.3, 0.));
+    h.key_press(Key::Enter);
+    h.run_steps(8);
+    assert!(pane(&h).contains_rect(outline(&h)), "{:?}", offset(&h));
+    h.state_mut().settings.word_wrap = true;
+    h.run_steps(2);
+    assert_eq!(offset(&h).x, 0.);
+    h.state_mut().settings.word_wrap = false;
+    h.key_press(Key::Enter);
+    h.run_steps(8);
+    assert!(pane(&h).contains_rect(outline(&h)), "{:?}", offset(&h));
     // What is in view already stays where it is.
     scroll(&mut h, vec2(far + 100., 0.));
     h.key_press(Key::Enter);
@@ -382,23 +395,29 @@ fn the_pointer_selects_beyond_the_edge_and_a_click_hardly_moves_the_text() -> io
     h.run_steps(2);
     assert_eq!(selected(&h), 0..third);
 
-    // Its menu leaves the selection and the view alone.
+    // Its menu leaves the selection and the view alone. So does the one of the text, also far
+    // behind the end of a short line.
     scroll(&mut h, vec2(1000., 0.));
-    for pressed in [true, false] {
-        h.input_mut().events.extend([
-            Event::PointerMoved(pos),
-            Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Secondary,
-                pressed,
-                modifiers: Default::default(),
-            },
-        ]);
-        h.run_steps(2);
+    let short = pos2(pane(&h).center().x, number(&h, 4).center().y);
+    for (pos, entry) in [(pos, "Copy Path to Line"), (short, "Add to chat")] {
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+            h.run_steps(2);
+        }
+        h.get_by_label(entry);
+        assert_eq!(selected(&h), 0..third);
+        assert_eq!(offset(&h).x, 1000.);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
     }
-    h.get_by_label("Copy Path to Line");
-    assert_eq!(selected(&h), 0..third);
-    assert_eq!(offset(&h).x, 1000.);
     Ok(())
 }
 
@@ -567,5 +586,95 @@ fn of_a_long_line_only_what_is_in_view_is_drawn() -> io::Result<()> {
         assert!((20..200).contains(&marks), "{marks}");
         assert!(shapes < 400, "{shapes}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_text_replaced_or_typed_while_scrolled_away_is_shown() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let long = format!("{}\n", words(200)).repeat(90);
+    let mut h = open(dir.path(), &long, false)?;
+    let file = h.state().workspace.clone().unwrap().join(NAME);
+    let reload = |h: &mut Window, text: &str| {
+        fs::write(&file, text).unwrap();
+        h.state_mut().explorer.as_mut().unwrap().refresh();
+        h.run_steps(2);
+        assert_eq!(texts(h)[1], text);
+    };
+    scroll(&mut h, vec2(3000., 500.));
+    reload(&mut h, "short\nlines\n");
+    assert_eq!(offset(&h), Vec2::ZERO);
+    number(&h, 3);
+
+    reload(&mut h, &long);
+    select(&mut h, NAME, 500, 500);
+    // Without a bracket the cursor stays, but is shown beside the numbers, not below them.
+    scroll(&mut h, vec2(6000., 0.));
+    jump(&mut h);
+    assert_eq!(selected(&h), 500..500);
+    assert_cursor_in_view(&h);
+    let away = [vec2(0., 0.), vec2(6000., 500.)];
+    for (away, text) in away.iter().zip(["가", "😀\t"]) {
+        scroll(&mut h, *away);
+        for ime in [
+            egui::ImeEvent::Enabled,
+            egui::ImeEvent::Preedit(text.into()),
+            egui::ImeEvent::Commit(text.into()),
+        ] {
+            h.input_mut().events.push(Event::Ime(ime));
+            h.run_steps(8);
+        }
+        assert_cursor_in_view(&h);
+    }
+    let typed = |text: &str| format!("{}{text}{}", &long[..500], &long[500..]);
+    assert_eq!(texts(&h)[1], typed("가😀\t"));
+    scroll(&mut h, vec2(0., 500.));
+    let paste = "가나다 ".repeat(3000);
+    h.input_mut().events.push(Event::Paste(paste.clone()));
+    h.run_steps(8);
+    assert_eq!(texts(&h)[1], typed(&format!("가😀\t{paste}")));
+    assert_cursor_in_view(&h);
+    assert!(offset(&h).x > 50_000.);
+    command(&mut h, Key::Z);
+    h.run_steps(8);
+    assert_eq!(texts(&h)[1], typed("가😀\t"));
+    assert_cursor_in_view(&h);
+    Ok(())
+}
+
+#[test]
+fn a_pane_hardly_wider_than_its_numbers_shows_the_cursor_and_no_text_over_them() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let text = format!("{}\n{}", words(9), "line\n".repeat(5000));
+    let mut h = open(dir.path(), &text, false)?;
+    h.set_size(vec2(200., 900.));
+    h.run_steps(4);
+    assert!(pane(&h).width() < 30.);
+    select(&mut h, NAME, 5, 5);
+    for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft] {
+        h.key_press(key);
+        h.run_steps(4);
+        assert_cursor_in_view(&h);
+    }
+    // Wrapped, a little text is always wider than such a pane, and the numbers go with it.
+    h.state_mut().settings.word_wrap = true;
+    h.run_steps(3);
+    let beside = |h: &Window| {
+        let job = galley(h).job.clone();
+        let mut texts = h.output().shapes.iter().filter_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            Some((text, std::sync::Arc::ptr_eq(&text.galley.job, &job)))
+        });
+        let (field, _) = texts.clone().find(|(_, own)| *own).unwrap();
+        let (number, _) = texts
+            .find(|(text, own)| !own && text.galley.text() == "1" && text.pos.y > 80.)
+            .unwrap();
+        field.pos.x - number.visual_bounding_rect().right()
+    };
+    let before = beside(&h);
+    scroll(&mut h, vec2(7., 0.));
+    assert!((beside(&h) - before).abs() < 1.);
     Ok(())
 }

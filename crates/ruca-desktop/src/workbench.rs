@@ -3391,15 +3391,15 @@ impl Desktop {
                 if folding {
                     folds.step_over(ui, &mut output, caret);
                 }
-                let pair = if focused && reveal.is_none() && !focus {
+                let (pair, jumped) = if focused && reveal.is_none() && !focus {
                     brackets::interact(ui, &mut output, &doc.path)
                 } else {
-                    None
+                    (None, false)
                 };
                 if folding {
                     folds.uncover(ui, &output);
                 }
-                wrap.follow(parent, &output, caret, folds.follow());
+                wrap.follow(parent, &output, caret, folds.follow() || jumped);
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
