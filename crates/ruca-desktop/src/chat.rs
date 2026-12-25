@@ -452,9 +452,7 @@ impl Chat {
         if self.files.as_ref().is_none_or(|(root, _, _)| root != cwd) {
             let root = cwd.to_owned();
             let job = Job::start(ctx, move || {
-                let out = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&root)
+                let out = crate::explorer::sparse::command(&root)
                     .args([
                         "ls-files",
                         "-z",
@@ -462,7 +460,6 @@ impl Chat {
                         "--others",
                         "--exclude-standard",
                     ])
-                    .stderr(std::process::Stdio::null())
                     .output()?;
                 let names = out.stdout.split(|byte| *byte == 0);
                 let names = names.filter_map(|name| std::str::from_utf8(name).ok());
@@ -3737,6 +3734,22 @@ mod tests {
         take_mention(&mut prompt, &file_mention(name));
         assert_eq!(prompt, format!("read @\"{name}\" "));
         assert_eq!(mention_query(&prompt), None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_to_mention_are_listed_without_a_program_of_the_repository() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let ran = crate::explorer::sparse::tests::spied(root.path())?;
+        let ctx = egui::Context::default();
+        let mut chat = Chat::default();
+        let until = Instant::now() + Duration::from_secs(90);
+        while chat.files(root.path(), &ctx).is_empty() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!ran.exists());
         Ok(())
     }
 
