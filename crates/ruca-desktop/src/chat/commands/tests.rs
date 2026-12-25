@@ -67,6 +67,7 @@ fn only_what_the_chat_can_run_is_offered() {
         [
             "new",
             "model",
+            "effort",
             "permissions",
             "clear",
             "compact",
@@ -111,6 +112,7 @@ fn only_what_the_chat_can_run_is_offered() {
         names(&chat, Provider::Claude, false),
         [
             "model",
+            "effort",
             "permissions",
             "init",
             "review",
@@ -319,7 +321,8 @@ fn a_command_of_the_agent_or_a_picked_skill_goes_to_the_agent() {
         ("/clear", Provider::OpenCode, true),
         ("/CLEAR", Provider::Claude, true),
         ("/compact", Provider::Claude, false),
-        ("/effort high", Provider::Claude, false),
+        ("/effort", Provider::Claude, true),
+        ("/effort high", Provider::Gemini, false),
         ("/permissions", Provider::OpenCode, false),
         ("/clearing", Provider::Claude, false),
         ("/new/path", Provider::Claude, false),

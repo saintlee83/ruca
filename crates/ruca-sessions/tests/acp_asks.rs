@@ -20,6 +20,8 @@ use std::{
 
 #[path = "asks/opencode.rs"]
 mod opencode;
+#[path = "asks/retries.rs"]
+mod retries;
 #[path = "asks/subagent_tree.rs"]
 mod subagent_tree;
 
@@ -49,6 +51,7 @@ fn alone(name: &str, provider: Provider, test: fn(&Chat) -> io::Result<()>) -> i
     let output = Command::new(env::current_exe()?)
         .env("RUCA_ASKS_FIXTURE", "1")
         .env("HOME", &dir)
+        .env("XDG_DATA_HOME", dir.join("data"))
         .env("RUCA_HOME", dir.join("profile"))
         .env("PATH", path)
         .current_dir(&dir)

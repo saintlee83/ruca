@@ -261,8 +261,10 @@ impl Walk {
             Some(at) => at.saturating_add_signed(by).min(last),
             None => self.in_view().unwrap_or_default(),
         };
+        // A tool's output scrolls within itself.
+        let own = focus::has_keys(ctx, held);
         // Alt with an arrow is another command.
-        let plain = ctx.input(|i| !i.modifiers.alt);
+        let plain = ctx.input(|i| !i.modifiers.alt) && !own;
         let to = ctx.input_mut(|i| {
             [
                 (Key::ArrowUp, step(-1), Align::TOP),
@@ -290,6 +292,9 @@ impl Walk {
         // Space presses a control.
         let space = held == stop;
         self.menu = ctx.input_mut(|i| {
+            if own {
+                return false;
+            }
             if i.consume_key(Modifiers::NONE, Key::PageUp)
                 || space && i.consume_key(Modifiers::SHIFT, Key::Space)
             {

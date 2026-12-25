@@ -218,7 +218,7 @@ impl Chats {
             let allowed = matching_cwds(&tx, &scopes)?;
             let agents = serde_json::to_string(&providers)?;
             let mut stmt = tx
-                .prepare(&titles::select(&tx, SEARCH_SQL)?)
+                .prepare(&titles::select(&tx, &dated(SEARCH_SQL))?)
                 .map_err(db_err)?;
             let mut rows=stmt.query(named_params!{":phrase":phrase,":agents":agents,":cwds":allowed,":since":since,":sort":sort,
                 ":candidate_limit":CANDIDATE_LIMIT+1,":limit":limit+1,":offset":offset}).map_err(db_err)?;
@@ -296,17 +296,17 @@ WITH matches AS MATERIALIZED (
  LEFT JOIN chat_imports i ON i.chat=c.id
  WHERE chat_search_fts MATCH :phrase AND c.provider IN(SELECT value FROM json_each(:agents))
  AND (:cwds IS NULL OR CAST(c.cwd AS TEXT) IN(SELECT value FROM json_each(:cwds)))
- AND (:since IS NULL OR EXISTS(SELECT 1 FROM turns x WHERE x.chat=c.id AND x.created>=:since))
- ORDER BY CASE WHEN :sort='newest' THEN (SELECT max(created) FROM turns x WHERE x.chat=c.id) END DESC,
+ AND (:since IS NULL OR :updated>=:since)
+ ORDER BY CASE WHEN :sort='newest' THEN :updated END DESC,
           rank,t.number DESC LIMIT :candidate_limit),
  best AS (SELECT *,row_number() OVER(PARTITION BY provider,native ORDER BY score,number DESC) priority FROM matches),
- totals AS (SELECT chat,max(created) updated,sum((prompt!='')+(answer!='')) messages FROM turns
+ totals AS (SELECT chat,sum((prompt!='')+(answer!='')) messages FROM turns
  WHERE chat IN(SELECT chat FROM matches) GROUP BY chat)
 SELECT b.provider,b.native,c.cwd,coalesce(:native_title,i.title),
  (SELECT substr(prompt,1,65536) FROM turns x WHERE x.chat=c.id AND prompt!='' ORDER BY number LIMIT 1),
- totals.updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches),
+ :updated updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches),
  EXISTS(SELECT 1 FROM json_each('["<system-reminder","<codex_internal_context","<goal_context","<current_datetime","<instructions>","# agents.md instructions"]')
         WHERE instr(lower(CASE WHEN b.excerpt=b.user_excerpt THEN evidence.prompt ELSE evidence.answer END),value)>0), b.chat
  FROM best b JOIN turns evidence ON evidence.number=b.number JOIN chats c ON c.id=b.chat JOIN totals ON totals.chat=c.id LEFT JOIN chat_imports i ON i.chat=c.id
- WHERE priority=1 ORDER BY CASE WHEN :sort='relevance' THEN b.score END,totals.updated DESC,b.provider,b.native
+ WHERE priority=1 ORDER BY CASE WHEN :sort='relevance' THEN b.score END,updated DESC,b.provider,b.native
  LIMIT :limit OFFSET :offset"##;

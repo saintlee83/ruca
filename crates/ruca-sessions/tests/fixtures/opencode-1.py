@@ -259,6 +259,23 @@ def turn(prompt):
         tell("invented.event", part=7)
         part("invented")
         return tell("session.idle")
+    if prompt == "retry":
+        # As 1.19.6 tells that a request was refused, also one of a subagent's.
+        for session, tries in [(native, 2), (child, 5)]:
+            refused = {"type": "retry", "attempt": tries, "message": "Too Many Requests", "next": 4102444800000}
+            tell("session.status", session, status=refused)
+        await_file("again")
+        tell("session.status", status={"type": "busy"})
+        await_file("go")
+        return finish()
+    if prompt == "log":
+        # As 1.19.6 tells of an output longer than it gives the model.
+        file = Path(os.environ["XDG_DATA_HOME"]) / "opencode/tool-output/tool_1"
+        file.parent.mkdir(parents=True)
+        file.write_text("a line of the build\n" * 9000 + "THE END\n")
+        cut = {"truncated": True, "outputPath": str(file)}
+        call("c1", "bash", "completed", output="...output truncated...", metadata=cut)
+        return finish()
     part("step-start")
     if prompt == "command":
         call("c1", "bash", "pending")

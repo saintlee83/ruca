@@ -20,8 +20,11 @@ use std::{
 
 mod codex;
 mod files;
+mod fork;
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
+pub(super) use fork::COPIED;
+pub use fork::Forked;
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
 /// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
@@ -41,6 +44,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
          BEGIN DELETE FROM chat_rewinds WHERE chat=NEW.id; END;",
     )
     .and_then(|()| db.execute_batch(files::TABLE))
+    .and_then(|()| db.execute_batch(fork::TABLES))
     .map_err(db_err)
 }
 
@@ -59,6 +63,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_steers", "session", TURNS),
     ("chat_steer_turns", "session", TURNS),
     ("chat_subagent_stops", "session", TURNS),
+    ("chat_turn_retries", "session", TURNS),
     ("chat_dock_cleared", "session", TURNS),
     ("chat_questions", "session", TURNS),
     ("chat_question_turns", "session", TURNS),
@@ -131,22 +136,25 @@ impl Rewind {
 
 /// Where the Claude started by `cmd` keeps its sessions.
 pub(super) fn claude_home(cmd: &Command, cwd: &Path) -> Option<PathBuf> {
-    let set = cmd
-        .get_envs()
-        .find(|(name, _)| *name == "CLAUDE_CONFIG_DIR");
+    folder(cmd, cwd, "CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The folder that `variable` names for the agent started by `cmd`, or else `usual` in the home.
+pub(super) fn folder(cmd: &Command, cwd: &Path, variable: &str, usual: &str) -> Option<PathBuf> {
+    let set = cmd.get_envs().find(|(name, _)| *name == variable);
     let dir = match set {
         Some((_, value)) => value.map(OsString::from),
-        None => env::var_os("CLAUDE_CONFIG_DIR"),
+        None => env::var_os(variable),
     };
     match dir.filter(|dir| !dir.is_empty()) {
         Some(dir) => Some(cwd.join(dir)),
-        None => Some(dirs::home_dir()?.join(".claude")),
+        None => Some(dirs::home_dir()?.join(usual)),
     }
 }
 
 fn gone(agent: Provider) -> io::Error {
     invalid(&format!(
-        "{agent:?}'s own record of this conversation no longer has the place before that message. Choose another message, or start a new chat."
+        "{agent:?}'s own record of this conversation no longer has that place. Choose another message, or start a new chat."
     ))
 }
 
@@ -177,7 +185,7 @@ fn check_session(agent: Provider, point: &Point) -> io::Result<()> {
             let text = String::from_utf8_lossy(&line);
             if found && text.contains("\"subtype\":\"compact_boundary\"") {
                 return Err(invalid(
-                    "Claude has summarized this conversation since that message, so it can't forget what came after. Choose a later message, or start a new chat.",
+                    "Claude has summarized the conversation since that point and can't forget what came after. Choose a later message, or start a new chat.",
                 ));
             }
             found |= text.contains(&here);
@@ -251,17 +259,31 @@ impl Chats {
         if let Some(thread) = previous {
             return Ok(vec!["--resume".into(), thread.into()]);
         }
-        Ok(self
-            .pending_fork(chat)?
-            .map_or_else(Vec::new, |(thread, message)| {
-                vec![
-                    "--resume".into(),
-                    thread,
-                    "--resume-session-at".into(),
-                    message,
-                    "--fork-session".into(),
-                ]
-            }))
+        let Some((thread, message)) = self.pending_fork(chat)? else {
+            return Ok(vec![]);
+        };
+        let session: Option<String> = self
+            .db
+            .query_row(
+                "SELECT session FROM chat_turn_ends WHERE thread=? AND message=? LIMIT 1",
+                [&thread, &message],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        // The chat this one was forked from can have gone on since.
+        if let Some(session) = session
+            && let Some(point) = self.turn_end(&session)?
+        {
+            check_session(Provider::Claude, &point)?;
+        }
+        Ok(vec![
+            "--resume".into(),
+            thread,
+            "--resume-session-at".into(),
+            message,
+            "--fork-session".into(),
+        ])
     }
 
     /// Whether this kind of chat can go back at all.
@@ -270,6 +292,29 @@ impl Chats {
         Ok(matches!(info.provider, Provider::Claude | Provider::Codex)
             && info.imported.is_none()
             && !self.managed(chat)?)
+    }
+
+    /// How far the agent's session had come with a turn, where that is known.
+    fn turn_end(&self, session: &str) -> io::Result<Option<Point>> {
+        let point: Option<(String, String, Vec<u8>)> = self
+            .db
+            .query_row(
+                "SELECT thread,message,home FROM chat_turn_ends WHERE session=?",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        point
+            .map(|(thread, message, home)| {
+                let home = serde_json::from_slice::<OsString>(&home)?.into();
+                Ok(Point {
+                    thread,
+                    message,
+                    home,
+                })
+            })
+            .transpose()
     }
 
     /// Where the agent's conversation was before the turn. None where it had none to go on with.
@@ -298,26 +343,12 @@ impl Chats {
         {
             return Ok(None);
         }
-        let point: Option<(String, String, Vec<u8>)> = self
-            .db
-            .query_row(
-                "SELECT thread,message,home FROM chat_turn_ends WHERE session=?",
-                [session],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let Some((thread, message, home)) = point else {
-            return Err(invalid(&format!(
+        match self.turn_end(&session)? {
+            Some(point) => Ok(Some(point)),
+            None => Err(invalid(&format!(
                 "Ruca has no record of where {agent:?} was before this message: the turn before it ran in an earlier Ruca, or ended before {agent:?} answered. Choose another message.",
-            )));
-        };
-        let home = serde_json::from_slice::<OsString>(&home)?.into();
-        Ok(Some(Point {
-            thread,
-            message,
-            home,
-        }))
+            ))),
+        }
     }
 
     fn rewind_in_snapshot(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
@@ -464,12 +495,17 @@ impl Chats {
                     "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {attached}"
                 ))?;
             }
-            run("INSERT INTO chat_rewound_turns(session,chat,created)
-                 SELECT session,chat,created FROM turns WHERE chat=?1 AND number>=?2 AND state='completed'")?;
+            run(&format!(
+                "INSERT INTO chat_rewound_turns(session,chat,created)
+                 SELECT session,chat,created FROM turns t
+                 WHERE chat=?1 AND number>=?2 AND state='completed' AND NOT {COPIED}"
+            ))?;
             if inbox::has(&tx, "chat_context_clears")? {
                 run("DELETE FROM chat_context_clears WHERE chat=?1 AND after_turn>=?2")?;
             }
             run("UPDATE chat_prompt_cache SET compacted=NULL WHERE chat=?1 AND compacted>=?2")?;
+            // A number of those can be free again, once an import with later ones is removed.
+            run("UPDATE chat_forks SET through=?2-1 WHERE chat=?1 AND through>=?2")?;
             let top = highest()?;
             for (table, column, what) in GOES {
                 if inbox::has(&tx, table)? {

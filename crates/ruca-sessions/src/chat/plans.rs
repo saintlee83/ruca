@@ -38,14 +38,8 @@ pub(super) fn keep(db: &Connection, item: Uuid, plan: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// How Claude is started to plan. By default its own model would decide which commands run while
-/// planning; with that off, it asks for what is not only reading.
-pub(super) const ARGS: [&str; 4] = [
-    "--permission-mode",
-    "plan",
-    "--settings",
-    r#"{"useAutoModeDuringPlan":false}"#,
-];
+/// How Claude is started to plan, with the setting that [`super::claude::apply`] adds.
+pub(super) const ARGS: [&str; 2] = ["--permission-mode", "plan"];
 
 impl Chats {
     /// Whether the chat's next message from the desktop is planned first. None for a chat that

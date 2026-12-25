@@ -214,6 +214,61 @@ fn the_agent_goes_on_from_before_the_message_and_keeps_its_own_history() -> io::
 }
 
 #[test]
+fn a_fork_knows_the_reply_and_no_more_while_its_chat_goes_on() -> io::Result<()> {
+    alone(
+        "a_fork_knows_the_reply_and_no_more_while_its_chat_goes_on",
+        |chat| {
+            chat.send("one")?;
+            let two = chat.send("two")?;
+            chat.send("three")?;
+            let first = chat.thread()?.unwrap();
+            chat.start("wait")?;
+            chat.until(|turn| turn.answer.ends_with("wait"))?;
+            let argv = || fs::read_to_string(chat.dir.join("argv.jsonl"));
+            let started = argv()?.lines().count();
+
+            let fork = |turn: &Turn| -> io::Result<Chat> {
+                let id = chat.chats()?.fork(chat.id, turn.number)?;
+                let dir = chat.dir.clone();
+                Ok(Chat { dir, id })
+            };
+            let other = fork(&two)?;
+            let (late, broken) = (fork(&two)?, fork(&two)?);
+            // Forking alone starts no agent, and the turn that runs goes on.
+            assert_eq!(argv()?.lines().count(), started);
+            assert_eq!(chat.until(|_| true)?.state, "running");
+            assert_eq!(other.send("else")?.answer, "one two else");
+            assert_eq!(chat.resumed()?[1], first);
+            let own = other.thread()?.unwrap();
+            assert_ne!(own, first);
+            assert_eq!(other.send("more")?.answer, "one two else more");
+            assert_eq!(chat.resumed()?, ["--resume", &own]);
+            assert_eq!(other.said()?, ["one", "two", "else", "more"]);
+
+            chat.chats()?.cancel(chat.id)?;
+            chat.until(|turn| turn.state != "running")?;
+            assert_eq!(chat.send("four")?.answer, "one two three wait four");
+            assert_eq!(chat.thread()?.unwrap(), first);
+
+            // The first message of a fork that failed can be sent again.
+            fs::write(chat.dir.join("broken"), "")?;
+            assert_eq!(broken.send("a")?.state, "failed");
+            fs::remove_file(chat.dir.join("broken"))?;
+            assert_eq!(broken.send("b")?.answer, "one two b");
+
+            // Claude would go on from a summary of all that came after the reply.
+            chat.send("summarize")?;
+            let started = argv()?.lines().count();
+            let failed = late.send("late")?;
+            assert_eq!(failed.state, "failed");
+            assert!(failed.error.unwrap().contains("has summarized"));
+            assert_eq!(argv()?.lines().count(), started);
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_turn_that_cannot_start_leaves_the_way_back_open() -> io::Result<()> {
     alone(
         "a_turn_that_cannot_start_leaves_the_way_back_open",
@@ -286,7 +341,7 @@ fn a_chat_that_works_waits_or_went_on_stays_as_it_is() -> io::Result<()> {
             chat.review(&two)?;
             chat.review(&one)?;
             fs::remove_dir_all(chat.dir.join("kept"))?;
-            chat.refused(&last, "no longer has the place")?;
+            chat.refused(&last, "no longer has that place")?;
             Ok(())
         },
     )

@@ -371,6 +371,15 @@ impl Server {
                     "item":{"type":"context_compaction","id":params["item"]["id"]}}))
             }
             "item/started" | "item/completed" => told(method, params),
+            // It waits before it asks its model again.
+            "error" if params["willRetry"] == true => {
+                let error = &params["error"];
+                let mut said = error["message"].as_str().unwrap_or("").to_owned();
+                if let Some(why) = error["additionalDetails"].as_str() {
+                    said = format!("{said} ({why})");
+                }
+                Some(json!({"type":"error","message":said}))
+            }
             "turn/completed" if params["turn"]["status"] == "completed" => {
                 self.over = true;
                 let spent = &self.spent;
@@ -456,7 +465,7 @@ fn item(item: &Value) -> Option<Value> {
         }
         "mcpToolCall" => {
             json!({"type":"mcp_tool_call","id":id,"status":status,"tool":item["tool"],
-                "result":{"content":item["result"]["content"]}})
+                "result":{"content":item["result"]["content"]},"error":item["error"]})
         }
         "imageGeneration" => json!({"type":"image_generation","id":id,"status":item["status"],
             "failure":item["failure"],"result":item["result"],"saved_path":item["savedPath"]}),

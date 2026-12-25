@@ -7,6 +7,7 @@ use super::{
     controls,
     edit_cards::{EditCards, Place, flip, landed},
     egui, listed, message,
+    outputs::Outputs,
     pictures::{Pictures, Scope},
     step_line,
     steps::{self, Step, tokens},
@@ -135,6 +136,8 @@ pub(super) struct Steps<'a> {
     pub previews: bool,
     pub folds: &'a mut Folds,
     pub cards: &'a mut EditCards,
+    pub outputs: &'a mut Outputs,
+    pub sessions: &'a Store,
     pub markdown: &'a mut egui_commonmark::CommonMarkCache,
     pub action: &'a mut Option<FileAction>,
     pub pictures: &'a mut Pictures,
@@ -376,6 +379,8 @@ impl Steps<'_> {
                 if self.folds.reveal.as_ref() == Some(&key) {
                     line.scroll_to_me(Some(egui::Align::Min));
                 }
+                let at = (self.turn.session, &*place);
+                self.outputs.show(ui, self.sessions, at, step, live);
             }
             let inside = place.len() > 1;
             self.pictures

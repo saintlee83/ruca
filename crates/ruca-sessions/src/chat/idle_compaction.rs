@@ -108,7 +108,11 @@ impl Chats {
             db.execute(
                 &format!(
                     "UPDATE chat_prompt_cache SET requested=NULL
-                     WHERE chat=?1 AND requested BETWEEN ?2 AND ?3 AND EXISTS(
+                     WHERE chat=?1 AND requested BETWEEN ?2 AND ?3
+                     -- Claude could not fork from before the summary.
+                     AND NOT EXISTS(SELECT 1 FROM chat_rewinds r JOIN chats c ON c.thread=r.thread
+                        WHERE c.id=?1)
+                     AND EXISTS(
                         SELECT 1 FROM turns t WHERE t.chat=?1 AND t.state='completed'
                         AND NOT {COMMAND} AND t.number=(SELECT max(number) FROM turns WHERE chat=?1))"
                 ),

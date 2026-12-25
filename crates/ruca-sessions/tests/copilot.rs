@@ -152,6 +152,7 @@ fn the_model_and_effort_chosen_are_set_before_each_message() {
     let pick = |effort: Option<&str>| Selection {
         model: Some("deep".into()),
         effort: effort.map(str::to_owned),
+        fast: false,
     };
     chats.pick_effort(chat, &pick(Some("high"))).unwrap();
     // Read again as after a restart, and set again in a session that opens on its default.

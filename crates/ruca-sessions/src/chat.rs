@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod asks;
 pub mod attachments;
 pub mod bots;
+pub mod claude;
 pub mod codex;
 mod codex_rollout;
 mod codex_server;
@@ -41,6 +42,7 @@ mod opencode;
 mod opencode_server;
 mod opened_pulls;
 pub mod options;
+pub mod outputs;
 mod paired;
 mod plans;
 pub mod questions;
@@ -48,6 +50,7 @@ pub mod queued;
 pub mod quick;
 mod references;
 pub mod reply;
+pub mod retries;
 pub mod rewind;
 pub mod webhooks;
 pub use references::ReferenceWorkers;
@@ -606,7 +609,11 @@ impl Chats {
     pub fn finished_since(&self, after_ms: u64) -> io::Result<Vec<(Uuid, String, u64)>> {
         let mut query = self
             .db
-            .prepare("SELECT chat,state,finished FROM turns WHERE finished>? ORDER BY finished")
+            .prepare(&format!(
+                "SELECT chat,state,finished FROM turns t
+                 WHERE finished>? AND NOT {} ORDER BY finished",
+                rewind::COPIED
+            ))
             .map_err(db_err)?;
         let rows = query
             .query_map([after_ms as i64], |r| {
@@ -1144,6 +1151,7 @@ pub(super) fn run_turn_if_requested() -> bool {
 impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
+        outputs::keep(&self.db, sid, taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])
@@ -1219,11 +1227,14 @@ impl Chats {
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
         let mut context = context_usage::Tracker::new(&self.db, info.id);
         let mut mcp = mcp_servers::Tracker::new(&self.db, info.id, sid);
+        let plan = plans::on(&self.db, &sid.to_string())?;
+        if provider == Provider::Claude {
+            claude::apply(&mut cmd, &options, plan, agent.command());
+        }
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
         let asks = self.asks_enabled(sid)?;
-        let plan = plans::on(&self.db, &sid.to_string())?;
         let (prompt, files) = images::input(
             &self.db,
             info.id,
@@ -1405,6 +1416,7 @@ impl Chats {
         let claude = (provider == Provider::Claude)
             .then(|| rewind::claude_home(&cmd, &info.cwd))
             .flatten();
+        let put = outputs::folder(provider, &cmd, &info.cwd);
         let (mut input, events) = pipes.unwrap_or_else(|| {
             (
                 child.stdin.take().unwrap(),
@@ -1544,6 +1556,7 @@ impl Chats {
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let mut reader = subagents::Reader::default();
+        let mut waiting = retries::Waiting::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
         // Where the answer to what came after Claude's last result begins.
@@ -1601,7 +1614,10 @@ impl Chats {
                 context.observe(provider, &e);
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
-                if reader.observe(&mut taken, provider, &e, crate::now()) {
+                waiting.observe(&self.db, sid, provider, &e);
+                let mut changed = reader.observe(&mut taken, provider, &e, crate::now());
+                changed |= outputs::saved(&mut taken, provider, &e, put.as_deref());
+                if changed {
                     self.store_steps(sid, &mut taken)?;
                 }
                 if provider == Provider::Claude {

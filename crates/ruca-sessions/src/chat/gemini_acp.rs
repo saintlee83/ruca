@@ -1,7 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
 use super::{
     Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker,
-    codex_server::FRAME_LIMIT, context_usage, db_err, invalid, wire,
+    codex_server::FRAME_LIMIT, context_usage, db_err, invalid, retries, wire,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -359,6 +359,7 @@ impl Chats {
         let mut answer = String::new();
         let mut taken = Vec::new();
         let mut calls = tools::Calls::default();
+        let mut waiting = retries::Waiting::default();
         let mut context = context_usage::Tracker::new(&self.db, chat.id);
         let mut last_update: Option<Instant> = None;
         let store = |text: &str| {
@@ -383,6 +384,7 @@ impl Chats {
             check_session(event, &thread)?;
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
+            waiting.observe(&self.db, sid, Provider::Gemini, update);
             if calls.observe(&mut taken, update, crate::now()) {
                 self.store_steps(sid, &mut taken)?;
             }

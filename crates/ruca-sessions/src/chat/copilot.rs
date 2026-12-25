@@ -513,6 +513,11 @@ fn result(update: &Value) -> (String, Option<i64>) {
         .find(|part| part["type"] == "shell_exit")
         .and_then(|part| part["exitCode"].as_i64());
     let said = raw["content"].as_str().or(raw.as_str());
+    // That is what the model got. Of a command it can be shortened, and the other is for people.
+    let whole = raw["detailedContent"].as_str().filter(|_| exit.is_some());
+    let said = whole
+        .filter(|all| all.len() > said.map_or(0, str::len))
+        .or(said);
     let text = match said.or(raw["message"].as_str()) {
         // The exit code is kept apart from what the command printed.
         Some(text) => match text.rsplit_once("<shellId: ") {

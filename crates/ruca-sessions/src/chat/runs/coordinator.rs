@@ -411,6 +411,7 @@ impl Chats {
             || options.model.is_some()
             || options.goal.is_some()
             || options.reasoning_effort.is_some()
+            || options.fast
             // Its bot's own setting. No other mode can give the worker less than was reviewed.
             || options.permission.as_deref().is_some_and(|mode| mode != "ask")
             || expected != review::fingerprint(info.provider, &info.cwd, prompt)?

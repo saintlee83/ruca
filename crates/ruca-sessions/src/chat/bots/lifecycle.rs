@@ -43,7 +43,7 @@ fn reusable(chats: &Chats, tx: &Transaction<'_>, bot: &Bot) -> io::Result<Option
         ])
         .map_err(db_err)?;
     // What the bot's settings give a new chat is no change by the user.
-    let fresh = bot.settings.for_new_chat();
+    let fresh = bot.settings.for_new_chat(bot.provider);
     while let Some(row) = rows.next().map_err(db_err)? {
         let id: String = row.get(0).map_err(db_err)?;
         let id = id.parse().map_err(io::Error::other)?;

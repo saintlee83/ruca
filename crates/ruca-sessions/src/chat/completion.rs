@@ -1,5 +1,5 @@
 //! Poll completed turns without repeatedly tearing down SQLite's WAL index.
-use super::{Conversation, Store, Uuid, db_err};
+use super::{Conversation, Store, Uuid, db_err, rewind::COPIED};
 use std::{collections::HashSet, io, path::PathBuf};
 
 /// One reader for a desktop window's completion notifications.
@@ -153,11 +153,11 @@ impl CompletionReader {
         {
             let mut query = chats
                 .db
-                .prepare(
+                .prepare(&format!(
                     "SELECT t.session,t.chat,t.state,t.finished
                  FROM turns t JOIN chats c ON c.id=t.chat
-                 WHERE t.finished>? ORDER BY t.finished,t.number",
-                )
+                 WHERE t.finished>? AND NOT {COPIED} ORDER BY t.finished,t.number"
+                ))
                 .map_err(db_err)?;
             let mut rows = query.query([after]).map_err(db_err)?;
             while let Some(row) = rows.next().map_err(db_err)? {

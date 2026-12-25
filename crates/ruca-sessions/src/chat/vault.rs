@@ -65,6 +65,16 @@ const SAID: &str = r#"prompt||CASE WHEN instr(steps,'"steer"') THEN coalesce((
     SELECT char(10,10)||group_concat(json_extract(value,'$.target'),char(10,10)) FROM json_each(steps)
     WHERE json_extract(value,'$.steer') IS NOT NULL),'') ELSE '' END"#;
 
+/// `sql` with the time of chat `c`'s last message as `:updated`. A fork with none of its own is as
+/// old as it is, not as the turns that came along.
+fn dated(sql: &str) -> String {
+    let last = format!(
+        "coalesce((SELECT max(created) FROM turns t WHERE t.chat=c.id AND NOT {}),c.created)",
+        rewind::COPIED
+    );
+    sql.replace(":updated", &last)
+}
+
 fn index_exists(db: &Connection) -> io::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chat_search_fts' AND type='table')",

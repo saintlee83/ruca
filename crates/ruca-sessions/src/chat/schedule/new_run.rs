@@ -124,6 +124,7 @@ impl Chats {
                 extra_args::Kind::Model => {
                     bot.settings.model = None;
                     bot.settings.effort = None;
+                    bot.settings.fast = false;
                 }
                 extra_args::Kind::Effort => bot.settings.effort = None,
                 extra_args::Kind::Directory => {}

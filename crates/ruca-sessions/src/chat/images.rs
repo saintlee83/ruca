@@ -83,7 +83,7 @@ pub(super) fn validate(db: &Connection, chat: Uuid, ids: &[Uuid]) -> io::Result<
 }
 
 /// The room pictures the agent made leave for what the user attaches.
-const LEFT_FREE: u64 = 32 * 1024 * 1024;
+pub(super) const LEFT_FREE: u64 = 32 * 1024 * 1024;
 /// How large all attachments may get before pictures of tools are not kept any more. There are far
 /// more of them than of any others.
 // shortcut: at the limit none is kept until chats are deleted, drop the oldest ones if that is

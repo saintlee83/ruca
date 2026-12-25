@@ -2,8 +2,8 @@
 //! conversation. Copilot lists its own only inside a session, so it opens one that is removed again.
 //! Gemini does too, and is not asked.
 use super::{
-    Chats, Command, Provider, Stdio, Uuid, copilot, invalid, opencode, options::validate_model,
-    schedule::precheck::ended, shell_env,
+    Chats, Command, Provider, Stdio, Uuid, claude as claude_code, copilot, invalid, opencode,
+    options::validate_model, schedule::precheck::ended, shell_env,
 };
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +29,9 @@ const LABEL_CHARS: usize = 80;
 
 /// The name the agent's `--model` takes, and the label shown.
 pub type Listed = (String, String);
+
+/// Claude's own name for its default model.
+pub const CLAUDE_DEFAULT: &str = "default";
 
 /// An agent's program with the variables the owner set for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +71,17 @@ impl Chats {
         model: &str,
     ) -> io::Result<Vec<Listed>> {
         self.models_within(Provider::Copilot, program, None, Some(model), COPILOT_LIMIT)
+    }
+
+    /// The reasoning efforts Claude names for `model`, which can be [`CLAUDE_DEFAULT`], and
+    /// [`claude_code::FAST`] last where the model has the fast mode.
+    pub fn claude_efforts(
+        &self,
+        program: Option<&Program>,
+        bound: Option<Uuid>,
+        model: &str,
+    ) -> io::Result<Vec<Listed>> {
+        self.models_within(Provider::Claude, program, bound, Some(model), LIMIT)
     }
 
     fn models_within(
@@ -122,20 +136,27 @@ impl Chats {
         let mut version_2 = false;
         let mut agent = match provider {
             // Hooks, servers and the project's own settings stay out: nobody chose to run them.
-            Provider::Claude => start(&[
-                "--print",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "user",
-                "--settings",
-                r#"{"disableAllHooks":true}"#,
-            ]),
+            Provider::Claude => {
+                let mut args = vec![
+                    "--print",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--no-session-persistence",
+                    "--strict-mcp-config",
+                    "--setting-sources",
+                    "user",
+                    "--settings",
+                    r#"{"disableAllHooks":true}"#,
+                ];
+                // It lists one that its picker does not have only when it is to run it.
+                if let Some(model) = effort_of.filter(|model| *model != CLAUDE_DEFAULT) {
+                    args.extend(["--model", model]);
+                }
+                start(&args)
+            }
             Provider::Codex => start(&[
                 "-c",
                 "approval_policy=never",
@@ -176,7 +197,7 @@ impl Chats {
         }?;
         agent.session = session;
         let rows = match provider {
-            Provider::Claude => claude(&mut agent)?,
+            Provider::Claude => claude(&mut agent, effort_of)?,
             Provider::Codex => codex(&mut agent)?,
             Provider::Copilot => session::list(&mut agent, effort_of)?,
             _ => open_code(&mut agent, version_2)?,
@@ -228,8 +249,9 @@ fn row(id: &Value, label: &Value) -> Option<Listed> {
     Some((id, label.as_str().unwrap_or_default().to_owned()))
 }
 
-/// The list behind Claude's own picker. A version without the request answers with an error.
-fn claude(agent: &mut Asked) -> io::Result<Vec<Listed>> {
+/// The list behind Claude's own picker, or what the model `effort_of` in it can be given. A
+/// version without the request answers with an error.
+fn claude(agent: &mut Asked, effort_of: Option<&str>) -> io::Result<Vec<Listed>> {
     const ID: &str = "ruca-models";
     agent.say(&json!({"type":"control_request","request_id":ID,
         "request":{"subtype":"list_models"}}))?;
@@ -241,12 +263,36 @@ fn claude(agent: &mut Asked) -> io::Result<Vec<Listed>> {
         .as_array()
         .filter(|_| answer["subtype"] == "success")
         .ok_or_else(|| invalid("This Claude Code cannot list its models"))?;
+    if let Some(model) = effort_of {
+        return claude_choices(models, model)
+            .ok_or_else(|| invalid("Claude Code did not list this model"));
+    }
     Ok(models
         .iter()
         // Its own default is the picker's first row already.
         .filter(|m| m["value"] != "default" && m["disabled"] != true)
         .filter_map(|m| row(&m["value"], &m["displayName"]))
         .collect())
+}
+
+fn claude_choices(models: &[Value], model: &str) -> Option<Vec<Listed>> {
+    let named = |name: &str| {
+        let by = |key: &str| models.iter().find(|row| row[key] == name);
+        by("value").or_else(|| by("resolvedModel"))
+    };
+    let row = named(model).or_else(|| named(model.strip_suffix("[1m]")?))?;
+    let levels = row["supportedEffortLevels"].as_array();
+    let efforts = claude_code::EFFORTS.iter().filter(|(level, _)| {
+        row["supportsEffort"] == true
+            && levels.is_none_or(|levels| levels.iter().any(|known| known == level))
+    });
+    let fast = (row["supportsFastMode"] == true).then_some(&(claude_code::FAST, "Fast mode"));
+    let choices = efforts.chain(fast);
+    Some(
+        choices
+            .map(|(id, label)| (id.to_string(), label.to_string()))
+            .collect(),
+    )
 }
 
 /// `model/list` of the app server, page by page.

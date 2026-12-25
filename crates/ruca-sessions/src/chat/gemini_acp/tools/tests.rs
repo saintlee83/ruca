@@ -281,3 +281,20 @@ fn odd_updates_are_left_out_or_bounded() {
     assert!(!calls.observe(&mut full, &call("1", "read", "a", &[]), 1));
     assert!(calls.0.is_empty());
 }
+
+#[test]
+fn all_of_a_long_output_is_given_once_the_call_ended() {
+    let long = "a line\n".repeat(2000);
+    let (mut kept, mut calls) = (vec![], Calls::default());
+    calls.observe(&mut kept, &call("1", "execute", "make", &[]), 1);
+    calls.observe(&mut kept, &part("1", json!({"content": text(&long)})), 2);
+    assert!(steps::cut(kept[0].output.as_deref().unwrap()) && kept[0].all.is_none());
+    // The end does not repeat what it showed.
+    calls.observe(&mut kept, &part("1", json!({"status": "completed"})), 3);
+    assert_eq!(kept[0].all.as_ref().unwrap().start, long.trim_end());
+    let landed = json!({"status": "completed", "content": [
+        text(&long)[0], diff(Value::Null, "new")[0]]});
+    calls.observe(&mut kept, &call("2", "edit", "a", &["a"]), 4);
+    calls.observe(&mut kept, &part("2", landed), 5);
+    assert_eq!((&kept[1].output, &kept[1].all), (&None, &None));
+}
