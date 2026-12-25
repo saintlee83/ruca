@@ -3321,8 +3321,7 @@ impl Desktop {
             self.error = Some(error.to_string());
         }
         if let Some(path) = review_conflicts {
-            self.conflict_reviews.remove(&path);
-            self.benches.entry(path).or_default().reveal(Tab::Conflicts);
+            self.open_conflicts(&path);
             leave_page = true;
         }
         if let Some(group) = delete_group {

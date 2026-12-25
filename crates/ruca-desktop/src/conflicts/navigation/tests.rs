@@ -23,10 +23,24 @@ fn no_marker_single_marker_and_invalidated_choices_wrap_like_the_editor() {
     assert_eq!(next(Some(2), 3, false), Some(0));
     assert_eq!(next(Some(0), 3, true), Some(2));
     let text = "<<<<<<< HEAD\nmine\n======= also mine\n=======\ntheirs\n>>>>>>> end\n";
-    assert_eq!(regions(text)[0].current, "mine\n======= also mine\n");
-    assert!(regions("<<<<<<< left\nours\n>>>>>>> right\n").is_empty());
-    assert!(regions("<<<<<<< broken\n=======\nno end").is_empty());
-    assert_eq!(regions(&format!("<<<<<<< broken\n{text}")).len(), 1);
+    assert_eq!(
+        split(text, WIDTH).found[0].current,
+        "mine\n======= also mine\n"
+    );
+    assert!(
+        split("<<<<<<< left\nours\n>>>>>>> right\n", WIDTH)
+            .found
+            .is_empty()
+    );
+    assert!(
+        split("<<<<<<< broken\n=======\nno end", WIDTH)
+            .found
+            .is_empty()
+    );
+    assert_eq!(
+        split(&format!("<<<<<<< broken\n{text}"), WIDTH).found.len(),
+        1
+    );
 }
 
 #[test]
@@ -105,7 +119,7 @@ fn review_reveals_distant_cards_in_both_directions_and_keeps_a_separate_place_pe
     assert_eq!(fs::read_to_string(repo.join("first"))?, original);
     fs::write(repo.join("first"), "<<<<<<< incomplete\n")?;
     h.state_mut().state += 1;
-    wait(&mut h, "Incomplete conflict markers");
+    wait(&mut h, "cannot be sure where");
     assert!(h.query_by_label("Next conflict").is_none());
     assert!(h.query_by_label("Mark resolved").is_none());
     Ok(())
@@ -161,7 +175,7 @@ fn a_wide_block_keeps_shorter_marker_lines_as_content_on_both_sides() {
     let text = format!(
         "<<<<<<<<< ours\n{left}||||||||| base\nancestor\n=========\n{right}>>>>>>>>> theirs\n"
     );
-    let blocks = regions(&text);
+    let blocks = split(&text, WIDTH).found;
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].current, left);
     assert_eq!(blocks[0].incoming, right);

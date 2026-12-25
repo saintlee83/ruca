@@ -1362,6 +1362,17 @@ impl Review {
         self.actions.start(context, job);
     }
 
+    /// Lets a conflict that is being settled in any repository end when the window closes.
+    pub(crate) fn finish_resolving(&self) {
+        self.actions.finish_resolving();
+        self.parked
+            .values()
+            .for_each(recovery::Actions::finish_resolving);
+        self.sections
+            .values()
+            .for_each(|section| section.finish_resolving());
+    }
+
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
         let Some(Discard { paths, kept }) = &self.discarding else {

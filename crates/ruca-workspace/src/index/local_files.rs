@@ -17,12 +17,15 @@ pub(crate) fn components(p: &Path) -> io::Result<Vec<&str>> {
     path_components(p, false)
 }
 
-/// As [`components`], with the names only Windows gives a meaning to where it is not running.
+/// As [`components`], with the joiners that some languages and emoji need in a name, and with
+/// the names only Windows gives a meaning to where it is not running.
 pub(super) fn local_components(p: &Path) -> io::Result<Vec<&str>> {
-    path_components(p, cfg!(unix))
+    path_components(p, true)
 }
 
-fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
+fn path_components(p: &Path, local: bool) -> io::Result<Vec<&str>> {
+    let unix_names = local && cfg!(unix);
+    let joiner = |c| matches!(c, '\u{200c}' | '\u{200d}');
     if !literal_path(p) {
         return Err(invalid("Specify a literal path inside this worktree"));
     }
@@ -49,6 +52,7 @@ fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
             });
         let unsupported = s.chars().any(|c| match c {
             ':' | '\\' | '\n' | '\t' | '\r' => !unix_names,
+            _ if joiner(c) => !local,
             _ => c.is_control() || matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'),
         });
         let windows_only = s.ends_with([' ', '.'])
@@ -57,7 +61,8 @@ fn path_components(p: &Path, unix_names: bool) -> io::Result<Vec<&str>> {
                 .rsplit_once('~')
                 .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         if s.is_empty()
-            || s.eq_ignore_ascii_case(".git")
+            // HFS+ takes no notice of the joiners.
+            || s.replace(joiner, "").eq_ignore_ascii_case(".git")
             || unsupported
             || !unix_names && windows_only
         {
@@ -188,12 +193,16 @@ pub(crate) fn checked_parent(
                 dir = child;
             }
         } else if !last {
-            return Err(invalid("A worktree path parent is not a directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "A worktree path parent is not a directory",
+            ));
         }
     }
     Ok(Some(dir))
 }
 
+/// The folder a conflicted file is in. None if there is none, as when a file has its name now.
 pub(super) fn conflict_parent(
     store: &Store,
     worktree: &Path,
@@ -201,7 +210,10 @@ pub(super) fn conflict_parent(
 ) -> io::Result<Option<Dir>> {
     let root = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
     let protected = Protected::load(&root, store)?;
-    checked_parent(root, &local_components(path)?, &protected)
+    match checked_parent(root, &local_components(path)?, &protected) {
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
+        parent => parent,
+    }
 }
 
 /// The folders above `paths` that are Git repositories of their own though Git lists the files

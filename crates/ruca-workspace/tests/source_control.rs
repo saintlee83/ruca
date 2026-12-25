@@ -2,7 +2,7 @@
 use ruca_workspace::{
     BranchAction, Store, canonical_path, change_branch,
     index::{
-        conflict::unmerged,
+        conflict::{Resolution, resolve, unmerged},
         local_files::{discard, nested_repositories},
     },
 };
@@ -116,6 +116,102 @@ fn names_only_windows_reserves_can_be_discarded_here() -> io::Result<()> {
     assert_eq!(git(&repo, &["status", "--porcelain"]), "");
     assert!(discard(&store, &repo, &paths(&[".git/config"])).is_err());
     Ok(())
+}
+
+/// Leaves `path` in conflict as `sides` say, each the mode of a stage of the index.
+fn conflict(repo: &Path, path: &str, sides: &[(&str, u8)]) -> io::Result<()> {
+    let blob = git(repo, &["hash-object", "-w", "file"]);
+    let mut lines = format!("0 {}\t{path}\n", "0".repeat(40));
+    for (mode, stage) in sides {
+        lines += &format!("{mode} {} {stage}\t{path}\n", blob.trim());
+    }
+    let mut child = Command::new("git")
+        .current_dir(repo)
+        .args(["update-index", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    io::Write::write_all(&mut child.stdin.take().unwrap(), lines.as_bytes())?;
+    assert!(child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn a_settled_file_keeps_its_mode_where_the_filesystem_has_none() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    git(&repo, &["config", "core.fileMode", "false"]);
+    git(&repo, &["config", "core.symlinks", "false"]);
+    git(&repo, &["config", "core.sparseCheckout", "true"]);
+    fs::create_dir_all(repo.join(".git/info"))?;
+    fs::write(repo.join(".git/info/sparse-checkout"), "/file\n")?;
+    let both = Resolution::MarkResolved;
+    for (path, mode, stages, choice) in [
+        ("run.sh", "100755", &[1, 2, 3][..], both),
+        ("link", "120000", &[1, 2, 3], both),
+        ("kept.sh", "100755", &[1, 3], Resolution::KeepFile),
+    ] {
+        let sides: Vec<_> = stages.iter().map(|stage| (mode, *stage)).collect();
+        conflict(&repo, path, &sides)?;
+        fs::write(repo.join(path), "settled")?;
+        resolve(&store, &repo, Path::new(path), choice)?;
+        let staged = git(&repo, &["ls-files", "-s", path]);
+        assert!(staged.starts_with(mode), "{path}: {staged}");
+        assert_eq!(git(&repo, &["show", &format!(":{path}")]), "settled");
+    }
+    assert!(unmerged(&repo)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_file_whose_folder_is_a_file_now_can_be_left_deleted() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    conflict(&repo, "folder/gone", &[("100644", 1)])?;
+    fs::write(repo.join("folder"), "a file\n")?;
+    let gone = Path::new("folder/gone");
+    resolve(&store, &repo, gone, Resolution::KeepDeletion)?;
+    assert!(unmerged(&repo)?.is_empty());
+    assert_eq!(fs::read_to_string(repo.join("folder"))?, "a file\n");
+    Ok(())
+}
+
+#[test]
+fn names_with_joiners_are_settled_and_discarded_but_none_that_is_git_s_folder() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    let names = [
+        "\u{645}\u{6cc}\u{200c}\u{62e}",
+        "\u{1f468}\u{200d}\u{1f4bb}",
+    ];
+    for name in names {
+        conflict(&repo, name, &[("100644", 1), ("100644", 2), ("100644", 3)])?;
+        fs::write(repo.join(name), "settled\n")?;
+        resolve(&store, &repo, Path::new(name), Resolution::MarkResolved)?;
+        git(&repo, &["rm", "-q", "--cached", name]);
+    }
+    discard(&store, &repo, &paths(&names))?;
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    for name in [".g\u{200c}it/config", ".git\u{200d}/config"] {
+        let refused = discard(&store, &repo, &paths(&[name])).unwrap_err();
+        assert!(refused.to_string().contains("protected"), "{refused}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lock_that_was_left_behind_is_named() -> io::Result<()> {
+    let (_dir, repo, store) = repository()?;
+    conflict(
+        &repo,
+        "file",
+        &[("100644", 1), ("100644", 2), ("100644", 3)],
+    )?;
+    let lock = repo.join(".git/index.lock");
+    fs::write(&lock, "")?;
+    let file = Path::new("file");
+    let refused = resolve(&store, &repo, file, Resolution::MarkResolved).unwrap_err();
+    let refused = refused.to_string();
+    let named = refused.contains("If no Git command is running, delete ");
+    assert!(named && refused.contains("index.lock"), "{refused}");
+    fs::remove_file(lock)?;
+    resolve(&store, &repo, file, Resolution::MarkResolved)
 }
 
 /// A repository on `main`, with a branch `side` that changed `file` differently.

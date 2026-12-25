@@ -171,7 +171,7 @@ fn an_older_look_is_dropped_and_a_press_waits_for_the_one_before_it() {
     wait(&mut h, "the first act");
     // What changed meanwhile was read after it.
     wait(&mut h, "2 unresolved conflicts");
-    assert!(!h.state().review.acting());
+    assert!(!h.state().review.acting);
 }
 
 #[test]
@@ -187,21 +187,21 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
             b"12",
             text,
             &["Keep file", "Keep deleted"],
-            "The other side deleted",
+            "The incoming side deleted",
         ),
         (
             "deleted-by-us",
             b"13",
             text,
             &["Keep file", "Keep deleted"],
-            "Your side deleted",
+            "The current side deleted",
         ),
         (
             "deleted-gone",
             b"12",
             None,
             &["Keep deleted"],
-            "The other side deleted",
+            "The incoming side deleted",
         ),
         (
             "both-deleted",
@@ -362,7 +362,7 @@ fn a_long_list_of_files_scrolls() {
 #[test]
 fn a_conflict_is_read_and_settled_with_either_side_or_both() {
     let text = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> feature\nz\n";
-    let found = regions(text);
+    let found = split(text, WIDTH).found;
     assert_eq!(
         found,
         [Region {
@@ -377,5 +377,163 @@ fn a_conflict_is_read_and_settled_with_either_side_or_both() {
     assert_eq!(settle(text, &found[0], Take::Both), "a\nmine\ntheirs\nz\n");
     // A diff3 base is left out of both sides.
     let base = "<<<<<<< HEAD\nmine\n||||||| base\nold\n=======\ntheirs\n>>>>>>> x\n";
-    assert_eq!(regions(base)[0].current, "mine\n");
+    assert_eq!(split(base, WIDTH).found[0].current, "mine\n");
+}
+
+/// Gives a conflicted file other sides than [`repository`] does.
+fn set_sides(repo: &Path, path: &str, sides: &[(u8, &str)]) {
+    let mut index = String::new();
+    for (side, text) in sides {
+        let blob = git(repo, &["hash-object", "-w", "--stdin"], text);
+        index += &format!("100644 {blob} {}\t{path}\0", *side as char);
+    }
+    git(repo, &["update-index", "-z", "--index-info"], &index);
+}
+
+fn look(repo: &Path, path: &str) -> (usize, Vec<&'static str>) {
+    let shown = Shown::read(repo, path, unmerged(repo).unwrap().get(path)).unwrap();
+    let offered = shown.choices().map(|(label, _)| label).collect();
+    (shown.text.unwrap().1.len(), offered)
+}
+
+#[test]
+fn a_file_that_can_be_split_in_two_ways_is_left_to_an_editor() {
+    let root = tempfile::tempdir().unwrap();
+    // As Git writes two headings of seven letters.
+    let headings =
+        "<<<<<<< HEAD\nWelcome\n=======\nours\n=======\nInstall\n=======\ntheirs\n>>>>>>> side\n";
+    let base = "<<<<<<< a\nmine\n||||||| b\nold\n||||||| b\n=======\ntheirs\n>>>>>>> c\n";
+    let files: &[File<'_>] = &[
+        ("bars", b"123", Some(base.as_bytes())),
+        ("example", b"123", Some(MARKERS)),
+        ("headings", b"123", Some(headings.as_bytes())),
+        ("loose end", b"123", Some(b"text\n>>>>>>> side\n")),
+    ];
+    let repo = repository(root.path(), files);
+    // The text of a side explains conflicts, so nobody can tell its lines from Git's.
+    let example = String::from_utf8(MARKERS.to_vec()).unwrap();
+    set_sides(&repo, "example", &[(b'2', &example), (b'3', "other\n")]);
+    for (path, ..) in files {
+        assert_eq!(look(&repo, path), (0, vec![]), "{path}");
+    }
+    // The editor still finds the place.
+    assert_eq!(split(headings, WIDTH).found.len(), 1);
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "cannot be sure where");
+    h.get_by_label("Open file");
+    for label in ["Accept Current", "Accept Both", "Mark resolved"] {
+        assert!(h.query_by_label(label).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn markers_have_the_width_the_project_gives_them() {
+    let root = tempfile::tempdir().unwrap();
+    let narrow = b"<<<<< a\nmine\n=====\ntheirs\n>>>>> b\n";
+    let example = String::from_utf8(MARKERS.to_vec()).unwrap();
+    let [open, middle, close] = ["<", "=", ">"].map(|mark| mark.repeat(32));
+    let wide = format!("{example}{open} a\nmine\n{middle}\ntheirs\n{close} b\n");
+    let files: &[File<'_>] = &[
+        ("latin", b"123", Some(b"\xe9\n<<<<< a\n")),
+        ("narrow", b"123", Some(narrow)),
+        ("wide", b"123", Some(wide.as_bytes())),
+    ];
+    let repo = repository(root.path(), files);
+    let sides = [b'1', b'2', b'3'].map(|side| (side, example.as_str()));
+    set_sides(&repo, "wide", &sides);
+    let sizes = "wide conflict-marker-size=32\nnarrow conflict-marker-size=5\nlatin conflict-marker-size=5\n";
+    fs::write(repo.join(".gitattributes"), sizes).unwrap();
+    assert_eq!(look(&repo, "narrow"), (1, vec![]));
+    assert_eq!(look(&repo, "wide"), (1, vec![]));
+    let latin = unmerged(&repo).unwrap();
+    assert!(
+        Shown::read(&repo, "latin", latin.get("latin"))
+            .unwrap()
+            .marked
+    );
+    // The example is text of the file, and stays without being in the way.
+    let store = Store::new(root.path().join("state"));
+    let shown = Shown::read(&repo, "wide", unmerged(&repo).unwrap().get("wide")).unwrap();
+    let region = shown.text.as_ref().unwrap().1[0].clone();
+    let act = Act::Settle(region, Take::Both);
+    act.run(&store, &repo, &shown).unwrap();
+    let settled = fs::read_to_string(repo.join("wide")).unwrap();
+    assert_eq!(settled, format!("{example}mine\ntheirs\n"));
+    assert_eq!(look(&repo, "wide"), (0, vec!["Mark resolved"]));
+    // A size that came with the merge is not the one Git wrote its markers in.
+    set_sides(&repo, "wide", &sides.map(|(side, _)| (side, "a side\n")));
+    assert_eq!(look(&repo, "wide"), (0, vec![]));
+}
+
+#[test]
+fn bytes_that_are_not_shown_are_not_deleted_once_they_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = repository(root.path(), &[("picture", b"12", Some(b"\0old\xff"))]);
+    let store = Store::new(root.path().join("state"));
+    let shown = Shown::read(&repo, "picture", unmerged(&repo).unwrap().get("picture")).unwrap();
+    fs::write(repo.join("picture"), b"\0newer\xff").unwrap();
+    let act = Act::Resolve(Resolution::KeepDeletion);
+    let refused = act.run(&store, &repo, &shown).unwrap_err().to_string();
+    assert!(refused.contains("Nothing was done"), "{refused}");
+    assert_eq!(fs::read(repo.join("picture")).unwrap(), b"\0newer\xff");
+}
+
+#[test]
+fn the_keyboard_stays_on_a_button_through_a_press() {
+    let root = tempfile::tempdir().unwrap();
+    let twice = [MARKERS, MARKERS].concat();
+    let repo = repository(root.path(), &[("file", b"123", Some(&twice))]);
+    let mut h = page(root.path(), &repo);
+    wait(&mut h, "Conflict 2 of 2");
+    h.get_all_by_label("Accept Current").next().unwrap().focus();
+    h.run_steps(2);
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_some());
+    for left in ["Conflict 1 of 1", "Mark resolved"] {
+        assert_eq!(h.ctx.memory(|m| m.focused()), focused);
+        h.key_press(egui::Key::Enter);
+        wait(&mut h, left);
+    }
+    assert_eq!(fs::read(repo.join("file")).unwrap(), b"mine\nmine\n");
+}
+
+/// A window with a review whose act takes a while, and then writes the file.
+fn acting(root: &Path) -> io::Result<(Harness<'static, Desktop>, PathBuf, PathBuf)> {
+    let mut h = crate::tests::window(root)?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let written = root.join("written");
+    let to = written.clone();
+    let mut review = ConflictReview::open(&workspace);
+    review.acting = true;
+    review.job = Some(Job::start(&h.ctx, move || {
+        std::thread::sleep(Duration::from_millis(400));
+        fs::write(to, "done")?;
+        Err(io::Error::other("ended"))
+    }));
+    let reviews = &mut h.state_mut().conflict_reviews;
+    reviews.insert(workspace.clone(), review);
+    Ok((h, workspace, written))
+}
+
+#[test]
+fn the_window_closes_after_what_is_being_settled() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, written) = acting(root.path())?;
+    eframe::App::on_exit(h.state_mut(), None);
+    assert_eq!(fs::read_to_string(written)?, "done");
+    Ok(())
+}
+
+#[test]
+fn opening_the_conflicts_again_keeps_what_is_being_settled() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, workspace, _) = acting(root.path())?;
+    let app = h.state_mut();
+    app.open_conflicts(&workspace);
+    assert!(app.conflict_reviews.contains_key(&workspace));
+    // One that only reads is read anew.
+    app.conflict_reviews.get_mut(&workspace).unwrap().acting = false;
+    app.open_conflicts(&workspace);
+    assert!(app.conflict_reviews.is_empty());
+    Ok(())
 }

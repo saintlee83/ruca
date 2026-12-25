@@ -3879,6 +3879,7 @@ impl eframe::App for Desktop {
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
+        self.finish_conflicts();
         self.end_creation();
         self.end_provision();
         self.finish_window_writes();

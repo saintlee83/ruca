@@ -8,14 +8,15 @@ use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 mod navigation;
 pub(crate) use navigation::editor_navigation;
 
-use crate::{document::Document, job::Job};
-use cap_std::fs::Dir;
+use crate::{Desktop, document::Document, job::Job, tabs::Tab};
+use cap_std::{fs::Dir, time::SystemTime};
 use ruca_workspace::Store;
-use ruca_workspace::index::conflict::{Resolution, Unmerged, resolve, unmerged};
+use ruca_workspace::index::conflict::{Resolution, Unmerged, marker_size, resolve, unmerged};
 
 /// One conflict of a file: the lines it spans, and its current and incoming sides.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,53 +27,101 @@ pub struct Region {
     pub incoming: String,
 }
 
-/// The conflicts marked in a file's text, by its lines.
-pub fn regions(text: &str) -> Vec<Region> {
+/// A file's text as its conflict markers split it.
+pub struct Split<'a> {
+    pub found: Vec<Region>,
+    /// The markers of `found`, except the separators.
+    markers: Vec<&'a str>,
+    /// Lines outside of them that have the form of a marker.
+    strays: Vec<&'a str>,
+    /// A marker is missing, or more lines than one could be the same marker.
+    unclear: bool,
+}
+
+/// The width Git gives its markers unless the project sets another.
+const WIDTH: usize = 7;
+
+/// How many of `byte` a line begins with, if that makes it one of Git's markers: a name or
+/// nothing follows.
+fn marker(line: &[u8], byte: u8) -> usize {
+    let width = line.iter().take_while(|b| **b == byte).count();
+    let named = matches!(line.get(width), None | Some(b' ' | b'\r' | b'\n'));
+    if named { width } else { 0 }
+}
+
+/// A line without its end.
+fn bare(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// Whether a line has the form of a marker that begins or ends a conflict.
+fn bracket(line: &[u8], width: usize) -> bool {
+    marker(line, b'<').max(marker(line, b'>')) >= width
+}
+
+/// Splits a text by the conflict markers in it, which are at least `width` wide.
+pub fn split(text: &str, width: usize) -> Split<'_> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut found = vec![];
+    let mut split = Split {
+        found: vec![],
+        markers: vec![],
+        strays: vec![],
+        unclear: false,
+    };
     let mut at = 0;
     while at < lines.len() {
-        if !lines[at].starts_with("<<<<<<<") {
+        // Git uses wider markers when file contents can contain shorter
+        // marker-like lines. Only a marker of this block's width is syntax.
+        let block = marker(lines[at].as_bytes(), b'<');
+        if block < width {
+            if bracket(lines[at].as_bytes(), width.min(WIDTH)) {
+                split.strays.push(lines[at]);
+            }
             at += 1;
             continue;
         }
         let start = at;
+        let mut markers = vec![lines[start]];
         let (mut current, mut incoming, mut side) = (String::new(), String::new(), 0);
+        let mut unclear = false;
         at += 1;
-        let width = lines[start].bytes().take_while(|b| *b == b'<').count();
-        // Git uses wider markers when file contents can contain shorter
-        // marker-like lines. Only a marker of this block's width is syntax.
-        let marker = |line: &str, byte| line.bytes().take_while(|b| *b == byte).count() == width;
-        while at < lines.len() && !marker(lines[at], b'>') && !marker(lines[at], b'<') {
+        let is = |line: &str, byte| marker(line.as_bytes(), byte) == block;
+        while at < lines.len() && !is(lines[at], b'>') && !is(lines[at], b'<') {
             let line = lines[at];
-            if side == 0 && marker(line, b'|') {
+            at += 1;
+            if is(line, b'|') && side != 1 {
+                unclear |= side == 2;
                 side = 2;
-            } else if side != 1
-                && marker(line, b'=')
-                && line.trim_end_matches(['\r', '\n']).len() == width
-            {
+                markers.push(line);
+            } else if is(line, b'=') && line.trim_end_matches(['\r', '\n']).len() == block {
+                // A side can have such a line too, as below a heading.
+                unclear |= side == 1;
                 side = 1;
             } else if side == 0 {
                 current.push_str(line);
             } else if side == 1 {
                 incoming.push_str(line);
             }
-            at += 1;
         }
-        if at < lines.len() && marker(lines[at], b'<') {
-            continue;
-        }
-        if at < lines.len() && side == 1 {
-            found.push(Region {
+        split.unclear |= unclear;
+        if at < lines.len() && side == 1 && is(lines[at], b'>') {
+            markers.push(lines[at]);
+            split.markers.append(&mut markers);
+            split.found.push(Region {
                 start,
                 end: at,
                 current,
                 incoming,
             });
+            at += 1;
+        } else {
+            split.unclear = true;
+            // Another conflict can begin where this one was not ended.
+            at += usize::from(at < lines.len() && is(lines[at], b'>'));
         }
-        at += 1;
     }
-    found
+    split
 }
 
 /// What a conflict is settled with.
@@ -103,10 +152,12 @@ struct Shown {
     path: String,
     /// None once Git no longer has it as unmerged.
     conflict: Option<Unmerged>,
-    /// Its text and conflicts, or why there are none to show.
+    /// Its text and the conflicts that can be settled, or why there are none to show.
     text: Result<(String, Vec<Region>), String>,
-    /// Conflict markers are left in it, also those that close no conflict.
+    /// Conflict markers are or may be left in it.
     marked: bool,
+    /// Its length and when it was written, for the bytes that are not shown.
+    stamp: Option<(u64, Option<SystemTime>)>,
     /// The worktree has it, and as a regular file, which the editor can open.
     present: bool,
     regular: bool,
@@ -122,6 +173,7 @@ impl Shown {
             conflict: conflict.cloned(),
             text: Err(String::new()),
             marked: false,
+            stamp: None,
             present: false,
             regular: false,
         };
@@ -153,13 +205,28 @@ impl Shown {
                 return Ok(shown);
             }
         };
+        shown.stamp = Some((meta.len(), meta.modified().ok()));
         shown.regular = meta.is_file();
         shown.present = shown.regular || meta.is_symlink();
         // Use the editor's regular-file, encoding and disk identity checks.
         shown.text = match Document::open(&root, path.into()) {
             Ok(document) => {
-                let found = regions(&document.text);
-                shown.marked = !found.is_empty() || navigation::incomplete(&document.text);
+                let mut found = vec![];
+                if let Some(conflict) = conflict {
+                    let split = split(&document.text, marker_size(worktree, path)?);
+                    let lines = split.markers.iter().chain(&split.strays);
+                    let lines = lines.map(|line| bare(line.as_bytes())).collect();
+                    let own = conflict.own(worktree, &lines)?;
+                    let own = |line: &&str| own.contains(bare(line.as_bytes()));
+                    // A side's own line is no marker, and any other line like one may be.
+                    let sure = !split.unclear
+                        && !split.markers.iter().any(own)
+                        && split.strays.iter().all(own);
+                    shown.marked = !sure || !split.found.is_empty();
+                    if sure {
+                        found = split.found;
+                    }
+                }
                 Ok((document.text, found))
             }
             Err(_) if meta.is_symlink() => {
@@ -167,13 +234,19 @@ impl Shown {
             }
             Err(_) if meta.is_dir() => Err("A folder is now where this file was.".into()),
             Err(error) => {
-                if shown.regular {
+                if let Some(conflict) = conflict.filter(|_| shown.regular) {
+                    let width = marker_size(worktree, path)?.min(WIDTH);
                     // What cannot be searched may have them.
-                    shown.marked = crate::document::read_file(&root, Path::new(path), SEARCHED)
-                        .map_or(true, |bytes| {
-                            let mut lines = bytes.split(|byte| *byte == b'\n');
-                            lines.any(|l| l.starts_with(b"<<<<<<<") || l.starts_with(b">>>>>>>"))
-                        });
+                    shown.marked = match crate::document::read_file(&root, path.as_ref(), SEARCHED)
+                    {
+                        Ok(bytes) => {
+                            let lines = bytes.split(|byte| *byte == b'\n');
+                            let lines = lines.filter(|line| bracket(line, width)).map(bare);
+                            let lines = lines.collect();
+                            conflict.own(worktree, &lines)?.len() < lines.len()
+                        }
+                        Err(_) => true,
+                    };
                 }
                 Err(error.to_string())
             }
@@ -207,10 +280,10 @@ impl Shown {
             .filter(|conflict| !conflict.submodule);
         match conflict.map(|conflict| conflict.code) {
             Some("DU") => {
-                "Your side deleted this file and the other changed it. Decide whether to restore it."
+                "The current side deleted this file and the incoming side changed it. Decide whether to restore it."
             }
             Some("UD") => {
-                "The other side deleted this file and yours changed it. Decide whether to keep it."
+                "The incoming side deleted this file and the current side changed it. Decide whether to keep it."
             }
             Some("DD") => "Both sides deleted or renamed this file.",
             Some("AU" | "UA") => {
@@ -219,6 +292,7 @@ impl Shown {
             Some("UU" | "AA") if self.text.is_err() && self.present && !self.marked => {
                 "Git could not combine the two sides. Marking this resolved keeps the file as it is now in the workspace."
             }
+            None if self.text.is_ok() => "Git no longer has this file in conflict.",
             _ if self.text.is_ok() && !self.marked => "No conflict markers are left in this file.",
             _ => "",
         }
@@ -326,8 +400,12 @@ impl ConflictReview {
         }
     }
 
-    pub fn acting(&self) -> bool {
-        self.acting
+    /// Lets what it is settling end when the window closes: cut short, it could leave the index
+    /// locked or a file set aside.
+    fn finish(&self) {
+        if let Some(job) = self.job.as_ref().filter(|_| self.acting) {
+            job.settle(Duration::from_secs(10));
+        }
     }
 
     /// Reads the worktree again. A read still under way is of an older state: it is dropped.
@@ -494,7 +572,6 @@ impl ConflictReview {
         let navigation = egui::Id::new(("conflict-review", &self.worktree, path));
         let mut jump = None;
         let mut selected = None;
-        let ready = !self.acting;
         ui.horizontal_wrapped(|ui| {
             (selected, jump) = navigation::buttons(ui, navigation, found.len());
             if shown.regular && ui.button("Open file").clicked() {
@@ -507,7 +584,7 @@ impl ConflictReview {
             ui.colored_label(
                 p.destructive,
                 if shown.text.is_ok() {
-                    "Incomplete conflict markers. Open the file to finish resolving it."
+                    "Ruca cannot be sure where the conflicts in this file begin and end. Open it to settle them in an editor. If a line that looks like a marker belongs to the text, run git add for the file in a terminal afterwards."
                 } else {
                     "This file may hold conflict markers. Settle them in a program that can edit it, then run git add for it in a terminal."
                 },
@@ -515,7 +592,7 @@ impl ConflictReview {
         }
         ui.horizontal_wrapped(|ui| {
             for (label, choice) in shown.choices() {
-                if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                if ui.button(label).clicked() {
                     act = Some(Act::Resolve(choice));
                 }
             }
@@ -553,7 +630,7 @@ impl ConflictReview {
                                     ("Accept Incoming", Take::Incoming),
                                     ("Accept Both", Take::Both),
                                 ] {
-                                    if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                                    if ui.button(label).clicked() {
                                         act = Some(Act::Settle(region.clone(), take));
                                     }
                                 }
@@ -575,6 +652,22 @@ impl ConflictReview {
             self.act(ui.ctx(), store, act);
         }
         ask
+    }
+}
+
+impl Desktop {
+    /// Shows a workspace's conflicts, read afresh, but after what is being settled there.
+    pub(crate) fn open_conflicts(&mut self, workspace: &Path) {
+        (self.conflict_reviews).retain(|of, review| of != workspace || review.acting);
+        let bench = self.benches.entry(workspace.to_owned()).or_default();
+        bench.reveal(Tab::Conflicts);
+    }
+
+    pub(crate) fn finish_conflicts(&self) {
+        self.conflict_reviews
+            .values()
+            .for_each(ConflictReview::finish);
+        self.review.finish_resolving();
     }
 }
 

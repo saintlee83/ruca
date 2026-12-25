@@ -425,15 +425,7 @@ impl Desktop {
                 self.previews.insert(file.clone());
                 self.next = Some(Navigation::File(file));
             }
-            Some(Activation::Conflicts) => {
-                // Read afresh each time it is asked for, but after what it is settling.
-                self.conflict_reviews
-                    .retain(|of, review| of != path || review.acting());
-                self.benches
-                    .entry(path.to_owned())
-                    .or_default()
-                    .reveal(Tab::Conflicts);
-            }
+            Some(Activation::Conflicts) => self.open_conflicts(path),
             Some(Activation::Graph) => self
                 .benches
                 .entry(path.to_owned())

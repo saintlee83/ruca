@@ -16,6 +16,7 @@ pub(super) struct Context {
     pub branch: Option<String>,
     commit: Option<Attempt>,
     push: Option<Attempt>,
+    resolving: bool,
 }
 
 impl Context {
@@ -52,6 +53,7 @@ impl Context {
             branch,
             commit,
             push,
+            resolving: matches!(op, Op::Resolve(..)),
         }
     }
 }
@@ -99,6 +101,12 @@ impl Actions {
 
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub fn finish_resolving(&self) {
+        if let Some((_, job)) = self.pending.as_ref().filter(|(of, _)| of.resolving) {
+            job.settle(std::time::Duration::from_secs(10));
+        }
     }
 
     pub fn start(&mut self, context: Context, job: Job<Outcome>) {
