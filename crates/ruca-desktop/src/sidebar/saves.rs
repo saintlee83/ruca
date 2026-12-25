@@ -91,7 +91,6 @@ impl Desktop {
             || self.removal.is_some()
             || self.adding.is_some()
             || self.base_search.is_some()
-            || self.formatting.is_some()
             || matches!(self.next, Some(Navigation::Refresh))
     }
 
