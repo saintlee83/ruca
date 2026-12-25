@@ -67,10 +67,12 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
         .write(true)
         .open(terminal.join("owner.lock"))?;
     worker.lock()?;
-    rusqlite::Connection::open(terminal.join("session.sqlite3"))
-        .unwrap()
-        .execute("UPDATE session SET state='running'", [])
-        .unwrap();
+    let becomes = |state: &str| {
+        let session = rusqlite::Connection::open(terminal.join("session.sqlite3")).unwrap();
+        let set = "UPDATE session SET state=?";
+        session.execute(set, [state]).unwrap();
+    };
+    becomes("running");
     chats.queue_add(id, "next".into())?;
 
     let mut h = window(&sessions, root.path(), Chat::of(id));
@@ -85,6 +87,18 @@ fn the_queue_on_screen_waits_while_the_chat_is_open_in_its_cli() -> io::Result<(
     h.get_by_label("Retry");
     assert_eq!(chats.queue_list(id)?.len(), 1);
     assert!(chats.history(id, None, 1)?.is_empty());
+
+    // The CLI's end is written to its terminal, not to the chats.
+    becomes("exited");
+    drop(worker);
+    h.get_by_label("Retry").click();
+    let sent = |h: &Window| {
+        let queued = egui::Id::new("sent-queued");
+        h.ctx
+            .data(|d| d.get_temp::<Vec<(Uuid, bool)>>(queued).is_some())
+    };
+    until(&mut h, "the message to go", sent);
+    assert_eq!(h.state().error, None);
     Ok(())
 }
 
