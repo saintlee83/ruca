@@ -55,12 +55,12 @@ fn repository(path: &Path, files: &[(&str, &str)]) {
 fn stand_in(dir: &Path) -> CommitAgent {
     let program = dir.join("claude");
     let to = dir.display();
-    // Without the `wait` macOS's shell tells of the killed child, as if that were the reason.
+    // macOS's shell tells of the killed child as soon as it is gone, as if that were the reason.
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" >'{to}/args'\ncat >'{to}/prompt'\n\
          sleep 300 &\necho $$ $! >'{to}/pids.new'\nmv '{to}/pids.new' '{to}/pids'\n\
          while [ ! -e '{to}/answer' ]; do sleep 0.05; done\n\
-         kill $!\nwait $! 2>/dev/null\n\
+         {{ kill $!; wait $!; }} 2>/dev/null\n\
          cat '{to}/answer'\nrm '{to}/answer'\n[ ! -e '{to}/fail' ]\n"
     );
     fs::write(&program, script).unwrap();
