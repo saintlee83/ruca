@@ -2008,7 +2008,7 @@ impl Chat {
                                             });
                                             let picker = egui::ComboBox::from_id_salt(menu)
                                                 .selected_text(shown)
-                                                .width(ui.available_width().clamp(54.0, 140.0))
+                                                .width(ui.available_width().clamp(40.0, 140.0))
                                                 .truncate()
                                                 .height(if compact { model_choice::MENU_HEIGHT } else { ui.spacing().combo_height })
                                                 .show_ui(ui, |ui| {
