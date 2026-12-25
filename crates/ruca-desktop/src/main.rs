@@ -3659,7 +3659,7 @@ impl Desktop {
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);
-        self.poll_formatting();
+        self.poll_formatting(std::time::Duration::ZERO);
         self.local_base.poll(
             ctx,
             &mut self.settings.refresh_local_base,
@@ -3877,6 +3877,7 @@ impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.leave_project_page();
+        self.poll_formatting(format::LIMIT);
         self.finish_look_focus();
         self.finish_tidy_ups();
         self.chat_text.finish();
@@ -6216,14 +6217,17 @@ mod tests {
         assert_eq!(harness.state().error, None);
         harness.state_mut().page = Page::Workbench;
 
-        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+        let save = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
             harness.state_mut().next = Some(Navigation::File(file.into()));
             harness.run_steps(3);
             let explorer = harness.state_mut().explorer.as_mut().unwrap();
             let doc = &mut explorer.documents[explorer.active];
             doc.text.push_str(" and more");
             let ctx = harness.ctx.clone();
-            let saved = harness.state_mut().save_file(&ctx);
+            harness.state_mut().save_file(&ctx)
+        };
+        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+            let saved = save(harness, file);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
             while !harness.state().formatting.is_empty() {
                 assert!(
@@ -6260,6 +6264,13 @@ mod tests {
         );
         let chosen = harness.state().store.formatter(&project.path)?.unwrap();
         assert!(sidebar::FormatterFields::of(chosen).changed);
+
+        // One saved just before the window closes is formatted still.
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+        assert!(save(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more and more");
+        eframe::App::on_exit(harness.state_mut(), None);
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE AND MORE AND MORE");
         Ok(())
     }
 

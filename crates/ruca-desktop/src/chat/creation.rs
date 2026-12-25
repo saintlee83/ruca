@@ -34,9 +34,12 @@ impl Made {
                     chats.pick_effort(id, pick)?;
                 }
             } else {
-                if let Some(pick) = reasoning {
-                    chats.pick_codex(Some(id), pick)?;
-                }
+                // An untouched composer shows what the profile holds by now, as for a new chat.
+                let pick = match reasoning {
+                    Some(pick) => pick.clone(),
+                    None => chats.interactive_codex(None)?,
+                };
+                chats.pick_codex(Some(id), &pick)?;
                 chats.options(id, None, Some(None))?;
             }
             chats.set_permission(id, permission)?;
@@ -137,6 +140,17 @@ mod tests {
             assert_eq!(options.permission.as_deref(), Some("ask"));
             assert_eq!(options.goal, None);
             assert_eq!(options.reasoning_effort.as_deref(), level("low"));
+            if provider == Provider::Codex {
+                let elsewhere = Selection {
+                    model: Some("three".into()),
+                    effort: None,
+                };
+                chats.pick_codex(None, &elsewhere)?;
+                let retry = made.chat(&chats, root.path(), provider, None, None, None)?;
+                assert_eq!(retry, first);
+                let options = chats.options(first, None, None)?;
+                assert_eq!(options.model.as_deref(), Some("three"));
+            }
             // Another agent cannot go on in it.
             assert_ne!(open(Provider::Gemini, "two", None, None)?, first);
         }

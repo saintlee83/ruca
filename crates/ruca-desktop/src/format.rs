@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How long a formatter may take before the file is saved without it.
-const LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const LIMIT: Duration = Duration::from_secs(5);
 /// One byte more than a file the editor saves can hold, so that output cut short is told apart.
 const MAX_BYTES: u64 = crate::document::MAX_BYTES as u64 + 1;
 
@@ -160,9 +160,13 @@ impl Desktop {
         });
     }
 
-    pub(crate) fn poll_formatting(&mut self) {
+    /// Writes what the formatters have printed. `wait` is for those still running when no later
+    /// frame will ask again.
+    pub(crate) fn poll_formatting(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
         for file in std::mem::take(&mut self.formatting) {
-            let Some(result) = file.job.poll() else {
+            let left = until.saturating_duration_since(Instant::now());
+            let Some(result) = file.job.settle(left) else {
                 self.formatting.push(file);
                 continue;
             };
