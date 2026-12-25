@@ -32,7 +32,7 @@ impl Budget {
         Ok(data)
     }
     fn record(&mut self, row: &Row<'_>, col: usize) -> io::Result<Value> {
-        let record: Value = serde_json::from_str(self.raw(row, col)?)?;
+        let record = wire::parse(self.raw(row, col)?.as_bytes())?;
         if !record.is_object() {
             return Err(invalid("invalid OpenCode message object"));
         }

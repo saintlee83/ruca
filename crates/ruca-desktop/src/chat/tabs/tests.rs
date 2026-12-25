@@ -41,10 +41,10 @@ fn reopen(h: &mut Window) {
 }
 
 // Use the real background receipt channel with a local store fixture. No agent is launched.
-fn sending(ctx: &egui::Context, result: io::Result<Uuid>) -> Option<Pending> {
+fn sending(ctx: &egui::Context, typed: &str, result: io::Result<Uuid>) -> Option<Pending> {
     Some(Pending {
         conversation: None,
-        typed: true,
+        typed: Some(typed.into()),
         reply: None,
         request: Job::start(ctx, move || result),
     })
@@ -237,7 +237,7 @@ fn split_first_send_moves_the_pane_with_its_color_position_and_group() -> io::Re
         .unwrap();
     assert_eq!(chat.model.as_deref(), Some("chosen"));
     assert_eq!(chat.composer(), "two");
-    chat.pending = sending(&ctx, Ok(id));
+    chat.pending = sending(&ctx, "two", Ok(id));
     wait_for_receipt(&mut h, right);
     type_text(&mut h, "!");
     let app = h.state();
@@ -270,6 +270,7 @@ fn a_closed_draft_receives_its_own_success_or_failure_before_reopening() -> io::
         chat.add_to_composer("keep on failure");
         chat.pending = sending(
             &ctx,
+            "keep on failure",
             if success {
                 Ok(id)
             } else {
@@ -354,7 +355,7 @@ fn opening_history_before_the_first_receipt_keeps_one_session_and_its_newer_inpu
     let app = h.state_mut();
     let path = app.workspace.clone().unwrap();
     let id = app.sessions.chats()?.create(&path, Provider::Codex)?;
-    app.open_chat_draft(path.clone()).pending = sending(&ctx, Ok(id));
+    app.open_chat_draft(path.clone()).pending = sending(&ctx, "", Ok(id));
     let owner = draft(app);
     let tabs = app.benches.get_mut(&path).unwrap();
     let count = tabs.list.len();
@@ -383,7 +384,7 @@ fn focus_review_rechecks_a_pending_composer_after_a_hidden_receipt() -> io::Resu
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let pending = Pending {
         conversation: None,
-        typed: true,
+        typed: Some("kept".into()),
         reply: None,
         request: Job::start(&h.ctx, move || {
             rx.recv_timeout(Duration::from_secs(10))
