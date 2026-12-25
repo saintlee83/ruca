@@ -1148,8 +1148,8 @@ struct Desktop {
     integrations: settings::Integrations,
     /// The text the settings sections are narrowed to.
     settings_search: String,
-    /// macOS's caffeinate while it holds system sleep off.
-    awake: Option<std::process::Child>,
+    /// macOS's caffeinate while it holds system sleep off, and whether the screen's too.
+    awake: Option<(std::process::Child, bool)>,
     /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
     tools_run: Option<[bool; 2]>,
     trying_tools: Option<job::Job<[bool; 2]>>,

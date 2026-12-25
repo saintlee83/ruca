@@ -199,6 +199,8 @@ impl Pane {
                 agent_docs::TITLE,
                 #[cfg(target_os = "macos")]
                 "Keep computer awake",
+                #[cfg(target_os = "macos")]
+                crate::status_bar::SCREEN,
                 "Cache timer",
                 "Timer duration",
                 "Search inside sessions",
@@ -1736,6 +1738,18 @@ impl Desktop {
                 quiet(
                     ui,
                     "Choose On, Agent, or Off. Agent mode prevents idle sleep while agents work, so long runs finish with the lid open. Closing the lid still puts this Mac to sleep.",
+                );
+                let kept = self.settings.keeps_awake();
+                let mut screen = kept && self.settings.keep_screen_on;
+                let changed = ui.add_enabled_ui(kept, |ui| {
+                    controls::switch_row(ui, &mut screen, crate::status_bar::SCREEN).changed()
+                });
+                if changed.inner {
+                    self.settings.keep_screen_on = screen;
+                }
+                quiet(
+                    ui,
+                    "The screen stays on while Ruca keeps this computer awake. When this is off, the screen can turn off and lock.",
                 );
             });
         }

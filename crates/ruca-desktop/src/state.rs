@@ -247,6 +247,8 @@ pub struct Settings {
     pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
     pub keep_awake: String,
+    /// Orca's Keep the screen on, while the computer is kept awake.
+    pub keep_screen_on: bool,
     /// Orca's appearance: `system`, `light` or `dark`.
     pub appearance: String,
     /// The rows each terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
@@ -576,6 +578,7 @@ impl Default for Settings {
             final_newline: false,
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),
+            keep_screen_on: false,
             appearance: "system".to_owned(),
             scrollback_rows: crate::terminal_session::DEFAULT_SCROLLBACK,
             notify_complete: true,
