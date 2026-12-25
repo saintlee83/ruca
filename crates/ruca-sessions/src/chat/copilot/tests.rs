@@ -51,6 +51,15 @@ fn versions_are_read_from_what_copilot_prints() {
 }
 
 #[test]
+fn a_line_that_is_no_message_is_passed_over() {
+    let said = format!("Loading\n\n{{ a: 1 }}\n{}\n", answer(1, json!([])));
+    let mut peer = peer(&[]);
+    peer.output = Cursor::new(said.into_bytes());
+    assert_eq!(peer.read().unwrap()["id"], 1);
+    assert!(peer.read().is_err());
+}
+
+#[test]
 fn each_mode_is_written_and_confirmed_before_a_prompt() {
     for (full, wanted, other) in [(false, "off", "on"), (true, "on", "off")] {
         let opened = json!({"configOptions":options(other)});

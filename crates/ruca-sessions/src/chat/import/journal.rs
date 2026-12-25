@@ -35,7 +35,7 @@ fn from_db(db: &Connection, id: &str) -> io::Result<Archive> {
             |r| r.get(0),
         )
         .map_err(db_err)?;
-    let record: Value = serde_json::from_str(&raw)?;
+    let record = wire::parse(raw.as_bytes())?;
     if record["sessionId"] != id {
         return Err(invalid("inconsistent Orca journal identity"));
     }
@@ -84,7 +84,7 @@ fn from_db(db: &Connection, id: &str) -> io::Result<Archive> {
         let key: String = row.get(0).map_err(db_err)?;
         let role: String = row.get(1).map_err(db_err)?;
         let payload: String = row.get(3).map_err(db_err)?;
-        let item: Value = serde_json::from_str(&payload)?;
+        let item = wire::parse(payload.as_bytes())?;
         let body = &item["body"];
         if item["itemId"] != key || body["kind"] != "message" || body["role"] != role {
             return Err(invalid("inconsistent journal item"));
