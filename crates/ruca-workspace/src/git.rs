@@ -418,3 +418,21 @@ pub(super) fn add_worktree(
     }
     Ok(workspace)
 }
+
+/// Removes a worktree that [`add_worktree`] just made, and its branch unless that was there
+/// before.
+pub(super) fn take_back(project: &Project, made: &Workspace, existing: bool) -> io::Result<()> {
+    checked(
+        git(&project.path)
+            .args(["worktree", "remove", "--force", "--"])
+            .arg(&made.path)
+            .output()?,
+    )?;
+    if let (false, Some(branch), Some(head)) = (existing, &made.branch, &made.head) {
+        // Only while the branch is still where it was made: a hook can have committed.
+        let _ = git(&project.path)
+            .args(["update-ref", "-d", &format!("refs/heads/{branch}"), head])
+            .output();
+    }
+    Ok(())
+}
