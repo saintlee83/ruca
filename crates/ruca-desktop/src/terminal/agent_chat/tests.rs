@@ -9,7 +9,13 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use ruca_sessions::{Uuid, chat::Provider};
+use ruca_sessions::{
+    Uuid,
+    chat::{
+        Provider,
+        mentions::{Mention, Target, notes},
+    },
+};
 use rusqlite::{Connection, params};
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -66,8 +72,10 @@ impl Fixture {
                 params![thread, chat.to_string()],
             )
             .unwrap();
+        let mention = Mention::new("Parser", Target::Chat(chat), "ruca-session").unwrap();
+        let prompt = format!("Ask @\"Parser\"{}", notes(&[mention]));
         chats.execute("INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,?,'completed',1)",
-            params![chat.to_string(),Uuid::new_v4().to_string(),"original question","saved answer"]).unwrap();
+            params![chat.to_string(),Uuid::new_v4().to_string(),prompt,"saved answer"]).unwrap();
         let old = sessions.list()?;
         assert!(sessions.start_chat_terminal(path, source, path).is_err());
         let id = sessions
@@ -230,6 +238,8 @@ fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> i
     assert!(!h.state().terminal_has_keyboard());
     let view = pane.linked_chat.as_ref().unwrap();
     assert_eq!(view.turns[0].answer, "saved answer");
+    assert!(h.query_all_by_label("Ask @\"Parser\"").next().is_some());
+    assert!(h.query_by_label_contains("[Ruca ").is_none());
     assert!(view.live.contains("live output"));
     let pos = h.ctx.read_response(pane.input_id()).unwrap().rect.center() - egui::vec2(0., 120.);
     h.input_mut().events.extend([

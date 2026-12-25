@@ -1,6 +1,6 @@
 use super::{
     Admission, Chats, Connection, OptionalExtension, PROMPT_LIMIT, StillCurrent, Uuid, db_err,
-    files, invalid, now, params,
+    files, invalid, mentions, now, params,
 };
 use serde::{Deserialize, Serialize};
 mod background;
@@ -43,6 +43,7 @@ impl std::str::FromStr for BatchItem {
 pub struct Queued {
     pub id: Uuid,
     pub revision: u32,
+    #[serde(serialize_with = "super::mentions::serialize")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
@@ -387,7 +388,9 @@ impl Chats {
             )
             .optional()
             .map_err(db_err)?;
-        let mut files = files::split(old.as_deref().unwrap_or_default()).1;
+        let old = old.unwrap_or_default();
+        let prompt = prompt.map(|text| mentions::kept(&old, text));
+        let mut files = files::split(&old).1;
         if let Some(text) = &prompt {
             files.retain(|file| !text.contains(&file.id.to_string()));
         }

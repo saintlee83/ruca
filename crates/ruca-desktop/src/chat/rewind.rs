@@ -350,14 +350,18 @@ impl Chat {
                     }
                 }
                 self.replies.forget(shown.chat, shown.turn);
-                let (prompt, mentions) = super::split_mentions(&shown.prompt);
-                self.mentions.restore(chat, mentions);
+                let draft = if here {
+                    &self.prompt
+                } else {
+                    &self.drafts.entry(chat).or_default().0
+                };
+                let prompt = self.mentions.restore(chat, draft, &shown.prompt);
                 self.pictures.give_back(chat, here, pictures);
                 self.documents.give_back(chat, here, attached);
                 if here {
                     // A goal takes no pictures, and the message was none.
                     self.goal_mode = false;
-                    self.add_to_composer(prompt);
+                    self.add_to_composer(&prompt);
                     self.focus_composer = true;
                     self.error = None;
                     self.stalled = false;
@@ -368,7 +372,7 @@ impl Chat {
                     if !draft.trim().is_empty() {
                         draft.push_str("\n\n");
                     }
-                    draft.push_str(prompt);
+                    draft.push_str(&prompt);
                     slot.injected();
                 }
             }

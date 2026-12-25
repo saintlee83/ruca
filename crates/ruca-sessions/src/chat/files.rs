@@ -90,6 +90,12 @@ pub fn split(text: &str) -> (&str, Vec<Attached>) {
     }
 }
 
+/// What stands for a message that has no words.
+pub fn names(text: &str) -> String {
+    let names: Vec<_> = split(text).1.into_iter().map(|file| file.name).collect();
+    names.join(", ")
+}
+
 /// The name of the first file, also where the message is cut after it.
 pub(super) fn first_name(text: &str) -> Option<&str> {
     text.split_once(START)?.1.split('"').next()

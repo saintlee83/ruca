@@ -277,6 +277,84 @@ fn a_copy_that_no_message_ever_had_goes_after_a_day() {
 }
 
 #[test]
+fn what_is_read_of_a_message_has_the_names_of_its_files_only_where_it_has_no_words() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let both = ["a.pdf", "b.zip"].map(|name| file(&chats, chat, name));
+    let (told, only) = (format!("Read it{}", notes(&both)), notes(&both));
+    for sent in [&told, &only] {
+        asked(&chats, chat, sent);
+        chats.queue_add(chat, sent.clone()).unwrap();
+    }
+    let hits = |query| {
+        let found = chats.search(query, None, None, None, 9).unwrap();
+        let request = crate::chat::find::Request {
+            query: query.to_owned(),
+            ..Default::default()
+        };
+        let in_chat = chats.find_messages(chat, &request).unwrap();
+        (found.hits.len(), in_chat["totalMatches"].as_u64().unwrap())
+    };
+    assert_eq!((hits("own tools"), hits("b.zip")), ((0, 0), (1, 1)));
+    let words = json!(["Read it", "a.pdf, b.zip"]);
+    let prompts = |rows: Value| {
+        let rows = rows.as_array().unwrap().iter();
+        let mut prompts: Vec<_> = rows.map(|row| row["prompt"].clone()).collect();
+        prompts.sort_by_key(|prompt| prompt != "Read it");
+        json!(prompts)
+    };
+    let (history, queue) = (
+        chats.history(chat, None, 9).unwrap(),
+        chats.queue_list(chat).unwrap(),
+    );
+    assert_eq!(prompts(json!(history)), words);
+    assert_eq!(prompts(json!(queue)), words);
+    let paired = chats.paired_messages(chat, 9).unwrap();
+    let paired: Vec<_> = paired
+        .iter()
+        .map(|turn| json!({"prompt": turn.prompt}))
+        .collect();
+    assert_eq!(prompts(json!(paired)), words);
+    let scope = crate::chat::vault::HandoffScope::Full;
+    let handoff = chats.handoff_snapshot(chat, scope).unwrap().snapshot;
+    let handoff = fs::read_to_string(handoff).unwrap();
+    assert!(
+        handoff.contains("a.pdf, b.zip") && !handoff.contains("[Ruca "),
+        "{handoff}"
+    );
+    // The agent still gets them.
+    assert!(history.iter().all(|turn| split(&turn.prompt).1 == both));
+}
+
+#[test]
+fn an_edit_by_who_was_not_shown_the_files_keeps_them() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let one = [file(&chats, chat, "a.pdf")];
+    let target = mentions::Target::Chat(chat);
+    let mention = [mentions::Mention::new("X", target, "ruca-session").unwrap()];
+    let sent = format!("@\"X\"{}{}", mentions::notes(&mention), notes(&one));
+    let id = chats.queue_add(chat, sent.clone()).unwrap().id;
+    let edit = |revision, text: &str| {
+        chats
+            .queue_edit(chat, id, revision, Some(text.to_owned()))
+            .unwrap();
+        assert_eq!(stored(&chats, chat), [one[0].id]);
+        chats.queue_list(chat).unwrap().remove(0).prompt
+    };
+    let more = format!("Ask @\"X\"{}{}", mentions::notes(&mention), notes(&one));
+    assert_eq!(edit(1, "Ask @\"X\""), more);
+    // As the desktop saves it.
+    assert_eq!(edit(2, &sent), sent);
+    let own = format!("Nobody{}", notes(&one));
+    assert_eq!(edit(3, "Nobody"), own);
+    // One of only files is shown by their names, and these are not its words.
+    assert_eq!(edit(4, notes(&one).trim()), notes(&one).trim());
+    assert_eq!(edit(5, "a.pdf"), notes(&one).trim());
+    assert_eq!(edit(6, "Nobody"), own);
+}
+
+#[test]
 fn a_file_goes_with_the_queued_message_that_had_it() {
     let root = tempfile::tempdir().unwrap();
     let (chats, chat) = chats(root.path());

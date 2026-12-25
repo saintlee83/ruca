@@ -82,17 +82,21 @@ impl Chats {
             return Err(invalid("Choose a bounded conversation page"));
         }
         self.reconcile(id)?;
-        let mut query=self.db.prepare(
-            "SELECT number,state,coalesce(finished,created),substr(prompt,1,4097),substr(answer,1,4097)
-             FROM turns WHERE chat=? ORDER BY number DESC LIMIT ?"
-        ).map_err(db_err)?;
+        let mut query = self
+            .db
+            .prepare(
+                "SELECT number,state,coalesce(finished,created),prompt,substr(answer,1,4097)
+             FROM turns WHERE chat=? ORDER BY number DESC LIMIT ?",
+            )
+            .map_err(db_err)?;
         query
             .query_map(params![id.to_string(), limit], |r| {
+                let prompt = r.get::<_, String>(3)?;
                 Ok(AgentTurn {
                     number: r.get(0)?,
                     state: r.get(1)?,
                     updated: r.get(2)?,
-                    prompt: r.get(3)?,
+                    prompt: super::mentions::shown(&prompt).chars().take(4097).collect(),
                     answer: r.get(4)?,
                 })
             })

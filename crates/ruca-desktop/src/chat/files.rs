@@ -1,8 +1,9 @@
 //! The files a message has for its agent, shown in place of the lines about them.
-use super::egui;
+use super::{as_shown, egui, split_mentions};
 use crate::icons::{self, Icon};
 use egui::{RichText, Ui, vec2};
-use ruca_sessions::chat::files::split;
+use ruca_sessions::chat::files::{names, split};
+use std::borrow::Cow;
 
 pub(super) fn chips(ui: &mut Ui, prompt: &str) {
     for file in split(prompt).1 {
@@ -19,9 +20,17 @@ pub(super) fn chips(ui: &mut Ui, prompt: &str) {
 
 /// What stands for a message in a list: its words, or else the names of its files.
 pub(super) fn words(prompt: &str, body: &str) -> String {
-    if !body.trim().is_empty() {
-        return body.to_owned();
+    if body.trim().is_empty() {
+        names(prompt)
+    } else {
+        body.to_owned()
     }
-    let names: Vec<_> = split(prompt).1.into_iter().map(|file| file.name).collect();
-    names.join(", ")
+}
+
+/// What a bubble has beside the chips. Find marks what it counts, in a file's name too.
+pub(super) fn bubble(prompt: &str, searching: bool) -> Cow<'_, str> {
+    if !searching && split_mentions(prompt).0.trim().is_empty() {
+        return "".into();
+    }
+    as_shown(prompt)
 }

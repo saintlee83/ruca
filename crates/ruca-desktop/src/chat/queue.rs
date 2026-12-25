@@ -159,7 +159,8 @@ impl State {
             return ui
                 .horizontal_wrapped(|ui| {
                     if ui.small_button("Copy edit").clicked() {
-                        crate::toast::copy(ui.ctx(), edit.message(), "edit");
+                        let edited = edit.message();
+                        crate::toast::copy(ui.ctx(), super::as_shown(&edited), "edit");
                     }
                     ui.small_button("Discard edit")
                         .clicked()

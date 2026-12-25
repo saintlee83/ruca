@@ -66,7 +66,10 @@ mod tabs;
 mod timing;
 mod transcript;
 mod usage_limit;
-use ruca_sessions::chat::{mentions::split as split_mentions, reply::Quote};
+use ruca_sessions::chat::{
+    mentions::{shown as as_shown, split as split_mentions},
+    reply::Quote,
+};
 
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
@@ -633,7 +636,7 @@ impl Chat {
         let text = if agent.is_some() {
             steers::last_reply(turn).to_owned()
         } else {
-            turn.prompt.clone()
+            as_shown(&turn.prompt).into_owned()
         };
         let clean = self.strip_added(&text, None, None);
         if let Some(quote) = Quote::from_message(&clean, agent) {
@@ -2075,8 +2078,8 @@ impl Chat {
                         .show(ui, |ui| {
                             for t in &self.turns {
                                 for (index, text) in steers::said(t).enumerate() {
-                                    let (_, body) = Quote::split(split_mentions(text).0);
-                                    let body = files::words(text, body);
+                                    let said = as_shown(text);
+                                    let body = files::words(text, Quote::split(&said).1);
                                     if index == 0 && self.automation_runs.sent(t.number)
                                         || !body.to_lowercase().contains(&wanted)
                                     {
@@ -2200,10 +2203,11 @@ impl Chat {
                                 // Orca folds a long prompt to its start.
                                 let searching = self.find.expand(t.number, 0);
                                 // Find can select words inside the saved quote itself.
+                                let prompt = files::bubble(&t.prompt, searching);
                                 let (quote, body) = if searching {
-                                    (None, t.prompt.as_str())
+                                    (None, &*prompt)
                                 } else {
-                                    Quote::split(split_mentions(&t.prompt).0)
+                                    Quote::split(&prompt)
                                 };
                                 let folded = folded(body);
                                 let long = folded.is_some();

@@ -1,7 +1,9 @@
 //! Find across one conversation or group room. Keep counts per matching turn and fetch just
 //! the ordinary history page containing the selected occurrence.
 
-use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, steers::pieces, steps::Step, theme};
+use super::{
+    HISTORY_PAGE, Job, Store, Turn, Uuid, as_shown, controls, steers::pieces, steps::Step, theme,
+};
 use crate::icons::Icon;
 use crate::markdown::search_text as reply_text;
 use eframe::egui::{self, Key, Modifiers, Ui};
@@ -137,12 +139,12 @@ impl Results {
                 return false;
             }
             tail.get_or_insert_with(|| stamp(turn, steers, reply));
-            let mut parts = vec![pattern.find_iter(prompt).count()];
+            let mut parts = vec![pattern.find_iter(&as_shown(prompt)).count()];
             for piece in pieces(steers, reply) {
                 parts.push(reply_count(piece.answer, &pattern));
                 let steer = piece
                     .steer
-                    .map(|step| pattern.find_iter(&step.target).count());
+                    .map(|step| pattern.find_iter(&as_shown(&step.target)).count());
                 parts.extend(steer);
             }
             keep(turn, before, parts);

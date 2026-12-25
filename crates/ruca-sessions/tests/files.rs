@@ -34,19 +34,35 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     chats.attachment_append(chat, id, 0, bytes).unwrap();
     chats.attachment_commit(chat, id).unwrap();
     let file = chats.lay_file(chat, id).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
-        .current_dir(&root)
-        .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
-        .env("HOME", &root)
-        .env("RUCA_HOME", root.join("profile"))
-        .args(["chat", "send", &chat.to_string(), "--wait", "--prompt"])
-        .arg(format!(
-            "Sum it{}",
-            files::notes(std::slice::from_ref(&file))
-        ))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+            .current_dir(&root)
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
+            .env("HOME", &root)
+            .env("RUCA_HOME", root.join("profile"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let own = chat.to_string();
+    let line = files::notes(std::slice::from_ref(&file));
+    let sent = format!("Sum it{line}");
+    let printed = run(&["chat", "send", &own, "--wait", "--prompt", &sent]);
+    let history = run(&["chat", "history", &own]);
+    for printed in [printed, history] {
+        assert!(printed.contains("\"Sum it\""), "{printed}");
+        assert!(!printed.contains("[Ruca "), "{printed}");
+    }
+    // One of only a file is not empty, and an edit of what is printed keeps the file.
+    let queued = chats.queue_add(chat, line.clone()).unwrap().id.to_string();
+    let listed = run(&["chat", "queue", "list", &own]);
+    assert!(listed.contains("\"my book.xlsx\""), "{listed}");
+    let edit = ["chat", "queue", "edit", &own, &queued, "--revision", "1"];
+    run(&[&edit[..], &["--prompt", "Sum it again"]].concat());
+    let edited = chats.queue_list(chat).unwrap().remove(0).prompt;
+    assert_eq!(edited, format!("Sum it again{line}"));
     assert_eq!(fs::read(root.join("read")).unwrap(), bytes);
     let args = fs::read_to_string(root.join("args")).unwrap();
     let folder = root

@@ -38,18 +38,28 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     let exe = env!("CARGO_BIN_EXE_ruca-session");
     let store = Store::at(&root.join("profile")).unwrap();
     let chats = store.chats().unwrap();
-    let ask = |chat: ruca_sessions::Uuid, prompt: &str| {
+    let run = |args: &[&str]| {
         let output = Command::new(exe)
             .current_dir(&root)
             .env("PATH", format!("{}/bin:/usr/bin:/bin", root.display()))
             .env("HOME", &root)
             .env("RUCA_HOME", root.join("profile"))
             .env("WITHIN", &within)
-            .args(["chat", "send", &chat.to_string(), "--wait", "--prompt"])
-            .arg(prompt)
+            .args(args)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let ask = |chat: ruca_sessions::Uuid, prompt: &str| {
+        run(&[
+            "chat",
+            "send",
+            &chat.to_string(),
+            "--wait",
+            "--prompt",
+            prompt,
+        ])
     };
     let other = chats.create(&root, Provider::Claude).unwrap();
     ask(other, "Fix the parser");
@@ -63,7 +73,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
         .map(|target| Mention::new("X", target, exe).unwrap());
     let notes = chats.mention_notes(&root, &mentions).unwrap();
     let own = chats.create(&root, Provider::Claude).unwrap();
-    ask(own, &format!("See @\"X\"{notes}"));
+    let printed = ask(own, &format!("See @\"X\"{notes}"));
     let read = fs::read_to_string(root.join("read")).unwrap();
     assert_eq!(read.matches("exit 0").count(), 2, "{read}");
     assert!(read.contains("The parser is fixed"), "{read}");
@@ -71,6 +81,26 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"e518
     // Nothing was sent to either of them.
     assert_eq!(chats.history(other, None, 5).unwrap().len(), 1);
     assert!(chats.queue_list(other).unwrap().is_empty());
+
+    // A bot's task goes by the words of the message alone.
+    let bot = [
+        "--name",
+        "Bot",
+        "--purpose",
+        "Test",
+        "--cwd",
+        ".",
+        "--provider",
+        "claude",
+    ];
+    let bot = run(&[&["bot", "register"][..], &bot].concat());
+    let prompt = format!("See @\"X\"{notes}");
+    run(&["bot", "run", &bot, "--prompt", &prompt, "--wait"]);
+    let work = chats.work(bot.parse().unwrap(), 1).unwrap();
+    assert_eq!(
+        (work[0].title.as_str(), printed.contains("[Ruca ")),
+        ("See @\"X\"", false)
+    );
 
     // Ended, it is refused.
     pane.stop().unwrap();
