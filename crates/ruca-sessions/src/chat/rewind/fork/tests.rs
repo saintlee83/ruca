@@ -1,7 +1,7 @@
 use super::*;
 use crate::chat::{
-    codex::Selection, completion::CompletionReader, files, options::Options,
-    rewind::tests::Fixture, titles::Change,
+    codex::Selection, completion::CompletionReader, files, options::Options, outputs::Output,
+    rewind::tests::Fixture, steps::Step, titles::Change,
 };
 use std::{fs, path::Path, process::Command};
 
@@ -329,6 +329,61 @@ fn a_fork_starts_after_the_last_clear_before_the_reply() -> io::Result<()> {
             .all(|t| !t.context_cleared)
     );
     assert_eq!(f.said(f.chats.fork(chat, two.0)?)?, ["two"]);
+    Ok(())
+}
+
+#[test]
+fn a_fork_shows_the_outputs_of_tools_also_once_the_chat_is_taken_back() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let mut last = 0;
+    for prompt in ["one", "two"] {
+        let turn = f.turn(chat, prompt, &[])?;
+        let all = Output {
+            start: prompt.into(),
+            ..Default::default()
+        };
+        let step = Step {
+            id: Some("a".into()),
+            output: Some("…".into()),
+            all: Some(all),
+            ..Default::default()
+        };
+        chats.store_steps(turn.1, &mut [step])?;
+        last = turn.0;
+    }
+    let shown = |chat: Uuid| -> io::Result<Vec<String>> {
+        let turns = chats.history(chat, None, 9)?;
+        assert!(turns.iter().all(|turn| turn.steps[0].whole));
+        let read = |turn: &crate::chat::Turn| {
+            let all = chats.tool_output(turn.session, "a")?;
+            Ok(all.map_or_else(|| "gone".into(), |all| all.start))
+        };
+        turns.iter().map(read).collect()
+    };
+    let kept = |table: &str| f.count(&format!("SELECT count(*) FROM {table}"));
+    let end = |chat: Uuid| Ok::<_, io::Error>(chats.history(chat, None, 1)?[0].number);
+    let back = |chat: Uuid| chats.rewind(&chats.review_rewind(chat, end(chat)?)?);
+    let fork = chats.fork(chat, last)?;
+    let again = chats.fork(fork, end(fork)?)?;
+    // They take their room once.
+    assert_eq!(kept("chat_tool_outputs"), 2);
+    for gone in [chat, fork] {
+        back(gone)?;
+        assert_eq!(shown(gone)?, ["one"]);
+        assert_eq!(shown(again)?, ["one", "two"]);
+    }
+    back(again)?;
+    assert_eq!(shown(again)?, ["one"]);
+    assert_eq!(
+        (kept("chat_tool_outputs"), kept("chat_fork_outputs")),
+        (1, 2)
+    );
+    // When newer ones took their room, all chats say so.
+    f.sql("DELETE FROM chat_tool_outputs", []);
+    for chat in [chat, fork, again] {
+        assert_eq!(shown(chat)?, ["gone"]);
+    }
     Ok(())
 }
 

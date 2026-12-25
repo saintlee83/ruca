@@ -351,6 +351,8 @@ impl Events {
             Some(json!({"type":kind,"sessionID":self.session,key:value}))
         };
         match event["type"].as_str()? {
+            // `run` keeps to itself that it waits before it asks the model again.
+            "session.status" => return line("session_status", "status", &told["status"]),
             "session.idle" => self.state.over.store(true, Ordering::Release),
             "permission.replied" if told["reply"] == "reject" => {
                 self.state.denied.store(true, Ordering::Release);

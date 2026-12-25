@@ -65,6 +65,7 @@ impl Chat {
             self.list.shrink_to_fit();
             self.files = None;
             self.edit_cards.release();
+            self.outputs = Default::default();
             self.updated = None;
         }
     }

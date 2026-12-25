@@ -98,6 +98,9 @@ const STAYS: &[(&str, &str)] = &[
     ("schedule_terminal_runs", "session"),
     // Empty once no turn runs, and kept up to date by its own triggers.
     ("chat_search_dirty", "turn"),
+    // Go with their turn by a trigger, which an earlier Ruca fires too.
+    ("chat_tool_outputs", "session"),
+    ("chat_fork_outputs", "session"),
     // Removed by hand, by its number.
     ("chat_context_clears", "after_turn"),
 ];

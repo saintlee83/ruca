@@ -63,6 +63,7 @@ const GOES: &[(&str, &str, &str)] = &[
     ("chat_steers", "session", TURNS),
     ("chat_steer_turns", "session", TURNS),
     ("chat_subagent_stops", "session", TURNS),
+    ("chat_turn_retries", "session", TURNS),
     ("chat_dock_cleared", "session", TURNS),
     ("chat_questions", "session", TURNS),
     ("chat_question_turns", "session", TURNS),
@@ -135,16 +136,19 @@ impl Rewind {
 
 /// Where the Claude started by `cmd` keeps its sessions.
 pub(super) fn claude_home(cmd: &Command, cwd: &Path) -> Option<PathBuf> {
-    let set = cmd
-        .get_envs()
-        .find(|(name, _)| *name == "CLAUDE_CONFIG_DIR");
+    folder(cmd, cwd, "CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The folder that `variable` names for the agent started by `cmd`, or else `usual` in the home.
+pub(super) fn folder(cmd: &Command, cwd: &Path, variable: &str, usual: &str) -> Option<PathBuf> {
+    let set = cmd.get_envs().find(|(name, _)| *name == variable);
     let dir = match set {
         Some((_, value)) => value.map(OsString::from),
-        None => env::var_os("CLAUDE_CONFIG_DIR"),
+        None => env::var_os(variable),
     };
     match dir.filter(|dir| !dir.is_empty()) {
         Some(dir) => Some(cwd.join(dir)),
-        None => Some(dirs::home_dir()?.join(".claude")),
+        None => Some(dirs::home_dir()?.join(usual)),
     }
 }
 

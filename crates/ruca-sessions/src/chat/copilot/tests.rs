@@ -267,3 +267,24 @@ fn tool_calls_become_steps_with_their_result_and_files() {
         [("Edited", "one.rs", true), ("Edited", "two.rs", true)]
     );
 }
+
+#[test]
+fn a_command_s_output_is_the_one_for_people_where_that_has_more() {
+    let output = |raw: Value| {
+        let mut steps = vec![];
+        let update =
+            json!({"toolCallId":"a","kind":"execute","status":"completed","rawOutput":raw});
+        tool(&mut steps, &update, 1);
+        steps.remove(0).output.unwrap()
+    };
+    let exit = json!([{"type":"shell_exit","exitCode":1}]);
+    let whole = output(
+        json!({"content":"the end\n<shellId: 0 completed with exit code 1>",
+        "detailedContent":"the start\nmore than the model got\nthe end\n<shellId: 0 completed with exit code 1>",
+        "contents":exit}),
+    );
+    assert_eq!(whole, "the start\nmore than the model got\nthe end");
+    // Of other tools it is a diff.
+    let read = json!({"content":"1. one","detailedContent":"diff --git a/a b/a\n+one"});
+    assert_eq!(output(read), "1. one");
+}
