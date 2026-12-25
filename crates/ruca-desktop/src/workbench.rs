@@ -39,6 +39,7 @@ use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
@@ -240,6 +241,16 @@ fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
 
 /// Orca's warning on the empty main area that a tool it needs is missing; says whether it
 /// was dismissed.
+/// Whether a program is where the login shell looks, and starts.
+pub(crate) fn runs(program: &str) -> bool {
+    crate::settings::tool(program).is_some_and(|path| {
+        std::process::Command::new(path)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    })
+}
+
 fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
     let p = theme::palette(ui.ctx());
     let mut dismissed = false;
@@ -1135,18 +1146,25 @@ impl Desktop {
         }
     }
 
+    /// Whether Git and the GitHub CLI run. Neither is called missing before that is known.
+    fn tools_run(&mut self, ctx: &egui::Context) -> [bool; 2] {
+        use ruca_sessions::chat::shell_env::{Status, status};
+        if let Some(found) = self.trying_tools.as_ref().and_then(Job::poll) {
+            self.trying_tools = None;
+            self.tools_run = Some(found.unwrap_or([true; 2]));
+        }
+        // The login shell first says where to look, and then repaints.
+        if self.tools_run.is_none() && self.trying_tools.is_none() && status() != Status::Reading {
+            self.trying_tools = Some(Job::start(ctx, || Ok(["git", "gh"].map(runs))));
+        }
+        self.tools_run.unwrap_or([true; 2])
+    }
+
     /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
     /// Git is missing.
     fn landing(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        let runs = |program: &str| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
-        };
-        let git = *self.git_present.get_or_insert_with(|| runs("git"));
-        let gh = *self.gh_present.get_or_insert_with(|| runs("gh"));
+        let [git, gh] = self.tools_run(ui.ctx());
         ui.add_space((ui.available_height() * 0.28).max(24.0));
         ui.vertical_centered(|ui| {
             ui.add(
@@ -4653,6 +4671,26 @@ mod tests {
             Some(page)
         );
         assert_eq!(web_url("/local/path"), None);
+    }
+
+    #[test]
+    fn the_landing_warns_of_a_missing_tool_only_once_it_has_looked() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().join("state")))?;
+        assert_eq!(app.tools_run(&egui::Context::default()), [true; 2]);
+        assert!(
+            app.trying_tools.take().is_some(),
+            "it looks in the background"
+        );
+        app.tools_run = Some([true, false]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        h.run_steps(3);
+        h.get_by_label("GitHub CLI is not installed");
+        assert!(h.query_by_label("Git is not installed").is_none());
+        Ok(())
     }
 
     #[cfg(unix)]

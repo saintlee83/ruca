@@ -99,12 +99,21 @@ pub fn labelled<R>(ui: &mut Ui, label: egui::Id, draw: impl FnOnce(&mut Ui) -> R
             .collect()
     });
     for id in nameless {
-        ctx.accesskit_node_builder(id, |node| {
-            node.clear_label();
-            node.push_labelled_by(egui::accesskit::NodeId(label.value()));
-        });
+        ctx.accesskit_node_builder(id, |node| name_from(node, label));
     }
     drawn
+}
+
+/// `labelled_by` for a combo box, whose own empty name would win over it.
+pub fn label_combo(combo: &Response, label: Id) {
+    combo
+        .ctx
+        .accesskit_node_builder(combo.id, |node| name_from(node, label));
+}
+
+fn name_from(node: &mut egui::accesskit::Node, label: Id) {
+    node.clear_label();
+    node.push_labelled_by(egui::accesskit::NodeId(label.value()));
 }
 
 /// A region frame with no margin: bars and lists own their padding.
@@ -266,6 +275,7 @@ pub fn resize_key(
     steps: [f32; 2],
     range: std::ops::RangeInclusive<f32>,
 ) -> Option<f32> {
+    crate::focus::takes_keys(handle);
     ctx.accesskit_node_builder(handle.id, |node| {
         node.set_role(egui::accesskit::Role::Splitter);
         node.set_label(label);

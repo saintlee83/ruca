@@ -72,6 +72,7 @@ fn split_marking_folds_both_sides_and_tree_navigation_keeps_the_check() {
 #[test]
 fn a_single_section_keeps_its_header_and_display_modes_share_both_flags() {
     let mut h = window(A, true);
+    assert_eq!(crate::focus::tests::nameless(&h), [""; 0]);
     click(&mut h, "Mark one as viewed");
     visible(&h, "one", false);
     h.state_mut().split = false;
