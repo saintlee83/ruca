@@ -698,6 +698,7 @@ impl DiffView {
             ));
         }
         self.fit_pictures(ui.available_width());
+        self.pictures.enlarge(ui.ctx());
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
                 self.show_sides(ui, p, active)

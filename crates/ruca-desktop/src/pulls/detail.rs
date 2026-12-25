@@ -78,7 +78,9 @@ impl Detail {
             updated.runs = self.runs.again();
         }
         updated.files = if same_revision {
-            self.files
+            let mut files = self.files;
+            files.reread_pictures();
+            files
         } else {
             self.files.for_new_revision()
         };

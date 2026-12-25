@@ -9,6 +9,7 @@ use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::Changes;
+use ruca_workspace::comparison::file::Source;
 use ruca_workspace::index::{GitInspect, inspect_git};
 use std::path::{Path, PathBuf};
 
@@ -275,10 +276,12 @@ impl History {
             match reply {
                 Ok(Reply::List(rows)) => self.rows = rows,
                 Ok(Reply::Diff(id, patch)) => {
+                    let mut view = DiffView::new(patch.text);
+                    view.compare_pictures(&self.path, &Source::Commit(id.clone()));
                     self.patch = Some(Patch {
                         id,
                         truncated: patch.truncated,
-                        view: DiffView::new(patch.text),
+                        view,
                     });
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -495,6 +498,9 @@ impl History {
         self.explain.take()
     }
 }
+
+#[cfg(test)]
+mod picture_tests;
 
 #[cfg(test)]
 mod tests {

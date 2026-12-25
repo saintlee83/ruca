@@ -1,11 +1,17 @@
 //! Orca's Original beside Modified in the place of Git's "Binary files differ". The patch's
 //! own object IDs name what is read, so a picture never shows another version than its line.
 use super::{DiffView, Line};
-use crate::{job::Job, theme};
+use crate::{
+    controls,
+    icons::{self, Icon},
+    job::Job,
+    theme,
+    workbench::picture::{View, zoom_bar, zoom_step},
+};
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Rect, Sense, TextFormat, Ui, Vec2, WidgetInfo,
     WidgetType,
-    load::{SizeHint, TexturePoll},
+    load::{SizeHint, SizedTexture, TexturePoll},
     pos2,
     text::LayoutJob,
     vec2,
@@ -56,6 +62,8 @@ struct Pane {
     /// Kept while the picture is out of view, so what is below it stays in its place.
     size: Option<Vec2>,
     drawn: bool,
+    /// Shown over the window, zoomed and moved like this.
+    large: Option<View>,
 }
 
 struct Picture {
@@ -100,6 +108,7 @@ impl Pane {
             stale: false,
             size: None,
             drawn: false,
+            large: None,
         }
     }
 
@@ -128,8 +137,8 @@ impl Pane {
         &mut self,
         ctx: &Context,
         reads: &Arc<()>,
+        (worktree, submodule): (&Path, Option<&str>),
         path: &str,
-        read: impl FnOnce(&Side) -> io::Result<Vec<u8>> + Send + 'static,
     ) {
         let Some(side) = &self.side else { return };
         if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
@@ -159,10 +168,29 @@ impl Pane {
             }
             self.stale = false;
             let (side, turn) = (side.clone(), reads.clone());
+            let (root, module) = (worktree.to_owned(), submodule.map(str::to_owned));
+            let path = path.to_owned();
             self.reading = Some(Job::start(ctx, move || {
                 let _turn = turn;
-                read(&side).map(Arc::from)
+                picture::read(&root, module.as_deref(), &side, &path).map(Arc::from)
             }));
+        }
+    }
+
+    /// The decoded picture, or what to say in its place.
+    fn texture(&self, ctx: &Context) -> Result<SizedTexture, String> {
+        let options = egui::TextureOptions::LINEAR;
+        match &self.loaded {
+            _ if self.side.is_none() => Err("No preview".to_owned()),
+            None => Err("Loading preview…".to_owned()),
+            Some(Err(error)) => Err(format!("Failed to load file preview\n{error}")),
+            Some(Ok(shown)) => {
+                match ctx.try_load_texture(&shown.uri, options, SizeHint::default()) {
+                    Ok(TexturePoll::Ready { texture }) => Ok(texture),
+                    Ok(TexturePoll::Pending { .. }) => Err("Loading preview…".to_owned()),
+                    Err(error) => Err(format!("Failed to load file preview\n{error}")),
+                }
+            }
         }
     }
 
@@ -179,44 +207,28 @@ impl Pane {
         );
         let foot = if self.side.is_some() { FOOT } else { 0.0 };
         let body = Rect::from_min_max(rect.min + vec2(0.0, LABEL), rect.max - vec2(0.0, foot));
-        let mut texture = None;
-        let message = match &self.loaded {
-            _ if self.side.is_none() => "No preview".to_owned(),
-            None => "Loading preview…".to_owned(),
-            Some(Err(error)) => format!("Failed to load file preview\n{error}"),
-            Some(Ok(shown)) => {
-                let options = egui::TextureOptions::LINEAR;
-                match ui
-                    .ctx()
-                    .try_load_texture(&shown.uri, options, SizeHint::default())
-                {
-                    Ok(TexturePoll::Ready { texture: ready }) => {
-                        if self.size.replace(ready.size) != Some(ready.size) {
-                            ui.ctx().request_repaint();
-                        }
-                        painter.text(
-                            pos2(rect.left() + 12.0, rect.bottom() - FOOT / 2.0),
-                            Align2::LEFT_CENTER,
-                            format!(
-                                "{} × {}   {:.1} KiB",
-                                ready.size.x,
-                                ready.size.y,
-                                shown.bytes.len() as f32 / 1024.0
-                            ),
-                            theme::sans(12.0),
-                            p.muted_foreground,
-                        );
-                        texture = Some(ready.id);
-                        format!("{} × {}", ready.size.x, ready.size.y)
-                    }
-                    Ok(TexturePoll::Pending { .. }) => "Loading preview…".to_owned(),
-                    Err(error) => format!("Failed to load file preview\n{error}"),
+        let texture = self.texture(ui.ctx());
+        let message = match (&texture, &self.loaded) {
+            (Ok(ready), Some(Ok(shown))) => {
+                if self.size.replace(ready.size) != Some(ready.size) {
+                    ui.ctx().request_repaint();
                 }
+                let size = format!("{} × {}", ready.size.x, ready.size.y);
+                painter.text(
+                    pos2(rect.left() + 12.0, rect.bottom() - FOOT / 2.0),
+                    Align2::LEFT_CENTER,
+                    format!("{size}   {:.1} KiB", shown.bytes.len() as f32 / 1024.0),
+                    theme::sans(12.0),
+                    p.muted_foreground,
+                );
+                size
             }
+            (Err(message), _) => message.clone(),
+            _ => String::new(),
         };
-        if let (Some(texture), Some(size)) = (texture, self.scaled(rect.width(), most)) {
+        if let (Ok(texture), Some(size)) = (&texture, self.scaled(rect.width(), most)) {
             painter.image(
-                texture,
+                texture.id,
                 Rect::from_center_size(body.center(), size),
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -237,6 +249,105 @@ impl Pane {
             let label = format!("{} {path}: {message}", self.label);
             WidgetInfo::labeled(WidgetType::Image, true, label)
         });
+        let Ok(texture) = texture else { return };
+        // Orca's button: seen with the pointer over the picture, or the keyboard on it.
+        let spot = Rect::from_min_size(
+            pos2(rect.right() - 32.0, body.top() + 8.0),
+            Vec2::splat(24.0),
+        );
+        let id = ui.id().with(("expand-picture", path, self.label));
+        let expand = ui.interact(spot, id, Sense::click());
+        expand.widget_info(|| {
+            let label = format!("Expand image: {path}, {}", self.label);
+            WidgetInfo::labeled(WidgetType::Button, true, label)
+        });
+        if ui.rect_contains_pointer(rect) || expand.has_focus() {
+            let hot = expand.hovered() || expand.has_focus();
+            painter.rect_filled(spot, 6.0, p.background.gamma_multiply(0.8));
+            let ink = if hot {
+                p.foreground
+            } else {
+                p.muted_foreground
+            };
+            icons::paint(&painter, spot.shrink(5.0), Icon::named("Maximize2"), ink);
+        }
+        if expand.on_hover_text("Expand image").clicked() {
+            self.large = Some(View::new(texture.size));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Draws the picture over the window. True once it is closed.
+    fn enlarge(&mut self, ctx: &Context, path: &str) -> bool {
+        let Some(mut view) = self.large else {
+            return false;
+        };
+        let p = theme::palette(ctx);
+        let texture = self.texture(ctx);
+        let step = zoom_step(ctx);
+        let room = ctx.screen_rect().size();
+        let title = format!("{} {path}", self.label);
+        let modal = egui::Modal::new(egui::Id::new("diff-picture-large"))
+            .frame(controls::dialog_frame(ctx).inner_margin(14))
+            .show(ctx, |ui| {
+                ui.set_width((room.x - 54.0).max(220.0));
+                let close = controls::strip(ui, 28.0, 0.0, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = "Close preview";
+                        let tip = "Close preview (Esc)";
+                        let close = controls::small_icon_button_tip(ui, Icon::Close, label, tip);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&title).truncate())
+                                .on_hover_text(&title);
+                        });
+                        close.clicked()
+                    })
+                    .inner
+                });
+                let size = vec2(ui.available_width(), (room.y - 150.0).max(80.0));
+                let (area, canvas) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                let painter = ui.painter_at(area);
+                painter.rect_filled(area, 6.0, p.muted_foreground.gamma_multiply(0.08));
+                let message = match &texture {
+                    Ok(texture) => format!("{} × {}", texture.size.x, texture.size.y),
+                    Err(message) => message.clone(),
+                };
+                canvas.widget_info(|| {
+                    let label = format!("Image preview: {title}, {message}");
+                    WidgetInfo::labeled(WidgetType::Image, true, label)
+                });
+                if let Ok(texture) = &texture
+                    && view.size != texture.size
+                {
+                    view = View::new(texture.size);
+                }
+                let fit = view.fit_scale(area, false);
+                view.contain(area, fit);
+                if texture.is_ok() {
+                    if let Some(step) = step {
+                        view.step(area, fit, step == 0.0, step as i32);
+                    }
+                    view.interact(&canvas, fit);
+                }
+                ui.horizontal(|ui| {
+                    zoom_bar(ui, &mut view, area, fit, texture.is_ok());
+                    if texture.is_ok() {
+                        ui.weak(&message);
+                    }
+                });
+                if let Ok(texture) = &texture {
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    painter.image(texture.id, view.rect(area, fit), uv, Color32::WHITE);
+                } else {
+                    let ink = p.muted_foreground;
+                    let text = painter.layout(message, theme::sans(13.0), ink, area.width());
+                    let at = Align2::CENTER_CENTER.align_size_within_rect(text.size(), area);
+                    painter.galley(at.min, text, ink);
+                }
+                close
+            });
+        self.large = Some(view);
+        modal.inner || modal.should_close()
     }
 }
 
@@ -247,6 +358,21 @@ impl Pictures {
 
     pub fn lines(&self) -> impl Iterator<Item = &usize> {
         self.list.keys()
+    }
+
+    /// The picture chosen to be seen large, also when its line has gone out of view.
+    pub fn enlarge(&mut self, ctx: &Context) {
+        let chosen = self.list.values_mut().find_map(|picture| {
+            let pane = picture.panes.iter_mut().find(|pane| pane.large.is_some())?;
+            Some((picture.path.as_str(), pane))
+        });
+        let Some((path, pane)) = chosen else { return };
+        pane.drawn = true;
+        let place = (self.worktree.as_path(), self.submodule.as_deref());
+        pane.poll(ctx, &self.reads, place, path);
+        if pane.enlarge(ctx, path) {
+            pane.large = None;
+        }
     }
 
     /// Draws the picture on `line` over the room its row left, as far as it is in view.
@@ -281,11 +407,8 @@ impl Pictures {
                 continue;
             }
             pane.drawn = true;
-            let (root, module) = (self.worktree.clone(), self.submodule.clone());
-            let path = picture.path.clone();
-            pane.poll(ui.ctx(), &self.reads, &picture.path, move |side| {
-                picture::read(&root, module.as_deref(), side, &path)
-            });
+            let place = (self.worktree.as_path(), self.submodule.as_deref());
+            pane.poll(ui.ctx(), &self.reads, place, &picture.path);
             pane.show(ui, rect, most, &picture.path);
         }
     }
@@ -296,6 +419,25 @@ fn column(width: f32, columns: usize) -> f32 {
 }
 
 impl DiffView {
+    /// The two versions of one picture for which there is no patch.
+    pub(crate) fn of_picture(worktree: &Path, path: &str, [old, new]: [Option<Side>; 2]) -> Self {
+        let mut view = Self::new("Binary files differ\n".to_owned());
+        view.file_tab = true;
+        let picture = Picture {
+            path: path.to_owned(),
+            ids: String::new(),
+            panes: vec![Pane::new("Original", old), Pane::new("Modified", new)],
+            height: 0.0,
+            most: TAB_HEIGHT,
+        };
+        view.pictures = Pictures {
+            worktree: worktree.to_owned(),
+            list: [(0, picture)].into(),
+            ..Default::default()
+        };
+        view
+    }
+
     /// Shows the changed pictures of this patch, which compares what `source` says.
     pub(crate) fn compare_pictures(&mut self, worktree: &Path, source: &Source) {
         let mut submodule = None;
@@ -398,6 +540,9 @@ impl DiffView {
             } else {
                 for (pane, before) in picture.panes.iter_mut().zip(&before.panes) {
                     pane.size = before.size;
+                    if pane.label == before.label && pane.side.is_some() {
+                        pane.large = before.large;
+                    }
                 }
             }
         }

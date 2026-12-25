@@ -108,6 +108,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                 "--no-show-signature",
                 "--format=fuller",
                 "--patch",
+                "--full-index",
             ])
             .arg(format!("{commit}^{{commit}}"));
             path
