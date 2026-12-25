@@ -305,7 +305,12 @@ mod tests {
         let (mut app, other) = app(root.path())?;
         let ctx = egui::Context::default();
         let (open, workspaces) = (app.project.clone().unwrap(), app.workspaces.clone());
-        let late = || Job::start(&ctx, || Ok((vec![row(Path::new("late"))], vec![])));
+        // With the open workspace in it, so that nothing but the guard keeps it out.
+        let rows = [workspaces.clone(), vec![row(Path::new("late"))]].concat();
+        let late = || {
+            let rows = rows.clone();
+            Job::start(&ctx, || Ok((rows, vec![])))
+        };
         app.rows_job = Some((other, late()));
         settle(&mut app, &ctx);
         assert_eq!(app.workspaces, workspaces);
