@@ -821,6 +821,8 @@ fn env_name(name: &str) -> bool {
 }
 
 struct Creation {
+    /// Workspaces open here whose folder was gone when this began.
+    gone: Vec<PathBuf>,
     opening: creation::Opening,
     project: Project,
     branch: String,
@@ -1682,6 +1684,7 @@ impl Desktop {
         let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
+        let mut unknown = Vec::new();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1787,6 +1790,7 @@ impl Desktop {
                 }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
+                SavedTab::Unknown(_) => unknown.push((index, index < saved.pinned, tab)),
             }
             front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
@@ -1887,6 +1891,12 @@ impl Desktop {
                 strip.titles.insert(tab.key(), title);
             }
         }
+        if !unknown.is_empty() {
+            // One of these names may be theirs.
+            strip.titles.extend(titles);
+        }
+        strip.unknown = unknown;
+        strip.newer = saved.newer;
         let asleep = saved.asleep && strip.terminals().next().is_none();
         strip.asleep = asleep;
         strip.browser_pages = browser_pages;
@@ -2092,6 +2102,7 @@ impl Desktop {
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
+                newer: tabs.newer.clone(),
                 ..Default::default()
             };
             let mut front_saved = false;
@@ -2161,10 +2172,24 @@ impl Desktop {
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
             }
+            for (at, pinned, tab) in &tabs.unknown {
+                saved.keep_unknown(*at, *pinned, tab.clone());
+            }
             workspaces.insert(key.to_owned(), saved);
         }
-        // Panes of workspaces not opened in this run keep the names they had.
+        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
+        // is gone, unless a tab this version cannot read has it.
+        let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
+        let mut unsure = false;
+        for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
+            match tab {
+                SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Unknown(_) => unsure = true,
+                _ => {}
+            }
+        }
         let mut pane_names = self.saved.pane_names.clone();
+        pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
         for terminal in strips.flat_map(|split| split.leaves()) {
             match &terminal.name {
