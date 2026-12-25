@@ -169,7 +169,7 @@ mod tests {
         let settle = |chat: &mut Chat, fails: bool| {
             chat.pending = Some(Pending {
                 conversation: None,
-                typed: true,
+                typed: Some(String::new()),
                 reply: None,
                 request: Job::start(&ctx, move || {
                     if fails {
