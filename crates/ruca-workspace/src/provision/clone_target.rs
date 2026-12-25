@@ -1,4 +1,4 @@
-use super::{Occupancy, clone_source, occupancy, resolved_target, saved_clone};
+use super::{INTERRUPTED, Occupancy, clone_source, occupancy, resolved_target, saved_clone};
 use crate::{Project, ProjectKind, Store, invalid};
 use serde::Serialize;
 use std::{
@@ -145,6 +145,7 @@ impl Store {
             &destination.path,
             ProjectKind::Git,
             Some(destination.source),
+            &INTERRUPTED,
         )
     }
 

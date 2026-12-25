@@ -208,6 +208,18 @@ fn an_agent_started_by_hand_is_shown_as_a_chat_and_back() -> io::Result<()> {
     assert!(can_send(&h));
     shell.reads(&mut h, "Tested.");
 
+    // Another window's message was held back, not the one the agent got from here.
+    let refuse = |refused: bool| {
+        shell
+            .db
+            .execute("UPDATE typed_line SET refused=?", [refused])
+            .unwrap();
+    };
+    refuse(true);
+    h.run_steps(3);
+    assert_eq!(shell.view(&mut h).draft, "And again");
+    refuse(false);
+
     // Another conversation is not the one shown.
     let other = Uuid::new_v4();
     shell.says(&mut h, "claude", "done", other);
@@ -217,6 +229,16 @@ fn an_agent_started_by_hand_is_shown_as_a_chat_and_back() -> io::Result<()> {
     click(&mut h, "Continue in terminal");
     assert!(!shell.pane(&mut h).chat_visible());
     click(&mut h, "Continue in chat");
+    assert_eq!(shell.view(&mut h).draft, "And again");
+
+    // Held back while the terminal is shown, it comes back in the chat of the next conversation.
+    click(&mut h, "Send");
+    click(&mut h, "Continue in terminal");
+    shell.db.execute("DELETE FROM input", []).unwrap();
+    refuse(true);
+    shell.says(&mut h, "claude", "done", other);
+    click(&mut h, "Continue in chat");
+    h.run_steps(3);
     assert_eq!(shell.view(&mut h).draft, "And again");
 
     // The agent is gone and the shell reads the terminal.

@@ -139,6 +139,41 @@ fn text(h: &mut Window, input: &str) {
 }
 
 #[test]
+fn a_pane_is_renamed_from_its_title_by_keyboard_but_not_by_one_click() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let fixture = Fixture::new(&app, &path)?;
+    let pane = fixture.terminal(&app, "Agent")?;
+    let tabs = Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0);
+    app.benches.insert(path, tabs);
+    let mut h = paint(app);
+    let focus = |h: &mut Window| {
+        h.get_by_label("Rename pane Agent").focus();
+        h.run_steps(2);
+    };
+    focus(&mut h);
+    let pos = h.get_by_label("Rename pane Agent").rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(2);
+    assert!(fixture.pane(&h).naming.is_none());
+    focus(&mut h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(fixture.pane(&h).naming.as_deref(), Some("Agent"));
+    Ok(())
+}
+
+#[test]
 fn only_a_followed_notification_returns_a_scrolled_terminal_and_its_chat_to_the_end()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;

@@ -54,14 +54,17 @@ fn priority(frame: &Value) -> bool {
 
 fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
-    output
-        .by_ref()
-        .take((FRAME_LIMIT + 1) as u64)
-        .read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Err(invalid(
-            "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
-        ));
+    while !wire::event(&line) {
+        line.clear();
+        output
+            .by_ref()
+            .take((FRAME_LIMIT + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            return Err(invalid(
+                "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
+            ));
+        }
     }
     if line.len() > FRAME_LIMIT {
         return Err(invalid("Gemini ACP frame exceeds 32 MiB"));
@@ -416,4 +419,12 @@ fn check_session(update: &Value, thread: &str) -> io::Result<()> {
         return Err(invalid("Gemini ACP event has a different session ID"));
     }
     Ok(())
+}
+
+#[test]
+fn a_line_that_is_no_frame_is_passed_over() {
+    let mut output =
+        &b"Loaded cached credentials.\n\n{ a: 1 }\n{\"jsonrpc\":\"2.0\",\"id\":1}\n"[..];
+    assert_eq!(read_frame(&mut output).unwrap()["id"], 1);
+    assert!(read_frame(&mut output).is_err());
 }

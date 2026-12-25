@@ -58,7 +58,7 @@ mod tests {
     use ruca_sessions::Uuid;
     use std::io;
 
-    const LABEL: &str = "Open page in default browser";
+    const LABEL: &str = "Open Page In Default Browser";
 
     #[test]
     fn sidebar_opens_only_the_current_groups_submitted_url_without_replacing_its_draft()

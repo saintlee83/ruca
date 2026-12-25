@@ -69,13 +69,13 @@ struct Claim {
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=24 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=25 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
               'chat_plans','chat_steers','chat_mcp_servers','chat_rewinds','chat_subagent_stops',
               'bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
-              'chat_dock_cleared','schedule_terminal_runs','schedule_terminal_sessions',
+              'chat_dock_cleared','run_chats','schedule_terminal_runs','schedule_terminal_sessions',
               'turns_finished')",
             [],
             |r| r.get(0),
@@ -454,8 +454,8 @@ impl Chats {
         Ok(match state {
             Some(s) => matches!(s.as_str(), "queued" | "running"),
             None => {
-                error.is_none()
-                    && at.saturating_sub(created) < self.start_wait(&id, own_worktree)?
+                // Either way, as the clock can have moved back.
+                error.is_none() && at.abs_diff(created) < self.start_wait(&id, own_worktree)?
             }
         })
     }
@@ -540,10 +540,16 @@ impl Chats {
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active
     /// or the slot was past its missed-run grace. A run with a precheck appears twice: when that starts, and when the agent does.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        // First, for the room it makes. What goes wrong there holds nothing back and is told once.
+        let closed = self.close_finished_terminals();
         let mut events = self.dispatch_slots(worker, true)?;
-        self.close_finished_terminals()?;
         if self.scheduler_status()?.is_none() {
             events.extend(self.dispatch_pending_events(worker)?);
+        }
+        match closed {
+            // The caller goes on with what this pass began, such as a precheck.
+            Err(e) if !events.is_empty() => eprintln!("ruca-session scheduler: {e}"),
+            closed => closed?,
         }
         Ok(events)
     }

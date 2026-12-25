@@ -327,6 +327,14 @@ fn jump_opens_one_pinned_home_keeps_the_same_draft_and_survives_restart() -> io:
     app.request_bot(Visit::home(one, a.canonicalize()?));
     h.run_steps(4);
     assert_eq!(h.state().conversations[&chat].composer(), "draft");
+    // A bot's chat with its composer, and the panels beside it.
+    h.state_mut().right_sidebar_open = true;
+    use crate::right_sidebar::Activity;
+    for activity in [Activity::BotHome, Activity::BotChats] {
+        h.state_mut().activity = activity;
+        h.run_steps(4);
+        assert_eq!(crate::focus::tests::nameless(&h), [""; 0]);
+    }
     let tabs = &h.state().benches[&a];
     assert_eq!(tabs.list.len(), 1);
     assert_eq!(tabs.title(tabs.front), "Zebra · Home Chat");
@@ -776,6 +784,7 @@ fn skipping_the_first_bot_card_keeps_the_header_and_the_installed_agent_choice()
     h.get_by_label("Code reviewer").click();
     h.run_steps(3);
     h.get_by_label("Bot agent · Gemini");
+    assert_eq!(crate::focus::tests::nameless(&h), [""; 0]);
     pressed(&mut h, "Cancel");
     assert!(h.state().new_bot.is_none());
     assert!(h.state().sessions.chats()?.bots()?.is_empty());

@@ -3,8 +3,25 @@
 //! byte. Feed all other bytes to the regular parser unchanged.
 use alloc::{borrow::Cow, vec::Vec};
 
+/// How much of a clipboard write (OSC 52) is kept, its number and separators
+/// included. One that reaches it was cut.
+pub(crate) const MAX_COPY: usize = 1024 * 1024;
+/// The same for every other OSC, as vte does without std.
+const MAX_OSC: usize = 1024;
+
+/// Finds the ends of OSC strings, and bounds what vte collects of one: a
+/// program may never end it.
 #[derive(Default)]
-pub(crate) enum Boundaries {
+pub(crate) struct Boundaries {
+    state: State,
+    /// The length of the string so far, without controls, which vte skips.
+    len: usize,
+    /// Whether the string starts as a clipboard write.
+    copy: bool,
+}
+
+#[derive(Default)]
+enum State {
     #[default]
     Ground,
     Escape,
@@ -16,76 +33,106 @@ pub(crate) enum Boundaries {
 }
 
 impl Boundaries {
+    /// Counts a byte of a string. False when it is over the limit.
+    fn fits(&mut self, b: u8) -> bool {
+        if let Some(c) = b"52;".get(self.len) {
+            self.copy = b == *c && (self.len == 0 || self.copy);
+        }
+        self.len += 1;
+        self.len <= if self.copy { MAX_COPY } else { MAX_OSC }
+    }
+
     pub(crate) fn feed<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
         if bytes.is_empty()
-            || (matches!(self, Self::Ground) && !bytes.contains(&0x1b))
+            || (matches!(self.state, State::Ground) && !bytes.contains(&0x1b))
         {
             return Cow::Borrowed(bytes);
         }
         let mut out = Vec::new();
         let mut start = 0;
         let mut end = bytes.len();
-        if matches!(self, Self::Lead) {
+        if matches!(self.state, State::Lead) {
             if bytes[0] == 0x9c {
                 out.extend_from_slice(b"\x1b\\");
-                *self = Self::Ground;
+                self.state = State::Ground;
                 start = 1;
             } else {
-                out.push(0xc2);
-                *self = Self::Continuations(1);
+                if self.fits(0xc2) {
+                    out.push(0xc2);
+                }
+                self.state = State::Continuations(1);
             }
         }
         let mut i = start;
         while i < end {
             let b = bytes[i];
             i += 1;
-            match self {
-                Self::Ground => {
+            match &mut self.state {
+                State::Ground => {
                     if b == 0x1b {
-                        *self = Self::Escape;
+                        self.state = State::Escape;
                     }
                     continue;
                 }
-                Self::Escape => {
+                State::Escape => {
                     // As in vte's Escape state, C0 controls do not
                     // consume the introducer except CAN and SUB.
                     match b {
-                        b']' => *self = Self::String,
-                        0x18 | 0x1a | 0x20..=0x7e => *self = Self::Ground,
+                        b']' => {
+                            *self = Self {
+                                state: State::String,
+                                ..Self::default()
+                            }
+                        }
+                        0x18 | 0x1a | 0x20..=0x7e => {
+                            self.state = State::Ground;
+                        }
                         _ => {}
                     }
                     continue;
                 }
-                Self::Continuations(left) if b & 0xc0 == 0x80 => {
+                State::Continuations(left) if b & 0xc0 == 0x80 => {
                     *left -= 1;
                     if *left == 0 {
-                        *self = Self::String;
+                        self.state = State::String;
                     }
-                    continue;
                 }
-                _ => {}
+                _ => {
+                    self.state = match b {
+                        0x07 | 0x18 | 0x1a => State::Ground,
+                        0x1b => State::Escape,
+                        0xc2 if i == end => {
+                            end -= 1;
+                            State::Lead
+                        }
+                        0x9c | 0xc2
+                            if b == 0x9c || bytes.get(i) == Some(&0x9c) =>
+                        {
+                            out.extend_from_slice(&bytes[start..i - 1]);
+                            out.extend_from_slice(b"\x1b\\");
+                            i += usize::from(b == 0xc2);
+                            start = i;
+                            State::Ground
+                        }
+                        0xc2..=0xdf => State::Continuations(1),
+                        0xe0..=0xef => State::Continuations(2),
+                        0xf0..=0xf4 => State::Continuations(3),
+                        _ => State::String,
+                    };
+                    if !matches!(
+                        self.state,
+                        State::String | State::Continuations(_)
+                    ) {
+                        continue;
+                    }
+                }
             }
-            *self = match b {
-                0x07 | 0x18 | 0x1a => Self::Ground,
-                0x1b => Self::Escape,
-                0xc2 if i == end => {
-                    end -= 1;
-                    Self::Lead
-                }
-                0x9c | 0xc2 if b == 0x9c || bytes.get(i) == Some(&0x9c) => {
-                    out.extend_from_slice(&bytes[start..i - 1]);
-                    out.extend_from_slice(b"\x1b\\");
-                    i += usize::from(b == 0xc2);
-                    start = i;
-                    Self::Ground
-                }
-                0xc2..=0xdf => Self::Continuations(1),
-                0xe0..=0xef => Self::Continuations(2),
-                0xf0..=0xf4 => Self::Continuations(3),
-                _ => Self::String,
-            };
+            if b >= 0x20 && !self.fits(b) {
+                out.extend_from_slice(&bytes[start..i - 1]);
+                start = i;
+            }
         }
-        if out.is_empty() {
+        if out.is_empty() && start == 0 {
             Cow::Borrowed(&bytes[..end])
         } else {
             out.extend_from_slice(&bytes[start..end]);
@@ -103,7 +150,7 @@ pub fn normalize_osc_terminators(bytes: &[u8]) -> Cow<'_, [u8]> {
     }
     let mut boundaries = Boundaries::default();
     let mut result = boundaries.feed(bytes);
-    if matches!(boundaries, Boundaries::Lead) {
+    if matches!(boundaries.state, State::Lead) {
         result.to_mut().push(0xc2);
     }
     result

@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::{OWNER_STOPPED, WORKER_DIED};
 
 #[derive(Debug)]
 struct KeptOpen;
@@ -52,7 +53,7 @@ impl Runs<'_> {
         if b.turn_state == "queued" {
             self.db()
                 .execute(
-                    "UPDATE turns SET state='canceled',error='Worker stopped before launch'
+                    "UPDATE turns SET state='canceled',error='Worker stopped by owner before launch'
                  WHERE session=? AND chat=? AND state='queued'",
                     params![b.session, b.chat],
                 )
@@ -67,14 +68,36 @@ impl Runs<'_> {
             .store
             .open(b.session.parse().map_err(io::Error::other)?)?;
         let info = session.info()?;
-        let dir = crate::control::open_directory(&self.cwd)?;
-        if info.cwd != self.cwd
-            || info.title != b.provider
-            || !matches!(session.activity_binding(&dir)?, Some((false, _)))
-        {
+        if info.cwd != self.cwd || info.title != b.provider {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(Some((task, session)))
+        let interactive = match crate::control::open_directory(&self.cwd) {
+            Ok(dir) => session
+                .activity_binding(&dir)?
+                .map(|(terminal, _)| terminal),
+            // The folder is gone, so nothing can stand in for the one the session recorded.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => session
+                .db
+                .query_row("SELECT interactive FROM workspace_activity", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(db_err)?,
+            Err(e) => return Err(e),
+        };
+        match interactive {
+            Some(false) => Ok(Some((task, session))),
+            Some(true) => Err(io::ErrorKind::PermissionDenied.into()),
+            None => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is not the folder this worker started in, so nothing was stopped. \
+                     Stop the worker with `ruca-session chat cancel {}`, then repeat this.",
+                    self.cwd.display(),
+                    b.chat
+                ),
+            )),
+        }
     }
 
     pub(in super::super) fn stop_claimed(
@@ -92,11 +115,22 @@ impl Runs<'_> {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             session.stop()?;
-            waiting.push(session);
+            waiting.push((session, b.chat));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        for session in waiting {
+        for (session, chat) in waiting {
             session.wait_stopped(deadline)?;
+            // The stop can end the turn's own process before it says why.
+            self.chats
+                .reconcile(chat.parse().map_err(io::Error::other)?)?;
+            if session.stop_requested()? {
+                self.db()
+                    .execute(
+                        "UPDATE turns SET error=? WHERE session=? AND error=?",
+                        params![OWNER_STOPPED, session.id.to_string(), WORKER_DIED],
+                    )
+                    .map_err(db_err)?;
+            }
         }
         Ok(())
     }

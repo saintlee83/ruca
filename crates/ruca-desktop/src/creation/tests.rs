@@ -124,6 +124,51 @@ fn creation_saves_task_identity_notes_origin_and_board_lane_before_opening_a_cha
 }
 
 #[test]
+fn a_created_workspace_is_told_to_plugins_once() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let plugin = temp.path().join("plugin");
+    fs::create_dir(&plugin)?;
+    let manifest = serde_json::json!({"manifestVersion":2,"execution":"trusted-worker","pluginApi":1,
+        "id":"log","publisher":"acme","name":"Log","version":"1.0","main":"main.mjs",
+        "capabilities":[{"kind":"workspace:read"},{"kind":"storage:own"}],
+        "contributes":{"commands":[{"id":"read","title":"Read"}],
+            "events":[{"on":"workspace.created"}]}});
+    fs::write(plugin.join("orca-plugin.json"), manifest.to_string())?;
+    let code = "export default o => {
+        o.events.on('workspace.created', async made => {
+            const seen = (await o.storage.get('seen')) || [];
+            await o.storage.set('seen', [...seen, made.path]); });
+        o.commands.register('read', async () => (await o.storage.get('seen')) || []); }";
+    fs::write(plugin.join("main.mjs"), code)?;
+    ruca_plugins::install_folder(&app.store, &plugin)?;
+    let kind = Some(ruca_plugins::Kind::Worker);
+    let now = ruca_plugins::status(&app.store, "acme.log", kind)?;
+    let approval = now["approvalFingerprint"].as_str();
+    ruca_plugins::manage(&app.store, "acme.log", kind, Some(true), approval)?;
+
+    let ctx = egui::Context::default();
+    let mut expected = Vec::new();
+    for name in ["one", "two"] {
+        let request = asked(&app, name);
+        app.start_creation(&ctx, request);
+        finish(&mut app, &ctx);
+        let Some(Navigation::Created(made)) = app.next.take() else {
+            panic!("{:?}", app.creation_error)
+        };
+        expected.push(serde_json::json!(made.workspace.path));
+        let read = ruca_plugins::Action::Run {
+            plugin: "acme.log".into(),
+            command: "read".into(),
+            args: "null".into(),
+        };
+        let seen = ruca_plugins::run(&app.store, read)?["value"].clone();
+        assert_eq!(seen, serde_json::json!(expected));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_checkout_refuses_to_launch_or_submit_queued_messages() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = fixture(temp.path())?;
@@ -331,6 +376,7 @@ fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io
     progress.begin(Phase::CheckingOut, &ctx)?;
     request.opening.chat.as_mut().unwrap().text = "one".into();
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "kept".into(),
         progress,
@@ -381,6 +427,7 @@ fn a_window_asked_to_close_lets_git_finish_a_checkout_but_not_a_fetch() -> io::R
     let progress = Progress::default();
     progress.begin(Phase::Fetching, &ctx)?;
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "kept".into(),
         progress: progress.clone(),
@@ -680,6 +727,7 @@ fn a_file_dropped_without_a_pointer_reaches_the_waiting_message() -> io::Result<
     let (_held, wait) = std::sync::mpsc::channel::<()>();
     let file = request.project.path.join("notes");
     app.creation = Some(Creation {
+        gone: vec![],
         project: request.project,
         branch: "waiting".into(),
         progress: Progress::default(),
@@ -737,6 +785,30 @@ fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::R
     app.open_created(&ctx, *made);
     assert_eq!(app.workspace.as_ref(), Some(&path));
     let old = |tab: &Tab| matches!(tab, Tab::File(_));
+    assert!(!app.benches[&path].list.iter().any(old));
+    // Nor those still open in this window.
+    let repo = app.project.clone().unwrap().path;
+    app.benches
+        .get_mut(&path)
+        .unwrap()
+        .reveal(Tab::File("notes".into()));
+    // On Windows a read of the opened workspace that still runs holds the folder.
+    let until = Instant::now() + Duration::from_secs(30);
+    while path.exists() {
+        let removed = fs::remove_dir_all(&path);
+        assert!(Instant::now() < until, "{removed:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    git(&repo, &["worktree", "prune"])?;
+    git(&repo, &["branch", "-D", "issue-7"])?;
+    let request = asked(&app, "issue-7");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    assert_eq!(made.workspace.path, path);
+    app.open_created(&ctx, *made);
     assert!(!app.benches[&path].list.iter().any(old));
     Ok(())
 }

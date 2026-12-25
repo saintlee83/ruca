@@ -150,8 +150,9 @@ impl Fixture {
                     chat
                 }
             };
-            // Within the missing worker's grace for the whole test.
-            let at = crate::sidebar::now_ms() + 600_000;
+            // Within the missing worker's grace for the whole test. One that never started has less.
+            let ahead = if *state == "queued" { 10_000 } else { 600_000 };
+            let at = crate::sidebar::now_ms() + ahead;
             self.db
                 .execute(
                     "INSERT INTO turns(chat,session,prompt,state,answer,error,created) VALUES(?,?,'x',?,?,?,?)",
@@ -276,6 +277,19 @@ fn stop_ends_one_member_or_every_answer_under_way() -> io::Result<()> {
         states(h).iter().all(|(_, state)| state == "canceled")
     });
     assert!(f.h.query_by_label("Stop all bots").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_picked_bot_is_mentioned_by_its_whole_name() -> io::Result<()> {
+    let mut f = fixture(false)?;
+    f.chats.rename_bot(f.bots[1], "Ivy Bot")?;
+    f.refresh();
+    f.write("@iv");
+    f.h.get_by_label("@Ivy Bot").click();
+    f.h.run_steps(3);
+    assert_eq!(f.h.state().room.draft, "@Ivy Bot ");
+    f.h.get_by_label("Replies: Ivy Bot");
     Ok(())
 }
 

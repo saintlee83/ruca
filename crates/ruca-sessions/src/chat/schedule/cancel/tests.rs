@@ -83,6 +83,25 @@ impl Fixture {
 }
 
 #[test]
+fn a_run_that_never_started_ends_after_the_clock_moved_back() -> io::Result<()> {
+    let f = Fixture::new()?;
+    f.reserve(10, None)?;
+    let states = || -> io::Result<_> {
+        let run = f.chats.schedule_history(f.job.id, 1)?.remove(0).state;
+        let task = f.chats.work(f.job.bot, 1)?.remove(0).state;
+        Ok((f.busy()?, run, task))
+    };
+    assert_eq!(states()?, (true, "queued".into(), "queued".into()));
+    f.chats
+        .db
+        .execute("UPDATE bot_work SET created=?", [now() + 3_600_000])
+        .map_err(db_err)?;
+    let ended = (false, "interrupted".into(), "interrupted".into());
+    assert_eq!(states()?, ended);
+    Ok(())
+}
+
+#[test]
 fn canceled_run_releases_only_its_watch_and_keeps_the_next_slot() -> io::Result<()> {
     let f = Fixture::new()?;
     let chat = f.reserve(10, Some("running"))?;

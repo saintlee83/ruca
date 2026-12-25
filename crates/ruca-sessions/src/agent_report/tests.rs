@@ -395,10 +395,45 @@ fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
     assert_eq!(Reports::default().poll(&session), None);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
     assert_eq!(Reports::default().poll(&session), Some(false));
+    assert!(!takes_no_message(&session.directory));
+    // Emptied by a hook that is about to write: that can be a question.
+    fs::write(&file, "")?;
+    assert!(takes_no_message(&session.directory));
+    fs::write(&file, &good)?;
     let elsewhere = session.directory.join("elsewhere");
     fs::rename(&file, &elsewhere)?;
     std::os::unix::fs::symlink(&elsewhere, &file)?;
     assert_eq!(Reports::default().poll(&session), None);
+    Ok(())
+}
+
+#[test]
+fn a_report_from_before_the_session_runs_is_read_again() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let session = session(&temp.path().canonicalize()?)?;
+    let file = session.directory.join(REPORT);
+    for (pid, told) in [(std::process::id(), Some(true)), (1, None)] {
+        session
+            .db
+            .execute("UPDATE session SET state='starting'", [])
+            .unwrap();
+        let mut reports = Reports {
+            opened: SystemTime::UNIX_EPOCH,
+            ..Default::default()
+        };
+        fs::write(&file, format!("done {pid} claude\n"))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(reports.poll(&session), None);
+        session
+            .db
+            .execute("UPDATE session SET state='running'", [])
+            .unwrap();
+        assert_eq!(reports.poll(&session), told, "{pid}");
+        assert_eq!(state(&reports), told.map(|_| State::Done));
+        // Another program's stays refused.
+        assert_eq!(reports.poll(&session), None);
+        assert!(reports.seen.is_some());
+    }
     Ok(())
 }
 
@@ -465,4 +500,48 @@ fn only_codex_speaks_for_itself_in_the_terminal() {
     ] {
         assert_eq!(said(other), None, "{other}");
     }
+}
+
+/// In Node, as OpenCode is not on every machine. Nor is Node, but the runners of the CI have it.
+#[test]
+fn an_error_of_no_session_ends_no_turn_of_opencode() -> io::Result<()> {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no Node");
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    set_plugin(home, true)?;
+    fs::copy(home.join(SCRIPTS).join(PLUGIN), home.join("plugin.mjs"))?;
+    fs::create_dir_all(home.join("sessions/a1"))?;
+    let steps = r#"
+        import { readFileSync } from "node:fs"
+        import plugin from "./plugin.mjs"
+        const on = {}
+        await plugin.tui({ event: { on: (type, heard) => (on[type] = heard) } })
+        const read = () => readFileSync("sessions/a1/agent-report", "utf8").split(" ")[0]
+        const said = [read()]
+        const session = (type) => ({ sessionID: "one", status: { type } })
+        for (const [type, properties] of [
+            ["session.error", { error: { message: "Failed to parse skill" } }],
+            ["session.status", session("busy")],
+            ["session.error", {}],
+            ["session.status", session("idle")],
+            ["session.error", session()],
+        ]) {
+            on[type]({ properties })
+            said.push(read())
+        }
+        console.log(said.join(" "))
+    "#;
+    let out = Command::new("node")
+        .args(["--input-type=module", "-e", steps])
+        .current_dir(home)
+        .env("RUCA_HOME", home)
+        .env("RUCA_TERMINAL_HANDLE", "a1")
+        .output()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(said, "idle idle working working done failed\n", "{error}");
+    Ok(())
 }

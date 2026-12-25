@@ -22,7 +22,8 @@ async function tui(api) {
     } catch {}
   }
   const tell = () => {
-    const rested = errors.has(last) ? "failed" : said ? "done" : "idle"
+    const began = said && said !== "idle"
+    const rested = errors.has(last) ? "failed" : began ? "done" : "idle"
     const state = asks.size ? "waiting" : busy.size ? "working" : rested
     // Turned off, or nothing new.
     if (state === said || !existsSync(`${home}/agent-hooks/opencode.js`)) return
@@ -48,6 +49,8 @@ async function tui(api) {
     errors.delete(sessionID)
   })
   on(["session.error"], ({ sessionID }) => {
+    // Of none, such as a skill OpenCode cannot read, it is no turn's end.
+    if (!sessionID) return
     errors.add(sessionID)
     if (!busy.size) last = sessionID
   })

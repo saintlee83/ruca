@@ -13,7 +13,7 @@
 <h2 align="center">여러 Git 워크트리에서 코딩 에이전트를 동시에 실행하세요.</h2>
 
 <p align="center">
-  Ruca는 <a href="https://github.com/stablyai/orca">Orca</a> IDE를 Rust로 옮겨 독립적으로 개발하는 비공식 프로젝트입니다.<br />코드와 채팅을 나란히 보면서 변경 사항을 검토하고 CLI에서 같은 터미널에 다시 연결하세요.
+  Ruca는 <a href="https://github.com/stablyai/orca">Orca</a> IDE를 Rust로 옮겨 독립적으로 개발하는 비공식 프로젝트입니다.<br />에이전트 채팅 옆에서 코드를 검토하고, 데스크톱이나 CLI에서 같은 터미널에 다시 연결하세요.
 </p>
 
 <h3 align="center"><a href="#시작하기"><ins>Ruca 실행하기</ins></a> &nbsp;·&nbsp; <a href="../usage.md"><ins>사용 가이드 →</ins></a></h3>
@@ -28,9 +28,9 @@
 <tr>
 <td width="50%" valign="middle">
 
-### 작업별 Git 워크트리
+### 병렬 워크트리
 
-작업마다 브랜치와 폴더를 따로 만드세요. 수정한 내용을 그대로 둔 채 다른 작업으로 전환할 수 있습니다.
+작업마다 브랜치와 작업 폴더를 따로 만드세요. 수정한 내용을 스태시하지 않고도 다른 에이전트로 전환할 수 있습니다.
 
 [워크스페이스 사용법 →](../usage.md#workspaces)
 
@@ -42,11 +42,11 @@
 <tr>
 <td width="50%" valign="middle">
 
-### 채팅과 터미널
+### 채팅 또는 터미널
 
-채팅에서 답변을 펼쳐 수정한 파일과 실행한 명령을 확인하세요. 터미널에서 에이전트 CLI를 직접 써도 됩니다.
+채팅 답변을 펼쳐 수정한 파일과 실행한 명령을 확인하세요. 터미널에서 에이전트 CLI를 직접 실행해도 됩니다.
 
-[채팅 설정](../usage.md#agent-chat) · [터미널 →](../../crates/ruca-terminal/README.md)
+[채팅](../usage.md#agent-chat) · [터미널 →](../../crates/ruca-terminal/README.md)
 
 </td>
 <td width="50%" valign="middle">
@@ -61,7 +61,7 @@
 
 ### GitHub 이슈
 
-**Tasks**에서 이슈의 **Start**를 누르세요. 첫 요청에 채워진 이슈 내용을 검토한 뒤 새 워크트리에서 에이전트를 실행하세요.
+**Tasks**에서 이슈의 **Start**를 누르세요. 미리 채워진 요청을 검토한 뒤 새 워크트리에서 에이전트를 실행하세요.
 
 [Tasks](../usage.md#tasks-and-automations) · [GitLab, Linear, Jira →](../orca-ui-plan.md#tasks)
 
@@ -78,7 +78,7 @@
 
 ### 변경 검토
 
-변경 전후를 한 열이나 두 열로 비교하세요. 바뀐 줄을 우클릭하면 터미널의 에이전트에게 메모를 보낼 수 있습니다.
+변경 전후를 한 열이나 두 열로 비교하세요. 줄을 클릭하거나 여러 줄을 드래그해 메모를 남기고 에이전트에게 보낼 수 있습니다.
 
 [변경 검토 방법 →](../usage.md#review-changes)
 
@@ -95,7 +95,7 @@
 
 ### Git 히스토리
 
-그래프에서 브랜치가 갈라진 지점을 찾아보세요. 커밋을 열어 변경 내용을 확인하고 직접 커밋하거나 푸시할 수 있습니다.
+커밋 그래프에서 브랜치의 흐름을 따라가 보세요. 커밋을 열어 변경 내용을 살펴본 뒤, 내가 수정한 내용을 스테이징하고 푸시할 수 있습니다.
 
 [Git 명령어 →](../../crates/ruca-cli/README.md#git-index-and-commit)
 
@@ -123,9 +123,9 @@
 
 ### 모바일 앱
 
-휴대폰에서 호스트에 연결해 프로젝트와 워크트리를 보세요. 호스트가 활동 정보를 공유하면 터미널 상태도 확인할 수 있습니다.
+iPhone이나 Android 기기를 연결해 프로젝트와 워크트리를 둘러보세요. 터미널 상태까지 확인하려면 호스트에서 활동 공유를 켜세요.
 
-[호스트 설정](../../crates/ruca-host/README.md) · [모바일](../../crates/ruca-mobile/README.md) · [웹 →](../../crates/ruca-web/README.md)
+[호스트](../../crates/ruca-host/README.md) · [iOS와 Android](../../crates/ruca-mobile/README.md) · [웹 →](../../crates/ruca-web/README.md)
 
 </td>
 <td width="50%" valign="middle">
@@ -136,19 +136,19 @@
 
 ## 지원 에이전트
 
-다음 CLI를 설치하면 **채팅**과 **터미널**에서 모두 사용할 수 있습니다.
+다음 에이전트는 설치하면 **Chat**과 **터미널**에서 모두 사용할 수 있습니다.
 
 <p>
   <kbd>Claude Code</kbd> &nbsp;
   <kbd>Codex</kbd> &nbsp;
   <kbd>Gemini CLI</kbd> &nbsp;
-  <kbd>OpenCode</kbd>
+  <kbd>OpenCode</kbd> &nbsp;
+  <kbd>GitHub Copilot</kbd>
 </p>
 
-`cargo run --locked -- agent installed`를 실행하면 Ruca가 `PATH`에서 찾은 [터미널 에이전트](../../crates/ruca-terminal/README.md)를 확인할 수 있습니다.
+다음 에이전트는 **터미널**에서 사용할 수 있습니다. `cargo run --locked -- agent installed`를 실행하면 Ruca가 `PATH`에서 찾은 [터미널 에이전트](../../crates/ruca-terminal/README.md)를 확인할 수 있습니다.
 
 <p>
-  <kbd><img src="../../crates/ruca-desktop/assets/agents/copilot.png" alt="" width="16" valign="middle" /> GitHub Copilot</kbd> &nbsp;
   <kbd><img src="../../crates/ruca-desktop/assets/agents/cursor.png" alt="" width="16" valign="middle" /> Cursor</kbd> &nbsp;
   <kbd><img src="../../crates/ruca-desktop/assets/agents/amp.png" alt="" width="16" valign="middle" /> Amp</kbd> &nbsp;
   <kbd><img src="../../crates/ruca-desktop/assets/agents/cline.png" alt="" width="16" valign="middle" /> Cline</kbd> &nbsp;
@@ -169,19 +169,19 @@ cargo app
 
 1. **Add project**에서 폴더를 열거나 Git 저장소를 복제하세요. 저장소를 새로 만들 수도 있습니다.
 2. 별도 워크트리에서 작업하려면 **New workspace**를 선택하세요. 기준 브랜치를 정하고 필요한 경우 에이전트도 고르세요.
-3. 처음 방문한 빈 작업공간에는 셸이 하나 열립니다. 각 탭 표시줄의 <kbd>+</kbd> 버튼으로 해당 그룹에 터미널이나 채팅을 여세요. 변경 내용은 **Changes**에서 확인할 수 있습니다.
+3. 비어 있는 새 워크스페이스는 셸 하나로 시작합니다. <kbd>+</kbd>를 누르면 해당 탭 그룹에 터미널이나 채팅이 열립니다. 변경 내용은 **Changes**에서 검토하세요.
 
-[Tasks](../usage.md#tasks-and-automations)에서 여러 프로젝트의 GitHub 이슈와 PR을 모아 보고, 연결된 작업공간으로 돌아가거나 새 작업공간의 브랜치와 첫 요청을 검토할 수 있습니다. 여러 저장소를 함께 다룰 때는 [폴더 작업공간에 워크트리를 연결](../usage.md#folder-workspaces)하고 저장소별로 변경 내용과 검사 결과를 확인하세요.
+[Tasks](../usage.md#tasks-and-automations)에서 여러 프로젝트의 GitHub 이슈와 PR을 선택하세요. 기존 워크스페이스를 열거나, 새 워크스페이스의 시작 브랜치와 요청을 검토할 수 있습니다. 여러 저장소에서 함께 작업하려면 [폴더 워크스페이스에 각 저장소의 체크아웃을 연결](../usage.md#folder-workspaces)하세요.
 
-설정에서 **Back to app**을 누르면 원래 화면과 입력 위치로 돌아갑니다. 탭 그룹이나 터미널 사이의 구분선을 끌어 크기를 조절하면 작업공간을 다시 열 때도 분할 비율이 유지됩니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
+Settings에서 **Back to app**을 누르면 보던 화면과 입력하던 위치로 돌아갑니다. 구분선을 끌어 두 탭 그룹이나 터미널 창의 크기를 조절하세요. 워크스페이스를 다시 열면 그 비율이 복원됩니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
 
-macOS에서는 **Settings → Terminal → Terminal application**에서 [터미널 앱](../usage.md#terminal-application-on-macos)을 선택하세요. iTerm2, Ghostty, WezTerm 등으로 새 셸을 열 수 있습니다. 분할 창과 에이전트는 Ruca 안에서 실행됩니다. 앱 업데이트 후에는 새 터미널을 열어 [글꼴 합자와 색상](../usage.md#terminal-fonts-and-colors)을 확인하세요.
+macOS에서는 **Settings → Terminal**에서 [터미널 앱](../usage.md#terminal-application-on-macos)을 선택하세요. 새 셸을 iTerm2, Ghostty, WezTerm에서 열 수 있습니다. 분할 창과 Ruca가 관리하는 에이전트는 Ruca 안에 그대로 있습니다. 업데이트한 뒤에는 터미널을 새로 열어야 [글꼴과 색상 설정](../usage.md#terminal-fonts-and-colors)이 적용됩니다.
 
-**Settings → General → Desktop recovery**에서 [설정과 탭 배치의 복구 사본](../usage.md#desktop-recovery)을 저장할 수 있습니다. [미전송 채팅 초안](../usage.md#agent-chat)은 **Settings → Chat**에서 따로 켜야 저장됩니다.
+설정과 탭을 이 컴퓨터에 백업하려면 **Settings → General**에서 [Desktop recovery](../usage.md#desktop-recovery)를 여세요. [보내지 않은 채팅 내용](../usage.md#agent-chat)은 별도 설정을 켜야 저장됩니다.
 
-### CLI로 시작하기
+### CLI 사용해 보기
 
-데스크톱 앱과 CLI는 같은 프로젝트 목록을 사용합니다. 저장소 루트에서 아래 명령을 실행하세요. 브랜치 이름과 대상 경로는 아직 사용하지 않은 것으로 지정하세요.
+데스크톱 앱과 CLI는 같은 프로젝트 목록을 사용합니다. 아직 쓰지 않은 브랜치 이름과 경로를 정해 저장소 루트에서 아래 명령을 실행하세요.
 
 ```sh
 cargo run --locked -- repo add --path .
@@ -197,12 +197,12 @@ Ruca는 자체 Cargo 워크스페이스에서 빌드됩니다. 소스와 프로�
 
 2026년 12월 24일 기준으로 [데스크톱 UI 구현 계획](../orca-ui-plan.md)의 **465개 항목 중 420개(90.3%)를 완료**했습니다. 40개는 일부 구현했고 5개는 아직 시작하지 않았습니다. 작업 규모와 관계없이 항목별로 집계한 수치입니다.
 
-- [빌드 및 테스트 방법](../../BUILD.md#verification)과 [오프라인 가이드 생성 방법](../../BUILD.md#build-targets)을 확인하세요.
-- [터미널 탭과 분할 창](../usage.md#panes-and-tabs), [에이전트 기록과 대화 인계](../usage.md#agent-history-and-handoff) 사용법을 확인하세요.
-- [최신 데스크톱 기능 사용법](../orca-ui-plan.md#using-the-latest-desktop-features)과 [기능 비교표](../remaining-features.md)에서 구현 범위와 남은 작업을 볼 수 있습니다.
-- [백엔드 구현 계획](../backend-plan.md)과 [RPC 1,363개의 배치별 진행표](../rpc-batches.md)에서 범위와 집계 기준을 확인하세요. [실행 및 복구 가이드](../backend-operations.md)에 로컬·원격 CLI 사용 예시가 있습니다.
-- [두 호스트 간 워커 질문 전달](../backend-operations.md#relay-worker-questions-between-hosts), [Claude 질문에 답하기](../backend-operations.md#answer-a-claude-question), [MCP 설정 조회와 미리보기](../backend-operations.md#inspect-mcp-configuration)에 필요한 권한과 명령을 확인하세요.
-- [테마와 플러그인](../usage.md#themes-and-plugins), [클라우드 서비스](../usage.md#cloud-services-and-packages), [서명된 업데이트](../../crates/ruca-update/README.md)의 사용법도 확인할 수 있습니다.
+- [Ruca를 빌드하고 테스트](../../BUILD.md#verification)하거나 [오프라인 가이드를 빌드](../../BUILD.md#build-targets)하세요.
+- [터미널 탭과 분할 창](../usage.md#panes-and-tabs), [에이전트 기록과 인계](../usage.md#agent-history-and-handoff) 사용법을 알아보세요.
+- [최신 데스크톱 기능](../orca-ui-plan.md#using-the-latest-desktop-features)을 써 보거나 [기능 점검표](../remaining-features.md)에서 남은 차이를 확인하세요.
+- [백엔드 계획](../backend-plan.md)과 [배치별 RPC 이름 1,363개](../rpc-batches.md)를 살펴보세요. 로컬 CLI와 연결된 CLI로 [작업을 실행하고 복구](../backend-operations.md)할 수도 있습니다.
+- [호스트 간 워커 질문 전달](../backend-operations.md#relay-worker-questions-between-hosts), [Claude 질문에 답하기](../backend-operations.md#answer-a-claude-question), [MCP 설정 조회](../backend-operations.md#inspect-mcp-configuration)에는 각각 별도의 호스트 권한이 필요합니다.
+- [테마와 플러그인](../usage.md#themes-and-plugins), [클라우드 서비스](../usage.md#cloud-services-and-packages), [서명된 업데이트](../../crates/ruca-update/README.md)도 살펴보세요.
 
 ## 라이선스
 

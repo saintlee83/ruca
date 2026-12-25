@@ -46,7 +46,10 @@ impl InputLine {
             } else {
                 self.keys = true;
                 match byte {
-                    b'\r' | b'\n' | 3 | 21 => self.edited = false,
+                    b'\r' | 3 | 21 => self.edited = false,
+                    // Ctrl+J is a new line in an agent's prompt. The controls after it bring back
+                    // an earlier line or a deleted text, or paste a picture.
+                    b'\n' | 14 | 16 | 18 | 22 | 25 => self.edited = true,
                     b'\t' | 0x20..=0x7e | 0x80..=0xff => self.edited = true,
                     _ => {}
                 }
@@ -115,6 +118,10 @@ mod tests {
         assert_eq!(line.feed(b"first\rsecond"), Some(true));
         assert_eq!(line.feed(b"\x1b\r"), None);
         assert_eq!(line.feed(b"\x03"), Some(false));
+        for brings in [b"\n", b"\x0e", b"\x10", b"\x12", b"\x16", b"\x19"] {
+            assert_eq!(line.feed(brings), Some(true), "{brings:?}");
+            assert_eq!(line.feed(b"\r"), Some(false));
+        }
     }
 
     #[test]

@@ -12,6 +12,18 @@ pub struct Capacity {
     pub available: Option<usize>,
     pub lost: Vec<Uuid>,
 }
+/// Why a session cannot start for now.
+#[derive(Debug)]
+pub(super) struct Full;
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Configured terminal capacity has been reached")
+    }
+}
+
+impl std::error::Error for Full {}
+
 impl Store {
     pub(super) fn capacity_db(&self) -> io::Result<Connection> {
         let db = connect(&self.root.join("capacity.sqlite3"), true)?;
