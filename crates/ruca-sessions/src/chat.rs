@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod activity;
 pub mod agent_delivery;
 pub mod approvals;
+pub mod archive_script;
 pub mod asks;
 pub mod attachments;
 pub mod bots;

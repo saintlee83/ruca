@@ -736,7 +736,7 @@ fn write_unless_in_use(repo: &Path, full_ref: &str, args: &[&str], stdin: Option
     unreachable!("the last try returns")
 }
 
-enum Use {
+pub(crate) enum Use {
     Free,
     /// A rebase or bisect holds it.
     Reserved,
@@ -751,7 +751,7 @@ fn in_use(repo: &Path, full_ref: &str) -> io::Result<bool> {
 /// Git's rule for a branch in use: checked out in any worktree, prunable ones too and through a
 /// branch alias, or reserved by a rebase or bisect. Compared without case, as a case-insensitive
 /// file system checks `Main` out as `main`.
-fn usage(repo: &Path, full_ref: &str) -> io::Result<Use> {
+pub(crate) fn usage(repo: &Path, full_ref: &str) -> io::Result<Use> {
     let same = |name: &str| {
         let name = name.trim();
         name.eq_ignore_ascii_case(full_ref)
@@ -843,7 +843,7 @@ fn silent_no(out: &Output) -> bool {
 }
 
 /// Only Git's silent exit 1 proves a ref absent; a probe that failed proves nothing.
-fn absent(repo: &Path, full_ref: &str) -> bool {
+pub(crate) fn absent(repo: &Path, full_ref: &str) -> bool {
     git::git(repo)
         .args(["show-ref", "--verify", "--quiet", "--", full_ref])
         .output()
@@ -858,7 +858,7 @@ fn exists(repo: &Path, full_ref: &str) -> bool {
 }
 
 /// Whether `full_ref` is a symbolic ref; none when Git could not say.
-fn symbolic(repo: &Path, full_ref: &str) -> Option<bool> {
+pub(crate) fn symbolic(repo: &Path, full_ref: &str) -> Option<bool> {
     let out = git::git(repo)
         .args(["symbolic-ref", "-q", full_ref])
         .output()
@@ -892,7 +892,7 @@ fn merge_base_missing(repo: &Path, local: &str, remote: &str) -> bool {
         .is_ok_and(|out| silent_no(&out))
 }
 
-fn ancestor(repo: &Path, ancestor: &str, descendant: &str) -> io::Result<bool> {
+pub(crate) fn ancestor(repo: &Path, ancestor: &str, descendant: &str) -> io::Result<bool> {
     let out = git::git(repo)
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .output()?;

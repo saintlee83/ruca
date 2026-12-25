@@ -492,3 +492,38 @@ fn what_comes_first_runs_only_when_no_git_works_in_the_worktree() -> io::Result<
     assert!(f.path.join(".git").exists() && f.listed()?);
     Ok(())
 }
+
+#[test]
+fn a_plan_with_less_in_it_is_within_the_one_shown_and_one_with_anything_else_is_not()
+-> io::Result<()> {
+    let f = fixture()?;
+    let built = f.path.join("built");
+    fs::create_dir(&built)?;
+    fs::write(built.join("one"), "1")?;
+    fs::write(f.path.join("two"), "2")?;
+    let shown = f.show()?;
+    assert!(f.show()?.within(&shown));
+    fs::remove_dir_all(&built)?;
+    let less = f.show()?;
+    assert!(less != shown && less.within(&shown) && !shown.within(&less));
+    fs::write(f.path.join("two"), "3")?;
+    assert!(!f.show()?.within(&shown));
+    fs::remove_file(f.path.join("two"))?;
+    git(&f.path, &["commit", "-q", "--allow-empty", "-m", "late"])?;
+    assert!(!f.show()?.within(&shown));
+    Ok(())
+}
+
+#[test]
+fn a_worktree_with_a_submodule_is_no_ordinary_deletion() -> io::Result<()> {
+    let f = fixture()?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    let link = format!("160000,{},module", head.trim());
+    git(&f.path, &["update-index", "--add", "--cacheinfo", &link])?;
+    git(&f.path, &["commit", "-qm", "module"])?;
+    fs::create_dir(f.path.join("module"))?;
+    let plan = f.store.preview_removal(&f.project, &f.path)?;
+    assert!(!plan.dirty_or_ignored && plan.submodules);
+    assert!(!plan.removable && !plan.removable_without_children);
+    Ok(())
+}

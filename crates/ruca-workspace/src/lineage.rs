@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod branch;
 pub mod cleanup;
 pub mod force;
 mod origins;
@@ -31,6 +32,8 @@ pub struct Removal {
     pub removable_without_children: bool,
     pub locked: bool,
     pub pinned: bool,
+    /// Git removes no worktree with submodules. Not looked for in one that is dirty.
+    pub submodules: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,9 +161,9 @@ impl Store {
             }
         }
         let profile = crate::canonical_path(self.profile_dir())?;
-        let dirty_or_ignored = match dirty {
-            Some(value) => value,
-            None => has_local_files(path)?,
+        let (dirty_or_ignored, submodules) = match dirty {
+            Some(value) => (value, false),
+            None => local_files(path)?,
         };
         let locked = locked(path)?;
         let pinned = c
@@ -173,6 +176,7 @@ impl Store {
             && !pinned
             && ws.branch.is_some()
             && !dirty_or_ignored
+            && !submodules
             && nested.is_empty()
             && !profile.starts_with(path);
         let removable = removable_without_children && children.is_empty();
@@ -180,6 +184,7 @@ impl Store {
             workspace: ws,
             locked,
             pinned,
+            submodules,
             nested: nested.into_iter().collect(),
             children,
             dirty_or_ignored,
@@ -373,7 +378,8 @@ fn locked(path: &Path) -> io::Result<bool> {
     path.join(git::git_line(&git_lock)?).try_exists()
 }
 
-fn has_local_files(path: &Path) -> io::Result<bool> {
+/// Whether it holds files that go with it, and if none, whether it has submodules.
+fn local_files(path: &Path) -> io::Result<(bool, bool)> {
     let mut child = git::git(path)
         .args([
             "status",
@@ -405,8 +411,9 @@ fn has_local_files(path: &Path) -> io::Result<bool> {
                     .args(["ls-files", "--stage", "-v", "-z"])
                     .output()?,
             )?;
-            Ok(!force::hidden(path, &index).is_empty())
+            let hidden = !force::hidden(path, &index).is_empty();
+            Ok((hidden, force::submodules(&index)))
         }
-        _ => Ok(true),
+        _ => Ok((true, false)),
     }
 }

@@ -166,7 +166,7 @@ impl Chats {
 }
 
 #[cfg(unix)]
-fn shell(command: &str) -> Command {
+pub(in crate::chat) fn shell(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut shell = Command::new("/bin/sh");
     shell.arg("-c").arg(command).process_group(0);
@@ -207,7 +207,9 @@ pub(in crate::chat) fn ended(child: &mut Child) -> io::Result<bool> {
     child.try_wait().map(|status| status.is_some())
 }
 
-fn keep_tail(mut pipe: impl io::Read + Send + 'static) -> impl FnOnce() -> String {
+pub(in crate::chat) fn keep_tail(
+    mut pipe: impl io::Read + Send + 'static,
+) -> impl FnOnce() -> String {
     let tail = Arc::new(Mutex::new(Vec::new()));
     let kept = tail.clone();
     let reader = std::thread::spawn(move || {
@@ -238,30 +240,34 @@ fn keep_tail(mut pipe: impl io::Read + Send + 'static) -> impl FnOnce() -> Strin
     }
 }
 
-/// Runs `command` in the current directory and stops everything it started when it ends, at
-/// its time limit, or once `canceled` says so.
-fn execute(command: &str, seconds: u32, canceled: impl Fn() -> bool) -> io::Result<Finished> {
-    let mut child = shell(command)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdout = keep_tail(child.stdout.take().unwrap());
-    let stderr = keep_tail(child.stderr.take().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(seconds.into());
+/// Why a command did not run to its end.
+pub(in crate::chat) enum Stopped {
+    Late,
+    Canceled,
+    Lost(io::Error),
+}
+
+/// Waits for a `shell` and stops everything it started when it ends, at its time limit, or once
+/// `canceled` says so.
+pub(in crate::chat) fn supervise(
+    child: &mut Child,
+    limit: Duration,
+    canceled: impl Fn() -> bool,
+) -> io::Result<Result<std::process::ExitStatus, Stopped>> {
+    let deadline = Instant::now() + limit;
     let mut next_check = Instant::now();
     let stopped = loop {
-        match ended(&mut child) {
+        match ended(child) {
             Ok(true) => break None,
             Ok(false) => {}
-            Err(e) => break Some(format!("Precheck failed: {e}")),
+            Err(e) => break Some(Stopped::Lost(e)),
         }
         if Instant::now() >= deadline {
-            break Some(format!("Precheck timed out after {seconds}s."));
+            break Some(Stopped::Late);
         }
         if Instant::now() >= next_check {
             if canceled() {
-                break Some("Precheck canceled.".into());
+                break Some(Stopped::Canceled);
             }
             next_check = Instant::now() + Duration::from_millis(500);
         }
@@ -274,14 +280,30 @@ fn execute(command: &str, seconds: u32, canceled: impl Fn() -> bool) -> io::Resu
     }
     let _ = child.kill();
     let status = child.wait()?;
-    let skipped = stopped.or_else(|| {
-        (!status.success()).then(|| {
+    Ok(stopped.map_or(Ok(status), Err))
+}
+
+/// Runs `command` in the current directory.
+fn execute(command: &str, seconds: u32, canceled: impl Fn() -> bool) -> io::Result<Finished> {
+    let mut child = shell(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = keep_tail(child.stdout.take().unwrap());
+    let stderr = keep_tail(child.stderr.take().unwrap());
+    let limit = Duration::from_secs(seconds.into());
+    let skipped = match supervise(&mut child, limit, canceled)? {
+        Ok(status) => (!status.success()).then(|| {
             let code = status
                 .code()
                 .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
             format!("Precheck exited with code {code}.")
-        })
-    });
+        }),
+        Err(Stopped::Late) => Some(format!("Precheck timed out after {seconds}s.")),
+        Err(Stopped::Canceled) => Some("Precheck canceled.".into()),
+        Err(Stopped::Lost(e)) => Some(format!("Precheck failed: {e}")),
+    };
     Ok(Finished {
         skipped,
         stdout: stdout(),

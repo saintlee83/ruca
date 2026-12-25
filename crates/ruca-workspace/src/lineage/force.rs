@@ -67,6 +67,21 @@ impl ForcePlan {
         self.hash(&mut sha);
         sha.0.finalize().into()
     }
+
+    /// Whether nothing goes that is not in `shown`. Files may be gone since.
+    pub fn within(&self, shown: &Self) -> bool {
+        self.path == shown.path
+            && self.checkout == shown.checkout
+            && (&self.branch, &self.head) == (&shown.branch, &shown.head)
+            && self.only_here <= shown.only_here
+            && self.unfinished == shown.unfinished
+            && self.children == shown.children
+            && self.index == shown.index
+            && self
+                .entries
+                .iter()
+                .all(|(path, stamp)| shown.entries.get(path) == Some(stamp))
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -305,6 +320,13 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
     }
     kinds[4].files = hidden(path, index);
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
+}
+
+/// Whether the index lists submodules.
+pub(super) fn submodules(index: &[u8]) -> bool {
+    index
+        .split(|b| *b == 0)
+        .any(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 ")))
 }
 
 /// Files marked assume-unchanged or skip-worktree, in which Git reports no change.
