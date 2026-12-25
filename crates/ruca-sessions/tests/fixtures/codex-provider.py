@@ -132,6 +132,20 @@ def finish(status="completed", error=None):
         note("late", True)
 
 
+def picture():
+    """As Codex 0.180.0 tells of a picture it made and one it opened, and of its helper's."""
+    made = {"type": "imageGeneration", "id": "call_0", "failure": None}
+    done = {**made, "status": "completed", "result": Path("made.b64").read_text(), "savedPath": "/codex/call_0.png"}
+    tell("item/started", item={**made, "status": "in_progress", "result": ""})
+    while not Path("drawn").exists():
+        time.sleep(0.01)
+    tell("item/completed", item=done)
+    for method in ("item/started", "item/completed"):
+        tell(method, item={"type": "imageView", "id": "call_1", "path": "/work/a b.png"})
+    spawn("call_2", "Draw", "completed", HELPER)
+    tell("item/completed", HELPER, item={**done, "id": "call_3"})
+
+
 def spawn(id, prompt, status, helper=None, thread=THREAD):
     tell("item/completed" if helper else "item/started", thread, item={
         "type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": status, "prompt": prompt,
@@ -267,6 +281,8 @@ elif mode == "refused":
         reply()
 elif mode == "agents":
     agents()
+elif mode == "picture":
+    picture()
 elif mode in ("stop", "crash", "withdrawn"):
     ask(0, COMMAND, **command)
     if mode == "crash":

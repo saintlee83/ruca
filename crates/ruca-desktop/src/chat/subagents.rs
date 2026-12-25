@@ -6,7 +6,9 @@ use super::{
     bot_cards::Target,
     controls,
     edit_cards::{EditCards, Place, flip, landed},
-    egui, listed, message, step_line,
+    egui, listed, message,
+    pictures::{Pictures, Scope},
+    step_line,
     steps::{self, Step, tokens},
     timing,
 };
@@ -133,6 +135,8 @@ pub(super) struct Steps<'a> {
     pub cards: &'a mut EditCards,
     pub markdown: &'a mut egui_commonmark::CommonMarkCache,
     pub action: &'a mut Option<FileAction>,
+    pub pictures: &'a mut Pictures,
+    pub assets: Option<Scope<'a>>,
 }
 
 fn status(state: State) -> &'static str {
@@ -370,6 +374,12 @@ impl Steps<'_> {
                 if self.folds.reveal.as_ref() == Some(&key) {
                     line.scroll_to_me(Some(egui::Align::Min));
                 }
+            }
+            let inside = place.len() > 1;
+            self.pictures
+                .of_step(ui, self.assets, self.turn.session, step, inside);
+            if let Some(why) = &step.withheld {
+                note(ui, why);
             }
         });
         place.pop();

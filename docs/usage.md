@@ -235,6 +235,10 @@ After a usage limit, choose **Auto-continue on reset** in the chat, or turn on *
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
+An image Codex generates appears with its reply, opens in the same preview and is kept with the chat, even if Codex's own file is deleted later. Generated PNG and JPEG images up to 8 MiB are kept, as long as 32 MiB of the attachment storage stays free for your own attachments. Otherwise the step says why there is no preview and where Codex saved the file. An image that Codex, Claude, OpenCode or Gemini opens in the workspace appears below the steps of the turn and shows the file as it is now. For an image outside the workspace, the step only names the file.
+
+An image that a tool returns, such as a screenshot from an MCP server, appears below the tool's step when you unfold the steps. This works in Claude, Codex, OpenCode and Copilot chats, and in Gemini messages sent with images. The same PNG or JPEG format and 8 MiB limit apply. Ruca keeps the first 20 of these images in each turn, including those of its subagents, as long as 64 MiB of the attachment storage stays free. If an image is left out, the step says why. Unfold a subagent's row to see the images it generated, opened or got from its tools below their steps. Going back to an earlier message with Rewind removes the kept images of the turns it takes back.
+
 Choose **Attach files** or drop a document, then decide how to include it.
 
 - **Use @reference** adds the workspace-relative path. An agent with file access can read the file at that location.

@@ -20,6 +20,8 @@ struct Call {
     /// The one file it is at. A call over several is told by its title.
     file: Option<String>,
     output: Option<String>,
+    /// The pictures it showed last, which are kept once it ended.
+    gave: Vec<String>,
     edit: Option<Edit>,
 }
 
@@ -57,6 +59,10 @@ impl Calls {
             },
             ended_ms: failed.map(|_| now),
             failed: failed == Some(true),
+            gave: match failed {
+                Some(_) => std::mem::take(&mut call.gave),
+                None => vec![],
+            },
             ..call.step(failed)
         };
         let changed = before.as_ref() != Some(&step);
@@ -86,6 +92,7 @@ impl Call {
             };
         }
         if let Some(content) = update["content"].as_array() {
+            self.gave = steps::pictures(&update["content"]);
             let text = content.iter().filter_map(|p| p["content"]["text"].as_str());
             self.output = steps::output(&text.collect::<Vec<_>>().join("\n"));
             // The words of a failure stand in place of the diff, but it is still that file's edit.

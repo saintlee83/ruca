@@ -2209,7 +2209,7 @@ impl Chat {
                                                     assets.map(|s| s.owner),
                                                     &t.image_attachments,
                                                     &t.prompt,
-                                                    Some(t.session),
+                                                    Some((t.session, None)),
                                                 );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
@@ -2339,10 +2339,16 @@ impl Chat {
                                             cards: &mut self.edit_cards,
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
+                                            pictures: &mut self.pictures,
+                                            assets,
                                         };
                                         let shown = piece.steps.clone();
                                         steps.part(ui, &t.steps, shown, &mut vec![], running);
+                                        let at = (t.session, piece.steps.start);
+                                        let shown = &t.steps[piece.steps.clone()];
+                                        self.pictures.viewed(ui, assets, at, shown);
                                     }
+                                    self.pictures.made(ui, assets, t, piece.steps.clone());
                                     let Some(step) = piece.steer else { break };
                                     if !piece.answer.is_empty() {
                                         let message = message::Message::new(
@@ -3101,6 +3107,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
         "Searched" => Icon::Search,
         "Fetched" => Icon::Globe,
         "Workflow" => Icon::Bot,
+        action if action.contains("image") => Icon::named("FileImage"),
         ruca_sessions::chat::timing::THOUGHT => Icon::named("Brain"),
         _ => Icon::File,
     };

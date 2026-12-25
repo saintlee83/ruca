@@ -286,7 +286,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ✓ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat/transcript.rs` — A sliding window of up to 100 turns preserves the reading position while older pages arrive.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
 - ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
-- ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images. Preview text and stored images on demand. Provider replies still lack a separate image attachment field.
+- ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images and the images Codex generates, which are kept with the chat. Images that Codex, Claude, OpenCode or Gemini open in the workspace show below the turn's steps. Images that tools return, such as an MCP server's screenshot, show below the tool's step, and a subagent's unfolded row shows its own. Preview text and stored images on demand. Gemini reports tool images only in turns sent with images.
 
 ### 17. Chat composer
 
