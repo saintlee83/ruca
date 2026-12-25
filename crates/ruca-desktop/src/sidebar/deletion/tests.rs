@@ -7,7 +7,7 @@ fn ask(h: &mut Window, path: &Path) -> io::Result<()> {
     let app = h.state_mut();
     let project = app.project.clone().unwrap();
     let plan = app.store.preview_removal(&project, path)?;
-    app.prompt = Some(Prompt::Delete(plan, None));
+    app.prompt = Some(Prompt::Delete(plan, None, Default::default()));
     h.run_steps(3);
     Ok(())
 }
@@ -68,7 +68,7 @@ fn a_window_asked_to_close_waits_for_the_deletion_and_then_closes() -> io::Resul
     let plan = app.store.preview_removal(&project, &topic.path)?;
     let key = topic.path.to_str().unwrap().to_owned();
     app.saved.workspaces.insert(key.clone(), Default::default());
-    app.delete_worktree(&ctx, plan, None)?;
+    app.delete_worktree(&ctx, plan, None, Default::default())?;
     // Nothing goes there meanwhile.
     assert!(app.vanishes(&topic.path));
     app.next = Some(Navigation::Close);
@@ -94,7 +94,7 @@ fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() 
     let (answer, waits) = std::sync::mpsc::channel::<()>();
     let look = Job::start(&ctx, move || {
         let _ = waits.recv();
-        Ok(plan)
+        Ok((plan, Default::default()))
     });
     app.removal = Some((project.clone(), look));
     // The window goes on meanwhile, also to another project.
@@ -110,7 +110,7 @@ fn a_late_look_asks_only_in_its_own_project_and_the_last_worktree_chosen_wins() 
     app.look_before_deleting(&ctx, topic.path);
     app.look_before_deleting(&ctx, project.path.clone());
     until(&mut h, |h| h.state().removal.is_none());
-    let Some(Prompt::Delete(plan, _)) = &h.state().prompt else {
+    let Some(Prompt::Delete(plan, ..)) = &h.state().prompt else {
         panic!("{:?}", h.state().error)
     };
     assert_eq!(plan.workspace.path, project.path);

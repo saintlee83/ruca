@@ -586,6 +586,7 @@ enum Worktree {
         worktree: PathBuf,
     },
     /// Remove a clean linked checkout with the exact reviewed HEAD, retaining its Git branch.
+    /// The project's archive script does not run.
     Remove {
         #[arg(long)]
         worktree: PathBuf,
@@ -1749,6 +1750,16 @@ fn run(cli: Cli) -> io::Result<i32> {
                     w.path.display()
                 ))
             })?;
+            // It takes the user's agreement to the script as it is, which only the app asks for.
+            if !cli.json
+                && store
+                    .repo_hooks(&p, None)
+                    .is_ok_and(|hooks| hooks.archive.is_some())
+            {
+                eprintln!(
+                    "warning: the project's archive script did not run. The desktop app shows it and runs it on request before it deletes a workspace."
+                );
+            }
             print(cli.json, "removed", &plan.workspace, [w.path.display()])?;
         }
         Command::Worktree(Worktree::Activate { worktree }) => {

@@ -55,7 +55,7 @@ fn ask(h: &mut Window, workspace: &Workspace) -> io::Result<()> {
     let app = h.state_mut();
     let project = app.project.clone().unwrap();
     let plan = app.store.preview_removal(&project, &workspace.path)?;
-    app.prompt = Some(Prompt::Delete(plan, None));
+    app.prompt = Some(Prompt::Delete(plan, None, Default::default()));
     h.run_steps(2);
     Ok(())
 }
@@ -292,7 +292,7 @@ fn a_workspace_made_where_a_deleted_one_was_starts_empty() -> io::Result<()> {
     let load = |app: &Desktop| Saved::load(app.store.profile_dir()).0;
     assert!(load(app).workspaces.contains_key(&key));
     let plan = app.store.preview_removal(&project, &topic.path)?;
-    app.delete_worktree(&ctx, plan, None)?;
+    app.delete_worktree(&ctx, plan, None, Default::default())?;
     until(&mut h, |h| h.state().deletion.is_none());
     let app = h.state_mut();
     app.save_state(&ctx);

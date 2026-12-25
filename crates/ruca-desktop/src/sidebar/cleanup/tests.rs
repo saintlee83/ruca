@@ -319,6 +319,7 @@ fn stopping_keeps_what_has_not_begun_and_the_open_workspace_stays() -> io::Resul
             terminals: vec![],
             state: State::Waiting(plan_of(&h, &at)?),
         }],
+        ..Default::default()
     };
     run.stop();
     assert!(run.finished() && run.counts().kept == 1);
@@ -395,6 +396,7 @@ fn a_run_in_the_worktree_keeps_it_and_a_deletion_that_stopped_is_called_partial(
             path,
             &[],
             &plan.approval,
+            None,
         )
     };
     let look = |path: &Path| run::plan(&app.store, &app.sessions, &project, path, &[]);
@@ -478,6 +480,7 @@ fn an_edit_git_was_told_not_to_see_keeps_the_worktree() -> io::Result<()> {
         path,
         &[],
         &plan.approval,
+        None,
     );
     assert!(matches!(outcome, run::Outcome::Kept(why) if why.contains("changed since")));
     assert_eq!(fs::read(path.join("readme"))?, b"only here");
@@ -496,7 +499,7 @@ fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> i
         ended.recv().map_err(io::Error::other)?;
         std::thread::sleep(std::time::Duration::from_millis(50));
         told.store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(run::Outcome::Deleted(None))
+        Ok((run::Outcome::Deleted(None), None))
     });
     let app = h.state_mut();
     app.cleanup.run = Some(Run {
@@ -507,6 +510,7 @@ fn only_the_worktree_that_is_going_does_not_open_and_an_exit_waits_for_it() -> i
             terminals: vec![],
             state: State::Deleting(job, None),
         }],
+        ..Default::default()
     });
     app.select_project(Some(project.clone()), Some(at["second"].clone()));
     assert_eq!(app.workspace.as_ref(), Some(&at["second"]));
@@ -612,5 +616,64 @@ fn a_running_session_that_cannot_be_read_is_named_with_what_to_do() -> io::Resul
     h.run_steps(2);
     assert!(!says(&h, "No workspace can be deleted now"));
     assert!(row(&h, "topic").swept());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_review_runs_a_ticked_script_and_takes_only_the_ticked_branch() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, at) = worktrees(root.path(), &["second", "third"])?;
+    let ran = root.path().join("ran");
+    let script = "echo $ORCA_WORKSPACE_NAME >> ../ran; test $ORCA_WORKSPACE_NAME != third";
+    fs::write(
+        root.path().join("repo/orca.yaml"),
+        format!("scripts:\n  archive: '{script}'\n"),
+    )?;
+    let names = ["topic", "second", "third"];
+    review(&mut h);
+    confirm(&mut h, &names);
+    assert!(says(&h, "Archive script of repo") && says(&h, script));
+    press(&mut h, "Run archive script first");
+    press(&mut h, "Also delete the branch topic");
+    h.run_steps(1);
+    assert!(says(&h, "Delete 3 workspaces and 1 branch?"));
+    // Nothing of that is kept for the next time.
+    press(&mut h, "Back");
+    confirm(&mut h, &names);
+    assert!(says(&h, "Delete 3 workspaces?"));
+    press(&mut h, "Run archive script first");
+    press(&mut h, "Also delete the branch topic");
+    press(&mut h, "Delete permanently");
+    end(&mut h);
+    let mut names: Vec<_> = fs::read_to_string(&ran)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["second", "third", "topic"]);
+    assert!(!at["topic"].exists() && !at["second"].exists());
+    assert!(
+        matches!(state(&h, "third"), State::Kept(why) if why.contains("failed with exit code 1"))
+    );
+    assert!(at["third"].join("readme").is_file());
+    let kept = branches(&h);
+    assert_eq!(
+        kept.lines().collect::<Vec<_>>(),
+        ["main", "second", "third"]
+    );
+    assert!(says(&h, "The branch topic is deleted too."));
+
+    press(&mut h, "Delete branch second…");
+    until(&mut h, |h| says(h, "Delete the branch second?"));
+    // Escape is for the question only.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().cleanup.run.is_some() && h.state().kept_branch.is_none());
+    press(&mut h, "Delete branch second…");
+    until(&mut h, |h| says(h, "Delete the branch second?"));
+    press(&mut h, "Delete branch");
+    until(&mut h, |h| says(h, "The branch second is deleted too."));
+    assert_eq!(branches(&h).lines().count(), 2);
     Ok(())
 }

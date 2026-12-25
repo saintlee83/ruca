@@ -980,6 +980,11 @@ fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_b
         "keep"
     );
     fs::remove_file(root.join("alpha/local.log")).unwrap();
+    fs::write(
+        root.join("main/orca.yaml"),
+        "scripts:\n  archive: touch ../ran\n",
+    )
+    .unwrap();
     assert!(
         !run(
             root,
@@ -1007,6 +1012,8 @@ fn removing_a_worktree_checks_the_tip_local_files_and_children_and_retains_the_b
         ],
     );
     assert!(!root.join("alpha").exists());
+    // Nobody was shown the script here.
+    assert!(!root.join("ran").exists());
     assert!(
         Command::new("git")
             .arg("-C")

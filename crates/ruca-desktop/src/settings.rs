@@ -771,6 +771,10 @@ impl Desktop {
             let title = "Archive script";
             group(ui, title, |ui| {
                 quiet(ui, script.source);
+                quiet(
+                    ui,
+                    "The dialog that deletes a workspace offers to run it there first.",
+                );
                 egui::ScrollArea::vertical()
                     .id_salt(title)
                     .max_height(120.0)

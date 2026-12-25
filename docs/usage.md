@@ -108,18 +108,34 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 
 #### Deleting a workspace
 
-Right-click a card and choose **Delete**. Ruca removes the checkout from disk. Its branch and commits stay in the repository.
+Right-click a card and choose **Delete**. Ruca removes the checkout from disk. Its branch and commits stay in the repository unless you tick the box for the branch.
 
-- If the workspace holds changed, untracked or ignored files, unsaved edits or an unfinished merge or rebase, the dialog says so and offers **Force delete**. It lists what is lost for good. The branch and any child workspaces stay, and terminals open in its tabs are stopped.
+- If the workspace holds changed, untracked or ignored files, unsaved edits or an unfinished merge or rebase, the dialog says so and offers **Force delete**. It lists what is lost for good. Any child workspaces stay, as does the branch unless you tick its box, and terminals open in its tabs are stopped.
 - Git removes commits that are on no branch after a while. The dialog shows a `git branch` command that keeps them. Choose **Copy command** and run it in the repository first.
 - Force delete refuses a workspace that is locked, pinned or contains other checkouts, and one where an agent or terminal outside its tabs still runs. A primary checkout cannot be deleted.
 - If only child workspaces hold it back, choose **Delete all** or **Detach and keep child workspaces**.
+- A workspace with submodules needs **Force delete**, as Git does not remove such a checkout. Force delete refuses submodules that have Git data of their own.
+
+If the project’s `orca.yaml` has an archive script (`scripts.archive`), the dialog shows it. It runs only if you tick **Run archive script first**. **Always trust** ticks that box in later dialogs while the script stays exactly the same, until you delete a workspace without it.
+
+- The script runs in the workspace before that is deleted, on macOS and Linux only. With **Delete all** it runs in the workspace you chose first, and then in each child workspace before that one goes. It gets the variables `ORCA_ROOT_PATH`, `ORCA_WORKTREE_PATH`, `ORCA_WORKSPACE_NAME`, `ORCA_WORKSPACE_ID` and `ORCA_WORKTREE_ID`, and the `CONDUCTOR_` and `GHOSTX_` names Orca sets.
+- If the script fails, takes longer than 2 minutes or is stopped with **Stop script**, the workspace stays. The dialog comes back with the end of the script’s output, and you can delete without the script.
+- The workspace also stays if files were added or changed, or a commit was made, while the script ran. With **Force delete**, files that the script removes do not matter.
+- When the script ends, Ruca stops the programs it left in the background. A program that detached itself completely goes on. Closing Ruca stops a script that still runs, and the workspace stays.
+- Removing a plain folder from Ruca and `ruca worktree remove` never run the script.
+
+**Also delete the branch** appears if every commit of the branch is in the project’s base branch. It is never ticked for you. If you leave it unticked, a notice offers **Delete branch…** once more after the deletion, and asks before it deletes.
+
+- Ruca checks again that the branch is still at the commit you saw, and then deletes it with `git branch -d`, never by force. If Git refuses, a notice says why and what to do.
+- There is no box for the default branch, `main` or `master`, for a branch another worktree has checked out, or for one that was squashed or rebased into the base, as its own commits are nowhere else. Nor is there one if Git cannot tell the state of the remote branch it follows, for example because that remote is not set up. A remote branch that is gone, as after a merged pull request, does not matter.
+- If the branch’s remote branch lacks some of its commits, or it has none and the branch checked out in the project’s main folder lacks them, Git would refuse. The dialog then says what to push or update first.
 
 #### Deleting several workspaces
 
 **Review workspaces** lists every linked worktree with what holds it back: changes, commits found nowhere else, open terminals or running agents. Open it from **Settings → General** or with **Clean up** in the resource manager. Ruca never deletes a workspace by itself. The confirmation names what each one loses, and Ruca checks each again right before it deletes it.
 
 - After the checks, Ruca measures one workspace after another. Each row then shows the disk space that deleting it frees, at most: storage shared through copy-on-write stays in use, and files with a hard link elsewhere are left out. A size with **at least** belongs to a workspace with folders Ruca could not read. **Largest first** sorts by size, and the footer adds up the selected ones. Closing the dialog stops the measuring.
+- The confirmation shows the archive script of each project once, and a box for each branch that can go, as for a single workspace. If the script fails in a workspace, that one is kept and the list shows the output. After the deletion, **Delete branch…** in the list offers the same for a branch that was kept.
 - **Run in background** closes the dialog while the deletion goes on. **Stop after this one** keeps the workspaces that are still waiting. For a deleted workspace with commits on no branch, the list shows the command that keeps them.
 - In the sidebar, Command-click (Ctrl-click on Linux and Windows) selects cards without opening them, and Shift-click selects a range. Right-click one of them and choose **Delete N Workspaces** to review just these. Primary checkouts cannot be selected. A card that is hidden, filtered out, or switched to another branch leaves the selection.
 
@@ -276,7 +292,7 @@ In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest messag
 
 ### Project settings
 
-Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. [Deleting a workspace](#deleting-a-workspace) says when the archive script runs. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 

@@ -1,17 +1,25 @@
 //! The ordinary deletion of a worktree, off the UI thread: by itself, with its children, or
 //! after its children were detached.
+use super::along::{Along, Branch, Watch};
 use super::force_delete::{check_runs, close, stop_first};
 use super::*;
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, chat::archive_script::Failed};
+use std::sync::Arc;
+
+/// What the dialog opens with.
+pub(crate) type Look = (Removal, Box<Along>);
 
 /// A deletion that goes on. The window waits for it.
 pub(crate) struct Deletion {
+    project: Project,
     path: PathBuf,
+    pub(super) watch: Arc<Watch>,
     job: Job<Done>,
 }
 
-/// The worktrees that are gone, also when it ended early.
-type Done = (Vec<PathBuf>, io::Result<()>);
+/// The worktrees that are gone, also when it ended early, and what became of the branch of the
+/// one that was chosen.
+type Done = (Vec<PathBuf>, io::Result<Option<Branch>>);
 
 /// What Delete all takes besides the worktree itself.
 #[derive(Default)]
@@ -21,7 +29,7 @@ pub(super) struct Below {
 }
 
 impl Below {
-    pub(super) fn go_too(&self) -> String {
+    pub(super) fn go_too(&self, along: &Along) -> String {
         let mut text = format!(
             "Delete all also removes {} from disk",
             plural(self.worktrees, "child workspace", "child workspaces")
@@ -30,7 +38,11 @@ impl Below {
             let terminals = plural(self.terminals, "open terminal", "open terminals");
             text += &format!(" and stops {terminals} in there");
         }
-        text + ". The branches and commits stay in the repository."
+        let stay = match along.also() {
+            Some(_) => ". Their branches and all commits stay in the repository.",
+            None => ". The branches and commits stay in the repository.",
+        };
+        text + stay
     }
 }
 
@@ -47,40 +59,38 @@ struct Worker {
     shown: BTreeMap<PathBuf, Vec<Uuid>>,
     /// The worktree whose editor holds unsaved edits.
     unsaved: Option<PathBuf>,
+    /// The archive script to run in each worktree before it goes.
+    script: Option<String>,
+    watch: Arc<Watch>,
     gone: Vec<PathBuf>,
 }
+
+const CHANGED: &str = "It changed since it was chosen for deletion: open the dialog again.";
 
 impl Worker {
     /// Deletes a worktree that has children: with `delete_all` they go first, each as it
     /// would be deleted alone, else they are detached and stay as workspaces of their own.
     fn with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
-        // The worktree chosen is still the one there before its children are touched.
-        let unchanged = |plan_now: &Removal| plan_now.workspace.head == plan.workspace.head;
-        let changed = || {
-            io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
-        };
         let path = &plan.workspace.path;
-        // Before any child is touched, the worktree is read again: still the one chosen, with
-        // the same children, and nothing but them holding it, unsaved edits included.
-        let now = self.store.preview_removal(&self.project, path)?;
-        let same_children = {
-            let (mut was, mut is) = (plan.children.clone(), now.children.clone());
-            was.sort();
-            is.sort();
-            was == is
+        // Every worktree is checked before any is touched.
+        let checked = || {
+            self.still_chosen(&plan)?;
+            if delete_all {
+                self.check_below(&plan.children)?;
+            }
+            io::Result::Ok(())
         };
-        if !unchanged(&now) || !same_children {
-            return Err(changed());
+        checked()?;
+        // Before its children are touched, too: if it fails, all of them stay.
+        if let Some(script) = &self.script {
+            let closed = close(&self.store, &self.sessions, path, self.shown(path))
+                .map_err(|e| kept(path, &e))?;
+            self.watch.run(script, &self.project, path)?;
+            drop(closed);
+            checked()?;
         }
-        if !now.removable_without_children || self.unsaved.as_ref() == Some(path) {
-            return Err(io::Error::other(
-                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
-            ));
-        }
-        self.unused(path)?;
         if delete_all {
-            // Every worktree below is checked before any is touched, then they go deepest first.
-            self.check_below(&plan.children)?;
+            // They go deepest first.
             self.delete_below(&plan.children)?;
         } else {
             for child in &plan.children {
@@ -90,15 +100,34 @@ impl Worker {
         // Read again: with its children gone or detached, it can go as any other, as long as
         // it is still the checkout that was chosen.
         let again = self.store.preview_removal(&self.project, path)?;
-        if !unchanged(&again) {
-            return Err(changed());
+        if again.workspace != plan.workspace {
+            return Err(io::Error::other(CHANGED));
         }
         if !again.removable {
             return Err(io::Error::other(
                 "It still cannot be deleted: resolve what holds it.",
             ));
         }
-        self.delete(&again)
+        self.delete(&again, None)
+    }
+
+    /// Refuses unless the worktree is still the one chosen, with the same children, and nothing
+    /// but them holding it, unsaved edits included.
+    fn still_chosen(&self, plan: &Removal) -> io::Result<()> {
+        let path = &plan.workspace.path;
+        let now = self.store.preview_removal(&self.project, path)?;
+        let (mut was, mut is) = (plan.children.clone(), now.children);
+        was.sort();
+        is.sort();
+        if now.workspace != plan.workspace || was != is {
+            return Err(io::Error::other(CHANGED));
+        }
+        if !now.removable_without_children || self.unsaved.as_ref() == Some(path) {
+            return Err(io::Error::other(
+                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
+            ));
+        }
+        self.unused(path)
     }
 
     /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
@@ -108,7 +137,7 @@ impl Worker {
             let plan = self.store.preview_removal(&self.project, child)?;
             if !plan.removable_without_children || self.unsaved.as_ref() == Some(child) {
                 return Err(io::Error::other(format!(
-                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
+                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds submodules or other checkouts. Resolve it, then delete again.",
                     child.display()
                 )));
             }
@@ -130,7 +159,7 @@ impl Worker {
                     child.display()
                 )));
             }
-            self.delete(&plan)?;
+            self.delete(&plan, self.script.clone())?;
         }
         Ok(())
     }
@@ -143,7 +172,7 @@ impl Worker {
         check_runs(&self.sessions, path, self.shown(path)).map_err(|e| kept(path, &e))
     }
 
-    fn delete(&mut self, plan: &Removal) -> io::Result<()> {
+    fn delete(&mut self, plan: &Removal, script: Option<String>) -> io::Result<()> {
         let path = &plan.workspace.path;
         let Some(head) = &plan.workspace.head else {
             return Err(io::Error::other(
@@ -153,6 +182,20 @@ impl Worker {
         // A chat or a terminal elsewhere may work in it, and none starts while it goes.
         let _closed = close(&self.store, &self.sessions, path, self.shown(path))
             .map_err(|e| kept(path, &e))?;
+        if let Some(script) = script {
+            let still = |when: &str| -> io::Result<()> {
+                let now = self.store.preview_removal(&self.project, path)?;
+                if now.removable && now.workspace == plan.workspace {
+                    return Ok(());
+                }
+                let why = format!("it changed {when}. Open the dialog again to see what is there");
+                Err(kept(path, &io::Error::other(why)))
+            };
+            // It does not run for a deletion that is refused.
+            still("since it was chosen")?;
+            self.watch.run(&script, &self.project, path)?;
+            still("while the archive script ran")?;
+        }
         stop_first(&self.sessions, self.shown(path), || {
             let now = self.store.preview_removal(&self.project, path)?;
             Ok(now.removable && now.workspace.head == plan.workspace.head)
@@ -172,14 +215,24 @@ fn kept(path: &Path, why: &io::Error) -> io::Error {
 impl Desktop {
     /// Looks up what a worktree chosen for deletion holds. The dialog opens with the answer.
     pub(super) fn look_before_deleting(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.look(ctx, path, None);
+    }
+
+    /// The same after its archive script `failed`.
+    pub(super) fn look(&mut self, ctx: &egui::Context, path: PathBuf, failed: Option<Failed>) {
         let Some(project) = self.project.clone() else {
             return;
         };
         let store = self.store.clone();
+        let trusted = along::trusted(&self.settings, &project);
         // In place of the look at another worktree.
         self.removal = Some((
             project.clone(),
-            Job::start(ctx, move || store.preview_removal(&project, &path)),
+            Job::start(ctx, move || {
+                let plan = store.preview_removal(&project, &path)?;
+                let along = Along::look(&store, &project, &plan, trusted.as_deref(), failed);
+                Ok((plan, Box::new(along)))
+            }),
         ));
     }
 
@@ -197,7 +250,7 @@ impl Desktop {
             self.project.as_ref() == Some(project) && self.prompt.is_none() && self.form.is_none();
         self.removal = None;
         match result {
-            Ok(plan) if asks => self.prompt = Some(Prompt::Delete(plan, None)),
+            Ok((plan, along)) if asks => self.prompt = Some(Prompt::Delete(plan, None, along)),
             Err(e) if asks => self.error = Some(e.to_string()),
             _ => (),
         }
@@ -210,10 +263,11 @@ impl Desktop {
         ctx: &egui::Context,
         plan: Removal,
         children: Option<bool>,
+        along: Box<Along>,
     ) -> io::Result<()> {
         let path = plan.workspace.path.clone();
         if children.is_none() && self.unsaved_in(&path) {
-            self.prompt = Some(Prompt::Delete(plan, None));
+            self.prompt = Some(Prompt::Delete(plan, None, along));
             return Err(io::Error::other(
                 "Save or discard your edits in this worktree first.",
             ));
@@ -221,10 +275,14 @@ impl Desktop {
         let Some(project) = self.project.clone() else {
             return Err(io::Error::other("No project is open."));
         };
+        let agreed = along.agreed(&mut self.settings, &project);
+        let watch = Watch::new(ctx);
         let mut worker = Worker {
             store: self.store.clone(),
             sessions: self.sessions.clone(),
-            project,
+            project: project.clone(),
+            script: agreed.script.clone(),
+            watch: watch.clone(),
             shown: self
                 .benches
                 .keys()
@@ -236,17 +294,24 @@ impl Desktop {
         let job = Job::start(ctx, move || {
             let result = match children {
                 Some(delete_all) => worker.with_children(plan, delete_all),
-                None => worker.delete(&plan),
+                None => worker.delete(&plan, worker.script.clone()),
             };
+            let result = result.map(|()| agreed.branch(&worker.store, &worker.project));
             Ok((worker.gone, result))
         });
-        self.deletion = Some(Deletion { path, job });
+        self.deletion = Some(Deletion {
+            project,
+            path,
+            watch,
+            job,
+        });
         Ok(())
     }
 
     /// Shows a deletion that goes on, over everything else: its worktree may be the open one.
     /// Takes in one that ended.
     pub(super) fn deletion_dialog(&mut self, ctx: &egui::Context) -> bool {
+        self.poll_kept_branch(ctx);
         let Some(deletion) = &self.deletion else {
             return false;
         };
@@ -260,19 +325,25 @@ impl Desktop {
                         ui.heading("Deleting worktree…");
                     });
                     ui.monospace(deletion.path.display().to_string());
+                    deletion.watch.show(ui);
                 });
             return true;
         };
-        let path = deletion.path.clone();
+        let (project, path) = (deletion.project.clone(), deletion.path.clone());
         self.deletion = None;
         let (gone, result) = result.unwrap_or_else(|e| (vec![], Err(e)));
         for path in &gone {
             self.let_go(path);
             self.card_notices.remove(path);
         }
-        // A failure is told on its card, as Orca's.
-        if let Err(e) = result {
-            self.card_notices.insert(path, e.to_string());
+        match result.map_err(|e| e.downcast::<Failed>()) {
+            Ok(None) => (),
+            Ok(Some(branch)) => self.tell_branch(ctx, &project, branch),
+            Err(Ok(failed)) => self.script_failed(ctx, path, failed),
+            // A failure is told on its card, as Orca's.
+            Err(Err(e)) => {
+                self.card_notices.insert(path, e.to_string());
+            }
         }
         if let Some(project) = self.project.clone() {
             self.reload_metadata(&project);
@@ -320,19 +391,22 @@ impl Desktop {
     /// Whether a deletion from the dialog goes on, which a closing window would leave half done.
     pub(crate) fn deleting_worktree(&self) -> bool {
         self.deletion.is_some()
-            || matches!(&self.prompt, Some(Prompt::Delete(_, Some(force))) if force.deleting())
+            || matches!(&self.prompt, Some(Prompt::Delete(_, Some(force), _)) if force.deleting())
+            || self.kept_branch.as_ref().is_some_and(KeptBranch::deleting)
     }
 
     /// Lets every kind of deletion end when no frame will come any more, and lets go of what
     /// is gone, for the last save.
     pub(crate) fn finish_deletion(&mut self) {
+        self.stop_archive_scripts();
+        self.finish_kept_branch();
         let mut gone = Vec::from_iter(self.cleanup.finish());
         if let Some(deletion) = self.deletion.take()
             && let Some(Ok((paths, _))) = deletion.job.settle(std::time::Duration::MAX)
         {
             gone.extend(paths);
         }
-        if let Some(Prompt::Delete(plan, Some(force))) = &self.prompt
+        if let Some(Prompt::Delete(plan, Some(force), _)) = &self.prompt
             && force.finish()
         {
             gone.push(plan.workspace.path.clone());

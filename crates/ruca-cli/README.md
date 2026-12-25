@@ -31,7 +31,7 @@ ruca worktree preview-removal --worktree review
 ruca doctor --worktree selected
 ```
 
-`ruca worktree remove --worktree <path> --expect-head <full-sha>` removes a pre-verified connection checkout while preserving the Git branch. It fails if there is a default checkout, a detached HEAD, uncommitted and untraced files, ignored files, or a subdirectory workspace. After the removal it stops the terminals and agents that still run in the checkout, as the desktop does. To hide files in a list while keeping the files in the folder, use `worktree archive`.
+`ruca worktree remove --worktree <path> --expect-head <full-sha>` removes a pre-verified connection checkout while preserving the Git branch. It fails if there is a default checkout, a detached HEAD, uncommitted and untraced files, ignored files, or a subdirectory workspace. After the removal it stops the terminals and agents that still run in the checkout, as the desktop does. It does not run the project's archive script, and says so if there is one. To hide files in a list while keeping the files in the folder, use `worktree archive`.
 
 `worktree list` and `reference find` leave out what they cannot read and name it on standard error. That includes a worktree whose path is not valid UTF-8: move it with `git worktree move` to use it in Ruca. A command whose standard output is closed, as by `| head`, ends without a message and exits with 141.
 
