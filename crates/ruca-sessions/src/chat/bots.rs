@@ -322,16 +322,21 @@ impl Chats {
         tx.commit().map_err(db_err)?;
         let sent = self.submit_task(chat, &prompt, worker, None);
         if sent.is_err() {
-            // The caller still has the message, and each try makes its own task.
-            let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
-                .map_err(db_err)?;
-            let id = chat.to_string();
-            if delete::count(&tx, "SELECT count(*) FROM turns WHERE chat=?", &id)? == 0 {
-                delete::release(&tx, &id, None)?;
-            }
-            tx.commit().map_err(db_err)?;
+            // The caller still has the message, and each try makes its own task. One that cannot
+            // be removed, or that was written to from elsewhere meanwhile, shows its error.
+            let _ = self.remove_unsent_task(&chat.to_string());
         }
         sent.map(|turn| (chat, turn))
+    }
+
+    fn remove_unsent_task(&self, chat: &str) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let used = "SELECT (SELECT count(*) FROM turns WHERE chat=?1)+(SELECT count(*) FROM chat_prompts WHERE chat=?1)";
+        if delete::count(&tx, used, chat)? == 0 {
+            delete::release(&tx, chat, None)?;
+        }
+        tx.commit().map_err(db_err)
     }
 
     pub(super) fn saved_prompt(&self, id: Uuid, prompt: &str) -> io::Result<String> {

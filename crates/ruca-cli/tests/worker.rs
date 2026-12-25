@@ -577,6 +577,13 @@ fn original_single_file_database_runs_offline_and_upgrades_without_losing_storag
     assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
     update(&profile, &pkg);
     assert_eq!(result(read())["value"], "legacy state");
+    db.execute("UPDATE workers SET manifest='{' WHERE id='counter'", [])
+        .unwrap();
+    let refused = worker(&profile, &["install", "--path", pkg.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("ruca plugin refresh counter"));
+    update(&profile, &pkg);
+    assert_eq!(result(read())["value"], "legacy state");
     result(worker(&profile, &["remove", "counter"]));
     assert_eq!(
         db.query_row("SELECT count(*) FROM worker_packages", [], |r| r

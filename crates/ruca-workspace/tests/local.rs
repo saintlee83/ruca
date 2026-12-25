@@ -408,7 +408,12 @@ fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Res
     fs::create_dir_all(hook.parent().unwrap())?;
     fs::write(
         &hook,
-        "#!/bin/sh\n: > \"$(git rev-parse --absolute-git-dir)/index.lock\"\n",
+        "#!/bin/sh\n: > untracked\n: > \"$(git rev-parse --absolute-git-dir)/index.lock\"\n\
+         case $(git symbolic-ref HEAD) in\n\
+         *used) git --git-dir=\"$(git rev-parse --git-common-dir)\" symbolic-ref HEAD refs/heads/used;;\n\
+         *moved) git update-ref refs/heads/moved \"$(git -c user.name=Test \
+         -c user.email=test@example.invalid commit-tree -m more HEAD^{tree})\";;\n\
+         esac\n",
     )?;
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
     let path = temp.path().join("topic");
@@ -431,6 +436,22 @@ fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Res
         assert!(!path.exists());
         assert_eq!(workspaces(&project)?.len(), 1);
         assert_eq!(branches(), before);
+    }
+    // One that a hook committed on or that another checkout took stays, and that is said.
+    for branch in ["moved", "used"] {
+        let error = store
+            .create_worktree_with(&project, branch, Some(&path), None, Some("code"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("its branch {branch} stays")),
+            "{error}"
+        );
+        assert!(!path.exists());
+        git(
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        );
     }
     fs::remove_file(&hook)?;
     store.create_worktree_with(&project, "topic", Some(&path), None, Some("code"))?;

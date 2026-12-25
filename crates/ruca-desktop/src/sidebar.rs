@@ -205,6 +205,9 @@ pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     launch(ctx, command, path, cfg!(windows));
 }
 
+/// A command that runs this long did open what it was given, however it ends.
+const OPENS: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Runs `command` off the UI thread, reaps it and says why when it could not open `path`.
 pub(crate) fn launch(
     ctx: &egui::Context,
@@ -216,34 +219,51 @@ pub(crate) fn launch(
     let name = path.file_name().unwrap_or(path.as_os_str());
     let failed = format!("Could not open {}", name.to_string_lossy());
     std::thread::spawn(move || {
+        use std::{io::Seek, thread::sleep, time::Duration};
         // A file, not a pipe: an app that stays attached must outlive Ruca.
         let mut said = tempfile::tempfile().ok();
         if let Some(copy) = said.as_ref().and_then(|file| file.try_clone().ok()) {
             command.stderr(copy);
         }
-        let started = std::time::Instant::now();
-        let why = match command.status() {
-            // An app that ran for a while did open, however it ended.
-            Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
-            Ok(status) => said
+        let ended = command.spawn().and_then(|mut child| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < OPENS {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(Some(status));
+                }
+                sleep(Duration::from_millis(20));
+            }
+            // What it still writes is not kept, or it could fill the disk. Both write at one place.
+            while child.try_wait()?.is_none() {
+                if let Some(file) = &mut said {
+                    let _ = file.rewind().and_then(|()| file.set_len(0));
+                }
+                sleep(Duration::from_secs(1));
+            }
+            Ok(None)
+        });
+        let why = match ended {
+            Ok(Some(status)) if !status.success() && !spawned => said
                 .as_mut()
                 .and_then(first_line)
                 .unwrap_or_else(|| format!("The command ended with {status}.")),
+            Ok(_) => return,
             Err(error) => error.to_string(),
         };
         crate::toast::info(&ctx, format!("{failed}. {why}"));
     });
 }
 
-/// The start of the first line a command wrote to `file`, if it wrote one.
+/// The start of the first line a command wrote to `file`, if it wrote one that can be read:
+/// `cmd` on Windows writes in the system's own encoding.
 fn first_line(file: &mut std::fs::File) -> Option<String> {
     use std::io::{Read, Seek};
     let mut bytes = vec![];
     file.rewind().ok()?;
     file.take(4096).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    Some(line.chars().take(200).collect())
+    let text = crate::review::clean(&String::from_utf8_lossy(&bytes));
+    let line: String = text.lines().next()?.chars().take(200).collect();
+    (!line.contains(char::REPLACEMENT_CHARACTER)).then_some(line)
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.

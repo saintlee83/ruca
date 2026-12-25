@@ -604,24 +604,45 @@ fn a_removed_project_leaves_no_filter_and_shows_when_it_is_added_again() -> io::
 fn an_app_that_cannot_open_a_location_says_so() {
     let mut h = Harness::new(|ctx| crate::toast::show(ctx, &mut None, false));
     configure_style(&h.ctx);
-    for (command, said) in [
+    for (name, command, why) in [
+        ("silent", "exit 3; echo", "The command ended with"),
         (
-            "exit 3; echo",
-            "Could not open notes. The command ended with",
+            "colored",
+            r"printf '\n\033[31mUnable to find the app\033[0m\nMore\n' >&2; exit 1; echo",
+            "Unable to find the app",
         ),
         (
-            "echo 'Unable to find the app' >&2; exit 1; echo",
-            "Could not open notes. Unable to find the app",
+            "foreign",
+            r"printf '\377\376\n' >&2; exit 1; echo",
+            "The command ended with",
         ),
     ] {
-        launch_command(&h.ctx, command, Path::new("/nowhere/notes"));
+        launch_command(&h.ctx, command, &Path::new("/nowhere").join(name));
+        let said = format!("Could not open {name}. {why}");
         let deadline = Instant::now() + Duration::from_secs(90);
-        while h.query_by_label_contains(said).is_none() {
+        while h.query_by_label_contains(&said).is_none() {
             assert!(Instant::now() < deadline, "the failure was not shown");
             std::thread::sleep(Duration::from_millis(10));
             h.step();
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_that_stays_attached_does_not_fill_the_disk() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let emptied = temp.path().join("emptied");
+    // Its own output, looked at from inside, as the file has no name.
+    let command = "head -c 9999 /dev/zero >&2; n=0; while perl -e 'exit !-s STDERR'; do \
+                   n=$((n+1)); [ $n -lt 60 ] || exit; sleep 1; done; echo >";
+    launch_command(&egui::Context::default(), command, &emptied);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !emptied.exists() {
+        assert!(Instant::now() < deadline, "the output was kept");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

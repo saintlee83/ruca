@@ -15,6 +15,7 @@ use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};

@@ -476,10 +476,19 @@ impl Store {
             if let Err(e) = set {
                 return Err(io::Error::other(
                     match git::take_back(project, &workspace, existing) {
-                        Ok(()) => {
+                        Ok(stays) => {
                             // Also forgotten by the next creation at this path.
                             let _ = self.forget_previous(project, &workspace.path);
-                            format!("Sparse checkout failed, so the new worktree was removed: {e}")
+                            let branch = if stays {
+                                format!(
+                                    ", but its branch {branch} stays because it changed or is in use"
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "Sparse checkout failed, so the new worktree was removed{branch}: {e}"
+                            )
                         }
                         Err(kept) => format!(
                             "Worktree created at {} but sparse checkout failed: {e}. It could not be removed: {kept}",

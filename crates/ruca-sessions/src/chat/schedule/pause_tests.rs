@@ -367,6 +367,18 @@ fn paused_bot_is_refused() -> io::Result<()> {
         assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
     }
     assert_eq!(held()?, before);
+    // One that got another message meanwhile keeps it.
+    chats
+        .db
+        .execute_batch(
+            "CREATE TEMP TRIGGER another AFTER UPDATE OF error ON bot_work BEGIN
+                INSERT INTO chat_prompts(id,chat,prompt,revision,created) VALUES('next',NEW.chat,'More',1,1);
+             END",
+        )
+        .map_err(db_err)?;
+    let gone = root.path().join("gone");
+    assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
+    assert_eq!(held()?.0, before.0 + 1);
     Ok(())
 }
 

@@ -223,7 +223,8 @@ struct Failure {
     committed: bool,
 }
 
-fn clean(raw: &str) -> String {
+/// What a command wrote, without colors and other control characters.
+pub(crate) fn clean(raw: &str) -> String {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         r"(?:\x1b\]|\u{9d})[^\x07\x1b\u{9c}]*(?:\x07|\x1b\\|\u{9c}|$)|(?:\x1b\[|\u{9b})[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"

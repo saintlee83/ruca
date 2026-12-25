@@ -262,12 +262,14 @@ fn install(
         && refresh.and_then(|(_, approval)| approval) != Some(snapshot.as_str())
     {
         // A damaged snapshot counts as changed, so that an approved one can replace it.
-        let unchanged = Manifest::parse(&serde_json::from_str(&previous)?)
+        let unchanged = serde_json::from_str(&previous)
+            .map_err(io::Error::from)
+            .and_then(|old| Manifest::parse(&old))
             .and_then(|old| bundle(&tx, &id, &previous, &old, source))
             .is_ok_and(|(_, _, old)| old == snapshot);
         if !unchanged {
             return Err(invalid(&format!(
-                "This plugin is on and its code changed, so it was not updated. Review the changes in its folder, then run ruca plugin refresh {id} --approve with the approvalFingerprint that ruca plugin inspect shows for that folder"
+                "This plugin is on and the code in its folder is not the installed code, so it was not updated. Review that folder, then run ruca plugin refresh {id} --approve with the approvalFingerprint that ruca plugin inspect shows for that folder"
             )));
         }
     }
