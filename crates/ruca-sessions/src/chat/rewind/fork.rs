@@ -6,7 +6,9 @@
 use super::{
     Chats, Point, Provider, Uuid, accounts, check_session, codex, db_err, inbox, invalid, params,
 };
-use crate::chat::{attachments, files::DIRECTORY, now, titles};
+use crate::chat::{
+    attachments, files::DIRECTORY, idle_compaction::COMMAND, now, steps::COMPACTING, titles,
+};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{collections::HashMap, io, mem, path::MAIN_SEPARATOR, thread, time::Duration};
@@ -165,6 +167,23 @@ impl Chats {
                 "{agent:?} is not done with this reply. Wait until it is, then try again."
             )));
         }
+        // Its first message would be refused, as Claude could not fork from before the summary.
+        let summarizes = format!(
+            "SELECT EXISTS(SELECT 1 FROM turns t WHERE t.chat=? AND t.state IN ('queued','running')
+                AND ({COMMAND} OR json_extract(t.steps,'$[#-1].action')=?))"
+        );
+        if agent == Provider::Claude
+            && self
+                .db
+                .query_row(&summarizes, params![chat.to_string(), COMPACTING], |r| {
+                    r.get(0)
+                })
+                .map_err(db_err)?
+        {
+            return Err(invalid(
+                "Claude is summarizing the conversation. After that it can't go back to this reply. Stop it to fork from here, or wait and choose a later reply.",
+            ));
+        }
         let point = self.turn_end(&session)?.ok_or_else(|| {
             invalid(&format!(
                 "Ruca has no record of where in {agent:?}'s conversation this reply is: its turn ran in an earlier Ruca, or {agent:?} kept nothing of it. Choose another reply."
@@ -181,14 +200,17 @@ impl Chats {
         }
         let from = self.fork_point(chat, turn)?;
         check_session(from.0, &from.1)?;
-        if from.0 == Provider::Codex {
+        let end = if from.0 == Provider::Codex {
             codex::check_version()?;
-        }
+            self.codex_reply_end(chat, turn, &from.1)?
+        } else {
+            from.1.message.clone()
+        };
         let id = Uuid::new_v4();
         let (turns, attached) = self.turns_to_copy(chat, id, turn)?;
         let made = self
             .copy_bytes(&attached)
-            .and_then(|()| self.make_fork(chat, turn, &from, turns, &attached));
+            .and_then(|()| self.make_fork(chat, turn, &from, &end, turns, &attached));
         if made.is_err() {
             for own in attached.used.values().filter_map(|own| own.parse().ok()) {
                 let _ = self.abort_attachment(id, own);
@@ -322,6 +344,7 @@ impl Chats {
         chat: Uuid,
         turn: u64,
         from: &(Provider, Point),
+        end: &str,
         turns: Vec<CopiedTurn>,
         attached: &Attached,
     ) -> io::Result<Vec<Uuid>> {
@@ -336,26 +359,46 @@ impl Chats {
             params![id, old, now()],
         )
         .map_err(db_err)?;
-        for sql in [
-            "INSERT INTO chat_provider_accounts(chat,account)
-                SELECT ?1,account FROM chat_provider_accounts WHERE chat=?2",
-            "INSERT INTO chat_options(chat,model,permission)
-                SELECT ?1,model,permission FROM chat_options WHERE chat=?2",
-            "INSERT INTO chat_plans(id) SELECT ?1 FROM chat_plans WHERE id=?2 AND plan IS NULL",
-        ] {
-            tx.execute(sql, [id, old]).map_err(db_err)?;
-        }
-        if inbox::has(&tx, "chat_codex_effort")? {
-            tx.execute(
+        for (table, sql) in [
+            (
+                "chat_provider_accounts",
+                "INSERT INTO chat_provider_accounts(chat,account)
+                 SELECT ?1,account FROM chat_provider_accounts WHERE chat=?2",
+            ),
+            // Which folder the account's has to be, so that no other takes its place.
+            (
+                "paired_agent_homes",
+                "INSERT INTO paired_agent_homes(chat,identity)
+                 SELECT ?1,identity FROM paired_agent_homes WHERE chat=?2",
+            ),
+            (
+                "chat_options",
+                "INSERT INTO chat_options(chat,model,permission)
+                 SELECT ?1,model,permission FROM chat_options WHERE chat=?2",
+            ),
+            (
+                "chat_codex_effort",
                 "INSERT INTO chat_codex_effort(chat,model,effort)
                  SELECT ?1,model,effort FROM chat_codex_effort WHERE chat=?2",
-                [id, old],
-            )
-            .map_err(db_err)?;
+            ),
+            (
+                "chat_plans",
+                "INSERT INTO chat_plans(id) SELECT ?1 FROM chat_plans WHERE id=?2 AND plan IS NULL",
+            ),
+        ] {
+            if inbox::has(&tx, table)? {
+                tx.execute(sql, [id, old]).map_err(db_err)?;
+            }
         }
         for turn in turns {
             copy_turn(&tx, turn, id)?;
         }
+        tx.execute(
+            "UPDATE chat_turn_ends SET message=?2 WHERE session=
+                (SELECT session FROM turns WHERE chat=?1 ORDER BY number DESC LIMIT 1)",
+            [id.as_str(), end],
+        )
+        .map_err(db_err)?;
         tx.execute(
             "INSERT INTO chat_forks(chat,source,through)
              SELECT ?1,?2,max(number) FROM turns WHERE chat=?1",
@@ -366,7 +409,7 @@ impl Chats {
         let laid = self.own_attachments(&tx, attached)?;
         tx.execute(
             "INSERT INTO chat_rewinds(chat,thread,message) VALUES(?,?,?)",
-            params![id, from.1.thread, from.1.message],
+            params![id, from.1.thread, end],
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;

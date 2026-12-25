@@ -3,6 +3,7 @@
 use super::{Chat, Provider, Uuid, available};
 use crate::{
     Desktop,
+    activity::ThreadKey,
     tabs::{Tab, Tabs},
 };
 use ruca_terminal::agents::Agent;
@@ -97,6 +98,8 @@ impl Desktop {
                 tabs.insert_in_group(Tab::Conversation(id, title), second, Some(index));
                 let chat = self.conversations.entry(id);
                 chat.or_insert_with(|| Chat::of(id)).focus_composer = true;
+                // Its last reply is no news, also if Ruca's window is not in front by now.
+                self.mark_items(&[ThreadKey::Chat(id)], true);
             }
         }
     }

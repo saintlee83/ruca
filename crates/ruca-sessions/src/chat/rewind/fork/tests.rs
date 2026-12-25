@@ -42,6 +42,10 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
     chats.options(chat, Some(model.clone()), Some(goal))?;
     chats.set_permission(chat, Some("accept-edits"))?;
     crate::chat::plans::set(&chats.db, &chat.to_string(), true)?;
+    let homes = "CREATE TABLE paired_agent_homes(chat TEXT PRIMARY KEY,identity BLOB NOT NULL)";
+    chats.db.execute_batch(homes).unwrap();
+    let home = "INSERT INTO paired_agent_homes VALUES(?,x'01')";
+    f.sql(home, [chat.to_string()]);
     let old = (
         serde_json::to_string(&chats.history(chat, None, 9)?)?,
         chats.asks(chat, Some(1..=9))?,
@@ -77,6 +81,18 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
     );
     assert_eq!(chats.plan_mode(fork)?, Some(true));
     assert_eq!(chats.usage_limit(fork)?, None);
+    let homes = "SELECT count(*) FROM paired_agent_homes WHERE identity=x'01'";
+    assert_eq!(f.count(homes), 2);
+    // It was made now, however old its turns are.
+    let listed = chats.vault_list(serde_json::json!({}), None)?;
+    let first = &listed["sessions"][0];
+    assert_eq!(first["title"], "Fork · one");
+    assert_eq!(first["updatedAt"], first["createdAt"]);
+    chats.configure_vault_search(true)?;
+    let query = serde_json::json!({"query":"one","filters":{"sort":"newest"}});
+    let found = chats.local_vault_search(serde_json::from_value(query)?)?;
+    assert_eq!(found.hits[0].0, fork);
+    assert_eq!(found.hits[0].1["updatedAt"], first["createdAt"]);
     let from = |chat, name: &str, through| {
         Some(Forked {
             source: Some((chat, Some(name.to_owned()))),
@@ -199,6 +215,15 @@ fn only_a_finished_reply_that_the_agent_still_has_is_forked() -> io::Result<()> 
     f.refused(chat, two.0, "not done with this reply");
     // A turn that runs is no matter to an earlier reply.
     assert_eq!(f.said(chats.fork(chat, one.0)?)?, ["one"]);
+    // Unless that is a summary, which the first message could no longer go back behind.
+    for summary in [
+        "prompt='/compact'",
+        r#"prompt='two',steps='[{"action":"Compacting context…","target":""}]'"#,
+    ] {
+        let now = format!("UPDATE turns SET {summary} WHERE number=?");
+        f.sql(&now, [two.0]);
+        f.refused(chat, one.0, "is summarizing");
+    }
     f.sql(set, params!["completed", 1, two.0]);
     f.refused(chat, two.0 + 100, "no longer in the chat");
 
@@ -340,6 +365,7 @@ fn what_came_along_is_neither_counted_nor_told_again() -> io::Result<()> {
     let fork = chats.fork(chat, one.0)?;
     assert_eq!(look(after)?, after);
     assert_eq!(told, [chat]);
+    assert_eq!(chats.finished_since(at - 1)?.len(), 1);
     assert_eq!(spent()?, (1, Some(10), Some(20)));
     assert!(chats.dock(fork)?.failed.is_empty());
     let turn = chats.history(fork, None, 1)?[0].number;
@@ -362,5 +388,25 @@ fn what_came_along_is_neither_counted_nor_told_again() -> io::Result<()> {
         .execute("UPDATE chats SET provider='codex'", [])
         .unwrap();
     assert_eq!(spent()?, (2, Some(13), Some(24)));
+    Ok(())
+}
+
+#[test]
+fn a_new_message_is_not_taken_for_one_that_came_along() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let one = f.turn(chat, "one", &[])?;
+    let fork = chats.fork(chat, one.0)?;
+    let copied = chats.history(fork, None, 1)?[0].number;
+    // As when an import with later turns is removed, whose numbers SQLite gives out again.
+    let import = chats.create(f.root.path(), Provider::Claude)?;
+    f.turn(import, "old", &[])?;
+    chats.rewind(&chats.review_rewind(fork, copied)?)?;
+    f.sql("DELETE FROM turns WHERE chat=?", [import.to_string()]);
+    let new = f.turn(fork, "new", &[])?;
+    assert_eq!(new.0, copied);
+    assert_eq!(chats.forked_from(fork)?.unwrap().through, None);
+    let copies = format!("SELECT count(*) FROM turns t WHERE {COPIED}");
+    assert_eq!(f.count(&copies), 0);
     Ok(())
 }

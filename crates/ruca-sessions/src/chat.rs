@@ -606,7 +606,11 @@ impl Chats {
     pub fn finished_since(&self, after_ms: u64) -> io::Result<Vec<(Uuid, String, u64)>> {
         let mut query = self
             .db
-            .prepare("SELECT chat,state,finished FROM turns WHERE finished>? ORDER BY finished")
+            .prepare(&format!(
+                "SELECT chat,state,finished FROM turns t
+                 WHERE finished>? AND NOT {} ORDER BY finished",
+                rewind::COPIED
+            ))
             .map_err(db_err)?;
         let rows = query
             .query_map([after_ms as i64], |r| {

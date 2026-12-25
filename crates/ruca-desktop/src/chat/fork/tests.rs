@@ -162,6 +162,8 @@ fn a_fork_opens_beside_its_chat_and_gets_the_keyboard() -> io::Result<()> {
     };
     fs::create_dir_all(f.kept())?;
     f.turn("Question", "completed", &[])?;
+    let ended = "UPDATE turns SET finished=?";
+    f.db.execute(ended, [crate::sidebar::now_ms()]).unwrap();
     let tabs = h.state_mut().benches.get_mut(&path).unwrap();
     let of = |id: Uuid| Tab::Conversation(id, "Chat".into());
     let first = tabs.insert_in_group(of(id), false, None);
@@ -169,20 +171,34 @@ fn a_fork_opens_beside_its_chat_and_gets_the_keyboard() -> io::Result<()> {
     tabs.focus(first);
     h.run_steps(4);
     h.get_by_label(FORK).click();
+    h.run_steps(1);
+    // Meanwhile the user is in another app.
+    h.input_mut().focused = false;
     let until = Instant::now() + Duration::from_secs(20);
     while h.state().benches[&path].front == first {
         assert!(Instant::now() < until, "no fork opened");
         std::thread::sleep(Duration::from_millis(5));
         h.run_steps(2);
     }
+    let Some(Tab::Conversation(fork, _)) = h.state().benches[&path].front() else {
+        panic!("another tab is in front");
+    };
+    let fork = *fork;
+    let unread = loop {
+        assert!(Instant::now() < until, "the fork is in no list");
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+        if let Some((_, unread)) = h.state().inbox.chat(&path, fork) {
+            break unread;
+        }
+    };
+    assert!(!unread, "the reply was read in the old chat");
+    h.input_mut().focused = true;
     h.run_steps(3);
     let tabs = &h.state().benches[&path];
     assert_eq!(tabs.front, first + 1);
-    let Some(Tab::Conversation(fork, title)) = tabs.front() else {
-        panic!("another tab is in front");
-    };
-    assert_eq!(title, "Fork · Question");
-    let field = h.state().conversations[fork].composer_input;
+    assert_eq!(tabs.title(first + 1), "Fork · Question");
+    let field = h.state().conversations[&fork].composer_input;
     assert!(field.is_some());
     assert_eq!(h.ctx.memory(|m| m.focused()), field);
     Ok(())

@@ -200,6 +200,34 @@ impl Chats {
         )
     }
 
+    /// Codex's turn that the reply ended with. `kept` can be a later one: a rewind of the message
+    /// after the reply takes along what the user did in Codex's own terminal before that.
+    pub(super) fn codex_reply_end(
+        &self,
+        chat: Uuid,
+        turn: u64,
+        kept: &Point,
+    ) -> io::Result<String> {
+        let (began, ended): (u64, Option<u64>) = self
+            .db
+            .query_row(
+                "SELECT created,finished FROM turns WHERE chat=? AND number=?",
+                params![chat.to_string(), turn],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        let ran = began..=ended.unwrap_or(u64::MAX);
+        let mut turns = turns(&kept.home, &kept.thread)?;
+        if let Some(at) = turns.iter().position(|turn| turn.id == kept.message) {
+            turns.truncate(at + 1);
+        }
+        let own = turns.into_iter().rfind(|turn| ran.contains(&turn.began));
+        Ok(own
+            .map(|turn| turn.id)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| kept.message.clone()))
+    }
+
     /// Keeps the only one of Codex's turns that began `during` a turn of an earlier Ruca, if it
     /// has that turn's message.
     fn guess_codex_end(

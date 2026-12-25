@@ -130,13 +130,20 @@ fn a_chat_forked_from_a_reply_goes_on_from_there() -> io::Result<()> {
             };
             // Without what the user did in the terminal since.
             let last = fork(&two)?;
-            chat.send("compact")?;
+            let later = chat.send("compact")?;
             assert_eq!(last.send("on")?.answer, "one two on");
             assert_eq!(forks(chat)?[0]["threadId"], first);
             assert_eq!(chat.thread()?.unwrap(), first);
             let again = last.chats()?.fork(last.id, last.turns()?[0].number)?;
             let dir = chat.dir.clone();
             assert_eq!(Chat { dir, id: again }.send("off")?.answer, "one off");
+            // Nor once Ruca looked where a rewind of the message after it would go back to.
+            chat.review(&later)?;
+            let next = fork(&two)?;
+            let sent = next.send("next")?;
+            assert_eq!(sent.answer, "one two next");
+            next.rewind(&sent)?;
+            assert_eq!(next.send("other")?.answer, "one two other");
 
             // Turns of an earlier Ruca: the one before another, and one that two can be.
             forget(chat, &[&one, &two]);

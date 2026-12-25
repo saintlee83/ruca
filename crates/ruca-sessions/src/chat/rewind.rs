@@ -500,6 +500,8 @@ impl Chats {
                 run("DELETE FROM chat_context_clears WHERE chat=?1 AND after_turn>=?2")?;
             }
             run("UPDATE chat_prompt_cache SET compacted=NULL WHERE chat=?1 AND compacted>=?2")?;
+            // A number of those can be free again, once an import with later ones is removed.
+            run("UPDATE chat_forks SET through=?2-1 WHERE chat=?1 AND through>=?2")?;
             let top = highest()?;
             for (table, column, what) in GOES {
                 if inbox::has(&tx, table)? {

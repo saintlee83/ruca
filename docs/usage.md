@@ -278,7 +278,7 @@ To try something else without losing where you are, choose **Fork from this resp
 
 The new chat has the same model, effort, permission mode, account and Plan mode, but no goal. If the context was cleared before that reply, the new chat starts after that. It has its own copies of the pictures and files in its messages, so they stay when you rewind the original, and forking needs room for them on the disk. There are no file snapshots for the turns that came along, so rewinding one of those takes back only the chat. Files in the workspace are not copied: both chats work in the same folder.
 
-Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
+Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply or be doing so, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
 
 ### Project settings
 
