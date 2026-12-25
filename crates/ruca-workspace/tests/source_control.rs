@@ -1,7 +1,6 @@
 //! What Source Control's actions do to a real repository, and leave alone in it.
 use ruca_workspace::{
-    BranchAction, Store, canonical_path, change_branch,
-    index::{local_files::discard, stage_worktree},
+    BranchAction, Store, canonical_path, change_branch, index::local_files::discard,
 };
 use std::{
     fs, io,
@@ -135,7 +134,7 @@ fn staging_everything_leaves_the_project_s_shared_links_out() -> io::Result<()> 
     std::os::unix::fs::symlink(repo.join("deps"), side.join("deps"))?;
     fs::write(side.join("new"), "text\n")?;
     fs::write(side.join("file"), "edited\n")?;
-    stage_worktree(&store, &side)?;
+    ruca_workspace::index::stage_worktree(&store, &side)?;
     assert_eq!(
         git(&side, &["diff", "--cached", "--name-only"]),
         "file\nnew\n"
