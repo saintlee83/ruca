@@ -2,7 +2,7 @@
 //! No agent is started or stopped, and no agent session, folder or file is touched but the copies
 //! of its skills.
 use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
-use crate::chat::{attachments, groups, idle_compaction, titles, vault_titles};
+use crate::chat::{attachments, groups, idle_compaction, rewind, titles, vault_titles};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 #[cfg(test)]
@@ -218,6 +218,8 @@ pub(in crate::chat) fn release(
             run(&format!("DELETE FROM {table} WHERE chat=?"))?;
         }
         run("DELETE FROM chats WHERE id=?")?;
+        // It had some until a rewind that could still be undone.
+        rewind::end(tx, chat)?;
         return Ok(true);
     }
     if let Some(name) = name {

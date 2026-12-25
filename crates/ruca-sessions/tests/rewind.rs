@@ -5,7 +5,7 @@ use ruca_sessions::{
     Store, Uuid,
     chat::{Chats, Provider, Turn, rewind::Rewind},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::{
     env, fs, io,
     os::unix::fs::PermissionsExt,
@@ -130,6 +130,12 @@ impl Chat {
         self.chats()?.rewind(&self.review(turn)?)
     }
 
+    fn undo(&self) -> io::Result<()> {
+        let undo = self.chats()?.rewind_undo(self.id)?.unwrap();
+        assert_eq!(self.chats()?.undo_rewind(&undo, None)?, None);
+        Ok(())
+    }
+
     fn refused(&self, turn: &Turn, why: &str) -> io::Result<()> {
         let before = (serde_json::to_string(&self.turns()?)?, self.thread()?);
         let said = self.review(turn).unwrap_err().to_string();
@@ -208,6 +214,56 @@ fn the_agent_goes_on_from_before_the_message_and_keeps_its_own_history() -> io::
             let usage = chat.chats()?.workspace_usage(&chat.dir, 1, None, false)?;
             assert_eq!(usage.buckets[0].completed_turns, 8);
             assert_eq!(usage.buckets[0].output_tokens, Some(16));
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn after_an_undo_the_agent_goes_on_in_its_own_session() -> io::Result<()> {
+    alone(
+        "after_an_undo_the_agent_goes_on_in_its_own_session",
+        |chat| {
+            chat.send("one")?;
+            let two = chat.send("two")?;
+            let three = chat.send("three")?;
+            let first = chat.thread()?;
+            let before = serde_json::to_string(&chat.turns()?)?;
+            chat.rewind(&two)?;
+            // A fork made meanwhile has nothing to do with it.
+            let fork = chat.chats()?.fork(chat.id, chat.turns()?[0].number)?;
+            chat.undo()?;
+            assert_eq!(serde_json::to_string(&chat.turns()?)?, before);
+            assert_eq!(chat.thread()?, first);
+            assert_eq!(chat.send("four")?.answer, "one two three four");
+            assert_eq!(chat.resumed()?, ["--resume", first.as_ref().unwrap()]);
+            assert_eq!(chat.thread()?, first);
+            let fork = Chat {
+                dir: chat.dir.clone(),
+                id: fork,
+            };
+            assert_eq!(fork.send("else")?.answer, "one else");
+
+            // Undone after the user went on in Claude's own terminal: Claude knows that too.
+            chat.rewind(&three)?;
+            let mut claude = Command::new(chat.dir.join("claude"))
+                .args(["--resume", first.as_ref().unwrap()])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()?;
+            io::Write::write_all(&mut claude.stdin.take().unwrap(), b"cli")?;
+            assert!(claude.wait()?.success());
+            chat.undo()?;
+            assert_eq!(chat.send("five")?.answer, "one two three four cli five");
+
+            // A message that failed ends it all the same, and what was kept goes as it starts.
+            chat.rewind(&three)?;
+            fs::write(chat.dir.join("broken"), "")?;
+            assert_eq!(chat.send("again")?.state, "failed");
+            assert_eq!(chat.chats()?.rewind_undo(chat.id)?, None);
+            let db = Connection::open(chat.profile().join("sessions/chats.sqlite3")).unwrap();
+            let kept = "SELECT count(*) FROM turns WHERE prompt IN ('three','four','five')";
+            assert_eq!(db.query_row(kept, [], |r| r.get(0)), Ok(0));
             Ok(())
         },
     )

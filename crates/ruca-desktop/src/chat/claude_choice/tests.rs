@@ -22,13 +22,13 @@ use std::{io, path::Path};
 type Window = Harness<'static, Chat>;
 
 /// A Claude of which only Fable has the fast mode, and Haiku has nothing to choose. Its models are
-/// in the order of the built-in ones, so that none moves while a test clicks it.
+/// the built-in ones in their order, so that no row moves under a test's click when it answers.
 pub(crate) fn claude(path: &Path) -> io::Result<Program> {
     let levels = r#""supportsEffort":true,"supportedEffortLevels":["low","high","max"]"#;
     agent(
         path,
         &format!(
-            r#"read -r line; echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"ruca-models","response":{{"models":[{{"value":"default",{levels},"supportsFastMode":true}},{{"value":"fable","displayName":"Fable",{levels},"supportsFastMode":true}},{{"value":"opus","displayName":"Opus",{levels}}},{{"value":"haiku","displayName":"Haiku"}}]}}}}}}'; cat > /dev/null"#
+            r#"read -r line; echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"ruca-models","response":{{"models":[{{"value":"default",{levels},"supportsFastMode":true}},{{"value":"fable","displayName":"Fable",{levels},"supportsFastMode":true}},{{"value":"opus","displayName":"Opus",{levels}}},{{"value":"sonnet","displayName":"Sonnet",{levels}}},{{"value":"haiku","displayName":"Haiku"}}]}}}}}}'; cat > /dev/null"#
         ),
     )
 }

@@ -9,6 +9,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod listed;
+pub use listed::{Changed, Does, Listed};
+
 pub const GONE: &str = "The file snapshot for this message is no longer available.";
 
 pub struct Snapshots {
@@ -18,6 +21,7 @@ pub struct Snapshots {
 
 #[derive(Clone, Debug)]
 pub struct Plan {
+    pub files: Vec<Listed>,
     pub left: usize,
     pub unfinished: Option<PathBuf>,
     never: Infallible,
@@ -40,7 +44,7 @@ impl Snapshots {
         match self.never {}
     }
 
-    pub fn restore(&self, _: Uuid, _: &Plan) -> io::Result<Restored> {
+    pub fn restore(&self, _: Uuid, _: &Plan, _: Option<Uuid>) -> io::Result<Restored> {
         match self.never {}
     }
 

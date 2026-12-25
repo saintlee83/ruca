@@ -152,6 +152,22 @@ fn going_back_takes_the_files_of_later_messages_only() {
     assert_eq!((shown.files, shown.pictures, shown.later), (2, 0, 2));
     chats.rewind(&shown).unwrap();
     assert_eq!(stored(&chats, chat), [kept.id]);
+    // The copies wait, also for days, until the rewind can't be undone any more.
+    let old = "UPDATE chat_attachments SET updated=1";
+    chats.db.execute(old, []).unwrap();
+    chats.tidy_files();
+    let undo = chats.rewind_undo(chat).unwrap().unwrap();
+    chats.undo_rewind(&undo, None).unwrap();
+    chats.tidy_files();
+    assert_eq!(stored(&chats, chat).len(), 4);
+    for back in [&kept, &back, &later, &steered] {
+        assert!(Path::new(&back.path).exists(), "{}", back.name);
+    }
+    let shown = chats.review_rewind(chat, two).unwrap();
+    chats.rewind(&shown).unwrap();
+    super::super::rewind::end(&chats.db, &chat.to_string()).unwrap();
+    chats.tidy_files();
+    assert_eq!(stored(&chats, chat), [kept.id]);
     assert!(Path::new(&kept.path).exists());
     for gone in [back, later, steered] {
         assert!(!Path::new(&gone.path).exists(), "{}", gone.name);
