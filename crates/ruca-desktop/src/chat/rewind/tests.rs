@@ -376,3 +376,20 @@ fn files_that_did_not_change_cannot_go_back() -> io::Result<()> {
     assert!(ticks.accesskit_node().is_disabled());
     Ok(())
 }
+
+#[test]
+fn a_message_returns_with_what_it_mentions_and_without_the_lines_for_the_agent() -> io::Result<()> {
+    use ruca_sessions::chat::mentions::{Mention, Target, notes};
+    let f = Fixture::new(Provider::Claude)?;
+    let mention = Mention::new("Parser", Target::Chat(f.id), "ruca-session").unwrap();
+    let body = "Ask @\"Parser\"";
+    let sent = format!("{body}{}", notes(std::slice::from_ref(&mention)));
+    f.turn(&sent, "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, body);
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(h.state().composer(), body);
+    assert_eq!(h.state().mentions.named(Some(f.id), body), [mention]);
+    Ok(())
+}

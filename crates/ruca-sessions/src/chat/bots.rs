@@ -307,7 +307,7 @@ impl Chats {
                 return Err(invalid("send a nonempty task up to 128 KiB"));
             }
             (
-                prompt
+                mentions::shown(prompt)
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")

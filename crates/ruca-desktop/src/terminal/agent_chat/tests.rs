@@ -9,7 +9,13 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use ruca_sessions::{Uuid, chat::Provider};
+use ruca_sessions::{
+    Uuid,
+    chat::{
+        Provider,
+        mentions::{Mention, Target, notes},
+    },
+};
 use rusqlite::{Connection, params};
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -66,8 +72,10 @@ impl Fixture {
                 params![thread, chat.to_string()],
             )
             .unwrap();
+        let mention = Mention::new("Parser", Target::Chat(chat), "ruca-session").unwrap();
+        let prompt = format!("Ask @\"Parser\"{}", notes(&[mention]));
         chats.execute("INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,?,'completed',1)",
-            params![chat.to_string(),Uuid::new_v4().to_string(),"original question","saved answer"]).unwrap();
+            params![chat.to_string(),Uuid::new_v4().to_string(),prompt,"saved answer"]).unwrap();
         let old = sessions.list()?;
         assert!(sessions.start_chat_terminal(path, source, path).is_err());
         let id = sessions
@@ -265,6 +273,8 @@ fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> i
     assert!(!h.state().terminal_has_keyboard());
     let view = pane.linked_chat.as_ref().unwrap();
     assert_eq!(view.turns[0].answer, "saved answer");
+    assert!(h.query_all_by_label("Ask @\"Parser\"").next().is_some());
+    assert!(h.query_by_label_contains("[Ruca ").is_none());
     assert!(view.live.contains("live output"));
     let pos = h.ctx.read_response(pane.input_id()).unwrap().rect.center() - egui::vec2(0., 120.);
     h.input_mut().events.extend([
@@ -969,5 +979,47 @@ fn a_chat_sends_nothing_into_another_conversation_the_agent_went_to() -> io::Res
     click(&mut h, "Continue in chat");
     click(&mut h, "Send");
     assert_eq!(fixture.input(), b"for the first\r");
+    Ok(())
+}
+
+#[test]
+fn a_message_can_mention_the_agents_and_open_chats_of_its_own_workspace_only() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let ended = Fixture::new(&app, &path)?;
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere)?;
+    let foreign = Fixture::new(&app, &elsewhere)?;
+    let live = agent.terminal(&app, "Live")?;
+    let mut over = ended.terminal(&app, "Over")?;
+    over.ended = true;
+    let far = foreign.terminal(&app, "Far")?;
+    let tab = |fixture: &Fixture, name: &str| Tab::Conversation(fixture.source.chat(), name.into());
+    let tabs = vec![
+        tab(&agent, "Here"),
+        tab(&foreign, "Not here"),
+        Tab::Terminal(Split::Leaf(live)),
+        Tab::Terminal(Split::Leaf(over)),
+    ];
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    let far = vec![Tab::Terminal(Split::Leaf(far)), tab(&foreign, "There")];
+    app.benches.insert(elsewhere, Tabs::new(far, 0));
+    app.open_chat_draft(path.clone()).add_to_composer("See @");
+    let mut h = paint(app);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while h.query_by_label_contains("Chat · ").is_none() {
+        assert!(std::time::Instant::now() < until, "no chat is offered");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rows: Vec<_> = ["Agent · ", "Chat · "]
+        .iter()
+        .flat_map(|kind| h.query_all_by_label_contains(kind))
+        .map(|row| row.accesskit_node().label().unwrap_or_default())
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].starts_with("Agent · Live · "), "{rows:?}");
+    assert!(agent.input().is_empty() && foreign.input().is_empty());
     Ok(())
 }

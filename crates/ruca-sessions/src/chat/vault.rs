@@ -105,6 +105,7 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
         "
         ))
         .map_err(db_err)?;
+        index_as_shown(tx, "turns")?;
     } else {
         if !tx
             .query_row(
@@ -122,12 +123,42 @@ fn refresh_index(tx: &Transaction<'_>) -> io::Result<()> {
             DELETE FROM chat_search_fts WHERE rowid IN (SELECT turn FROM chat_search_dirty);
             INSERT INTO chat_search_fts(rowid,prompt,answer)
               SELECT number,{SAID},answer FROM chat_search_dirty JOIN turns ON number=turn;
-            DELETE FROM chat_search_dirty;
         "
         ))
         .map_err(db_err)?;
+        index_as_shown(tx, "chat_search_dirty JOIN turns ON number=turn")?;
+        tx.execute("DELETE FROM chat_search_dirty", [])
+            .map_err(db_err)?;
     }
     search_control::changed(tx, Some(now()))
+}
+
+/// Takes the lines on what a message mentions out of what was just indexed `from` the turns:
+/// nobody wrote them, and a hit shows its text.
+fn index_as_shown(tx: &Transaction<'_>, from: &str) -> io::Result<()> {
+    let mut query = tx
+        .prepare(&format!(
+            "SELECT number,prompt,steps FROM {from}
+             WHERE instr(prompt,'[Ruca ') OR instr(steps,'[Ruca ')"
+        ))
+        .map_err(db_err)?;
+    let mut rows = query.query([]).map_err(db_err)?;
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let prompt: String = row.get(1).map_err(db_err)?;
+        let steps: Vec<steps::Step> =
+            serde_json::from_str(&row.get::<_, String>(2).map_err(db_err)?)?;
+        let steered = steps.iter().filter(|step| step.steer.is_some());
+        let said: Vec<_> = std::iter::once(&prompt)
+            .chain(steered.map(|step| &step.target))
+            .map(|text| mentions::shown(text))
+            .collect();
+        tx.execute(
+            "UPDATE chat_search_fts SET prompt=? WHERE rowid=?",
+            params![said.join("\n\n"), row.get::<_, u64>(0).map_err(db_err)?],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 pub enum HandoffScope {
@@ -382,7 +413,8 @@ impl Serialize for SnapshotTurns<'_> {
             .query_map(params![self.chat.to_string(), self.included], |r| {
                 let steps: Vec<steps::Step> =
                     serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
-                let mut messages = vec![message("user", r.get(2)?)];
+                let shown = |text: String| mentions::shown(&text).into_owned();
+                let mut messages = vec![message("user", shown(r.get(2)?))];
                 let answer: String = r.get(3)?;
                 let mut said = 0;
                 for step in steps {
@@ -396,7 +428,7 @@ impl Serialize for SnapshotTurns<'_> {
                             messages.push(message("assistant", part.into()));
                         }
                     }
-                    messages.push(message("user", step.target));
+                    messages.push(message("user", shown(step.target)));
                 }
                 let rest = match said {
                     0 => &*answer,

@@ -252,6 +252,8 @@ Choose **Attach files** or drop a document, then decide how to include it.
 
 Ruca checks the file again before sending. If it changed, review it again. Text attachments must be complete UTF-8 documents of at most 64 KiB each. Attach up to 16 files within the 128 KiB limit for the full message. Hidden characters in the text are removed, with a warning.
 
+Type @ to name a file of the workspace. Below the files, the picker lists the agents running in this workspace's terminals and its other open chats, each with what it is doing. Your message shows only the name. The agent also gets a command that prints the chat's last messages or the terminal's text. It runs the command under the chat's own permissions, so it may ask you first. A mention sends nothing to that chat or terminal. If the terminal has ended or the chat is gone when you send, the message stays in the composer and Ruca says why. A draft restored after a restart, or text copied to another chat, keeps the name as plain text, so pick it again.
+
 A paste of 32 KiB or more becomes a **Pasted text** attachment beside the draft. Choose **Review contents** to read it. The full text is sent in the message. A paste that would exceed the 128 KiB limit stays in the draft, where you can shorten it. So does one made for a goal or a bot, which take no attachments.
 
 To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers.

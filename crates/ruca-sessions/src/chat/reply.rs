@@ -18,7 +18,7 @@ impl Quote {
     /// A user prompt has no agent. A reply to a reply quotes only its own
     /// words. Preserve line breaks and quoted code, dropping fence markers.
     pub fn from_message(text: &str, agent: Option<Provider>) -> Option<Self> {
-        let (_, own) = Self::split(text);
+        let (_, own) = Self::split(super::mentions::split(text).0);
         let normalized = own
             .replace("\r\n", "\n")
             .replace(['\r', '\u{2028}', '\u{2029}'], "\n");

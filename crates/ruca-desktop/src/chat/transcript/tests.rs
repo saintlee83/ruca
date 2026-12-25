@@ -66,6 +66,7 @@ impl Fixture {
                                 cwd: &cwd,
                                 files: None,
                                 pictures: None,
+                                peers: &[],
                             },
                             &mut width,
                             &mut view.appearance,

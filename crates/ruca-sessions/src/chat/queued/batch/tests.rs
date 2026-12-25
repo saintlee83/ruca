@@ -65,6 +65,10 @@ fn text_body_preserves_literal_boundaries_and_rejects_unsupported_cards_and_budg
     for (row, range) in rows.iter().zip(batch.fragments) {
         assert_eq!(&batch.prompt[range], row.prompt);
     }
+    assert_eq!(
+        crate::chat::mentions::parts(&batch.prompt).concat(),
+        batch.prompt
+    );
     for rejected in ["/clear", "   /goal test", "\n!run", "\u{feff}/model", "\0"] {
         rows[1].prompt = rejected.into();
         assert!(body::compose(&rows, None).is_err());

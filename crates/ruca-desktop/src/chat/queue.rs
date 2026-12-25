@@ -158,7 +158,8 @@ impl State {
             return ui
                 .horizontal_wrapped(|ui| {
                     if ui.small_button("Copy edit").clicked() {
-                        crate::toast::copy(ui.ctx(), edit.message(), "edit");
+                        let edited = edit.message();
+                        crate::toast::copy(ui.ctx(), super::as_shown(&edited), "edit");
                     }
                     ui.small_button("Discard edit")
                         .clicked()
@@ -234,7 +235,7 @@ impl State {
                             }
                             return;
                         }
-                        let (quote, body) = Quote::split(&queued.prompt);
+                        let (quote, body) = Quote::split(super::split_mentions(&queued.prompt).0);
                         if let Some(quote) = quote {
                             reply::summary(ui, &quote);
                         }
@@ -545,6 +546,7 @@ mod tests {
                         cwd: &cwd,
                         files: None,
                         pictures: None,
+                        peers: &[],
                         drafts: None,
                         changed_files: true,
                         behavior: Behavior {

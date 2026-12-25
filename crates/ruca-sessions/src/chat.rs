@@ -34,6 +34,7 @@ pub mod mailbox;
 pub mod marks;
 pub mod mcp_servers;
 pub mod memory;
+pub mod mentions;
 pub mod model_list;
 mod opencode;
 mod opencode_server;
@@ -202,6 +203,8 @@ pub struct Turn {
     pub number: u64,
     pub session: Uuid,
     pub state: String,
+    /// As the agent got it. `mentions::shown` is what the user sees, and what is printed.
+    #[serde(serialize_with = "mentions::serialize")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub image_attachments: Vec<Uuid>,
@@ -209,7 +212,10 @@ pub struct Turn {
     pub error: Option<String>,
     pub created_ms: u64,
     /// The tool calls the provider reported, in order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "mentions::serialize_steps"
+    )]
     pub steps: Vec<steps::Step>,
     /// When the turn completed or failed.
     #[serde(skip_serializing_if = "Option::is_none")]

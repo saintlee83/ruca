@@ -2196,6 +2196,7 @@ impl Desktop {
                 .benches
                 .get(&path)
                 .is_some_and(|tabs| tabs.group.is_some());
+        let peers = self.peers(&path);
         let mut front = self
             .benches
             .get_mut(&path)
@@ -2236,6 +2237,7 @@ impl Desktop {
                 ..self.settings.chat_behavior
             },
             pictures: Some(&self.bot_list.pictures),
+            peers: &peers,
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
