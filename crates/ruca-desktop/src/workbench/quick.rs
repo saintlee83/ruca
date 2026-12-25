@@ -246,7 +246,8 @@ impl Search {
             commands,
             row: Some(row),
             moved,
-            enter,
+            // What was typed or moved to with the same frame's keys has not been seen yet.
+            enter: enter && !moved && !field.changed(),
         }
     }
 }

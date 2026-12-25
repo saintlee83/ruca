@@ -242,6 +242,22 @@ fn the_menu_s_search_runs_the_row_the_keys_are_on_and_never_the_press_that_opene
     assert!(top("Watch") < top("Tidy"));
     assert!(h.query_by_label("Preview").is_none() && h.query_by_label("Check").is_none());
     let shell = Shell::new(&h, &path)?;
+    // Enter in one frame with the arrow or the letter before it: that row was never shown.
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for first in [key(egui::Key::ArrowUp, true), egui::Event::Text(" ".into())] {
+        let both = [first, key(egui::Key::Enter, true)];
+        h.input_mut().events.extend(both);
+        h.run_steps(1);
+        h.input_mut().events.push(key(egui::Key::Enter, false));
+        h.run_steps(1);
+        assert!(h.query_by_label("Search quick commands").is_some());
+    }
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
