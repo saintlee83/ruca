@@ -274,7 +274,7 @@ impl Walk {
             self.held = Some(id);
             match align {
                 // Steps and errors can stand below the last message.
-                Align::BOTTOM => self.page = TO_END,
+                Align::BOTTOM => self.go_to_end(),
                 _ => self.reveal = Some(align),
             }
             self.moved = Some(name);
@@ -345,12 +345,18 @@ impl Walk {
             return false;
         }
         if std::mem::take(&mut self.paused) {
-            self.page = TO_END;
+            self.go_to_end();
         }
         following && !self.scrolls()
     }
 
-    /// Whether the keys scroll in this frame. An animation would go on to the old place when
+    /// Scrolls to the end. An offset beyond it, set before the content is laid out, leaves the
+    /// view blank when it is as large as [`f32::MAX`].
+    pub fn go_to_end(&mut self) {
+        self.page = TO_END;
+    }
+
+    /// Whether the view is scrolled in this frame. An animation would go on to the old place when
     /// older turns arrive, and end where new output is followed.
     pub fn scrolls(&self) -> bool {
         self.reveal.is_some() || self.page != 0.

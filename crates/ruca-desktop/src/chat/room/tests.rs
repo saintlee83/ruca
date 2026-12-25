@@ -224,6 +224,10 @@ fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Resu
     f.h.get_by_label("Stop Ivy");
     assert!(f.h.query_by_label("Reply to Ivy").is_some());
 
+    // Its text, not what the walk tells a screen reader.
+    let says = |h: &Window, text: &str| {
+        h.query_all_by_value(text).next().is_some() || h.query_by_label(text).is_some()
+    };
     // Written by another client while the room is open.
     f.db.execute(
         "UPDATE turns SET state='completed',answer='All green' WHERE state='running'",
@@ -232,7 +236,7 @@ fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Resu
     .map_err(other)?;
     f.post("Third", &[])?;
     wait(&mut f.h, |h| {
-        h.query_by_label_contains("All green").is_some() && h.query_by_label("Third").is_some()
+        says(h, "All green") && h.query_by_label("Third").is_some()
     });
     assert!(f.h.query_by_label("Stop Ivy").is_none());
 

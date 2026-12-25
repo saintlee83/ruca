@@ -541,13 +541,19 @@ fn a_message_that_goes_away_leaves_the_view_where_it_is() -> io::Result<()> {
     h.run_steps(6);
     at(&h, "Second question");
     assert!((top(&h, "Third question") - before).abs() < 1.);
-    // On the way back to the newest message the mark comes along.
-    press(&mut h, Modifiers::NONE, Key::Home);
-    assert!(painted(&h, "Third question").is_none());
-    h.get_by_label("Jump to latest").click();
-    h.run_steps(6);
-    assert!(focused(&h).contains("Third answer"));
-    assert!((top(&h, "Third question") - before).abs() < 1.);
+    // On the way back to the newest message the mark comes along, if there is one.
+    for marked in [true, false] {
+        press(&mut h, Modifiers::NONE, Key::Home);
+        if !marked {
+            press(&mut h, Modifiers::NONE, Key::Escape);
+        }
+        assert!(painted(&h, "Third question").is_none());
+        h.get_by_label("Jump to latest").click();
+        h.run_steps(6);
+        assert_eq!(focused(&h).contains("Third answer"), marked);
+        assert_eq!(writing(&h), !marked);
+        assert!((top(&h, "Third question") - before).abs() < 1.);
+    }
     Ok(())
 }
 

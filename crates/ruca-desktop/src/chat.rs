@@ -2147,6 +2147,9 @@ impl Chat {
                     ui.ctx().request_repaint();
                 }
                 let mut latest = false;
+                if jump {
+                    self.walk.go_to_end();
+                }
                 let follows = self.walk.follows(self.transcript.follows());
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
@@ -2154,9 +2157,7 @@ impl Chat {
                     .auto_shrink([false, false])
                     .animated(!finding && !self.walk.scrolls())
                     .stick_to_bottom(!finding && follows);
-                if jump {
-                    area = area.vertical_scroll_offset(f32::MAX);
-                } else if let Some(y) = self
+                if let Some(y) = self
                     .transcript
                     .moved_offset(ui.make_persistent_id(egui::Id::new(salt)))
                 {
