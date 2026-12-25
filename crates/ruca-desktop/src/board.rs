@@ -663,10 +663,10 @@ mod tests {
         cards(&mut h, root.path(), 60);
         h.get_by_label("card-10, project").focus();
         h.run_steps(2);
+        let end = h.get_by_label("card-50, project").rect();
         let ctx = h.ctx.clone();
         ctx.disable_accesskit();
         // Each card and its project's icon.
-        let mut seen = std::collections::HashSet::new();
         for _ in 0..80 {
             let mut input = h.input().clone();
             input.events = vec![egui::Event::Key {
@@ -680,9 +680,9 @@ mod tests {
                 let _ = ctx.run(input.clone(), |ctx| h.state_mut().show(ctx));
                 input.events.clear();
             }
-            let focus = ctx.memory(|m| m.focused());
-            assert!(focus.is_some() && seen.insert(focus), "{}", seen.len());
         }
+        let focus = ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(ctx.read_response(focus).unwrap().rect, end);
         Ok(())
     }
 
