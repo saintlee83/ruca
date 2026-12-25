@@ -89,6 +89,15 @@ fn read_only(path: &Path) -> io::Result<Connection> {
     Ok(db)
 }
 
+/// Where the session in `directory` was started, read without the rest of its record.
+pub(crate) fn recorded_folder(directory: &Path) -> io::Result<PathBuf> {
+    private::existing_directory(directory)?;
+    let cwd: Vec<u8> = read_only(&directory.join("session.sqlite3"))?
+        .query_row("SELECT cwd FROM session", [], |r| r.get(0))
+        .map_err(db_err)?;
+    Ok(PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?))
+}
+
 /// For each authorized launch directory, report only workers bound to the original directory ID.
 pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Activity>> {
     let mut rows: Vec<_> = dirs.iter().map(|_| Activity::default()).collect();
@@ -136,9 +145,11 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
             Ok(())
         },
     )?;
-    for row in &mut rows {
-        // It can run in any of them: nothing may take a workspace for idle because of it.
-        row.unverifiable_terminals += unreadable;
+    for (row, (dir, _)) in rows.iter_mut().zip(dirs) {
+        // One that may run nobody knows where can run in any of them: nothing may take a
+        // workspace for idle because of it. An ended one has no folder and is not unplaced.
+        let here = |info: &&Info| info.unplaced() || info.cwd == *dir;
+        row.unverifiable_terminals += unreadable.iter().filter(here).count();
         row.agents.sort_by_key(|a| a.chat);
     }
     Ok(rows)
@@ -150,13 +161,13 @@ pub(crate) fn visit_bound(
     include_chats: bool,
     record: impl FnMut(&Session) -> io::Result<()>,
     visit: impl FnMut(usize, Session, bool, Option<u64>, Vec<u8>, Option<&Connection>) -> io::Result<()>,
-) -> io::Result<usize> {
+) -> io::Result<Vec<Info>> {
     visit_bound_with(profile, dirs, include_chats, None, record, visit)
 }
 
 /// Only resource sampling may omit confirmed final rows. Activity and
 /// history use those rows for timestamps, interrupted turns and names.
-/// Returns how many sessions could not be read.
+/// Returns what stands for the sessions that could not be read.
 pub(crate) fn visit_bound_with(
     profile: &Path,
     dirs: &[(&Path, &File)],
@@ -171,12 +182,12 @@ pub(crate) fn visit_bound_with(
         Vec<u8>,
         Option<&Connection>,
     ) -> io::Result<()>,
-) -> io::Result<usize> {
+) -> io::Result<Vec<Info>> {
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
         if let Some(index) = finished {
             *index = Finished::default();
         }
-        return Ok(0);
+        return Ok(vec![]);
     }
     // What `visit` refuses, such as too many sessions, is about the whole answer.
     let mut refused = None;
@@ -199,7 +210,7 @@ pub(crate) fn visit_bound_with(
         refused = visit(index, session, interactive, last_output, cwd, chats).err();
         Ok(())
     })?;
-    refused.map_or(Ok(unreadable.len()), Err)
+    refused.map_or(Ok(unreadable), Err)
 }
 
 fn read_session(id: Uuid, directory: PathBuf) -> io::Result<Session> {
@@ -207,13 +218,13 @@ fn read_session(id: Uuid, directory: PathBuf) -> io::Result<Session> {
     Session::from_db(id, directory, db)
 }
 
-/// Visits every session of the profile, and returns why the ones it could not read failed.
+/// Visits every session of the profile, and returns what stands for the ones it could not read.
 fn visit_profile(
     profile: &Path,
     include_chats: bool,
     finished: Option<&mut Finished>,
     mut recording: impl FnMut(Session, Option<&Connection>) -> io::Result<()>,
-) -> io::Result<Vec<io::Error>> {
+) -> io::Result<Vec<Info>> {
     // SQLite NOFOLLOW also rejects system aliases such as macOS /var. Resolve the owner-selected
     // profile with the same ancestor checks as the worker; session storage still opens no-follow.
     #[cfg(unix)]
@@ -251,7 +262,7 @@ fn visit_profile(
                 .symlink_metadata()
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
-            unreadable.push(error);
+            unreadable.push(Info::unreadable(id, &directory, &error));
         }
     }
     if let Some(finished) = finished {
@@ -298,7 +309,10 @@ pub fn remembered_worktree_names(
         Ok(())
     })?;
     // An incomplete list would offer a name again that an unread session still holds.
-    unreadable.into_iter().next().map_or(Ok(names), Err)
+    match unreadable.into_iter().next() {
+        Some(info) => Err(io::Error::other(info.error.unwrap_or_default())),
+        None => Ok(names),
+    }
 }
 
 #[cfg(test)]

@@ -10,9 +10,15 @@ async function tui(api) {
   const folder = `${home}/sessions/${handle}`
   const busy = new Set()
   const asks = new Map()
+  // The sessions that ended in an error, and the one that rested last: the user's, after its
+  // subagents.
+  const errors = new Set()
+  let last
   let said
   const tell = () => {
-    const state = asks.size ? "waiting" : busy.size ? "working" : said ? "done" : "idle"
+    const began = said && said !== "idle"
+    const rested = errors.has(last) ? "failed" : began ? "done" : "idle"
+    const state = asks.size ? "waiting" : busy.size ? "working" : rested
     // Turned off, or nothing new.
     if (state === said || !existsSync(`${home}/agent-hooks/opencode.js`)) return
     said = state
@@ -29,12 +35,21 @@ async function tui(api) {
     )
   const rest = (session) => {
     busy.delete(session)
+    last = session
     asks.forEach((asker, id) => asker === session && asks.delete(id))
   }
   // A subagent is a session too: it works for the user, and they answer what it asks.
-  on(["session.status"], ({ sessionID, status }) =>
-    status.type === "idle" ? rest(sessionID) : busy.add(sessionID),
-  )
+  on(["session.status"], ({ sessionID, status }) => {
+    if (status.type === "idle") return rest(sessionID)
+    busy.add(sessionID)
+    errors.delete(sessionID)
+  })
+  on(["session.error"], ({ sessionID }) => {
+    // Of none, such as a skill OpenCode cannot read, it is no turn's end.
+    if (!sessionID) return
+    errors.add(sessionID)
+    if (!busy.size) last = sessionID
+  })
   on(["session.deleted"], ({ info }) => rest(info.id))
   on(["permission.asked", "question.asked"], ({ id, sessionID }) => asks.set(id, sessionID))
   on(["permission.replied", "question.replied", "question.rejected"], ({ requestID }) =>
