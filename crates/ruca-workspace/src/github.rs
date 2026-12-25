@@ -229,7 +229,8 @@ fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
-/// The open pull requests, and whether these are all of them or why the next page was not read.
+/// The open pull requests, and whether these are surely all of them or why the next page was not
+/// read. One closed between two reads moves a row to the page read before, so only a single page is.
 fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool>) {
     let mut rows: Vec<ApiPull> = Vec::new();
     // shortcut: the first 1,000 only, say so in the list if a repository has more open.
@@ -247,7 +248,7 @@ fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool
             }
         }
         if !more {
-            return (rows, Ok(true));
+            return (rows, Ok(page == 1));
         }
     }
     (rows, Ok(false))

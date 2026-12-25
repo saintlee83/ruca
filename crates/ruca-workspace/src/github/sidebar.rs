@@ -22,7 +22,7 @@ pub struct Reviews {
 #[derive(Default)]
 pub struct Seen {
     pub open: Vec<u64>,
-    /// `open` is the whole list: a number missing from it is not open.
+    /// `open` is surely the whole list: a number missing from it is not open.
     pub all_open: bool,
     pub closed: Vec<u64>,
 }
@@ -233,8 +233,8 @@ mod tests {
             read(base, None, false, &[], &[]).unwrap()
         });
         assert_eq!(requests[1].target, "/?state=open&per_page=100&page=2");
-        assert_eq!(rows.open.len(), 103);
-        assert!(rows.seen.all_open);
+        // One closed between the two reads would have moved another out of both.
+        assert_eq!((rows.open.len(), rows.seen.all_open), (103, false));
         // What was read stays when a later page fails, and the last page that is asked for
         // says nothing about the rest.
         let (rows, _) = serve(vec![page(1..=100), (500, "{}".into())], |base| {

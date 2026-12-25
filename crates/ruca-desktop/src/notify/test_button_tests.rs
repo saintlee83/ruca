@@ -29,5 +29,7 @@ fn a_test_notification_is_sent_only_when_notifications_are_shown() {
     {
         REFUSES.set(true);
         assert!(sent(with(true)).is_empty());
+        // Tests can share a thread.
+        REFUSES.set(false);
     }
 }

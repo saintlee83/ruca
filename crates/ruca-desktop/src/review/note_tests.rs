@@ -128,15 +128,27 @@ fn a_note_being_written_is_back_after_a_quit_unless_its_workspace_went() -> io::
     assert_eq!(again.review.notes[&workspace][2].source, Some(source));
 
     // One on the page, and one that waits for its worktree.
-    let shown = DiffView::noting_on(note("a", "on the page"));
+    let page = |text| {
+        Some(DisplayedPatch {
+            generation: 0,
+            request: Default::default(),
+            revision: None,
+            truncated: false,
+            view: DiffView::noting_on(note("a", text)),
+        })
+    };
+    // A folder workspace puts the page away and drops the sections it does not have.
+    let mut review = Review {
+        worktree: Some(workspace.clone()),
+        patch: page("in a folder's repository"),
+        ..Default::default()
+    };
+    review.turn_to(None);
+    review.keep_sections(&[]);
+    assert_eq!(review.unfinished().count(), 1);
+
     again.review.worktree = Some(workspace.clone());
-    again.review.patch = Some(DisplayedPatch {
-        generation: 0,
-        request: Default::default(),
-        revision: None,
-        truncated: false,
-        view: shown,
-    });
+    again.review.patch = page("on the page");
     let waiting = DiffView::noting_on(note("a", "waiting"));
     again.review.noted.insert(workspace.clone(), waiting);
     assert_eq!(
