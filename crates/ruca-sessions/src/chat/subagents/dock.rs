@@ -267,7 +267,7 @@ impl Chats {
         };
         let id = |id: String| id.parse::<Uuid>().map_err(io::Error::other);
         let (run, task) = (id(run)?, id(task)?);
-        let runs = self.runs(&self.info(id(worker)?)?.cwd)?;
+        let runs = self.runs_to_stop(&self.info(id(worker)?)?.cwd)?;
         if runs.worker(run, task)?.task.state != "dispatched" {
             return Ok(false);
         }

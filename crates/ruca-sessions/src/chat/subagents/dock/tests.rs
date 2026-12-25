@@ -17,8 +17,14 @@ impl Fixture {
     fn new() -> io::Result<Self> {
         let root = tempfile::tempdir()?;
         let chats = Store::at(&root.path().join("profile"))?.chats()?;
-        let chat = chats.create(root.path(), Provider::Claude)?;
+        let folder = root.path().join("work");
+        std::fs::create_dir(&folder)?;
+        let chat = chats.create(&folder, Provider::Claude)?;
         Ok(Self { root, chats, chat })
+    }
+
+    fn folder(&self) -> std::path::PathBuf {
+        self.root.path().join("work")
     }
 
     fn turn(&self, chat: Uuid, state: &str, steps: &[Step]) -> (u64, Uuid) {
@@ -45,7 +51,7 @@ impl Fixture {
         };
         let bot = self
             .chats
-            .register_bot(self.root.path(), Provider::Claude, role)?;
+            .register_bot(&self.folder(), Provider::Claude, role)?;
         self.chats.save_prompt(bot, "Build", "Build it")?;
         Ok(bot)
     }
@@ -53,7 +59,7 @@ impl Fixture {
     /// A worker's task, chat and session, reserved as a run does it, without an agent.
     fn worker(&self, bot: Uuid, run: Uuid) -> io::Result<(Uuid, Uuid, Uuid)> {
         let id = Uuid::new_v4();
-        self.chats.runs(self.root.path())?.add_task(
+        self.chats.runs(&self.folder())?.add_task(
             run,
             Plan {
                 id,
@@ -152,7 +158,7 @@ fn what_failed_is_listed_until_it_is_cleared_and_the_turn_keeps_it() -> io::Resu
     assert_eq!((second.turn, second.background), (turn, true));
 
     // Another chat's failure is not cleared from here.
-    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    let other = f.chats.create(&f.folder(), Provider::Claude)?;
     f.chats
         .clear_failures(other, std::slice::from_ref(&first.call))?;
     assert_eq!(f.failed().len(), 2);
@@ -207,7 +213,7 @@ fn a_task_handed_to_another_bot_is_listed_while_its_worker_lives() -> io::Result
             does: None,
             reports: None,
         };
-        f.chats.register_bot(f.root.path(), Provider::Claude, role)
+        f.chats.register_bot(&f.folder(), Provider::Claude, role)
     };
     let (sender, target) = (bot("Planner")?, bot("Builder")?);
     let parent = f.chats.open_bot_thread(sender, "home")?;
@@ -254,11 +260,11 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
 {
     let f = Fixture::new()?;
     let bot = f.builder()?;
-    let runs = f.chats.runs(f.root.path())?;
+    let runs = f.chats.runs(&f.folder())?;
     let (run, old) = (Uuid::new_v4(), Uuid::new_v4());
     runs.create_in(Some(f.chat), run, "Ship")?;
     runs.create(old, "Before this was kept")?;
-    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    let other = f.chats.create(&f.folder(), Provider::Claude)?;
     // Repeated from another chat, a run keeps the chat it has.
     runs.create_in(Some(other), run, "Ship")?;
     runs.create_in(Some(other), old, "Before this was kept")?;
@@ -338,7 +344,7 @@ fn the_workers_of_a_run_are_listed_in_the_chat_that_created_it_and_nowhere_else(
 fn only_the_named_worker_is_stopped_and_one_that_ended_keeps_its_result() -> io::Result<()> {
     let f = Fixture::new()?;
     let bot = f.builder()?;
-    let runs = f.chats.runs(f.root.path())?;
+    let runs = f.chats.runs(&f.folder())?;
     let run = Uuid::new_v4();
     runs.create_in(Some(f.chat), run, "Ship")?;
     let mut calls = vec![];
@@ -353,7 +359,7 @@ fn only_the_named_worker_is_stopped_and_one_that_ended_keeps_its_result() -> io:
     let queued = ("queued".to_owned(), None);
 
     // Neither another chat nor another worker's session names it.
-    let other = f.chats.create(f.root.path(), Provider::Claude)?;
+    let other = f.chats.create(&f.folder(), Provider::Claude)?;
     let mixed = (calls[1].0, calls[0].1.clone());
     assert!(!f.chats.stop_run_worker(other, &calls[0])?);
     assert!(!f.chats.stop_run_worker(f.chat, &mixed)?);
@@ -383,6 +389,11 @@ fn only_the_named_worker_is_stopped_and_one_that_ended_keeps_its_result() -> io:
     assert_eq!(runs.show(run)?.state, "active");
     let left = f.chats.dock(f.chat)?.workers;
     assert!(left.len() == 1 && left[0].call == calls[2]);
+
+    // Also once the folder it works in is gone.
+    std::fs::remove_dir(f.folder())?;
+    assert!(f.chats.stop_run_worker(f.chat, &calls[2])?);
+    assert_eq!(state(&calls[2]).0, "stopped");
     Ok(())
 }
 
