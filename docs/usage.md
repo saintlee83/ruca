@@ -106,6 +106,17 @@ Open **Workspace options** above the list. **Group by** offers Project, Workspac
 - **Archive Worktree** in a card's menu takes the worktree off the list and keeps its files. To bring it back, choose it under **Archived** in its project.
 - **Hand to bot…** in a card's menu gives the workspace to a bot in a new chat. Agents that are open in the workspace go on.
 
+#### Linking issues and pull requests
+
+Right-click a card of the open project and choose **Edit Details…**. Beside the name, status and notes, **Linked work** lists the reviews and issues of the workspace, including those added by the command line.
+
+- **Add link…** finds an item on GitHub, Linear, Jira or GitLab with the accounts of **Tasks**. For GitHub, enter a number of the project’s **Origin** or **Upstream** repository, or the URL of an issue or pull request in any GitHub.com repository. The result shows the title before you choose **Add link**. A pasted URL selects its service.
+- **Link without checking** adds a full URL that Ruca could not read, for example while you are offline or without access to the item. Use it for Bitbucket, Azure DevOps and Codeberg too. GitHub Enterprise URLs cannot be linked.
+- An item you add appears on the card and on the browser’s New Tab page, and **Tasks** offers **Open** or **Resume** for it. One attached with `ruca reference add` appears on the card only, until you add it here too. The first pull request you add from the origin repository also becomes the one whose checks Ruca shows, unless the workspace already shows another. In a plain folder, **Tasks** and the New Tab page use only its main item, which is the first one linked.
+- The button at the end of a row removes the link in Ruca. The item on GitHub, GitLab, Linear or Jira does not change. A pull request that Ruca finds by the workspace’s branch stays on the card. Hide it with **Unlink PR from workspace** in **Checks**.
+- Everything is saved together when you choose **Save**. Only what you changed is written, so what another window or the command line changed meanwhile stays. If the notes were changed there too, nothing is saved. After a failed save the dialog stays open with what you typed.
+- With several Linear issues linked, `ruca-remote linear-issues … --current` keeps using the one linked first. Unlink it to use the next.
+
 #### Deleting a workspace
 
 Right-click a card and choose **Delete**. Ruca removes the checkout from disk. Its branch and commits stay in the repository.

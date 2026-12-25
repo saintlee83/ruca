@@ -400,6 +400,10 @@ fn every_control_of_the_panels_and_dialogs_has_a_name() -> io::Result<()> {
     h.set_size(egui::vec2(1280.0, 2000.0));
     h.state_mut().open_details(workspace);
     look(&mut h, "Workspace details");
+    h.get_by_label("Add link…").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    look(&mut h, "Workspace links");
     h.state_mut().prompt = None;
     let app = h.state_mut();
     app.open_worktree_form_with_shell(Some(project.clone()), false);

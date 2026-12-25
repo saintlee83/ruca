@@ -21,7 +21,7 @@ const MISMATCH: Fault = (
 );
 const NO_LINK: Fault = (
     "linear_no_linked_issue",
-    "Select exactly one Linear issue in the current worktree",
+    "Select a Linear issue in the current worktree",
 );
 
 #[derive(Default, Deserialize)]

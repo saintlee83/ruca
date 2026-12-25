@@ -14,6 +14,7 @@ use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
 mod deletion;
+mod details;
 #[cfg(test)]
 mod drop_tests;
 mod folder;
@@ -128,12 +129,7 @@ pub(crate) enum Prompt {
     Folder(Box<folder::FolderForm>),
     Visibility(Box<visibility::Visibility>),
     Notes(Box<crate::activity::Notes>),
-    Details {
-        workspace: Workspace,
-        name: String,
-        status: String,
-        comment: String,
-    },
+    Details(Box<details::Details>),
     /// The removal as planned by the store. One that is not removable explains why, with a
     /// forced deletion where that may override it.
     Delete(Removal, Option<Box<force_delete::ForceDelete>>),
@@ -3729,25 +3725,6 @@ impl Desktop {
         self.card_order = order;
     }
 
-    /// `workspace.rename`: asks for the workspace's name, status and comment.
-    pub(crate) fn open_details(&mut self, workspace: Workspace) {
-        // The dialog would show, and save again, what was there before that change.
-        if self.saves_notes() {
-            self.error = Some(
-                "A change to a workspace is still being saved. Try again in a moment.".to_owned(),
-            );
-            return;
-        }
-        let meta = self.metadata.get(&workspace.path);
-        self.error = None;
-        self.prompt = Some(Prompt::Details {
-            name: meta.and_then(|m| m.name.clone()).unwrap_or_default(),
-            status: meta.and_then(|m| m.status.clone()).unwrap_or_default(),
-            comment: meta.map(|m| m.comment.clone()).unwrap_or_default(),
-            workspace,
-        });
-    }
-
     /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
     /// none is open.
     pub(crate) fn collapse_projects(&mut self) {
@@ -4259,8 +4236,10 @@ impl Desktop {
             return;
         };
         let p = theme::palette(ctx);
-        let (force_offered, force_ready, deleting) = match prompt {
+        // While one is busy, its dialog waits for the end.
+        let (force_offered, force_ready, busy) = match prompt {
             Prompt::Delete(_, Some(force)) => (force.offered(), force.ready(), force.deleting()),
+            Prompt::Details(draft) => (false, false, draft.saving),
             _ => (false, false, false),
         };
         let mut forced = false;
@@ -4313,80 +4292,10 @@ impl Desktop {
                         notes.show(ui);
                         (Some("Save"),false)
                     }
-                    Prompt::Details {
-                        workspace,
-                        name,
-                        status,
-                        comment,
-                    } => {
-                        ui.heading("Workspace details");
-                        ui.monospace(workspace.path.display().to_string());
-                        let display = field(
-                            ui,
-                            "Display Name",
-                            name,
-                            workspace.branch.as_deref().unwrap_or_default(),
-                        );
-                        ui.horizontal(|ui| {
-                            controls::emoji_picker(ui, name);
-                            quiet(
-                                ui,
-                                "Shown in the sidebar. The folder name stays the same.".into(),
-                            );
-                        });
-                        if let Some(converted) = controls::shortcodes(name) {
-                            *name = converted;
-                        }
-                        if ui.memory(|memory| memory.focused().is_none()) {
-                            display.request_focus();
-                        }
-                        // Enter in the name saves; the notes take it as a new line.
-                        confirmed |=
-                            display.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        // The board's statuses, and the one in use when it is another.
-                        let label = ui
-                            .add(Label::new(RichText::new("Status").size(13.0)).selectable(false));
-                        let shown = match status.as_str() {
-                            "" => "No status".to_owned(),
-                            id => crate::board::status_label(id),
-                        };
-                        let combo = egui::ComboBox::from_id_salt("workspace-status")
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                let known = crate::board::statuses();
-                                let other = (!status.is_empty()
-                                    && !known.iter().any(|(id, _)| id == status))
-                                .then(|| status.clone());
-                                ui.selectable_value(status, String::new(), "No status");
-                                for (id, name) in known {
-                                    ui.selectable_value(status, id, name);
-                                }
-                                if let Some(other) = other {
-                                    ui.selectable_value(status, other.clone(), other);
-                                }
-                            })
-                            .response;
-                        controls::label_combo(&combo, label.id);
-                        let label = ui.horizontal(|ui| {
-                            let label = ui.add(
-                                Label::new(RichText::new("Notes").size(13.0)).selectable(false),
-                            );
-                            ui.label(
-                                RichText::new("Optional · Markdown")
-                                    .size(11.5)
-                                    .color(p.muted_foreground),
-                            );
-                            label
-                        });
-                        ui.add(
-                            egui::TextEdit::multiline(comment)
-                                .hint_text("Add notes")
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.inner.id);
-                        quiet(ui, "Changes apply when you save".into());
-                        (Some("Save"), false)
+                    Prompt::Details(draft) => {
+                        let (action, entered) = draft.show(ui, &self.store);
+                        confirmed |= entered;
+                        (Some(action), false)
                     }
                     Prompt::Delete(plan, force) => {
                         let meta = self.metadata.get(&plan.workspace.path);
@@ -4548,7 +4457,7 @@ impl Desktop {
                             confirmed |= if destructive {
                                 controls::destructive_button(ui, true, action).clicked()
                             } else {
-                                controls::primary_button(ui, true, action).clicked()
+                                controls::primary_button(ui, !busy, action).clicked()
                             };
                         }
                         if force_offered {
@@ -4558,13 +4467,13 @@ impl Desktop {
                                 && !ui.input(|i| i.key_pressed(egui::Key::Enter));
                         }
                         let back = if action.is_some() { "Cancel" } else { "Close" };
-                        if controls::ghost_button(ui, !deleting, back).clicked() {
+                        if controls::ghost_button(ui, !busy, back).clicked() {
                             ui.close();
                         }
                     },
                 );
             });
-        if deleting {
+        if busy {
             return;
         }
         if modal.should_close() {
@@ -4597,34 +4506,7 @@ impl Desktop {
                 draft.save(self);
                 Ok(())
             }
-            Some(Prompt::Details {
-                workspace,
-                name,
-                status,
-                comment,
-            }) => {
-                let patch = Patch {
-                    name: Some(name.clone()),
-                    status: Some(status.clone()),
-                    comment: Some(comment.clone()),
-                    ..Default::default()
-                };
-                let saved = self.project.as_ref().map_or(Ok(()), |project| {
-                    self.store
-                        .workspace_metadata(project, &workspace, patch)
-                        .and_then(|_| self.store.project_metadata(project))
-                        .map(|entries| self.metadata = entries)
-                });
-                // A refused edit keeps the dialog and what was typed.
-                saved.inspect_err(|_| {
-                    self.prompt = Some(Prompt::Details {
-                        workspace,
-                        name,
-                        status,
-                        comment,
-                    });
-                })
-            }
+            Some(Prompt::Details(draft)) => self.save_details(draft),
             Some(Prompt::Delete(plan, _)) => {
                 let path = plan.workspace.path.clone();
                 match self.delete_worktree(ctx, plan, None) {

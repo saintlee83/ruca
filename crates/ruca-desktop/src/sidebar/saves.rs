@@ -22,6 +22,8 @@ pub(crate) enum AfterSave {
     Notes(Project),
     /// The worktrees too.
     Rows(Project),
+    /// What the open dialog of a workspace changed, which waits for the answer.
+    Details(Project),
 }
 
 impl Desktop {
@@ -77,7 +79,7 @@ impl Desktop {
         let waiting = self.saves.iter().map(|(after, _)| after);
         running
             .chain(waiting)
-            .any(|after| matches!(after, AfterSave::Notes(_)))
+            .any(|after| matches!(after, AfterSave::Notes(_) | AfterSave::Details(_)))
     }
 
     pub(crate) fn finish_saves(&mut self, ctx: &egui::Context) {
@@ -85,6 +87,9 @@ impl Desktop {
             let Some(result) = job.poll() else { return };
             let after = self.saving.take().map(|(after, _)| after);
             match (result, after) {
+                (result, Some(AfterSave::Details(project))) => {
+                    self.details_saved(ctx, &project, result)
+                }
                 (Err(error), _) => self.error = Some(error.to_string()),
                 (Ok(()), Some(AfterSave::Notes(project))) => self.reload_metadata(&project),
                 (Ok(()), Some(AfterSave::Rows(project))) => {
@@ -259,7 +264,7 @@ mod tests {
         }
         h.state_mut().open_details(workspace);
         assert!(matches!(&h.state().prompt,
-            Some(super::super::Prompt::Details { name, .. }) if name == "Renamed"));
+            Some(super::super::Prompt::Details(draft)) if draft.name == "Renamed"));
         Ok(())
     }
 }
