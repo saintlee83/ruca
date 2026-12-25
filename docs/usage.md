@@ -219,6 +219,8 @@ The list also shows the commands, monitors and workflows that Claude runs in the
 
 A subagent, command, monitor or workflow that failed stays in the list with its reason, also after its turn, until you choose **Clear**. **Clear failed** clears several. The list shows the four newest failures of the last four hours. A cleared one does not come back when you reopen the chat, and the transcript keeps it. What you stopped is not a failure.
 
+The workers of an agent run stand first in the list of the chat whose agent created the run. Choose one to open its chat. **Stop** in its row ends that worker only: the other workers and the agent that coordinates them go on, and that agent reads that the owner stopped it when it next looks at the worker. Tasks that need the stopped one do not start. If the worker had already ended, Ruca says so and leaves its result as it is. **Copy error** in the row of a failed worker copies all it reported.
+
 In a bot's chat, **Other chats** at the end of the list shows the tasks this chat handed to other bots, while they run. Choose one to open its chat; it is stopped there.
 
 Stopping a turn, of any agent, also ends the commands and servers the agent started for it, even those it put in the background. The same happens when the turn fails or its agent crashes. On macOS and Linux, a command that an agent left running in the background when its turn completed goes on; stop it where you would stop any other program. Other chats and terminals that the agent opened through Ruca go on too.
@@ -414,7 +416,7 @@ This example assigns two shortcuts to Tasks and clears the default new-terminal 
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
-Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`.
+Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`. If another version of Ruca wrote a value there that this one cannot read, only that value is reset, and the next save keeps a copy of the file as `desktop.unreadable-<id>.json`.
 
 ### Agent history and handoff
 

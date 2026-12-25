@@ -136,6 +136,7 @@ pub(super) struct Chat {
     held: bool,
     prompt: String,
     pending: Option<Pending>,
+    made: creation::Made,
     /// The conversation whose message was just sent, for the window to name.
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
@@ -357,6 +358,7 @@ impl Chat {
         self.turns.clear();
         self.updated = None;
         self.bot = Some(bot);
+        self.made = Default::default();
         self.model = None;
         self.reasoning = Default::default();
         // A first read would otherwise open the newest conversation instead.
@@ -379,6 +381,7 @@ impl Chat {
         self.provider = provider;
         self.reasoning = model_choice::Reasoning::explicit(model.is_some());
         self.bot = None;
+        self.made = Default::default();
         let previous = self.current.take();
         if previous.is_none() {
             self.pictures.renew_blank();
@@ -508,6 +511,7 @@ impl Default for Chat {
             held: false,
             prompt: String::new(),
             pending: None,
+            made: Default::default(),
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
@@ -868,6 +872,7 @@ impl Chat {
             match result {
                 Ok(id) => {
                     self.sent = Some(id);
+                    self.made = Default::default();
                     self.replies.sent(sent.reply);
                     if sent.typed.is_some() {
                         self.pictures
@@ -2682,6 +2687,9 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
+        if let Some(id) = self.current {
+            self.subagents.stop_workers(ui.ctx(), sessions, id);
+        }
         if let Some(id) = self.current
             && let Err(error) =
                 self.subagents
@@ -2828,6 +2836,7 @@ impl Chat {
                 self.stalled = false;
             }
             let bot = self.bot;
+            let made = self.made.clone();
             let current = self.current;
             // File consent applies to this message only, never to the persistent goal.
             let goal = self.goal_mode.then(|| prompt.clone());
@@ -2852,24 +2861,14 @@ impl Chat {
                     }
                     let id = match current {
                         Some(id) => id,
-                        None if provider == Provider::Codex => chats.create_interactive_codex(
+                        None => made.chat(
+                            &chats,
                             &cwd,
+                            provider,
+                            model,
                             reasoning.as_ref(),
                             permission.as_deref(),
                         )?,
-                        None => {
-                            let id = chats.create(&cwd, provider)?;
-                            if model.is_some() {
-                                chats.options(id, Some(model), None)?;
-                            }
-                            if let Some(pick) = reasoning.filter(|pick| pick.effort.is_some()) {
-                                chats.pick_effort(id, &pick)?;
-                            }
-                            if permission.is_some() {
-                                chats.set_permission(id, permission.as_deref())?;
-                            }
-                            id
-                        }
                     };
                     // As the composer shows it: another window may have changed it since.
                     if let Some(plan) = plan {
