@@ -141,7 +141,7 @@ pub struct Settings {
     pub diff_word_wrap: bool,
     /// Orca's Collapse unchanged lines, for the diff of one file.
     pub diff_collapse_unchanged: bool,
-    /// Orca's Inline git blame: who last changed the cursor line, at its end.
+    /// Orca's Inline Git blame: who last changed the cursor line, at its end.
     pub inline_blame: bool,
     /// Orca's left sidebar appearance: tinted or not, the tint and how strongly it is mixed in.
     pub sidebar_tinted: bool,

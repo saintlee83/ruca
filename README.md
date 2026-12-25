@@ -86,7 +86,7 @@ Compare edits inline or side by side. Click or drag over lines to add a note, th
 <td width="50%" valign="middle">
   <a href="docs/assets/readme/review.png"><picture>
     <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcset="docs/assets/readme/review.webp" />
-    <img src="docs/assets/readme/review.png" alt="The same Rust change in unified and side-by-side diff views" width="100%" />
+    <img src="docs/assets/readme/review.png" alt="The same Rust change in inline and side-by-side diff views" width="100%" />
   </picture></a>
 </td>
 </tr>

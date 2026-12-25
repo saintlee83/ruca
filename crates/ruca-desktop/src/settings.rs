@@ -191,6 +191,8 @@ impl Pane {
             Self::Agents => &[
                 #[cfg(unix)]
                 crate::agent_hooks::LABEL,
+                #[cfg(unix)]
+                crate::agent_hooks::trust::LABEL,
                 "Open agents as",
                 "Installed",
                 "Refresh",
@@ -198,6 +200,7 @@ impl Pane {
                 #[cfg(target_os = "macos")]
                 "Keep computer awake",
                 "Cache timer",
+                "Timer duration",
                 "Search inside sessions",
                 "Clear search data",
             ],
@@ -209,6 +212,7 @@ impl Pane {
                 crate::chat::behavior::PERMISSION,
                 crate::chat::behavior::CONTINUE_LIMITS,
                 crate::chat::behavior::COMPACT_IDLE,
+                crate::chat::behavior::QUEUE,
                 crate::chat::behavior::SCROLL,
                 crate::chat::behavior::MARK_NEW,
                 crate::chat::behavior::LINK_PREVIEWS,
@@ -245,8 +249,11 @@ impl Pane {
                 #[cfg(target_os = "macos")]
                 crate::workbench::terminal_app::LABEL,
                 "Terminal shell",
+                "Shell",
                 "Shell arguments",
                 "Window",
+                "Horizontal padding",
+                "Vertical padding",
                 "Interaction",
                 "Allow TUI clipboard writes (OSC 52)",
                 "Right-click to paste",
@@ -254,11 +261,17 @@ impl Pane {
                 #[cfg(target_os = "macos")]
                 "Option as Alt",
                 "Link routing",
+                "Open http(s) links in Ruca's built-in browser",
                 "Terminal URL clicks",
+                "Plain click",
+                "Middle click",
                 "Terminal panes",
                 "Inactive pane opacity",
                 "Terminal themes",
+                "Dark theme",
+                "Light theme",
                 "Import themes",
+                "Color overrides",
             ],
             Self::QuickCommands => &["Add Quick Command"],
             Self::Appearance => &[
@@ -271,18 +284,26 @@ impl Pane {
                 "Line height",
                 "Width",
                 "Reset chat appearance",
-                "Show tasks button",
-                "Show automations button",
-                "Show skills button",
-                "Show artifacts button",
+                "Show Tasks button",
+                "Show Automations button",
+                "Show Skills button",
+                "Show Artifacts button",
                 "Worktree cards",
                 "Card style",
                 "Dim read workspaces",
                 "Keep pinned workspaces in their groups",
+                "Project icon",
+                "Project name",
+                "Branch or folder",
+                "Notes and status",
                 "Activity summary",
                 "Linked issues",
                 "Pull requests and checks",
+                "Live ports",
+                "Agent activity",
                 "Left sidebar appearance",
+                "Sidebar tint",
+                "Tint strength",
                 "Status bar",
                 "Show Git-ignored files",
                 "Follow symlinked directories",
@@ -293,6 +314,7 @@ impl Pane {
                 "App rail",
                 "UI zoom",
                 "Tab order",
+                "Install theme pack…",
                 "Display folder and branch details",
             ],
             Self::Input => &[
@@ -304,7 +326,7 @@ impl Pane {
                 "End of line",
                 "Editor font family",
                 "Editor word wrap",
-                "Inline git blame",
+                "Inline Git blame",
                 "Default diff view",
                 "Show whitespace in diffs",
                 "Diff word wrap",
@@ -320,6 +342,7 @@ impl Pane {
                 "Notify about hidden workspaces",
                 "Suppress while focused",
                 "Notification sound",
+                "Notification sound volume",
                 "Send test notification",
             ],
             Self::Shortcuts => &[
@@ -2122,10 +2145,10 @@ impl Desktop {
             );
             // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
             // sidebar and the rail's Customize turn these off.
-            controls::switch_row(ui, &mut s.rail_tasks, "Show tasks button");
-            controls::switch_row(ui, &mut s.rail_automations, "Show automations button");
-            controls::switch_row(ui, &mut s.rail_skills, "Show skills button");
-            controls::switch_row(ui, &mut s.rail_artifacts, "Show artifacts button");
+            controls::switch_row(ui, &mut s.rail_tasks, "Show Tasks button");
+            controls::switch_row(ui, &mut s.rail_automations, "Show Automations button");
+            controls::switch_row(ui, &mut s.rail_skills, "Show Skills button");
+            controls::switch_row(ui, &mut s.rail_artifacts, "Show Artifacts button");
             // Orca's View > Status Bar.
             controls::switch_row(ui, &mut s.status_bar, "Status bar");
         });
