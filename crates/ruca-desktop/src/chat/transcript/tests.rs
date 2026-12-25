@@ -631,6 +631,46 @@ fn the_tab_key_reaches_the_turns_out_of_sight() -> io::Result<()> {
 }
 
 #[test]
+fn a_press_beside_the_chat_keeps_the_focus_it_gives() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 1)?;
+    let mut chat = Chat::of(fixture.id);
+    chat.providers = Some(vec![Provider::Codex]);
+    let (store, cwd) = (fixture.sessions.clone(), root.path().to_owned());
+    let mut width = "comfortable".to_owned();
+    let tree = egui::Id::new("tree");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000., 650.))
+        .build_ui(move |ui| {
+            // As in the explorer, a press on its empty part gives a widget in it the keyboard.
+            egui::SidePanel::left("explorer").show_inside(ui, |ui| {
+                let area = ui.available_rect_before_wrap();
+                let empty = ui.interact(area, ui.id().with("empty"), egui::Sense::click());
+                let row = egui::Rect::from_min_size(area.min, egui::vec2(20., 20.));
+                ui.interact(row, tree, egui::Sense::click());
+                if empty.is_pointer_button_down_on() {
+                    ui.memory_mut(|m| m.request_focus(tree));
+                }
+            });
+            chat.show(ui, &store, &cwd, &mut width, None);
+        });
+    h.run_steps(4);
+    let pos = egui::pos2(50., 400.);
+    h.input_mut().events.extend([
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.step();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(tree));
+    Ok(())
+}
+
+#[test]
 fn a_message_that_find_unfolded_gives_its_room_back() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::new(root.path(), 25)?;

@@ -371,8 +371,14 @@ impl Transcript {
             self.measured = std::mem::take(&mut shown.inner.measured);
         }
         // The keyboard stays with a control that is scrolled out of view, and goes on from it.
-        let focused = ui.memory(|m| m.focused());
-        let focused = focused.and_then(|id| ui.ctx().read_response(id));
+        // `read_response` would take the focus from a widget that got it by this frame's press.
+        let focused = ui.memory(|m| m.focused()).and_then(|id| {
+            let find = |v: &egui::ViewportState| {
+                let now = v.this_pass.widgets.get(id);
+                now.or_else(|| v.prev_pass.widgets.get(id)).copied()
+            };
+            ui.ctx().viewport(find)
+        });
         self.keyboard = ui.input(|i| i.key_pressed(egui::Key::Tab))
             || focused.is_some_and(|r| {
                 let seen = r.interact_rect;
