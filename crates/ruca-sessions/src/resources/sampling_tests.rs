@@ -265,27 +265,30 @@ fn private_directory_permissions_and_no_follow_checks_precede_cache_reuse() -> i
         || sampler.measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false);
     sample()?;
     sample()?;
-    for private in [&dir, &fixture.store.root] {
-        fs::set_permissions(private, fs::Permissions::from_mode(0o755))?;
-        assert_eq!(
-            sample().err().unwrap().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        fs::set_permissions(private, fs::Permissions::from_mode(0o700))?;
-        sample()?;
-    }
+    let root = &fixture.store.root;
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        sample().err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(sample()?.missing_terminals, 0);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(sample()?.missing_terminals, 1);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(sample()?.missing_terminals, 0);
     let db = dir.join("session.sqlite3");
     let original = dir.join("original");
     fs::rename(&db, &original)?;
     symlink(&original, &db)?;
-    assert!(sample().is_err());
+    assert_eq!(sample()?.missing_terminals, 1);
     fs::remove_file(&db)?;
     fs::rename(original, &db)?;
-    sample()?;
+    assert_eq!(sample()?.missing_terminals, 0);
     let target = fixture.store.root.join(".moved");
     fs::rename(&dir, &target)?;
     symlink(&target, &dir)?;
-    assert!(sample().is_err());
+    assert_eq!(sample()?.missing_terminals, 1);
     Ok(())
 }
 
@@ -329,11 +332,11 @@ fn missing_or_corrupt_rows_are_never_masked_by_a_prior_success() -> io::Result<(
     let db = dir.join("session.sqlite3");
     let original = dir.join("original");
     fs::rename(&db, &original)?;
-    assert!(sample().is_err());
+    assert_eq!(sample()?.missing_terminals, 1);
     fs::write(&db, b"not a database")?;
-    assert!(sample().is_err());
+    assert_eq!(sample()?.missing_terminals, 1);
     fs::rename(original, &db)?;
-    sample()?;
+    assert_eq!(sample()?.missing_terminals, 0);
     // Keep checking the independent per-profile chat database when the
     // requested scope includes chats, even if all PTY rows are final.
     std::os::unix::fs::symlink(&db, fixture.store.root.join("chats.sqlite3"))?;
@@ -345,4 +348,89 @@ fn missing_or_corrupt_rows_are_never_masked_by_a_prior_success() -> io::Result<(
             .is_empty()
     );
     Ok(())
+}
+
+#[test]
+fn a_session_that_cannot_be_read_does_not_hide_the_others() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    // Unreadable ones on both sides of the good ones, whatever the folder's order is.
+    for _ in 0..4 {
+        fixture.session(Uuid::new_v4(), "starting")?;
+        let broken = fixture.session(Uuid::new_v4(), "running")?;
+        fs::write(broken.join("session.sqlite3"), b"not a database")?;
+    }
+    let rows = activity::workspaces(fixture.profile(), &[(&fixture.cwd, &fixture.handle)])?;
+    assert_eq!(rows[0].last_output_at, Some(7));
+    // Four that are starting, and four nobody can tell about.
+    assert_eq!(rows[0].unverifiable_terminals, 8);
+    let mut cache = activity::Finished::default();
+    assert_eq!(fixture.scanned(&mut cache)?.len(), 4);
+    let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;
+    assert_eq!(report.missing_terminals, 4);
+    // What the visitor refuses still ends the whole read.
+    let refused = activity::visit_bound(
+        fixture.profile(),
+        &[(&fixture.cwd, &fixture.handle)],
+        false,
+        |_| Ok(()),
+        |_, _, _, _, _, _| Err(io::Error::other("Too many")),
+    );
+    assert_eq!(refused.unwrap_err().to_string(), "Too many");
+    Ok(())
+}
+
+#[test]
+fn a_nested_session_that_cannot_be_read_is_not_counted_for_its_parent() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    // A terminal's shell, and below it one that was called as the worker of another session.
+    fs::write(fixture.cwd.join(crate::WORKER), "read line")?;
+    let mut shell = Command::new("/bin/sh")
+        .args(["-c", "exec 3<&0; /bin/sh \"$0\" <&3 & read line"])
+        .arg(crate::WORKER)
+        .current_dir(&fixture.cwd)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let result = (|| {
+        let id = Uuid::new_v4();
+        let pid = shell.id();
+        let born = birth(pid).ok_or_else(invalid_sample)?;
+        let root = Root {
+            session: id,
+            workspace: 0,
+            pid,
+            born,
+            chat: None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let nested = loop {
+            let tree = collect(std::slice::from_ref(&root), &HashSet::new())?;
+            let mut pids = tree[&id].keys();
+            if let Some(pid) = pids.find(|pid| turn_tree::is_worker(**pid).unwrap_or(false)) {
+                break *pid;
+            }
+            assert!(Instant::now() < deadline, "the nested worker did not start");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let dir = fixture.session(id, "running")?;
+        connect(&dir.join("session.sqlite3"), false)?
+            .execute_batch(&format!(
+                "CREATE TABLE resource_root(worker INTEGER, worker_born INTEGER, pid INTEGER, born INTEGER);
+                 INSERT INTO resource_root VALUES({pid},{born},{pid},{born});"
+            ))
+            .map_err(db_err)?;
+        let owner = fs::File::open(dir.join("owner.lock"))?;
+        owner.try_lock().map_err(io::Error::other)?;
+        let broken = fixture.session(Uuid::new_v4(), "running")?;
+        fs::write(broken.join("session.sqlite3"), b"not a database")?;
+        let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;
+        assert_eq!((report.rows.len(), report.missing_terminals), (1, 1));
+        let own = native::read(pid)?.memory;
+        let other = native::read(nested)?.memory;
+        assert!(report.rows[0].memory < own + other / 2);
+        Ok(())
+    })();
+    // Both shells read this pipe until it ends.
+    drop(shell.stdin.take());
+    shell.wait()?;
+    result
 }

@@ -449,7 +449,7 @@ impl Chats {
                     outcome
                 } else if startup_error.is_some() {
                     "failed"
-                } else if event.is_none() && now().saturating_sub(created_ms) > start_wait {
+                } else if event.is_none() && now().abs_diff(created_ms) > start_wait {
                     "interrupted"
                 } else {
                     "queued"

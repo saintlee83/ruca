@@ -119,7 +119,9 @@ pub(super) fn install(db: &Connection) -> io::Result<()> {
 }
 
 fn changed() -> io::Error {
-    invalid("Review this run again. Its plan, inputs or coordinator settings changed")
+    invalid(
+        "The plan, its inputs or the coordinator settings differ from the approved ones. Restore them, or review the run again if it has not started. Otherwise stop it and create a new run",
+    )
 }
 
 impl Runs<'_> {
@@ -207,18 +209,21 @@ impl Runs<'_> {
         {
             return Err(changed());
         }
-        let busy: bool = tx
+        let busy: Option<(String, String)> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM run_coordinators WHERE workspace=? AND run!=?
-             AND status IN ('running','paused','stopping'))",
+                "SELECT run,status FROM run_coordinators WHERE workspace=? AND run!=?
+             AND status IN ('running','paused','stopping')",
                 params![self.workspace, run.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()
             .map_err(db_err)?;
-        if busy {
+        if let Some((other, status)) = busy {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "A coordinator already owns this workspace",
+                format!(
+                    "Run {other} is {status} in this workspace. Let it finish or stop it before coordinating another run"
+                ),
             ));
         }
         if existing.is_none() {

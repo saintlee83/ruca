@@ -1080,6 +1080,7 @@ impl Desktop {
                     place.to_owned(),
                     run.workspace.clone(),
                     crate::activity::ThreadKey::Terminal(run.session),
+                    true,
                 )
             })
             .collect()
