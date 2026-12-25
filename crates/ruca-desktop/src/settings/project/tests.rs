@@ -241,6 +241,7 @@ fn the_icon_and_the_setup_wait_for_the_save_and_go_with_it() -> io::Result<()> {
 
     // Put right, both are saved as they were when Save was pressed.
     page(&mut h).formatter.program.clear();
+    page(&mut h).name = "Renamed".into();
     let lock = projects_lock(&store)?;
     lock.lock()?;
     h.get_by_label("Save").click();
