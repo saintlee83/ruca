@@ -233,19 +233,20 @@ impl Session {
                 "Finish or cancel the current terminal input before sending a chat message.",
             ));
         }
+        Self::mark_used(&tx)?;
         Self::queue_prompt(&tx, body)?;
         tx.commit().map_err(db_err)
     }
 
     /// Caller holds the transaction, so that the Enter never goes without its text.
     pub(super) fn queue_prompt(db: &Connection, body: &[u8]) -> io::Result<()> {
-        Self::queue_input(db, body)?;
+        Self::queue_unused(db, body)?;
         db.execute(
             "UPDATE input SET chat_body=1 WHERE id=last_insert_rowid()",
             [],
         )
         .map_err(db_err)?;
-        Self::queue_input(db, b"\r")?;
+        Self::queue_unused(db, b"\r")?;
         db.execute(
             "UPDATE input SET chat_enter=1 WHERE id=last_insert_rowid()",
             [],

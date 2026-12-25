@@ -230,8 +230,9 @@ enum Purpose<'a> {
     Turn(&'a str, &'a [(OsString, OsString)]),
     Continue(TerminalChat),
     Desktop(&'a Path),
-    /// A terminal run of an automation in this workspace, whose worker follows the agent.
-    Automation(&'a Path, Uuid),
+    /// A terminal run of an automation in this workspace, whose worker follows the agent, and the
+    /// shell variables it gets.
+    Automation(&'a Path, Uuid, &'a [(OsString, OsString)]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -505,7 +506,28 @@ impl Store {
         )
     }
 
+    /// Where the terminal limit is reached, first ends what finished runs of automations left open.
+    /// Another start can take that room, so it goes on while there is more to make.
     fn start_as(
+        &self,
+        id: Uuid,
+        cwd: &Path,
+        argv: &[OsString],
+        worker_exe: &Path,
+        purpose: Option<Purpose<'_>>,
+        launch: Option<ApprovedLaunch<'_>>,
+    ) -> io::Result<Session> {
+        loop {
+            match self.start_once(id, cwd, argv, worker_exe, purpose, launch) {
+                Err(e)
+                    if e.get_ref().is_some_and(|e| e.is::<capacity::Full>())
+                        && self.make_room().unwrap_or(false) => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn start_once(
         &self,
         id: Uuid,
         cwd: &Path,
@@ -560,7 +582,7 @@ impl Store {
                 } else {
                     io::ErrorKind::Other
                 },
-                "Configured terminal capacity has been reached",
+                capacity::Full,
             ));
         }
         // Nothing here is worth refusing a start.
@@ -599,7 +621,7 @@ impl Store {
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             let workspace = match purpose {
-                Some(Purpose::Desktop(root) | Purpose::Automation(root, _)) => {
+                Some(Purpose::Desktop(root) | Purpose::Automation(root, ..)) => {
                     Some(serde_json::to_vec(root.as_os_str())?)
                 }
                 _ => None,
@@ -612,7 +634,7 @@ impl Store {
             if let Some(Purpose::Continue(source)) = purpose {
                 source.record(&db, id)?;
             }
-            if let Some(Purpose::Automation(_, run)) = purpose {
+            if let Some(Purpose::Automation(_, run, _)) = purpose {
                 agent_run::record(&db, run)?;
             }
             if let Some(claim) = &claim {
@@ -652,6 +674,7 @@ impl Store {
                 .env("ORCA_RUST_HOME", &boot.profile)
                 // Of the chat whose agent may have started this session.
                 .env_remove(chat::bots::made_in::CHAT_ENV)
+                .env_remove(chat::bots::made_in::TURN_ENV)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -661,7 +684,9 @@ impl Store {
             {
                 command.env("PATH", path);
             }
-            if let Some(Purpose::Turn(_, variables)) = purpose {
+            if let Some(Purpose::Turn(_, variables) | Purpose::Automation(_, _, variables)) =
+                purpose
+            {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }
             if interactive_workspace {
@@ -1039,7 +1064,22 @@ impl Session {
         Self::queue_input(&tx, bytes)?;
         tx.commit().map_err(db_err)
     }
+    /// Caller holds the transaction, and may ask for the number of the input after this.
     fn queue_input(db: &Connection, bytes: &[u8]) -> io::Result<()> {
+        Self::mark_used(db)?;
+        Self::queue_unused(db, bytes)
+    }
+    /// It is in use from now on, see `used`.
+    fn mark_used(db: &Connection) -> io::Result<()> {
+        db.execute(
+            "INSERT OR IGNORE INTO size(id,rows,cols) SELECT 1,rows,cols FROM session",
+            [],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+    /// The same for what an automation types, which is no use by anybody.
+    fn queue_unused(db: &Connection, bytes: &[u8]) -> io::Result<()> {
         let changed=db.execute("INSERT INTO input(data) SELECT ?1 WHERE EXISTS(SELECT 1 FROM session WHERE state='running' AND stop=0) AND (SELECT COUNT(*)<32 AND coalesce(sum(length(data)),0)+length(?1)<=2097152 FROM input)",[bytes]).map_err(db_err)?;
         if changed == 0 {
             return Err(io::Error::new(
@@ -1065,10 +1105,20 @@ impl Session {
         }
         Ok(())
     }
-    /// Whether a window ever showed this terminal: only one gives it a size.
-    fn viewed(&self) -> io::Result<bool> {
+    /// Whether a window ever showed this terminal or anything was typed in it: both leave a size.
+    fn used(&self) -> io::Result<bool> {
         self.db
             .query_row("SELECT EXISTS(SELECT 1 FROM size)", [], |r| r.get(0))
+            .map_err(db_err)
+    }
+    /// Stops it if it runs and still nobody ever used it. Whether it did.
+    fn stop_unused(&self) -> io::Result<bool> {
+        self.db
+            .execute(
+                "UPDATE session SET stop=1 WHERE state='running' AND NOT EXISTS(SELECT 1 FROM size)",
+                [],
+            )
+            .map(|changed| changed == 1)
             .map_err(db_err)
     }
     pub fn stop(&self) -> io::Result<()> {

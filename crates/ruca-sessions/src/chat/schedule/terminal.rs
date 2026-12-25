@@ -16,13 +16,21 @@ const PUBLISH_LIMIT: u64 = 60 * 1000;
 /// Orca's care for what finished runs leave open: the newest of an automation stay.
 const KEPT: u32 = 3;
 const CLOSE_AFTER: u64 = 10 * 60 * 1000;
+/// For a terminal to end before the next one takes its place.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many earlier runs may be looked at for a terminal that is still there.
 const LOOK_BACK: u32 = 20;
 
+/// Each terminal with its newest run, which it belongs to: a session gets the next one only once
+/// the one before has ended.
+const NEWEST: &str = "SELECT run,session,state,finished,closed,max(rowid)
+    FROM schedule_terminal_runs WHERE session IS NOT NULL GROUP BY session";
+
 const BUSY: &str =
     "Session busy. The agent of the last run is working or waiting for an answer in its terminal.";
 const NOT_STARTED: &str = "The agent has not started on the prompt. It may wait for you to sign in or to trust the folder.";
+const NEVER_HEARD: &str = "Ruca heard nothing from the agent within 6 hours, and nobody opened its terminal, so Ruca closed it.";
 
 const UNSENT: &str = "Ruca ended before the prompt reached the terminal.";
 
@@ -180,15 +188,7 @@ impl Chats {
     /// The agent's own command with what a chat of this automation gives it, never through a shell.
     fn terminal_command(&self, run: Uuid, prompt: &str) -> io::Result<Vec<OsString>> {
         let provider = self.info(run)?.provider;
-        let agent = installed()
-            .into_iter()
-            .find(|agent| agent.id == provider.name())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("{} is not installed.", provider.name()),
-                )
-            })?;
+        let agent = provider.installed()?;
         let options = self.stored_options(run)?;
         let mut argv = agent.command();
         let own = argv.len();
@@ -214,6 +214,19 @@ impl Chats {
         let prompt = format!("{}{prompt}", if dashed { " " } else { "" });
         argv.extend(agent.argv(Some(&prompt))?.into_iter().skip(own));
         Ok(argv)
+    }
+
+    /// Whether a run that was claimed for a terminal can have one that Ruca hears.
+    pub(super) fn check_terminal(&self, run: Uuid) -> io::Result<()> {
+        if !self.runs_in_terminal(&run.to_string())? {
+            return Ok(());
+        }
+        let provider = self.info(run)?.provider;
+        let profile = self.store.root.parent();
+        match profile.and_then(|profile| agent_report::unavailable(profile, provider)) {
+            Some(why) => Err(io::Error::new(io::ErrorKind::Unsupported, why)),
+            None => Ok(()),
+        }
     }
 
     /// Binds a claimed run to a terminal, at most once: a run that has a session never gets
@@ -371,26 +384,23 @@ impl Chats {
         worker: &Path,
     ) -> io::Result<()> {
         let info = self.info(run)?;
-        let profile = self.store.root.parent();
-        if let Some(why) = profile.and_then(|p| agent_report::unavailable(p, info.provider)) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-        }
         let job = self.schedule_by_id(schedule)?;
         if self.continue_terminal(&job, run, prompt)? {
             return Ok(());
         }
         let argv = self.terminal_command(run, prompt)?;
         let worker = worker.canonicalize()?;
+        let variables = shell_env::of_terminal();
         if let Some(prepare) = &self.before_terminal {
             prepare(&info.cwd, &argv);
         }
         let session = Uuid::new_v4();
         self.claim_terminal(schedule, run, session, prompt)?;
-        let purpose = Some(crate::Purpose::Automation(&info.cwd, run));
-        match self
+        let purpose = Some(crate::Purpose::Automation(&info.cwd, run, &variables));
+        let started = self
             .store
-            .start_as(session, &info.cwd, &argv, &worker, purpose, None)
-        {
+            .start_as(session, &info.cwd, &argv, &worker, purpose, None);
+        match started {
             Ok(started) => {
                 if let Some(lease) = self.scheduler_run.borrow_mut().as_mut()
                     && let Some(child) = started.worker
@@ -452,23 +462,32 @@ impl Chats {
         let session: Uuid = row.0.parse().map_err(io::Error::other)?;
         if !row.4 {
             let age = now().saturating_sub(row.3);
-            let opened = self.store.open(session);
+            let open = self.store.open(session);
             // Ruca can end after it chose the terminal and before it sent the prompt there.
             let unsent = row.1 == "starting"
                 && age > PUBLISH_LIMIT
-                && opened
+                && open
                     .as_ref()
                     .is_ok_and(|s| matches!(s.followed_run(), Ok(Some((sent, _))) if sent != run));
-            let info = opened.and_then(|s| s.info());
+            let info = open.as_ref().map_err(|e| io::Error::from(e.kind()));
+            let info = info.and_then(crate::Session::info);
             // The worker writes what it last heard before it says that the terminal ended.
             row = read()?.unwrap_or(row);
             if !row.4
-                && let Some((state, error)) = if unsent {
+                && let Some((state, mut error)) = if unsent {
                     Some(("interrupted", Some(UNSENT.to_owned())))
                 } else {
                     ending(info, &row.1, age)
                 }
             {
+                // Nobody answered what kept the agent from starting, and nobody will hear of it.
+                if row.1 == "starting"
+                    && !unsent
+                    && let Ok(open) = &open
+                    && matches!(open.stop_unused(), Ok(true))
+                {
+                    error = Some(NEVER_HEARD.into());
+                }
                 self.record_terminal(run, state, error.as_deref())?;
                 row = read()?.unwrap_or(row);
             }
@@ -522,22 +541,18 @@ impl Chats {
         Ok(waiting)
     }
 
-    /// Ends the agents that older runs left idle in terminals nobody ever looked at. What they
+    /// Ends the agents that older runs left idle in terminals nobody ever used. What they
     /// printed stays readable.
     pub(super) fn close_finished_terminals(&self) -> io::Result<()> {
         let old = self
             .db
-            .prepare(
+            .prepare(&format!(
                 "SELECT session FROM (
                     SELECT t.session,t.state,t.finished,t.closed,
                         row_number() OVER (PARTITION BY sw.schedule ORDER BY sw.slot DESC) AS place
-                    FROM schedule_terminal_runs t JOIN scheduled_work sw ON sw.chat=t.run
-                    -- A terminal belongs to its newest run.
-                    WHERE t.session IS NOT NULL AND NOT EXISTS(SELECT 1 FROM schedule_terminal_runs n
-                        JOIN scheduled_work later ON later.chat=n.run
-                        WHERE n.session=t.session AND later.slot>sw.slot))
-                 WHERE place>?1 AND NOT closed AND state IN ('completed','failed') AND finished<?2",
-            )
+                    FROM ({NEWEST}) t JOIN scheduled_work sw ON sw.chat=t.run)
+                 WHERE place>?1 AND NOT closed AND state IN ('completed','failed') AND finished<?2"
+            ))
             .map_err(db_err)?
             .query_map(params![KEPT, now().saturating_sub(CLOSE_AFTER)], |r| {
                 r.get::<_, String>(0)
@@ -545,25 +560,107 @@ impl Chats {
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
+        let mut failed = None;
         for id in old {
-            match self.store.open(id.parse().map_err(io::Error::other)?) {
-                Ok(session) => {
-                    let running = session.info()?.state == crate::State::Running;
-                    if running && !session.viewed()? {
-                        session.stop()?;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+            let stopped = match self.store.unused(&id) {
+                // Looked at again at the next pass.
+                Ok(Some(session)) if agent_report::at_work(&session) => continue,
+                Ok(Some(session)) => self.close_terminal(&session).map(drop),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            // Also one that cannot be read, or each pass would tell of it again.
+            self.mark_closed(&id)?;
+            if let Err(e) = stopped {
+                failed.get_or_insert(e);
             }
-            self.db
-                .execute(
-                    "UPDATE schedule_terminal_runs SET closed=1 WHERE session=?",
-                    [id],
-                )
-                .map_err(db_err)?;
         }
-        Ok(())
+        failed.map_or(Ok(()), |e| {
+            let why = format!("Could not close the terminal of a finished run, so it stays: {e}");
+            Err(io::Error::new(e.kind(), why))
+        })
+    }
+
+    /// Ends the terminal of a finished run if still nobody used it. Whether it did. A run that is
+    /// claimed for it waits for this and then finds that it ends, or was first and keeps it open.
+    fn close_terminal(&self, session: &crate::Session) -> io::Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let stopped = self.mark_closed(&session.id().to_string())? && session.stop_unused()?;
+        tx.commit().map_err(db_err)?;
+        Ok(stopped)
+    }
+
+    /// Not while a run goes on there. Whether none does.
+    fn mark_closed(&self, session: &str) -> io::Result<bool> {
+        self.db
+            .execute(
+                "UPDATE schedule_terminal_runs SET closed=1 WHERE session=?1 AND NOT EXISTS(
+                    SELECT 1 FROM schedule_terminal_runs WHERE session=?1 AND finished IS NULL)",
+                [session],
+            )
+            .map(|changed| changed > 0)
+            .map_err(db_err)
+    }
+}
+
+impl crate::Store {
+    /// The session of a finished run, if it still runs and nobody ever used it.
+    fn unused(&self, id: &str) -> io::Result<Option<crate::Session>> {
+        match self.open(id.parse().map_err(io::Error::other)?) {
+            Ok(session) => {
+                let running = session.info()?.state == crate::State::Running;
+                Ok((running && !session.used()?).then_some(session))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ends as many of the terminals finished runs left open as one more needs under the terminal
+    /// limit, the oldest first, or none when they are too few. Whether there may be room now.
+    pub(crate) fn make_room(&self) -> io::Result<bool> {
+        let running: std::collections::HashSet<_> = self
+            .list()?
+            .into_iter()
+            .filter(|row| matches!(row.state, crate::State::Starting | crate::State::Running))
+            .map(|row| row.id.to_string())
+            .collect();
+        let limit = self.capacity(None)?.max_terminals.map(usize::from);
+        let excess = limit.map_or(0, |limit| (running.len() + 1).saturating_sub(limit));
+        let chats = self.chats()?;
+        // One that was closed and still runs is about to end, so it comes first.
+        let finished = chats
+            .db
+            .prepare(&format!(
+                "SELECT session FROM ({NEWEST}) WHERE state IN ('completed','failed')
+                 ORDER BY closed DESC,finished"
+            ))
+            .map_err(db_err)?
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?;
+        let unused: Vec<_> = finished
+            .into_iter()
+            .filter(|id| running.contains(id))
+            // One that cannot be read is left alone.
+            .filter_map(|id| self.unused(&id).ok()?)
+            .filter(|session| !agent_report::at_work(session))
+            .take(excess)
+            .collect();
+        if unused.len() < excess {
+            return Ok(false);
+        }
+        let deadline = std::time::Instant::now() + CLOSE_WAIT;
+        let mut stopped = Vec::new();
+        for session in unused {
+            if chats.close_terminal(&session)? {
+                stopped.push(session);
+            }
+        }
+        // One that takes longer leaves no room, and the start says so.
+        Ok(stopped.iter().all(|s| s.wait_stopped(deadline).is_ok()))
     }
 }
 

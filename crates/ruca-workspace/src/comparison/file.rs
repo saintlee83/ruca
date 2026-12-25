@@ -158,6 +158,7 @@ impl Target {
                 "--raw",
                 "--patch",
                 "-z",
+                "--full-index",
                 "--find-renames",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
@@ -244,6 +245,20 @@ pub fn status(worktree: &Path) -> io::Result<Changes> {
     bounded_output(git)
 }
 
+/// Opens a regular file relative to a capability: no link leads out of the workspace.
+pub(super) fn regular(worktree: &Path, path: &str) -> io::Result<cap_std::fs::File> {
+    let dir = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = dir.open_with(path, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Only regular files can be compared."));
+    }
+    Ok(file)
+}
+
 fn untracked(worktree: &Path, path: &str) -> io::Result<Changes> {
     let mut git = command(worktree);
     git.args([
@@ -260,20 +275,13 @@ fn untracked(worktree: &Path, path: &str) -> io::Result<Changes> {
         return Err(outdated());
     }
     // Never pass the path to git diff --no-index: that can recurse through
-    // directories and is not restricted to a workspace. Open a regular file
-    // relative to a capability and cap both input and displayed bytes.
+    // directories and is not restricted to a workspace. Cap both input and
+    // displayed bytes.
     const LIMIT: usize = 256 * 1024;
-    let dir = Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    cap_std::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = dir.open_with(path, &options)?;
-    if !file.metadata()?.is_file() {
-        return Err(invalid("Only regular untracked files can be compared."));
-    }
     let mut bytes = vec![];
-    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    regular(worktree, path)?
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
     let mut text = format!("diff --git a/{path} b/{path}\nnew file\n");
     let mut truncated = bytes.len() > LIMIT;
     if bytes.contains(&0) {

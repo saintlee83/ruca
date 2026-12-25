@@ -252,7 +252,7 @@ impl Edits {
             });
             let shown = chosen.map_or(hint, |(_, label)| plain(label));
             let mut picked = None;
-            egui::ComboBox::from_id_salt(id)
+            let combo = egui::ComboBox::from_id_salt(id)
                 .width(CONTROL)
                 .truncate()
                 .selected_text(shown)
@@ -264,8 +264,8 @@ impl Edits {
                         }
                     }
                 })
-                .response
-                .labelled_by(label);
+                .response;
+            controls::label_combo(&combo, label);
             if picked.is_some() {
                 self.write(at.clone(), picked, None);
                 ui.ctx().request_repaint();
