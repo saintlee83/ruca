@@ -446,13 +446,15 @@ fn closing_the_sidebar_while_the_bot_is_looked_up_is_remembered() -> io::Result<
     wait(&mut h, |h| h.state().bot_list.panel.bot == Some(one));
     let ctx = h.ctx.clone();
     // Another chat of the same bot, or the first one, while the answer takes its time.
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
     h.state_mut().bot_list.panel.looking = Some(Job::start(&ctx, move || {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = answered.recv();
         Ok(Some(one))
     }));
     h.state_mut().right_sidebar_open = true;
     pressed(&mut h, "Toggle right sidebar");
     assert!(h.state().bot_list.panel.closed.is_empty());
+    drop(answer);
     wait(&mut h, |h| h.state().bot_list.panel.looking.is_none());
     assert!(h.state().bot_list.panel.closed.contains(&one));
     assert!(!h.state().right_sidebar_open);

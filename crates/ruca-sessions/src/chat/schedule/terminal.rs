@@ -231,7 +231,7 @@ impl Chats {
 
     /// Binds a claimed run to a terminal, at most once: a run that has a session never gets
     /// another, also when Ruca ends in between. Nor does a session get a run while it has one.
-    fn claim_terminal(
+    pub(super) fn claim_terminal(
         &self,
         schedule: Uuid,
         run: Uuid,
@@ -251,7 +251,7 @@ impl Chats {
                     JOIN bot_work w ON w.chat=sw.chat
                     WHERE sw.chat=?1 AND s.id=?4 AND s.enabled=1 AND s.bot NOT IN (SELECT bot FROM paused_bots)
                       AND s.bot=w.bot AND s.name=w.title AND s.prompt=?5
-                      AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?4))",
+                      AND sw.rowid=(SELECT max(rowid) FROM scheduled_work WHERE schedule=?4))",
                 params![
                     run.to_string(),
                     session.to_string(),
@@ -288,7 +288,7 @@ impl Chats {
                  FROM schedule_terminal_runs t JOIN scheduled_work sw ON sw.chat=t.run
                  JOIN bot_work w ON w.chat=t.run JOIN chats c ON c.id=t.run JOIN bots b ON b.id=?2
                  WHERE sw.schedule=?1 AND t.run<>?3 AND t.session IS NOT NULL
-                 ORDER BY sw.slot DESC LIMIT ?4",
+                 ORDER BY sw.rowid DESC LIMIT ?4",
             )
             .map_err(db_err)?
             .query_map(
@@ -549,7 +549,7 @@ impl Chats {
             .prepare(&format!(
                 "SELECT session FROM (
                     SELECT t.session,t.state,t.finished,t.closed,
-                        row_number() OVER (PARTITION BY sw.schedule ORDER BY sw.slot DESC) AS place
+                        row_number() OVER (PARTITION BY sw.schedule ORDER BY sw.rowid DESC) AS place
                     FROM ({NEWEST}) t JOIN scheduled_work sw ON sw.chat=t.run)
                  WHERE place>?1 AND NOT closed AND state IN ('completed','failed') AND finished<?2"
             ))

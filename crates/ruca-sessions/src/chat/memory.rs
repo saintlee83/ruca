@@ -371,6 +371,18 @@ impl Chats {
                 changed: false,
             });
         }
+        let again: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_memory_facts WHERE bot=? AND text=? AND id<>?)",
+                params![bot, old, fact],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if again {
+            return Err(invalid(
+                "This fact was added again since, so there is nothing to put back",
+            ));
+        }
         tx.execute("INSERT INTO bot_memory_history(bot,fact,at,old,new,previous,undo_of) VALUES(?,?,?,?,?,?,?)",params![bot,fact,now(),new,old,seq,seq]).map_err(db_err)?;
         let sequence = tx.last_insert_rowid() as u64;
         self.record_memory_chat(sequence, chat)?;
@@ -389,5 +401,33 @@ impl Chats {
             sequence,
             changed: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undoing_a_change_whose_text_is_there_again_says_so() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let role = bots::Role {
+            name: "Notes".into(),
+            purpose: "Test".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        };
+        let bot = chats.register_bot(root.path(), Provider::Claude, role)?;
+        chats.edit_memory(bot, None, Some("Uses tabs"), None)?;
+        let forgotten = chats.edit_memory(bot, Some("Uses tabs"), None, None)?;
+        let again = chats.edit_memory(bot, None, Some("Uses tabs"), None)?;
+        let error = chats.undo_memory(bot, forgotten.sequence).err().unwrap();
+        assert!(error.to_string().contains("added again"), "{error}");
+        // Once that is gone it can still be undone.
+        chats.edit_memory(bot, Some("Uses tabs"), None, Some(again.sequence))?;
+        assert!(chats.undo_memory(bot, forgotten.sequence)?.changed);
+        Ok(())
     }
 }

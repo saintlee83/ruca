@@ -71,7 +71,11 @@ fn looks_are_off_at_first_and_only_for_an_agent_that_can_be_held_to_reading() ->
     chats.set_look_around(bot, Some(Every::WhenAsked))?;
     assert_eq!(chats.look_around(bot)?.every, Some(Every::WhenAsked));
     // Ten years on, it still has not looked by itself.
-    assert!(chats.claim_due(now() + 10 * 366 * 86_400_000)?.is_none());
+    for years in [10, 11] {
+        let at = now() + years * 366 * 86_400_000;
+        assert!(chats.claim_due(at)?.is_none());
+    }
+    assert_eq!(chats.look_around(bot)?.every, Some(Every::WhenAsked));
     chats.set_look_around(bot, Some(Every::TwiceDaily))?;
     let look = chats.look_around(bot)?;
     assert_eq!(look.every, Some(Every::TwiceDaily));

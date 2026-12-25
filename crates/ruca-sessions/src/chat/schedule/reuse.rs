@@ -163,7 +163,7 @@ impl Chats {
                    AND c.thread IS NOT NULL
                    AND NOT EXISTS(SELECT 1 FROM schedule_run_options o
                         WHERE o.chat=c.id AND o.extra_args IS NOT NULL)
-                 ORDER BY sw.slot DESC LIMIT 1",
+                 ORDER BY sw.rowid DESC LIMIT 1",
                 [job.id.to_string(), job.bot.to_string()],
                 |r| r.get::<_, String>(0),
             )

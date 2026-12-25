@@ -674,7 +674,7 @@ impl Editor {
                     .desired_width(240.),
             )
             .labelled_by(caption.id)
-            .on_hover_text("Use an IANA zone such as Asia/Seoul or UTC.");
+            .on_hover_text("Leave it empty to follow this computer, or use an IANA zone such as Asia/Seoul or UTC.");
             ui.end_row();
         }
     }
@@ -790,7 +790,8 @@ impl Editor {
     }
 }
 
-/// Keep interval and named timezone schedules intact when editing a label.
+/// Keep interval and named timezone schedules intact when editing a label. The field is empty for
+/// one that follows this computer.
 pub(super) fn editor_for(row: &Row) -> Editor {
     let mut editor = Editor::new(&row.workspace, row.provider, None, row.bot.clone());
     editor.original = Some(row.schedule.clone());
@@ -1055,7 +1056,13 @@ mod tests {
         assert_eq!(saved.schedule.as_deref(), Some("05  09 * * 1-5"));
         assert_eq!(saved.next_ms, before.next_ms);
         let (rows, _) = super::super::read(&chats)?;
+        let mut follow = editor_for(&rows[0]);
+        follow.timezone.clear();
+        let saved = follow.save(&chats, &app.store, &places, &providers)?;
+        assert_eq!(saved.timezone, None);
+        let (rows, _) = super::super::read(&chats)?;
         let mut stale = editor_for(&rows[0]);
+        assert!(stale.timezone.is_empty());
         stale.minute = 30;
         app.store
             .set_archived(app.project.as_ref().unwrap(), cwd, true)?;

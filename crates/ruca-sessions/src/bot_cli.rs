@@ -243,7 +243,7 @@ pub enum BotAction {
         /// Weekday for the weekly preset, from Sunday (0) to Saturday (6). Defaults to Monday.
         #[arg(long, requires = "schedule", conflicts_with = "every_seconds", value_parser = clap::value_parser!(u8).range(0..=6))]
         day: Option<u8>,
-        /// IANA timezone for a calendar schedule. Defaults to this host's current zone.
+        /// IANA timezone for a calendar schedule. Without it the schedule follows this host's zone.
         #[arg(long, requires = "schedule", conflicts_with = "every_seconds")]
         timezone: Option<String>,
         #[arg(long, requires = "every_seconds", conflicts_with = "schedule")]
