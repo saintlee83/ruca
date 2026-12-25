@@ -4,9 +4,11 @@ use std::ffi::OsString;
 
 /// Enough of a prompt to tell the work, as long as the one a chat is named from.
 const LONGEST: usize = 4000;
+/// Languages without spaces: longer than their greetings, such as `こんにちは`.
+const UNSPACED: usize = 6;
 
 /// Whether a prompt can say what the work is. Not a command alone, and no single word either:
-/// that can be a greeting, an answer or a key given to sign in. Some languages write no spaces.
+/// that can be a greeting, an answer or a key given to sign in.
 pub(crate) fn tells_work(prompt: &str) -> bool {
     let prompt = prompt.trim();
     let said = match prompt.strip_prefix('/') {
@@ -15,7 +17,13 @@ pub(crate) fn tells_work(prompt: &str) -> bool {
             .map_or("", |(_, rest)| rest.trim()),
         None => prompt,
     };
-    !prompt.starts_with('!') && (said.contains(char::is_whitespace) || !said.is_ascii())
+    // Thai to Lao, Burmese, Khmer, Japanese and Chinese. Korean has spaces.
+    let unspaced = |c: &char| {
+        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    !prompt.starts_with('!')
+        && (said.contains(char::is_whitespace) || said.chars().filter(unspaced).count() >= UNSPACED)
 }
 
 /// A prompt that tells the work, and whether the user gave it rather than another program.
@@ -25,35 +33,71 @@ fn work(prompt: &str) -> Option<Work> {
     tells_work(prompt).then(|| (prompt.chars().take(LONGEST).collect(), true))
 }
 
+/// What a pane's agent was sent, until the first of it that tells the work.
+pub(super) enum Asked {
+    /// The agent had that before, or nobody wants it.
+    Over,
+    Nothing,
+    /// It is a prompt if the agent sets to work next, and else a search in a menu, an answer or
+    /// the like. None when it was typed while the agent did not have its prompt open: a setup
+    /// script runs before it and can ask for a password.
+    Line(Option<Work>),
+    Told(Work),
+}
+
 impl Terminal {
-    /// Keeps the prompt a launch command carries.
+    /// Keeps the prompt a launch command carries. Behind a setup script the agent gets it later,
+    /// or never.
     pub(super) fn launched_for(&mut self, argv: &[OsString]) {
-        self.work = ruca_terminal::agents::prompt(argv).and_then(work);
+        let prompt = |argv| ruca_terminal::agents::prompt(argv).and_then(work);
+        self.asked = match (prompt(argv), prompt(crate::without_setup(argv))) {
+            (Some(work), _) => Asked::Told(work),
+            (_, Some(work)) => Asked::Line(Some(work)),
+            _ => Asked::Nothing,
+        };
     }
 
-    /// Keeps a line sent to the pane's agent as its conversation's first prompt. One kept from
-    /// an earlier run had its first prompt then. Before an agent starts, a setup script runs in
-    /// its place, which can ask for a password: there it counts once the agent has said a word.
-    pub(super) fn typed_work(&mut self, line: &str) {
-        let Some(argv) = &self.argv else { return };
-        let runs = ruca_terminal::agents::program(argv)
-            .is_some_and(ruca_terminal::agents::is_agent_program);
-        if (runs || self.has_reported())
-            && let Some(work) = work(line)
-        {
-            self.work = Some(work);
+    /// Keeps a line sent to the pane's agent. `sure` is whether it got the line as it was typed.
+    pub(super) fn typed_work(&mut self, line: &str, sure: bool) {
+        let ready = self.at_prompt();
+        match self.asked {
+            Asked::Nothing | Asked::Line(_) if ready => {
+                self.asked = match work(line) {
+                    Some(work) => Asked::Line(Some(work).filter(|_| sure)),
+                    None => Asked::Nothing,
+                };
+            }
+            Asked::Nothing if tells_work(line) => self.asked = Asked::Line(None),
+            _ => {}
+        }
+    }
+
+    /// The agent began a turn, so that what it was sent last was its prompt.
+    pub(super) fn set_to_work(&mut self) {
+        if let Asked::Line(line) = &mut self.asked {
+            self.asked = line.take().map_or(Asked::Over, Asked::Told);
         }
     }
 
     /// Another program sent what came last.
     pub(super) fn work_is_not_the_user_s(&mut self) {
-        if let Some((_, own)) = &mut self.work {
+        if let Asked::Line(Some((_, own))) = &mut self.asked {
             *own = false;
         }
     }
 
     pub(crate) fn take_work(&mut self) -> Option<Work> {
-        self.work.take()
+        let Asked::Told(work) = &mut self.asked else {
+            return None;
+        };
+        let work = std::mem::take(work);
+        self.asked = Asked::Over;
+        Some(work)
+    }
+
+    /// Nobody wants it: nothing of what is typed here is kept any more.
+    pub(crate) fn forget_work(&mut self) {
+        self.asked = Asked::Over;
     }
 }
 
@@ -69,6 +113,7 @@ mod tests {
             "수정해줘 로그인",
             "修复登录错误",
             "/review 修复登录错误",
+            "ログインを直して",
             "https://example.com/issues/7 please",
         ] {
             assert!(tells_work(prompt), "{prompt}");
@@ -77,6 +122,11 @@ mod tests {
             "",
             " \n",
             "hi",
+            "안녕하세요",
+            "계속",
+            "こんにちは",
+            "谢谢",
+            "pässwörter",
             "/init",
             "/model opus",
             "/ ",

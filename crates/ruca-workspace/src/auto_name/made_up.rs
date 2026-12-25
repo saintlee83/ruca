@@ -88,13 +88,14 @@ impl Target {
             .any(|w| w.path == self.path && w.branch.as_ref() == Some(&self.branch)))
     }
 
-    /// The name in what an agent said. A sentence is none: it is a refusal or a question.
+    /// The name in what an agent said. A sentence is none: it is a refusal or a question. Nor is
+    /// one word, such as `Sure` or `null`: it was asked for more.
     fn slug(&self, said: &str) -> Option<String> {
         let said = said.rsplit(':').next()?;
         if said.split_whitespace().count() > WORDS {
             return None;
         }
-        let said = kebab(said);
+        let said = Some(kebab(said)).filter(|said| said.contains('-'))?;
         // An agent can see the branch it runs on, and repeat what stands before its name.
         let own = said
             .strip_prefix(&kebab(prefix(&self.branch)?))
@@ -108,7 +109,6 @@ impl Target {
     fn refs(&self) -> io::Result<Vec<String>> {
         let refs = git::git(&self.project.path)
             .args(["for-each-ref", "--format=%(refname)"])
-            .args(["refs/heads", "refs/remotes", "refs/tags"])
             .output()?;
         let refs = git::checked(refs)?;
         let refs = String::from_utf8_lossy(&refs);
@@ -148,32 +148,33 @@ impl Target {
     }
 
     /// Whether only this workspace knows the branch by its name: it was not pushed, also under
-    /// another name, no branch follows it, and no other worktree has it.
-    fn is_private(&self, refs: &[String]) -> io::Result<bool> {
+    /// another name, no other worktree has it, and nothing else goes by it: a branch that
+    /// follows it, the base of the project, or what a tool for stacked branches keeps, which is
+    /// a ref or a setting.
+    fn is_private(&self, catalog: &Catalog, refs: &[String]) -> io::Result<bool> {
         let repo = &self.project.path;
         let copy = format!("/{}", self.branch.to_lowercase());
-        if refs
-            .iter()
-            .any(|name| name.starts_with("refs/remotes/") && name.ends_with(&copy))
+        let full = format!("refs/heads/{}", self.branch);
+        let names_it = |name: &str| name == self.branch || name == full;
+        let base = catalog.repo_settings.get(repo);
+        let base = base.and_then(|saved| saved.settings.base_ref.as_deref());
+        if base.is_some_and(names_it)
+            || refs
+                .iter()
+                .any(|name| !name.starts_with("refs/heads/") && name.ends_with(&copy))
         {
             return Ok(false);
         }
-        let full = format!("refs/heads/{}", self.branch);
-        let followed = git::git(repo)
-            .args(["config", "--get-regexp", r"^branch\..*\.merge$"])
-            .output()?;
-        // Git ends with 1 when no branch follows any.
-        if followed.status.code() != Some(1) {
-            let followed = git::checked(followed)?;
-            let followed = String::from_utf8_lossy(&followed);
-            let own = format!("branch.{}.merge", self.branch);
-            if followed
-                .lines()
-                .filter_map(|line| line.split_once(' '))
-                .any(|(key, merge)| key == own || merge.trim() == full)
-            {
-                return Ok(false);
-            }
+        let config = git::git(repo).args(["config", "--list", "-z"]).output()?;
+        let config = git::checked(config)?;
+        let config = String::from_utf8_lossy(&config);
+        let pushed = format!("branch.{}.merge", self.branch);
+        if config
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .any(|(key, value)| key == pushed || names_it(value))
+        {
+            return Ok(false);
         }
         Ok(match local_base::usage(repo, &full)? {
             local_base::Use::CheckedOut(Some(owner)) => crate::canonical_path(&owner)? == self.path,
@@ -181,18 +182,28 @@ impl Target {
         })
     }
 
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let renamed = git::git(&self.path)
+            .args(local_base::NO_HOOKS)
+            .args(["branch", "-m", "--", from, to])
+            .output()?;
+        git::checked(renamed).map(|_| ())
+    }
+
     /// Names the workspace after what an agent `said`, once and for all. Its branch follows
     /// unless somebody else may know it by its name, and its folder never does: terminals and
     /// agents run there. None if it was named, moved to another branch, archived or removed by
     /// now.
     pub fn name(&self, store: &Store, said: &str) -> io::Result<Option<Named>> {
-        let slug = self
-            .slug(said)
-            .ok_or_else(|| invalid("The agent’s answer has no name in it"))?;
+        // Before the catalog, which a window can need while Ruca writes to Git there.
+        let quiet = activity::try_exclusive(store.profile_dir(), &self.path);
         store.change_catalog_if(|catalog| {
             if !self.current(catalog).is_ok_and(State::eligible) || !self.is_on_branch()? {
                 return Ok((None, false));
             }
+            let slug = self
+                .slug(said)
+                .ok_or_else(|| invalid("The agent’s answer has no name in it"))?;
             let refs = self.refs()?;
             let slug = self.free(catalog, &refs, &slug)?;
             let mut named = Named {
@@ -202,18 +213,19 @@ impl Target {
                 refused: None,
             };
             // What cannot be told, or while Ruca writes to Git there, counts as known.
-            if let Ok(_quiet) = activity::try_exclusive(store.profile_dir(), &self.path)
-                && self.is_private(&refs).unwrap_or(false)
-            {
+            if quiet.is_ok() && self.is_private(catalog, &refs).unwrap_or(false) {
                 let branch = self.with_prefix(&slug);
-                let renamed = git::git(&self.path)
-                    .args(local_base::NO_HOOKS)
-                    .args(["branch", "-m", "--", &self.branch, &branch])
-                    .output()
-                    .and_then(git::checked);
-                match renamed {
-                    Ok(_) => named.branch = branch,
-                    Err(error) => named.refused = Some(error.to_string()),
+                match self.rename(&self.branch, &branch) {
+                    Ok(()) => named.branch = branch,
+                    Err(error) => {
+                        // Git moves the branch before its settings, so it can fail halfway.
+                        let old = format!("refs/heads/{}", self.branch);
+                        if local_base::absent(&self.path, &old) {
+                            let _ = self.rename(&branch, &self.branch);
+                        }
+                        let error = error.to_string();
+                        named.refused = error.lines().next().map(str::to_owned);
+                    }
                 }
             }
             self.record(catalog)?.state = State::Renamed;

@@ -84,8 +84,8 @@ pub struct Terminal {
     typed: session_title::Typed,
     /// Made from the conversation's first prompt sent here.
     prompt: Option<String>,
-    /// That prompt itself, until the window takes it to name an unnamed workspace after.
-    work: Option<Work>,
+    /// What it was asked first, for the window to name an unnamed workspace after.
+    asked: work::Asked,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -318,7 +318,7 @@ impl Terminal {
             conversation: false,
             typed: Default::default(),
             prompt: None,
-            work: None,
+            asked: work::Asked::Over,
             argv: None,
             ended: false,
             working: false,
@@ -592,6 +592,9 @@ impl Terminal {
             Err(err) => self.error = Some(err.to_string()),
         }
         let reported = self.reported();
+        if matches!(reported, Some((state, true)) if state != State::Idle) {
+            self.set_to_work();
+        }
         let working = match reported {
             Some((state, _)) => state == State::Working,
             None => {

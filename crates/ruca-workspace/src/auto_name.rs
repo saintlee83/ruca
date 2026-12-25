@@ -329,6 +329,10 @@ pub fn valid_slug(name: &str) -> bool {
                 | "aux"
                 | "nul"
         )
+        // Windows keeps these for its ports.
+        && !(name.len() == 4
+            && (name.starts_with("com") || name.starts_with("lpt"))
+            && name.ends_with(|c: char| c.is_ascii_digit()))
         && !(name.len() >= 7 && name.bytes().all(|b| b.is_ascii_hexdigit()))
         && !retired_names::generated_name(name)
 }

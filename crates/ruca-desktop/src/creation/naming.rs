@@ -23,7 +23,7 @@ use std::{
 };
 
 pub(crate) const LABEL: &str = "Automatically rename branches and workspaces";
-const HINT: &str = "When you send the first prompt in a workspace you created without a name, rename it and its branch (e.g. workspace-1f3c) to match the task. A branch that was pushed keeps its name, and the folder always does. This costs one more request for each such workspace: the Source Control agent below gets that prompt and uses its tokens. Workspaces created while this is off stay unchanged.";
+const HINT: &str = "When you send the first prompt in a workspace you created without a name, rename it and its branch (e.g. workspace-1f3c) to match the task. For that, Ruca also sends the prompt, up to 4,000 characters of it, to the Source Control agent below. That can be another provider than the one you wrote it to, and it costs one more request for each such workspace. A branch that was pushed keeps its name, and the folder always does. Workspaces created while this is off stay unchanged.";
 
 pub(crate) fn setting(ui: &mut egui::Ui, on: &mut bool) {
     controls::switch_row(ui, on, LABEL);
@@ -38,18 +38,20 @@ pub(crate) fn unnamed(name: &str, branch: &str, prefix: &str) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Naming {
-    /// Prompts of agents that start behind a setup script, by workspace.
-    pub(super) launched: Vec<(PathBuf, String)>,
     jobs: Vec<Job<Option<Named>>>,
     /// The workspaces being named, so that two prompts at once cost one request.
     busy: Arc<Mutex<HashSet<PathBuf>>>,
     /// The setting was turned off, which ends the runs.
     off: Arc<AtomicBool>,
+    /// A dialog goes by the branches as they are now, so names wait for its end.
+    hold: Arc<AtomicBool>,
 }
 
 impl Naming {
-    /// Lets a name that just came be given whole before the app exits. The agents have ended.
+    /// Lets a name that is being given be given whole before the app exits. The agents have
+    /// ended, and a name that still waits is not given.
     pub(crate) fn finish(&self) {
+        self.off.store(true, Ordering::Relaxed);
         let until = Instant::now() + Duration::from_secs(2);
         for job in &self.jobs {
             job.settle(until.saturating_duration_since(Instant::now()));
@@ -100,6 +102,7 @@ struct Request {
     waiting: Vec<PathBuf>,
     busy: Arc<Mutex<HashSet<PathBuf>>>,
     off: Arc<AtomicBool>,
+    hold: Arc<AtomicBool>,
 }
 
 fn locked(busy: &Mutex<HashSet<PathBuf>>) -> MutexGuard<'_, HashSet<PathBuf>> {
@@ -137,8 +140,15 @@ impl Request {
             })?;
             let args = run_args(agent.id);
             let ask = prompt(&first);
-            let answer =
-                review::run_headless_until(folder, &agent, args, ask, "a name", &self.off)?;
+            let answer = review::run_headless_until(folder, &agent, args, ask, "a name", &self.off);
+            let answer = match answer {
+                // It was deleted, archived or named by hand while the agent ran.
+                Err(_) if Target::made_up(&self.store, folder).is_none() => return Ok(None),
+                answer => answer?,
+            };
+            while self.hold.load(Ordering::Relaxed) && !self.off.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             if self.off.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -153,15 +163,31 @@ impl Request {
 }
 
 impl Desktop {
+    /// Whether something that is open or goes on relies on the branches it has shown: a deletion
+    /// that was confirmed, or a new workspace that starts from one of them.
+    fn goes_by_branches(&self) -> bool {
+        self.prompt.is_some()
+            || self.form.is_some()
+            || self.creation.is_some()
+            || self.removal.is_some()
+            || self.deletion.is_some()
+            || self.cleanup.shows()
+    }
+
     /// Names the workspaces whose first prompt was just sent, in the chats `sent` or in a
     /// terminal, and shows the names that came.
     pub(crate) fn name_workspaces(&mut self, ctx: &egui::Context, sent: &[(Uuid, bool)]) {
         let on = self.settings.workspace_auto_name;
-        self.workspace_naming.off.store(!on, Ordering::Relaxed);
-        let mut firsts: Vec<(First, bool)> = std::mem::take(&mut self.workspace_naming.launched)
-            .into_iter()
-            .map(|(folder, text)| (First::Terminal(folder, text), true))
-            .collect();
+        let was_on = !self.workspace_naming.off.swap(!on, Ordering::Relaxed);
+        let hold = self.goes_by_branches();
+        self.workspace_naming.hold.store(hold, Ordering::Relaxed);
+        let mut firsts: Vec<(First, bool)> = vec![];
+        if was_on && !on {
+            let tabs = self.benches.values_mut();
+            let splits = tabs.flat_map(|tabs| tabs.terminals_mut());
+            let panes = splits.flat_map(Split::leaves_mut);
+            panes.for_each(|pane| pane.forget_work());
+        }
         if on {
             for (folder, tabs) in &mut self.benches {
                 let panes = tabs.terminals_mut().flat_map(Split::leaves_mut);
@@ -190,6 +216,7 @@ impl Desktop {
                     waiting: waiting.clone(),
                     busy: self.workspace_naming.busy.clone(),
                     off: self.workspace_naming.off.clone(),
+                    hold: self.workspace_naming.hold.clone(),
                 };
                 let job = Job::start(ctx, move || request.run());
                 self.workspace_naming.jobs.push(job);

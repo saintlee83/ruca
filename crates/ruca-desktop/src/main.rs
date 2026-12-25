@@ -707,6 +707,14 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
     command
 }
 
+/// The agent's own command when [`after_setup`] runs a setup script before it.
+fn without_setup(argv: &[std::ffi::OsString]) -> &[std::ffi::OsString] {
+    match argv {
+        [sh, c, _, name, agent @ ..] if sh == "/bin/sh" && c == "-c" && name == "sh" => agent,
+        _ => argv,
+    }
+}
+
 /// Address and search syntax use slashes even when the filesystem uses backslashes.
 fn slash_path(path: &Path) -> std::borrow::Cow<'_, str> {
     let path = path.to_string_lossy();

@@ -563,6 +563,9 @@ impl Terminal {
             return;
         }
         for (line, sure) in self.typed.submitted(bytes) {
+            if agent {
+                self.typed_work(&line, sure);
+            }
             if switches(&line) {
                 // One that says where it went is still there until then.
                 if self.told.is_none() {
@@ -571,7 +574,6 @@ impl Terminal {
                 self.conversation = false;
                 self.prompt = None;
             } else if agent && sure && self.prompt.is_none() {
-                self.typed_work(&line);
                 self.prompt = prompt_title::typed(&line);
             }
         }

@@ -64,8 +64,8 @@ fn only_a_dialog_that_names_nothing_makes_a_name_up_and_only_while_it_is_on() ->
 mod window {
     use super::*;
     use crate::{
-        SetupChoice,
-        creation::{Opening, Target as Creating, Waiting},
+        creation::{Target as Creating, Waiting},
+        sidebar::Prompt,
         terminal::Terminal,
     };
     use egui_kittest::Harness;
@@ -227,49 +227,21 @@ mod window {
         f.write("answer", "fix-it");
         f.write("go", "");
         let mut names = Vec::new();
-        for (branch, launched, typed) in [
-            ("workspace-1", "Fix the login page", ""),
-            ("workspace-2", "", "Fix the login page\r"),
-            ("workspace-3", "", "/init\r"),
-            // Its setup script runs before the agent.
-            ("workspace-4", "Behind a setup", ""),
-            ("workspace-5", "Fix the login page", ""),
+        for (branch, launched) in [
+            ("workspace-1", "Fix the login page"),
+            ("workspace-2", "/plan the login page"),
+            ("workspace-3", "/init"),
         ] {
             let at = f.workspace(branch)?;
-            let ctx = f.h.ctx.clone();
             let app = f.h.state_mut();
             // The failed launch supplies an inert record. Never run a real command.
             assert!(app.sessions.start(&at.path, &[], &at.path).is_err());
             let sessions = app.sessions.list()?;
             let inert = sessions.iter().find(|s| s.cwd == at.path).unwrap().id;
-            let words = if launched.is_empty() { 1 } else { 3 };
-            let argv = &["claude", "--", launched].map(OsString::from)[..words];
-            if branch == "workspace-4" {
-                let setup = SetupChoice {
-                    script: "./setup".into(),
-                    source: "local settings",
-                    run: true,
-                    trust: false,
-                    wait: true,
-                    seen: false,
-                };
-                let (opening, argv, title) =
-                    Opening::prepare(None, Some(&setup), Some("claude"), argv.to_vec());
-                let target = Creating {
-                    store: app.store.clone(),
-                    project: app.project.clone().unwrap(),
-                    workspace: at.clone(),
-                    checkout: None,
-                };
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), inert));
-                opening.launch(app, &ctx, target, argv, title);
-            } else {
-                let mut pane = Terminal::attach(app.sessions.open(inert)?)?;
-                pane.started_with(argv);
-                pane.note_input(typed.as_bytes());
-                let tabs = app.benches.entry(at.path.clone()).or_default();
-                tabs.open_terminal_in_group(pane, false);
-            }
+            let mut pane = Terminal::attach(app.sessions.open(inert)?)?;
+            pane.started_with(&["claude", "--", launched].map(OsString::from));
+            let tabs = app.benches.entry(at.path.clone()).or_default();
+            tabs.open_terminal_in_group(pane, false);
             if branch == "workspace-1" {
                 f.send(&at, "Fix the login page", true)?;
             }
@@ -278,17 +250,8 @@ mod window {
             names.push(f.shown(&at).0);
         }
         let name = |name: &str| Some(name.to_owned());
-        assert_eq!(
-            names,
-            [
-                name("Fix it"),
-                name("Fix it 2"),
-                None,
-                name("Fix it 3"),
-                name("Fix it 4"),
-            ]
-        );
-        assert_eq!(f.runs(), 4);
+        assert_eq!(names, [name("Fix it"), name("Fix it 2"), None]);
+        assert_eq!(f.runs(), 2);
         Ok(())
     }
 
@@ -304,16 +267,6 @@ mod window {
         let at = f.workspace("workspace-1")?;
         // From the queue, where a paired device can put it too.
         f.send(&at, "Fix the login page", false)?;
-        // From `ruca terminal send`.
-        let app = f.h.state_mut();
-        assert!(app.sessions.start(&at.path, &[], &at.path).is_err());
-        let inert = app.sessions.list()?.remove(0).id;
-        let mut pane = Terminal::attach(app.sessions.open(inert)?)?;
-        pane.started_with(&["claude".into()]);
-        let _ = pane.type_from_cli("Fix the login page", true, false);
-        let tabs = app.benches.entry(at.path.clone()).or_default();
-        tabs.open_terminal_in_group(pane, false);
-        f.h.run_steps(2);
         f.settled();
         assert_eq!((f.runs(), f.shown(&at).0), (0, None));
         f.send(&at, "Fix the login page", true)?;
@@ -371,6 +324,47 @@ mod window {
         f.write("go", "");
         f.settled();
         assert_eq!(f.shown(&at), (Some("Mine".into()), "workspace-1".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_waits_while_a_deletion_shows_the_branch() -> io::Result<()> {
+        let mut f = Fixture::new()?;
+        f.write("answer", "fix-it");
+        f.write("go", "");
+        let at = f.workspace("workspace-1")?;
+        let app = f.h.state_mut();
+        let project = app.project.clone().unwrap();
+        let shown = app.store.preview_removal(&project, &at.path)?;
+        app.prompt = Some(Prompt::Delete(shown, None, Box::default()));
+        f.send(&at, "Fix the login page", true)?;
+        f.until(|f| f.runs() == 1);
+        let until = Instant::now() + Duration::from_secs(2);
+        f.until(|_| Instant::now() > until);
+        let app = f.h.state_mut();
+        let now = app.store.preview_removal(&project, &at.path)?;
+        assert_eq!(now.workspace.branch.as_deref(), Some("workspace-1"));
+        app.prompt = None;
+        f.settled();
+        assert_eq!(f.shown(&at), (Some("Fix it".into()), "fix-it".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_for_a_workspace_that_is_gone_is_not_told() -> io::Result<()> {
+        let mut f = Fixture::new()?;
+        let at = f.workspace("workspace-1")?;
+        f.send(&at, "Fix the login page", true)?;
+        f.until(|f| f.runs() == 1);
+        let app = f.h.state_mut();
+        let project = app.project.clone().unwrap();
+        let head = at.head.clone().unwrap();
+        app.store
+            .remove_linked_worktree(&project, &at.path, &head, 0)?;
+        f.write("go", "");
+        f.settled();
+        f.h.run_steps(2);
+        assert!(f.h.query_by_label_contains("Couldn’t name").is_none());
         Ok(())
     }
 

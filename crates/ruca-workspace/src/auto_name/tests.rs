@@ -179,6 +179,8 @@ fn strict_leaf_rejects_paths_ref_syntax_and_new_placeholders() {
         "deadbeef",
         "환경",
         "fix.lock",
+        "com1",
+        "lpt9",
     ] {
         assert!(!valid_slug(name), "{name}");
     }
@@ -208,6 +210,8 @@ fn a_made_up_name_is_replaced_once_with_its_branch_and_never_the_folder() -> io:
     let f = Fixture::new()?;
     let tree = made(&f, "me/workspace-1f3c")?;
     let target = Target::made_up(&f.store, &tree.path).unwrap();
+    let setting = ["config", "branch.me/workspace-1f3c.description", "Mine"];
+    git(&tree.path, &setting)?;
     let named = target
         .name(&f.store, "me/fix-login-redirect-in-settings")?
         .unwrap();
@@ -217,6 +221,11 @@ fn a_made_up_name_is_replaced_once_with_its_branch_and_never_the_folder() -> io:
     assert_eq!(after.0.as_deref(), Some("Fix login redirect in"));
     assert_eq!(after.1.as_deref(), Some("me/fix-login-redirect-in"));
     git(&tree.path, &["rev-parse", "--verify", "HEAD"])?;
+    // Its log and its settings come along.
+    let renamed = "refs/heads/me/fix-login-redirect-in";
+    git(&tree.path, &["reflog", "exists", renamed])?;
+    let setting = "branch.me/fix-login-redirect-in.description";
+    git(&tree.path, &["config", "--get", setting])?;
     let gone = git(
         &tree.path,
         &["rev-parse", "--verify", "refs/heads/me/workspace-1f3c"],
@@ -370,6 +379,36 @@ fn a_branch_others_know_keeps_its_name_and_the_workspace_gets_its_own() -> io::R
         ("Fix login 5", "workspace-4")
     );
     assert!(refused.unwrap().contains("HEAD.lock"));
+    let stays = |branch: &str, prepare: &dyn Fn(&Workspace) -> io::Result<()>| {
+        let (_, stays, refused) = name(branch, prepare)?;
+        assert_eq!(stays, branch);
+        Ok::<_, io::Error>(refused)
+    };
+    // A tool for stacked branches notes the parent of a branch, or keeps a ref of its name.
+    stays("workspace-6", &|_| {
+        git(repo, &["config", "branch.child.base", "workspace-6"])
+    })?;
+    stays("workspace-7", &|_| {
+        git(
+            repo,
+            &["update-ref", "refs/branch-metadata/workspace-7", "HEAD"],
+        )
+    })?;
+    stays("workspace-8", &|_| {
+        f.store.set_base(repo, Some("workspace-8")).map(|_| ())
+    })?;
+    f.store.set_base(repo, None)?;
+    // It would have no branch to go back to.
+    stays("workspace-9", &|tree| git(&tree.path, &["bisect", "start"]))?;
+    // Git moves the branch, and then cannot move its settings: it goes back to them.
+    let lock = repo.join(".git/config.lock");
+    let refused = stays("workspace-a", &|_| {
+        git(repo, &["config", "branch.workspace-a.description", "Mine"])?;
+        fs::write(&lock, "")
+    })?;
+    assert!(refused.unwrap().contains("could not lock config file"));
+    git(repo, &["show-ref", "--verify", "refs/heads/workspace-a"])?;
+    git(repo, &["config", "--get", "branch.workspace-a.description"])?;
     Ok(())
 }
 
@@ -399,6 +438,9 @@ fn a_name_is_unique_and_only_a_short_one_is_taken_from_an_answer() -> io::Result
         "workspace-12",
         "me/",
         "ok",
+        "Certainly!",
+        "null",
+        "me/com1",
     ] {
         assert!(target.name(&f.store, none).is_err(), "{none}");
     }
