@@ -422,8 +422,8 @@ impl Explorer {
             if !doc.dirty() {
                 // A watcher echo must not invalidate a pending Undo on a
                 // freshly reloaded document that has not actually changed.
-                if let Ok(fresh) = Document::open(&self.root, doc.path.clone())
-                    && (doc.read_only || doc.stale || !doc.same_disk(&fresh))
+                if let Ok(fresh) = doc.reopen(&self.root)
+                    && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
                 {
                     *doc = fresh;
                 }
@@ -685,7 +685,7 @@ impl Explorer {
             if doc.dirty() {
                 doc.stale = doc.changed_on_disk(&self.root);
             } else {
-                *doc = Document::open(&self.root, doc.path.clone())?;
+                *doc = doc.reopen(&self.root)?;
             }
         }
         Ok(())

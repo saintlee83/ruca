@@ -93,6 +93,7 @@ fn read_bytes(file: impl Read) -> io::Result<Vec<u8>> {
 
 /// The bytes of a regular file no larger than `limit`, for a viewer.
 pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = regular_file(root, path, false)?;
     let mut bytes = Vec::new();
     // A preview asks again on every frame: a file known to be too large is not read for it.
     if file.metadata()?.len() <= limit as u64 {
@@ -101,7 +102,7 @@ pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
             return Ok(bytes);
         }
     }
-    Ok(bytes)
+    Err(io::Error::other("This file is too large to show."))
 }
 
 impl Document {
@@ -146,6 +147,15 @@ impl Document {
             stale: false,
             read_only: true,
         })
+    }
+
+    /// Reads the file again the way it was opened. One opened anyway becomes an ordinary
+    /// document once the editor can read it.
+    pub fn reopen(&self, root: &Dir) -> io::Result<Self> {
+        match Self::open(root, self.path.clone()) {
+            Err(_) if self.read_only => Self::open_anyway(root, self.path.clone()),
+            opened => opened,
+        }
     }
 
     /// Whether the file on disk is no longer the one the edits started from: another file
