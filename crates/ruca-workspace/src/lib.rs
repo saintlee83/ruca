@@ -68,6 +68,7 @@ pub use themes::{Appearance, Theme, ThemePack};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
+    ffi::OsString,
     fs::{self, File},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
@@ -734,6 +735,25 @@ impl Project {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(self.path.as_os_str().as_encoded_bytes());
         URL_SAFE_NO_PAD.encode(&digest[..24])
+    }
+
+    /// What Orca gives a script that runs in this worktree of the project, also under the names
+    /// an imported Conductor script reads.
+    pub fn script_variables(&self, worktree: &Path) -> [(&'static str, OsString); 9] {
+        let (root, here) = (&self.path, worktree);
+        let name = worktree.file_name().unwrap_or_default();
+        let id = format!("{}::{}", self.runtime_id(), worktree.display());
+        [
+            ("ORCA_ROOT_PATH", root.into()),
+            ("ORCA_WORKTREE_PATH", here.into()),
+            ("ORCA_WORKSPACE_NAME", name.into()),
+            ("ORCA_WORKSPACE_ID", id.clone().into()),
+            ("ORCA_WORKTREE_ID", id.into()),
+            ("CONDUCTOR_ROOT_PATH", root.into()),
+            ("CONDUCTOR_WORKSPACE_PATH", here.into()),
+            ("CONDUCTOR_WORKSPACE_NAME", name.into()),
+            ("GHOSTX_ROOT_PATH", root.into()),
+        ]
     }
 
     fn from_path(path: &Path, kind: ProjectKind) -> io::Result<Self> {

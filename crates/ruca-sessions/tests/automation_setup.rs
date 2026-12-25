@@ -163,8 +163,10 @@ impl Fixture {
 #[test]
 fn the_agent_starts_in_the_worktree_its_script_set_up() -> io::Result<()> {
     let f = fixture()?;
-    let script = r#"pwd >> "$TEST_ROOT/setups"; env > "$TEST_ROOT/env"; sleep 300 & echo $! > "$TEST_ROOT/left"; sleep 2; echo set up; touch prepared"#;
+    let script = r#"pwd >> "$TEST_ROOT/setups"; env > "$TEST_ROOT/env"; sleep 300 & echo $! > "$TEST_ROOT/left"; sleep 2; echo set up; cp "$ORCA_ROOT_PATH/.env" prepared"#;
     f.commit(script);
+    // Not in Git, so the script copies it from the project, as Orca's own scripts do.
+    fs::write(f.project.join(".env"), "KEY=1\n")?;
     let precheck = Some(Precheck {
         command: "test -e orca.yaml".into(),
         timeout_seconds: 60,
@@ -191,6 +193,8 @@ fn the_agent_starts_in_the_worktree_its_script_set_up() -> io::Result<()> {
     let env = f.read("env");
     assert!(env.contains("\nPATH=") || env.starts_with("PATH="), "{env}");
     assert!(!env.contains("secret"), "{env}");
+    let own = format!("\nORCA_WORKTREE_PATH={}\n", run.workspace.display());
+    assert!(env.contains(&own), "{env}");
     wait("the script left a process behind", || {
         !alive(&f.read("left"))
     });

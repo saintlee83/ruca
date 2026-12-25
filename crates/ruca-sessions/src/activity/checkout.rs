@@ -8,7 +8,7 @@ pub fn checkout_busy(profile: &Path, checkout: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     #[cfg(unix)]
-    let profile = private::existing_profile(profile)?;
+    let profile = &private::existing_profile(profile)?;
     let root = profile.join("sessions");
     private::existing_directory(&root)?;
     for (i, entry) in root.read_dir()?.enumerate() {
@@ -40,7 +40,9 @@ pub fn checkout_busy(profile: &Path, checkout: &Path) -> io::Result<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    // The setup script of an automation has no session.
+    Ok(root.join("chats.sqlite3").try_exists()?
+        && Store::at(profile)?.chats()?.sets_up_in(checkout)?)
 }
 
 /// The folder of a session that has not ended.

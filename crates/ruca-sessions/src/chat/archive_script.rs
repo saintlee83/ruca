@@ -24,7 +24,7 @@ impl fmt::Display for Failed {
 impl std::error::Error for Failed {}
 
 /// Runs `script` in `folder` until it ends, for `limit` at most, or until `stop` is set. What it
-/// leaves running in the background is stopped with it.
+/// leaves running in the background is stopped with it, unless that detached itself.
 #[cfg(unix)]
 pub fn run(
     script: &str,
@@ -70,7 +70,7 @@ pub fn run(
         // It holds the other end of the pipe.
         drop(command);
         let tail = keep_tail(reader);
-        let ended = supervise(&mut child, limit, canceled);
+        let ended = supervise(&mut child, limit, false, canceled);
         output = tail();
         ended
     })();
@@ -156,5 +156,17 @@ mod tests {
         thread::sleep(Duration::from_secs(3));
         assert!(!folder.path().join("late").exists() && !folder.path().join("never").exists());
         assert!(started.elapsed() < Duration::from_secs(90));
+    }
+
+    /// As a server that other workspaces use too, or an upload that outlives the workspace.
+    #[test]
+    fn a_program_that_detached_itself_goes_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = r#"perl -MPOSIX -e 'POSIX::setsid(); exec "sleep", "300"' >/dev/null 2>&1 & echo $! > pid; sleep 2"#;
+        run_in(folder.path(), script, 90).unwrap();
+        let pid = fs::read_to_string(folder.path().join("pid")).unwrap();
+        let pid: i32 = pid.trim().parse().unwrap();
+        // SAFETY: the process of the script above, which nothing else ends or waits for.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     }
 }

@@ -22,6 +22,10 @@ const CLOSED: &str =
 const DELETED: &str =
     "The worktree was deleted while the setup script ran, so it was stopped and no agent started.";
 const STOPPED: &str = "You stopped this run before its agent started.";
+const CUT_SHORT: &str = "The setup script was cut short, as by a restart of the computer, so no agent started. Its worktree may be only partly set up.";
+
+/// The script is about to start, or runs.
+const OPEN: &str = "'waiting','running'";
 
 /// The run was canceled meanwhile and says why.
 fn over() -> io::Error {
@@ -341,10 +345,12 @@ impl Chats {
             return Err(invalid("setup already started"));
         }
         let folder = self.info(run)?.cwd;
+        let mut variables = Vec::new();
         let script = self.allowed_setup(run, |store, project| {
             if activity::closed(store.profile_dir(), &folder)? {
                 return Err(io::Error::other("The worktree is being deleted."));
             }
+            variables.extend(project.script_variables(&folder));
             store.worktree_setup(project, &folder)
         });
         // Otherwise the run has ended with the reason.
@@ -363,7 +369,7 @@ impl Chats {
             }
             (!folder.exists()).then_some(DELETED)
         };
-        let finished = precheck::execute("Setup", &script, LIMIT_SECONDS, stop)
+        let finished = precheck::execute("Setup", &script, &variables, LIMIT_SECONDS, stop)
             .unwrap_or_else(|e| Finished::without(&format!("Setup failed: {e}")));
         self.end_setup(run, finished, false)
     }
@@ -456,15 +462,15 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
-    /// The runs whose script is about to start or runs, as far as anyone recorded: each with the
-    /// folder it runs in, and whether its worker lives or may still start.
-    fn open_setups(&self) -> io::Result<Vec<(String, PathBuf, bool)>> {
+    /// The runs in these states: each with the folder its script runs in, and whether its worker
+    /// lives or, unless it was canceled, may still start.
+    fn setups(&self, states: &str) -> io::Result<Vec<(String, PathBuf, bool)>> {
         let rows = self
             .db
-            .prepare(
-                "SELECT u.chat,u.since,c.cwd FROM schedule_run_setups u JOIN chats c ON c.id=u.chat
-                 WHERE u.state IN ('waiting','running')",
-            )
+            .prepare(&format!(
+                "SELECT u.chat,iif(u.state='canceled',0,u.since),c.cwd
+                 FROM schedule_run_setups u JOIN chats c ON c.id=u.chat WHERE u.state IN ({states})"
+            ))
             .map_err(db_err)?
             .query_map([], |r| {
                 Ok((
@@ -490,26 +496,40 @@ impl Chats {
     }
 
     /// Settles the setups whose worker is gone without a word, as after a crash, so that only
-    /// live ones count as running. A worker that starts after that does nothing. Whether any lives.
+    /// live ones count as running and the run says why it ended. A worker that starts after that
+    /// does nothing. Whether any lives.
     pub(in crate::chat) fn settle_setups(&self) -> io::Result<bool> {
         let mut any = false;
-        for (run, _, alive) in self.open_setups()? {
+        for (run, _, alive) in self.setups(OPEN)? {
             any |= alive;
             if !alive {
-                self.db
+                // No transaction of its own: a caller can hold one.
+                let settled = self
+                    .db
                     .execute(
-                        "UPDATE schedule_run_setups SET state='interrupted' WHERE chat=? AND state IN ('waiting','running')",
-                        [run],
+                        &format!(
+                            "UPDATE schedule_run_setups SET state='interrupted' WHERE chat=? AND state IN ({OPEN})"
+                        ),
+                        [&run],
                     )
                     .map_err(db_err)?;
+                if settled == 1 {
+                    self.db
+                        .execute(
+                            "UPDATE bot_work SET error=? WHERE chat=? AND error IS NULL",
+                            [CUT_SHORT, &run],
+                        )
+                        .map_err(db_err)?;
+                }
             }
         }
         Ok(any)
     }
 
-    /// Whether a setup script runs, or is about to, in this folder or below it.
+    /// Whether a setup script runs, or is about to, in this folder or below it. One that was
+    /// canceled goes on for a moment.
     pub fn sets_up_in(&self, folder: &Path) -> io::Result<bool> {
-        let open = self.open_setups()?;
+        let open = self.setups(&format!("{OPEN},'canceled'"))?;
         Ok(open
             .iter()
             .any(|(_, cwd, alive)| *alive && simplified_path(cwd).starts_with(folder)))
@@ -520,7 +540,7 @@ impl Chats {
         Ok(match self.setup_state(run)?.as_deref() {
             Some("passed") => true,
             Some("waiting" | "running") => {
-                let open = self.open_setups()?;
+                let open = self.setups(OPEN)?;
                 open.iter().any(|(id, _, alive)| *alive && id == run)
             }
             _ => false,
@@ -532,7 +552,9 @@ impl Chats {
         let passed: bool = self
             .db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM schedule_run_setups WHERE state='passed')
+                // Only one that `claim_checked` takes: an earlier Ruca can leave others behind.
+                "SELECT EXISTS(SELECT 1 FROM schedule_run_setups u JOIN bot_work w ON w.chat=u.chat
+                        JOIN schedule_definitions s ON s.id=u.schedule WHERE u.state='passed' AND s.enabled=1)
                     AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)",
                 [],
                 |r| r.get(0),

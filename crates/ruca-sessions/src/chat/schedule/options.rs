@@ -304,7 +304,9 @@ impl Chats {
                  FROM schedule_run_options r JOIN scheduled_work sw ON sw.chat=r.chat
                  JOIN bot_work w ON w.chat=r.chat JOIN schedule_definitions s ON s.id=r.schedule
                  LEFT JOIN schedule_run_setups u ON u.chat=r.chat
-                 WHERE (r.state='deferred' OR u.state='passed'
+                 WHERE r.chat IN (SELECT chat FROM schedule_run_options WHERE state IN ('deferred','passed')
+                        UNION ALL SELECT chat FROM schedule_run_setups WHERE state='passed')
+                   AND (r.state='deferred' OR u.state='passed'
                         OR r.state='passed' AND w.created+r.precheck_seconds*1000+?1>?2)
                    AND s.enabled=1 AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
                  ORDER BY sw.slot",

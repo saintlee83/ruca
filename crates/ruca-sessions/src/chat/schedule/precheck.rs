@@ -168,7 +168,7 @@ impl Chats {
                 .unwrap_or(false)
                 .then_some("Precheck canceled.")
         };
-        let finished = execute("Precheck", &command, seconds, stop)
+        let finished = execute("Precheck", &command, &[], seconds, stop)
             .unwrap_or_else(|e| Finished::without(&format!("Precheck failed: {e}")));
         self.finish_precheck(chat, finished)
     }
@@ -282,16 +282,19 @@ pub(in crate::chat) enum Stopped {
     Lost(io::Error),
 }
 
-/// Waits for a `shell` and stops everything it started when it ends, at its time limit, or once
-/// `canceled` says so.
+/// Waits for a `shell` and stops its group when it ends, at its time limit, or once `canceled`
+/// says so. With `detached` also what left the group, as a server that goes into the background.
+#[cfg_attr(windows, allow(unused_variables))]
 pub(in crate::chat) fn supervise(
     child: &mut Child,
     limit: Duration,
+    detached: bool,
     canceled: impl Fn() -> bool,
 ) -> io::Result<Result<std::process::ExitStatus, Stopped>> {
-    // Also what leaves the group, as a server that goes into the background.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut tree = crate::resources::turn_tree::TurnTree::below(child.id()).ok();
+    let mut tree = detached
+        .then(|| crate::resources::turn_tree::TurnTree::below(child.id()).ok())
+        .flatten();
     let deadline = Instant::now() + limit;
     let mut next_check = Instant::now();
     let stopped = loop {
@@ -331,10 +334,12 @@ pub(in crate::chat) fn supervise(
 pub(super) fn execute(
     what: &str,
     command: &str,
+    variables: &[(&str, OsString)],
     seconds: u32,
     stop: impl Fn() -> Option<&'static str>,
 ) -> io::Result<Finished> {
     let mut child = shell(command)
+        .envs(variables.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -347,7 +352,7 @@ pub(super) fn execute(
         why.set(stop());
         why.get().is_some()
     };
-    let problem = match supervise(&mut child, limit, canceled)? {
+    let problem = match supervise(&mut child, limit, true, canceled)? {
         Ok(status) => (!status.success()).then(|| {
             let code = status
                 .code()
@@ -370,7 +375,7 @@ mod tests {
     use super::*;
 
     fn run(command: &str) -> Finished {
-        execute("Precheck", command, 30, || None).unwrap()
+        execute("Precheck", command, &[], 30, || None).unwrap()
     }
 
     #[test]

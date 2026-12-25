@@ -307,14 +307,18 @@ fn a_worker_counts_as_alive_for_as_long_as_it_holds_its_lock() -> io::Result<()>
     assert_eq!(outcome(&chats, &job, run).0, "queued");
     assert!(chats.precheck_pending()? && chats.prior_job_active(&id, now())?);
     assert!(chats.sets_up_in(&folder)? && !chats.sets_up_in(&f.project)?);
+    // No session stands for it, so whatever asks only for sessions must hear of it too.
+    let busy = |path: &Path| crate::activity::checkout_busy(&f.profile, path);
+    assert!(busy(&folder)? && !busy(&f.project)?);
     drop(lock);
     // Nobody recorded its end. A program that another test starts can hold the lock for a moment
     // more, between its fork and its exec.
     let interrupted = || outcome(&chats, &job, run).0 == "interrupted";
     wait("it still counts as alive", interrupted);
     wait("it was not settled", || !chats.precheck_pending().unwrap());
-    assert!(interrupted());
-    assert!(!chats.prior_job_active(&id, now())? && !chats.sets_up_in(&folder)?);
+    assert_eq!(outcome(&chats, &job, run), is("failed", CUT_SHORT));
+    assert!(!chats.prior_job_active(&id, now())?);
+    assert!(!chats.sets_up_in(&folder)? && !busy(&folder)?);
 
     // One that starts after it was given up does nothing.
     let run = f.waiting(&chats, &job)?;
@@ -323,6 +327,28 @@ fn a_worker_counts_as_alive_for_as_long_as_it_holds_its_lock() -> io::Result<()>
     wait("it was not given up", || !chats.precheck_pending().unwrap());
     assert!(chats.run_setup(run, parent_id()).is_err());
     assert_eq!(chats.run_setup_of(run)?.unwrap().output, None);
+
+    // A stopped one still writes into its folder until its worker is gone.
+    let run = f.waiting(&chats, &job)?;
+    let folder = chats.info(run)?.cwd;
+    let lock = crate::private::try_lock(&chats.setup_lock(&run.to_string()), true)?.unwrap();
+    chats.stop_setup(run)?;
+    assert!(chats.sets_up_in(&folder)?);
+    drop(lock);
+    wait("its folder stays in use", || {
+        !chats.sets_up_in(&folder).unwrap()
+    });
+    assert_eq!(outcome(&chats, &job, run), is("canceled", STOPPED));
+
+    // An earlier Ruca does not know the table when it deletes a bot with its runs.
+    let run = f.waiting(&chats, &job)?;
+    chats.run_setup(run, parent_id())?;
+    assert!(chats.precheck_pending()?);
+    chats
+        .db
+        .execute("DELETE FROM bot_work WHERE chat=?", [run.to_string()])
+        .unwrap();
+    assert!(chats.claim_checked()?.is_none() && !chats.precheck_pending()?);
     Ok(())
 }
 

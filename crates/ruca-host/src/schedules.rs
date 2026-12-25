@@ -71,17 +71,29 @@ fn fault(e: io::Error) -> Fault {
 /// that would, and the script ends with the process that started it.
 fn start_after_setup(profile: PathBuf, run: Uuid, worker: Arc<Executable>) {
     std::thread::spawn(move || {
-        let done = (|| -> io::Result<()> {
+        let failed = |why: &dyn std::fmt::Display| {
+            eprintln!("ruca-host: could not start an automation after its setup: {why}");
+        };
+        let next = |worker: &Path| -> io::Result<bool> {
             let chats = ruca_sessions::Store::at(&profile)?.chats()?;
-            while chats.run_setup_of(run)?.is_some_and(|setup| setup.active) {
-                std::thread::sleep(Duration::from_secs(1));
-                let worker = worker.check().map_err(|(_, why)| io::Error::other(why))?;
-                chats.dispatch_checked(worker)?;
+            chats.dispatch_checked(worker)?;
+            Ok(chats.run_setup_of(run)?.is_some_and(|setup| setup.active))
+        };
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let worker = match worker.check() {
+                Ok(worker) => worker,
+                Err((_, why)) => return failed(&why),
+            };
+            match next(worker) {
+                Ok(true) => {}
+                Ok(false) => return,
+                // As the scheduler does: a busy database is no reason to leave the run waiting.
+                Err(e) => {
+                    failed(&e);
+                    std::thread::sleep(Duration::from_secs(4));
+                }
             }
-            Ok(())
-        })();
-        if let Err(e) = done {
-            eprintln!("ruca-host: could not start an automation after its setup: {e}");
         }
     });
 }

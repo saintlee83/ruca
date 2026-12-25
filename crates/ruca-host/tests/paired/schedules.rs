@@ -376,9 +376,14 @@ async fn run_now_creates_the_worktree_of_a_new_run_and_sets_it_up_first() -> Res
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     assert!(!made("started"));
-    let ended = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?
-        .execute("UPDATE schedule_run_setups SET state='passed'", [])?;
+    // Also when the database was busy for longer than one try waits.
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let ended = db.execute("UPDATE schedule_run_setups SET state='passed'", [])?;
     assert_eq!(ended, 1);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    db.execute_batch("COMMIT")?;
     while !made("started") {
         anyhow::ensure!(Instant::now() < until, "no agent started after the setup");
         tokio::time::sleep(Duration::from_millis(40)).await;
