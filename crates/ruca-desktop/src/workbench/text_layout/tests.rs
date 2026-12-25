@@ -57,6 +57,9 @@ fn assert_same(layout: &Layout, ui: &Ui, text: &str, wrap: f32) {
         assert!(row.visuals.mesh.is_empty());
         assert_eq!(layout.start(index), at, "row {index} of {text:?}");
         let newline = usize::from(row.ends_with_newline);
+        if row.ends_with_newline || index + 1 == whole.rows.len() {
+            assert_eq!(layout.last_row(at.line), index);
+        }
         at.byte += row.text().len() + newline;
         at.char += row.text().chars().count() + newline;
         at.line += newline;
@@ -397,6 +400,67 @@ fn a_selection_lies_below_the_text_and_what_is_out_of_view_is_not_painted() {
     }
     let shown = 4 * 7 * selected.len();
     assert_eq!(last.visuals.mesh.vertices.len(), shown);
+}
+
+#[test]
+fn of_a_long_row_only_what_is_in_view_is_painted_and_where_egui_paints_it() {
+    let text = format!("{}\nshort", "한글 😀 abc,\t".repeat(2000));
+    for (scale, offset) in [(1., 0.), (1.25, 40_000.4), (2., 90_000.)] {
+        in_window(scale, |ui| {
+            // Another `Ui`, since the window's cannot be changed here.
+            let place = egui::UiBuilder::new().max_rect(ui.max_rect());
+            let mut ui = Ui::new(ui.ctx().clone(), Id::new("long"), place);
+            let mut kept = Kept::default();
+            let area = ScrollArea::both().scroll_offset(egui::vec2(offset, 0.));
+            area.show(&mut ui, |ui| {
+                let field = ui.painter().add(egui::Shape::Noop);
+                let layout = &mut kept.layout;
+                let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
+                    let now = Layout::of(ui, None, text.as_str(), f32::INFINITY);
+                    layout.insert(now).galley.clone()
+                };
+                let output = TextEdit::multiline(&mut text.as_str())
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let clip = output.text_clip_rect.expand(1.).intersect(ui.clip_rect());
+                kept.paint(ui, field, &output, 0..2);
+                let whole = egui_s(ui, &text, f32::INFINITY);
+                let ours = ui.ctx().graphics(|layers| {
+                    let list = layers.get(ui.layer_id()).unwrap();
+                    let mut found = list.all_entries().filter_map(|entry| match &entry.shape {
+                        egui::Shape::Text(text) => Some(text.clone()),
+                        _ => None,
+                    });
+                    found.next().unwrap()
+                });
+                let glyphs = |galley: &Galley, all: &mut usize| {
+                    let mut seen = vec![];
+                    for row in &galley.rows {
+                        for glyph in row.visuals.mesh.vertices.chunks(4) {
+                            *all += 1;
+                            let at = output.galley_pos.to_vec2() + row.pos.to_vec2();
+                            let [from, to] = [glyph[0].pos + at, glyph[3].pos + at];
+                            if Rect::from_two_pos(from, to).intersects(clip) {
+                                let place = [from, to].map(|at| (at.to_vec2() * scale).round());
+                                seen.push((place, glyph[0].uv));
+                            }
+                        }
+                    }
+                    seen
+                };
+                // What is added up must be small, or the sum is not exact far to the right.
+                let text = &ours.galley.rows.last().unwrap().visuals.mesh;
+                let near = text.calc_bounds().right();
+                let (mut painted, mut all) = (0, 0);
+                let ours = glyphs(&ours.galley, &mut painted);
+                let theirs = glyphs(&whole, &mut all);
+                assert!(ours.len() > 20, "{} at {offset}", ours.len());
+                assert_eq!(ours, theirs);
+                assert!(painted < ours.len() + 20 && all > 10_000);
+                assert!(near < clip.width() + 100., "{near}");
+            });
+        });
+    }
 }
 
 #[test]
