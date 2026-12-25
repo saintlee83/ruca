@@ -89,7 +89,7 @@ fn permitted(record: &[u8], path: &Path, resolution: Resolution, present: bool) 
         .strip_suffix('\0')
         .ok_or_else(stale)?;
     let fields: Vec<_> = text.splitn(11, ' ').collect();
-    let literal = local_files::conflict_components(path)?.join("/");
+    let literal = local_files::local_components(path)?.join("/");
     if fields.len() != 11
         || fields[0] != "u"
         || fields[10] != literal
