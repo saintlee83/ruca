@@ -118,9 +118,8 @@ impl Ports {
         }
     }
 
-    /// Share the bounded Ports scan between the browser landing page and
-    /// the panel. Only a completed, successful scan may trigger a reconnect.
-    #[cfg(target_os = "macos")]
+    /// Share the bounded Ports scan between the browser and the panel.
+    /// Only a completed, successful scan may trigger a reconnect.
     pub(crate) fn watch_browser(
         &mut self,
         ctx: &egui::Context,

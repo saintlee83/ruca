@@ -218,6 +218,16 @@ On macOS, **Browser** opens HTTP and HTTPS links from terminals, the ports list,
 
 On an active embedded page, use Command+L for the address, Command+F for Find, Command+R to reload, and Command+Shift+R for a hard reload. Remapped shortcuts take precedence. Find reports whether the text matched. Supported new-window links open another tab in the same group. The New Tab page lists local development servers and links for the current workspace. After a refused loopback connection, a newly detected listener can trigger one retry.
 
+While you type an address, Ruca lists matching pages you have seen since it started, the workspace’s other browser tabs and its local development servers. The first row says what Enter does: open an address or search for the words. Enter always goes to what the field shows.
+
+- <kbd>↑</kbd> and <kbd>↓</kbd> put a row’s address in the field. With the list closed, they open it. In a field that still has the page’s own address, they show the last pages.
+- The start of a site or address you have opened before is completed in the field. Keep typing to replace the added part, or press <kbd>Backspace</kbd> to remove it.
+- <kbd>Esc</kbd> closes the list and brings back what you typed. Press it again to leave the field.
+- Click a row to open it in this tab, or hold a modifier key such as <kbd>⌘</kbd> or <kbd>Ctrl</kbd>, or use the middle button, to open it in a new one.
+- On macOS, a page that is open in another tab of the workspace has **Switch to tab**. Click it, or press <kbd>Tab</kbd> and then <kbd>Enter</kbd>. The page hides while the list is open.
+
+The list needs no network and writes nothing to disk. Ruca forgets the pages when it closes. It leaves out local previews and addresses with a user name or password. When the part after the path looks like it holds a token, a sign-in code or a signature, only the address up to there is offered. Pages are offered in every project of the window, tabs and servers only in their own workspace. Linux and Windows know the addresses you opened from Ruca, not the pages you went on to in the separate window.
+
 Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open Page In Default Browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
 
 Open a saved HTML file from Explorer or its tab menu to preview it in a browser tab. A local preview reads approved files from its workspace and is not restored as a file grant on restart. Save edits to see the new version. **Settings → General → Browser → Free inactive browser tabs** is off by default. When enabled, it can release untouched web pages after 1–168 hours out of view. Reopening reloads the address and may lose private page state. Local previews, forms and media are excluded.

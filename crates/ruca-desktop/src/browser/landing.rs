@@ -146,14 +146,23 @@ impl Desktop {
         // Pages open in windows of their own here, where nothing is annotated.
         #[cfg(not(target_os = "macos"))]
         let _ = terminals;
+        // The address bar offers the servers too, so they are read before the first letter.
+        let watch = browser
+            .address_input
+            .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         #[cfg(target_os = "macos")]
-        if browser.watch_servers() {
+        let watch = watch || browser.watch_servers();
+        if watch {
             let scan = self.ports.watch_browser(ui.ctx(), &self.store, workspace);
             browser.servers = self.ports.live(workspace).iter().map(|l| l.port).collect();
             browser.servers.sort_unstable();
             browser.servers.dedup();
+            #[cfg(target_os = "macos")]
             browser.servers_updated(ui.ctx(), scan);
+            #[cfg(not(target_os = "macos"))]
+            let _ = scan;
         }
+        let pane = ui.max_rect();
         ui.push_id(("browser", workspace, id), |ui| {
             browser.show(ui, workspace, focused, &mut landing)
         });
@@ -189,6 +198,7 @@ impl Desktop {
         if let Some(target) = ask {
             self.send_page_notes(ui.ctx(), workspace, id, target);
         }
+        self.address_suggestions(ui, pane, workspace, id);
     }
 }
 
