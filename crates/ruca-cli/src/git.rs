@@ -348,7 +348,8 @@ impl Git {
                 )?,
             ),
             Action::ForkSync { expected_upstream } => {
-                let result = ws::index::remote::sync_fork(&workspace.path, &expected_upstream)?;
+                let result =
+                    ws::index::remote::sync_fork(&workspace.path, &expected_upstream, None)?;
                 super::print(
                     json_output,
                     "forkSync",

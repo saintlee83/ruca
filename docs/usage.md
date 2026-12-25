@@ -371,8 +371,9 @@ If the project has the remotes `origin` and `upstream`, and `upstream` is anothe
 - Your local branches, files and uncommitted changes stay as they are, whatever is checked out. Pull to get the new commits.
 - If upstream has renamed its default branch and the fork has none of that name, nothing is pushed. Create or rename the branch of the fork first.
 - If GitHub refuses the push, for example for a protected branch, the notice says that it failed and the fork stays as it was. As with any push, a `pre-push` hook of the repository runs first.
+- If upstream and origin together take longer than 60 seconds, Ruca stops and says how far it got. Nothing is lost, and you can try again.
 
-`ruca git fork-sync --expected-upstream <owner>/<repository>` does the same without asking.
+`ruca git fork-sync --expected-upstream <owner>/<repository>` does the same without asking and without a time limit.
 
 #### Icon, setup and agents
 

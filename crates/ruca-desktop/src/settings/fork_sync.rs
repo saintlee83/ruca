@@ -8,10 +8,14 @@ use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[cfg(test)]
 mod tests;
+
+/// How long the two servers can take in all, as in Orca.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// The syncs that run, by project: one goes on when the page is left.
 pub(crate) type Running = BTreeMap<PathBuf, Job<()>>;
@@ -93,7 +97,7 @@ fn sync(path: &Path, shown: &Fork) -> Result<String, String> {
             "Fork sync failed. The remotes of the project are not the ones shown. Open its settings again.".into(),
         );
     }
-    let done = remote::sync_fork(path, &shown.upstream).map_err(failed)?;
+    let done = remote::sync_fork(path, &shown.upstream, Some(LIMIT)).map_err(failed)?;
     said(&done)
 }
 

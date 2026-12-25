@@ -3,9 +3,9 @@ use super::{check_oid, checkout};
 use crate::{git, invalid};
 use serde::Serialize;
 use std::{
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek},
     path::Path,
-    process::{Child, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -169,17 +169,33 @@ fn run(path: &Path, args: &[&str]) -> io::Result<()> {
 /// stopped with whatever it started.
 fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
     let mut cmd = git::git(path);
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.env("GCM_INTERACTIVE", "never").stdout(Stdio::null());
     // Empty turns the password dialogs off. A program the user named can answer on its own.
     for key in ["GIT_ASKPASS", "SSH_ASKPASS"] {
         if std::env::var_os(key).is_none() {
             cmd.env(key, "");
         }
     }
+    finish_within(cmd, args, limit)
+}
+
+/// [`run`] and [`lines`] for a Git the user waits for in the window: past `limit` it is stopped
+/// with whatever it started.
+fn lines_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<String> {
+    let mut out = tempfile::tempfile()?;
+    let mut cmd = git::git(path);
+    cmd.stdout(out.try_clone()?);
+    finish_within(cmd, args, limit)?;
+    out.rewind()?;
+    let mut text = String::new();
+    out.take(1024 * 1024).read_to_string(&mut text)?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+fn finish_within(mut cmd: Command, args: &[&str], limit: Duration) -> io::Result<()> {
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn()?;
@@ -648,7 +664,33 @@ pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
     }))
 }
 
-pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
+/// With a `limit` the calls to both servers end within it together. Someone at a terminal can
+/// answer Git's questions there and stop it, and gives none.
+pub fn sync_fork(path: &Path, expected: &str, limit: Option<Duration>) -> io::Result<ForkSync> {
+    let end = limit.map(|limit| Instant::now() + limit);
+    let online = |args: &[&str]| match end {
+        Some(end) => {
+            let left = end.saturating_duration_since(Instant::now());
+            lines_within(path, args, left)
+        }
+        None if args[0] == "ls-remote" => lines(path, args),
+        None => run(path, args).map(|()| String::new()),
+    };
+    // Whether the time was up, and what that means at this point.
+    let late = |error: &io::Error, told: String| {
+        (error.kind() == io::ErrorKind::TimedOut).then(|| {
+            let seconds = limit.unwrap_or_default().as_secs();
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("It was not done after {seconds} seconds and was stopped. {told}"),
+            )
+        })
+    };
+    let unchanged = |remote: &str| {
+        format!(
+            "{remote} was still being read, so nothing was pushed and nothing is lost. Try again. If there is much to fetch, run git fetch {remote} in a terminal first."
+        )
+    };
     checkout(path)?;
     let Some(expected) = super::hosted::github_slug(expected) else {
         return Err(invalid("Use the expected upstream GitHub owner/repository"));
@@ -680,7 +722,12 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     {
         return Ok(result.blocked("upstream-mismatch"));
     }
-    let advertised = lines(path, &["ls-remote", "--symref", "--", "upstream", "HEAD"]);
+    let advertised = online(&["ls-remote", "--symref", "--", "upstream", "HEAD"]);
+    if let Err(error) = &advertised
+        && let Some(late) = late(error, unchanged("upstream"))
+    {
+        return Err(late);
+    }
     let branch = advertised
         .as_deref()
         .ok()
@@ -714,26 +761,26 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     result.branch_name = Some(branch.clone());
     let remote_ref = |remote: &str| format!("refs/remotes/{remote}/{branch}");
     let fetch = |remote: &str| {
-        run(
-            path,
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                // A configured refspec could write to a local branch besides.
-                "--refmap=",
-                "--",
-                remote,
-                &format!("+refs/heads/{branch}:{}", remote_ref(remote)),
-            ],
-        )
+        online(&[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            // A configured refspec could write to a local branch besides.
+            "--refmap=",
+            "--",
+            remote,
+            &format!("+refs/heads/{branch}:{}", remote_ref(remote)),
+        ])
     };
     for (name, reason) in [
         ("upstream", "missing-upstream-default-branch"),
         ("origin", "missing-origin-branch"),
     ] {
-        if fetch(name).is_err() {
-            return Ok(result.blocked(reason));
+        if let Err(error) = fetch(name) {
+            return match late(&error, unchanged(name)) {
+                Some(late) => Err(late),
+                None => Ok(result.blocked(reason)),
+            };
         }
     }
     let tip = |r: &str| {
@@ -778,18 +825,22 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
         return Ok(result);
     }
     let dest = format!("refs/heads/{branch}");
-    run(
-        path,
-        &[
-            "push",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            &format!("--force-with-lease={dest}:{old}"),
-            "--",
-            "origin",
-            &format!("{new}:{dest}"),
-        ],
-    )?;
+    online(&[
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        &format!("--force-with-lease={dest}:{old}"),
+        "--",
+        "origin",
+        &format!("{new}:{dest}"),
+    ])
+    .map_err(|error| {
+        // A server moves the branch in one step, and can do so after it has all commits.
+        let told = format!(
+            "The push to origin was under way: {branch} there is as it was or has all new commits of upstream, never a part of them, and nothing is lost. Sync again to see which."
+        );
+        late(&error, told).unwrap_or(error)
+    })?;
     result.status = "synced";
     Ok(result)
 }
@@ -818,6 +869,73 @@ mod limit_tests {
             assert!(Instant::now() < deadline, "the child of Git still runs");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_fork_whose_server_never_answers_is_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::canonical_path(dir.path()).unwrap();
+        let git = |at: &str, args: &[&str]| {
+            let author = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+            let mut cmd = git::git(&root.join(at));
+            let out = cmd.args(author).args(["-c", "commit.gpgSign=false"]);
+            let out = git::checked(out.args(args).output().unwrap()).unwrap();
+            String::from_utf8(out).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir(root.join("upstream")).unwrap();
+        git("upstream", &["init", "-q", "-b", "main"]);
+        git(
+            "upstream",
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        );
+        git("", &["clone", "-q", "--bare", "upstream", "fork.git"]);
+        git("", &["clone", "-q", "fork.git", "repo"]);
+        git(
+            "upstream",
+            &["commit", "-q", "--allow-empty", "-m", "second"],
+        );
+        let tip = |at: &str| git(at, &["rev-parse", "main"]);
+        let (old, new) = (tip("fork.git"), tip("upstream"));
+        let address = "git@github.com:upstream/repo.git";
+        git("repo", &["remote", "add", "upstream", address]);
+        git("repo", &["config", "ssh.variant", "simple"]);
+        // SSH is played by a shell that is known, as a new program is looked at for long on macOS.
+        let ssh = |script: String| {
+            let command = format!("sh -c '{script}' ssh");
+            git("repo", &["config", "core.sshCommand", &command]);
+        };
+        let sync = |seconds| {
+            let limit = Some(Duration::from_secs(seconds));
+            sync_fork(&root.join("repo"), "upstream/repo", limit)
+        };
+        let late = |seconds| {
+            let error = sync(seconds).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            error.to_string()
+        };
+        ssh("sleep 300".into());
+        let asked = Instant::now();
+        let said = late(2);
+        assert!(asked.elapsed() < Duration::from_secs(60));
+        assert!(
+            said.starts_with("It was not done after 2 seconds"),
+            "{said}"
+        );
+        assert!(said.contains("nothing was pushed"), "{said}");
+
+        let upstream = root.join("upstream");
+        ssh(format!("exec git-upload-pack \"{}\"", upstream.display()));
+        let stall = ["config", "remote.origin.receivepack", "sleep 300; false"];
+        git("repo", &stall);
+        // A busy machine takes longer to get as far as the push.
+        let under_way = |said: String| said.contains("The push to origin was under way");
+        assert!([5, 20, 60].into_iter().any(|limit| under_way(late(limit))));
+        assert_eq!((tip("fork.git"), tip("repo")), (old.clone(), old));
+
+        // Nothing it left behind stands in the way of the next one.
+        git("repo", &["config", "--unset", "remote.origin.receivepack"]);
+        assert_eq!(sync(60).unwrap().status, "synced");
+        assert_eq!(tip("fork.git"), new);
     }
 }
 
