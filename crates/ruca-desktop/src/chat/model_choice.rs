@@ -436,7 +436,7 @@ mod tests {
         let sessions = Store::at(&temp.path().join("profile"))?;
         let mut h = fresh(&sessions, temp.path());
         choose(&mut h, "Chat model", "GPT-5.6 Sol");
-        h.set_size(egui::vec2(380., 680.));
+        h.set_size(egui::vec2(300., 680.));
         h.run_steps(3);
         assert!(
             h.query_by_role_and_label(Role::ComboBox, "Reasoning effort")

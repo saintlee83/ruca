@@ -1823,11 +1823,13 @@ impl Chat {
                                 queue_action = queue_action.take().or(self.steer_first());
                             }
                             // Orca's bottom row: attach and permissions on the left, the
-                            // model and the round send button on the right.
+                            // model and the round send button on the right. In a narrow pane
+                            // they take a line each.
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), 32.0),
-                                Layout::left_to_right(Align::Center),
+                                Layout::left_to_right(Align::Center).with_main_wrap(true),
                                 |ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                     let chosen = attach::buttons(
                                         ui, field_id, documents, editable, supports_images,
                                         &mut self.pictures, &mut self.documents,
@@ -1924,7 +1926,11 @@ impl Chat {
                                             self.set_plan_mode(sessions, !on);
                                         }
                                     }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.available_size_before_wrap().x < composer::PICKERS_WIDTH {
+                                        ui.end_row();
+                                    }
+                                    let rest = egui::vec2(ui.available_size_before_wrap().x, 32.0);
+                                    ui.allocate_ui_with_layout(rest, Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
                                         // written queues.
