@@ -520,11 +520,19 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
         .unwrap()
     };
     assert_eq!(pending(), 1);
-    // The one that cannot be read is told once, and holds nothing else back.
-    let error = close().unwrap_err().to_string();
-    assert!(error.contains("not a database"), "{error}");
+    // The one that cannot be read holds nothing else back. Whether the event counts as begun
+    // depends on the agents this computer has.
+    let _ = close();
     assert_eq!(pending(), 0);
     wait("the older one closes", || f.state(closed) == State::Stopped);
+    // With nothing begun it is told, once.
+    let again = || {
+        let sql = "UPDATE schedule_terminal_runs SET closed=0 WHERE session=?";
+        f.db.execute(sql, [gone.to_string()]).unwrap();
+    };
+    again();
+    let error = close().unwrap_err().to_string();
+    assert!(error.contains("not a database"), "{error}");
     close()?;
     // Time for one that was stopped by mistake to end.
     std::thread::sleep(Duration::from_secs(1));
@@ -539,8 +547,7 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     close()?;
     wait("it closes", || f.state(busy) == State::Stopped);
     // Nor does it hide what the same pass began.
-    let again = "UPDATE schedule_terminal_runs SET closed=0 WHERE session=?";
-    f.db.execute(again, [gone.to_string()]).unwrap();
+    again();
     f.db.execute(
         "UPDATE bot_schedules SET enabled=1 WHERE id=?",
         [job.id.to_string()],
