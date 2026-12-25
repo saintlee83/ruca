@@ -3948,6 +3948,7 @@ impl Desktop {
         );
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
+        history::page::open_asked(ctx);
         self.link_dialogs(ctx);
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
