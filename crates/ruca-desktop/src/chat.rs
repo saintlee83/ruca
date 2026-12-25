@@ -64,6 +64,7 @@ mod tabs;
 mod timing;
 mod transcript;
 mod usage_limit;
+mod walk;
 use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
@@ -162,6 +163,7 @@ pub(super) struct Chat {
     loaded_workspace: Option<PathBuf>,
     before: Option<u64>,
     transcript: transcript::Transcript,
+    walk: walk::Walk,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
@@ -535,6 +537,7 @@ impl Default for Chat {
             loaded_workspace: None,
             before: None,
             transcript: Default::default(),
+            walk: Default::default(),
             appearance: None,
             error: None,
             markdown: Default::default(),
@@ -1322,6 +1325,7 @@ impl Chat {
         if paused && crate::bots::enabled(ui.ctx()) {
             self.paused_banner(ui, p);
         }
+        self.walk.begin(ui, field_id, editable);
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().fill(p.background).inner_margin(Margin {
@@ -2143,15 +2147,17 @@ impl Chat {
                     ui.ctx().request_repaint();
                 }
                 let mut latest = false;
+                if jump {
+                    self.walk.go_to_end();
+                }
+                let follows = self.walk.follows(self.transcript.follows());
                 let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt(salt)
                     .auto_shrink([false, false])
-                    .animated(!finding)
-                    .stick_to_bottom(!finding && self.transcript.follows());
-                if jump {
-                    area = area.vertical_scroll_offset(f32::MAX);
-                } else if let Some(y) = self
+                    .animated(!finding && !self.walk.scrolls())
+                    .stick_to_bottom(!finding && follows);
+                if let Some(y) = self
                     .transcript
                     .moved_offset(ui.make_persistent_id(egui::Id::new(salt)))
                 {
@@ -2161,6 +2167,7 @@ impl Chat {
                 let dock = subagents::dock::rows(&self.turns, &self.subagents);
                 self.transcript.lift = subagents::dock::room(&dock);
                 let shown = area.show(ui, |ui| {
+                    self.walk.scroll(ui);
                     let origin = ui.max_rect().top();
                     Frame::new().inner_margin(16).show(ui, |ui| {
                         controls::column(ui, content_width, |ui| {
@@ -2208,6 +2215,7 @@ impl Chat {
                             self.bot_cards.omitted(ui);
                             self.bot_cards.after(ui, None, &local_now);
                             for t in &self.turns {
+                                self.walk.start(ui);
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
                                 let edge = [last, new].map(|n| n == Some(t.number));
@@ -2278,6 +2286,14 @@ impl Chat {
                                                         )
                                                     },
                                                 );
+                                                self.walk.message(
+                                                    ui,
+                                                    walk::name(t.number, 0),
+                                                    "You",
+                                                    Some(t.created_ms),
+                                                    find::Body::Prompt(body),
+                                                    &message,
+                                                );
                                                 self.replies.reveal(
                                                     ui,
                                                     t.number,
@@ -2325,6 +2341,7 @@ impl Chat {
                                                     ))
                                                     .expand(6.0);
                                                 let show = last == Some(t.number)
+                                                    || self.walk.on(t.number, 0)
                                                     || ui.rect_contains_pointer(area);
                                                 ui.horizontal(|ui| {
                                                     if t.state == "queued" {
@@ -2367,6 +2384,7 @@ impl Chat {
                                 }
                                 let running = t.state == "running" || t.state == "queued";
                                 let mut open = false;
+                                self.walk.start(ui);
                                 if !t.steps.is_empty() || t.finished_ms.is_some() {
                                     open = running || self.unfolded.contains(&t.number);
                                     if worked(ui, t, open).clicked()
@@ -2380,6 +2398,9 @@ impl Chat {
                                 // also while the steps are folded.
                                 let pieces = steers::pieces(&t.steps, &t.answer);
                                 for (index, piece) in pieces.iter().enumerate() {
+                                    if index > 0 {
+                                        self.walk.start(ui);
+                                    }
                                     if open {
                                         let mut steps = subagents::Steps {
                                             turn: t,
@@ -2416,6 +2437,14 @@ impl Chat {
                                             find::Body::Reply(piece.answer, &message),
                                             |ui| message.show(ui, &mut self.markdown, piece.answer),
                                         );
+                                        self.walk.message(
+                                            ui,
+                                            walk::name(t.number, steers::answer_part(index)),
+                                            &format!("{agent:?}"),
+                                            None,
+                                            find::Body::Reply(piece.answer, &message),
+                                            &answer,
+                                        );
                                         let files = assets.and_then(|scope| scope.files);
                                         let (_, find) = reply::menu(
                                             ui,
@@ -2438,12 +2467,14 @@ impl Chat {
                                     };
                                     let images = step.steer.as_ref().map_or(&[][..], |s| &s.images);
                                     open_find |= steers::Bubble {
+                                        id: step.id.as_deref(),
                                         turn: t,
                                         sessions,
                                         assets,
                                         leading: style.leading,
                                         now: &local_now,
                                         find: &mut self.find,
+                                        walk: &mut self.walk,
                                         pictures: &mut self.pictures,
                                         unfolded: &mut self.long_prompts,
                                     }
@@ -2480,6 +2511,14 @@ impl Chat {
                                         find::Body::Reply(rest, &message),
                                         |ui| message.show(ui, &mut self.markdown, rest),
                                     );
+                                    self.walk.message(
+                                        ui,
+                                        walk::name(t.number, answer_part),
+                                        &format!("{agent:?}"),
+                                        t.finished_ms,
+                                        find::Body::Reply(rest, &message),
+                                        &answer,
+                                    );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     if !running {
                                         self.pictures
@@ -2508,7 +2547,10 @@ impl Chat {
                                         answer.rect.left_bottom(),
                                         egui::vec2(84.0, 36.0),
                                     ));
-                                    if ui.rect_contains_pointer(area) || last == Some(t.number) {
+                                    if ui.rect_contains_pointer(area)
+                                        || last == Some(t.number)
+                                        || self.walk.on(t.number, answer_part)
+                                    {
                                         ui.horizontal(|ui| {
                                             if can_reply
                                                 && controls::small_icon_button_tip(
@@ -2554,12 +2596,14 @@ impl Chat {
                                             continue;
                                         }
                                         open_find |= steers::Bubble {
+                                            id: id.as_deref(),
                                             turn: t,
                                             sessions,
                                             assets,
                                             leading: style.leading,
                                             now: &local_now,
                                             find: &mut self.find,
+                                            walk: &mut self.walk,
                                             pictures: &mut self.pictures,
                                             unfolded: &mut self.long_prompts,
                                         }
@@ -2649,6 +2693,7 @@ impl Chat {
                             ui.add_space(self.transcript.lift);
                         });
                     });
+                    self.walk.end(ui);
                     geometry
                 });
                 subagents::dock::show(ui, dock, shown.inner_rect, &mut self.subagents);
@@ -2670,6 +2715,7 @@ impl Chat {
                 ) || latest
                 {
                     self.go_latest();
+                    self.walk.latest(ui);
                     ui.ctx().request_repaint();
                 }
                 // A turn is scrolled to once.

@@ -22,6 +22,8 @@ struct Held {
     rect: Rect,
     /// A text field or a terminal: it shows its focus with a cursor and owns its keys.
     typing: bool,
+    /// Marked by [`no_field`].
+    read: bool,
 }
 
 /// What had the focus in the window, or in one dialog or menu over it.
@@ -66,9 +68,25 @@ fn state_id() -> Id {
     Id::new("ruca-focus")
 }
 
-/// Scrolls to what took the focus out of sight. Called before anything is drawn.
+/// Sees whether the keys are in use, before anything takes them, and scrolls to what took the
+/// focus out of sight. Called before anything is drawn.
 pub fn begin(ctx: &Context) {
-    let reveal = ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(state_id()).reveal.take());
+    let keys = ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => {
+                Some(true)
+            }
+            egui::Event::PointerButton { pressed: true, .. }
+            | egui::Event::MouseWheel { .. }
+            | egui::Event::Touch { .. } => Some(false),
+            _ => None,
+        })
+    });
+    let reveal = ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(state_id());
+        state.keys = keys.unwrap_or(state.keys);
+        state.reveal.take()
+    });
     if let Some(id) = reveal {
         let request = accesskit::ActionRequest {
             action: accesskit::Action::ScrollIntoView,
@@ -106,7 +124,14 @@ pub fn takes_keys(handle: &Response) {
     handle.ctx.data_mut(|d| d.insert_temp(id, true));
 }
 
-fn open_at(ctx: &Context, popup: Id, rect: Rect) {
+/// Marks what is read or pressed but lets an input method write into a text field elsewhere: it
+/// is no field itself. When it goes away, nothing beside it takes the keys that follow.
+pub fn no_field(ctx: &Context, id: Id) {
+    ctx.data_mut(|d| d.insert_temp(id.with("no-field"), true));
+}
+
+/// Opens a context menu below `rect` instead of at the pointer.
+pub fn open_at(ctx: &Context, popup: Id, rect: Rect) {
     // `Popup` has no call that opens a context menu away from the pointer.
     #[expect(deprecated)]
     ctx.memory_mut(|m| m.open_popup_at(popup, rect.left_bottom()));
@@ -132,8 +157,9 @@ fn top(ctx: &Context) -> (Option<LayerId>, bool) {
 
 /// The widget as drawn this frame, when the keyboard can reach it.
 fn find(ctx: &Context, id: Id) -> Option<Held> {
+    let read = ctx.data(|d| d.get_temp(id.with("no-field")).unwrap_or(false));
     let typing = TextEdit::load_state(ctx, id).is_some()
-        || ctx.output(|o| o.ime.is_some()) && ctx.memory(|m| m.has_focus(id));
+        || !read && ctx.output(|o| o.ime.is_some()) && ctx.memory(|m| m.has_focus(id));
     ctx.viewport(|v| {
         v.this_pass
             .widgets
@@ -144,13 +170,14 @@ fn find(ctx: &Context, id: Id) -> Option<Held> {
                 layer: w.layer_id,
                 rect: w.rect,
                 typing,
+                read,
             })
     })
 }
 
 /// A stop that no key does anything at: a scroll area, its bars, the edge of a panel that is
 /// only dragged, or the surface of a menu.
-fn idle(ctx: &Context, w: &WidgetRect) -> bool {
+pub fn idle(ctx: &Context, w: &WidgetRect) -> bool {
     // Every other widget that is both clicked and dragged is wider than a scroll bar.
     let bar = ctx.style().spacing.scroll.bar_width + 0.5;
     let thin = w.rect.width().min(w.rect.height()) <= bar;
@@ -202,7 +229,7 @@ fn heir(ctx: &Context, old: Held) -> Option<Id> {
     let near = old.rect.expand(8.0);
     stops(ctx, old.layer)
         .into_iter()
-        .filter(|(_, rect)| !old.typing && rect.intersects(near))
+        .filter(|(_, rect)| !old.typing && !old.read && rect.intersects(near))
         .min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
         .map(|(id, _)| id)
 }
@@ -273,15 +300,6 @@ pub fn finish(ctx: &Context, walked: bool) {
                     Key::ArrowDown | Key::ArrowRight => state.step = Some((false, 1)),
                     _ => (),
                 }
-            }
-            match event {
-                egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => {
-                    state.keys = true
-                }
-                egui::Event::PointerButton { pressed: true, .. }
-                | egui::Event::MouseWheel { .. }
-                | egui::Event::Touch { .. } => state.keys = false,
-                _ => (),
             }
         }
     });
