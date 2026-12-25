@@ -177,6 +177,9 @@ impl Modules {
         for row in rows {
             if self.discardable(row) {
                 discard.paths.extend(row.paths());
+                if row.code == 'M' {
+                    discard.modified.push(row.path.clone().into());
+                }
             }
             discard.kept.extend(self.nested_in(row).cloned());
         }

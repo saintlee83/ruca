@@ -599,7 +599,7 @@ pub(crate) fn switch_blocker(path: &Path, chosen: bool) -> io::Result<Option<(St
     }
     let status = if chosen {
         comparison::file::filtered_status(path)?
-    } else if comparison::filters::off(path, true)?.filter {
+    } else if !comparison::filters::off(path, true)?.filters.is_empty() {
         // Only a filter that is not to start yet can tell.
         return Ok(None);
     } else {
@@ -712,12 +712,21 @@ struct Discard {
     paths: Vec<PathBuf>,
     /// Other repositories among the files, which stay as they are.
     kept: std::collections::BTreeSet<String>,
+    /// The files that go back to what Git has, and which of them have a filter that did not run.
+    modified: Vec<PathBuf>,
+    asking: Option<Job<Vec<PathBuf>>>,
+    unfiltered: Option<Result<Vec<PathBuf>, String>>,
 }
 
 /// Why the list can name more files than `git status`.
 const FILTER_OFF: &str = "This repository's configuration sets up a Git filter. Ruca does not start \
     it to look for changes, so files that use it can be listed here without a change. Discarding \
     one still writes it again. To use the filter, set it up with git config --global.";
+
+/// What a discard also does to the files named below it.
+const FILTER_LOSS: &str = "The repository sets up a Git filter for the files below, which Ruca does \
+    not start. They may be listed only because of that. Discarding writes them again without what \
+    the filter removes, for example the outputs of a notebook:";
 
 /// Lines added and deleted, by path and whether staged.
 type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
@@ -747,7 +756,7 @@ fn line_counts(worktree: &Path) -> io::Result<(LineCounts, bool)> {
             }
         }
     }
-    Ok((counts, off.filter))
+    Ok((counts, !off.filters.is_empty()))
 }
 
 /// What a row of the Commits section asked for.
@@ -1519,9 +1528,23 @@ impl Review {
 
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(Discard { paths, kept }) = &self.discarding else {
+        let Some(Discard {
+            paths,
+            kept,
+            modified,
+            asking,
+            unfiltered,
+        }) = &mut self.discarding
+        else {
             return;
         };
+        if unfiltered.is_none() {
+            let asked = asking.get_or_insert_with(|| {
+                let (path, files) = (target.path().to_owned(), std::mem::take(modified));
+                Job::start(ctx, move || comparison::filters::unfiltered(&path, &files))
+            });
+            *unfiltered = asked.poll().map(|read| read.map_err(|e| e.to_string()));
+        }
         let p = theme::palette(ctx);
         let mut confirmed = false;
         let modal = egui::Modal::new("discard-changes".into())
@@ -1553,14 +1576,34 @@ impl Review {
                         names.join(", ")
                     ));
                 }
+                match unfiltered {
+                    Some(Ok(files)) if !files.is_empty() => {
+                        ui.push_id("unfiltered", |ui| {
+                            ui.label(FILTER_LOSS);
+                            controls::path_list(ui, files);
+                        });
+                    }
+                    Some(Err(why)) => {
+                        ui.label(format!(
+                            "Ruca could not find out whether a Git filter that the repository \
+                             sets up is for one of these files. Discarding also takes out what \
+                             such a filter removes, for example the outputs of a notebook. {why}"
+                        ));
+                    }
+                    _ => {}
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        confirmed = controls::destructive_button(ui, true, "Discard").clicked();
+                        let known = unfiltered.is_some();
+                        confirmed = controls::destructive_button(ui, known, "Discard").clicked();
                         if controls::ghost_button(ui, true, "Cancel").clicked() {
                             ui.close();
+                        }
+                        if !known {
+                            ui.spinner();
                         }
                     },
                 );
@@ -2652,7 +2695,7 @@ impl Review {
                                         if discard.clicked() {
                                             self.discarding = Some(Discard {
                                                 paths: vec![target],
-                                                ..Default::default()
+                                                ..self.submodules.discard(std::iter::once(entry))
                                             });
                                         }
                                     }
@@ -3529,6 +3572,18 @@ esac
     }
 }
 
+/// Waits until the question about a discard can be answered.
+#[cfg(test)]
+pub(crate) fn wait_for_discard<S>(h: &mut egui_kittest::Harness<'_, S>) {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while h.get_by_label("Discard").accesskit_node().is_disabled() {
+        assert!(std::time::Instant::now() < until, "Discard stays disabled");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3610,6 +3665,14 @@ mod tests {
             h.query_by_label(FILTER_OFF).is_some()
         };
         assert!(settled(&mut h));
+        // The discard names it before it takes the file.
+        h.get_by_label("Discard all").click();
+        h.run_steps(3);
+        wait_for_discard(&mut h);
+        h.get_by_label(FILTER_LOSS);
+        assert_eq!(h.query_all_by_label("a").count(), 3);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
         assert!(!ran.exists());
         // With no such file in the list there is nothing to explain.
         std::fs::write(path.join("b"), "new\n")?;

@@ -7791,6 +7791,7 @@ mod tests {
         harness.get_by_label("Discard reverted").click();
         harness.run_steps(2);
         assert_eq!(std::fs::read_to_string(repo.join("reverted"))?, "two\n");
+        review::wait_for_discard(&mut harness);
         harness.get_by_label("Discard").click();
         for _ in 0..200 {
             harness.run_steps(2);

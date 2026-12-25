@@ -369,6 +369,7 @@ fn discard_all_takes_the_files_and_leaves_a_submodule_beside_them() -> io::Resul
     wait(&mut h, "Expand unstaged submodule");
     h.get_by_label("Discard all").click();
     h.run_steps(3);
+    crate::review::wait_for_discard(&mut h);
     h.get_by_label("Discard").click();
     let until = Instant::now() + Duration::from_secs(20);
     while parent.join("scratch").exists() {
@@ -435,6 +436,7 @@ fn discard_all_names_the_repositories_it_leaves_and_takes_the_rest() -> io::Resu
     h.get_by_label("Discard all").click();
     h.run_steps(3);
     h.get_by_label_contains("repositories of their own: clone, stale.");
+    crate::review::wait_for_discard(&mut h);
     h.get_by_label("Discard").click();
     let until = Instant::now() + Duration::from_secs(20);
     while parent.join("scratch").exists() {

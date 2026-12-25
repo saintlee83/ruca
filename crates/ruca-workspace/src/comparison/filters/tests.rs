@@ -192,11 +192,11 @@ fn a_filter_counts_as_the_user_s_only_where_git_says_so() -> io::Result<()> {
         ]
     );
     // To compare a file, Git does not smudge it.
-    assert!(!off_now.filter);
+    assert!(off_now.filters.is_empty());
     // An old Git does not tell.
     let off_now = read("filter.own.clean\ntr a b\0", false)?.off(|_| true)?;
     assert_eq!(off_now.options, off("own"));
-    assert!(off_now.filter);
+    assert_eq!(off_now.filters, ["own".to_owned()].into());
     Ok(())
 }
 
@@ -208,7 +208,7 @@ fn only_the_usual_commands_of_an_installed_program_run_for_a_repository() -> io:
             let listed = format!("local\0filter.lfs.clean\n{value}\0{also}");
             filters.add(listed.as_bytes(), true)?;
         }
-        filters.off(|_| installed).map(|off| !off.filter)
+        filters.off(|_| installed).map(|off| off.filters.is_empty())
     };
     let usual = [
         "git-lfs clean -- %f",
@@ -254,7 +254,7 @@ fn only_the_usual_commands_of_an_installed_program_run_for_a_repository() -> io:
         let extension = extension.replace("local", scope);
         filters.add(format!("{mine}{extension}").as_bytes(), true)?;
         let now = filters.off(|_| true)?;
-        assert_eq!(now.filter, !runs, "{scope}");
+        assert_eq!(now.filters.is_empty(), runs, "{scope}");
         assert_eq!(now.options == off("lfs"), !runs, "{scope}");
     }
     Ok(())
@@ -311,6 +311,22 @@ fn a_diff_that_refreshes_the_index_runs_no_hook_of_the_repository() -> io::Resul
     assert!(fs::remove_file(&ran).is_ok(), "Git ran no hook");
     again(2_000_000)?;
     assert_eq!(read_changes(&top, ChangeView::Unstaged)?.text, "");
+    assert!(!ran.exists());
+    Ok(())
+}
+
+#[test]
+fn the_files_of_a_filter_that_does_not_run_are_named() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let top = canonical_path(dir.path())?.join("top");
+    repository(&top, "outputs");
+    let paths = ["a", " bé\n", "plain", "none"].map(PathBuf::from);
+    let attributes = "* filter=outputs\nplain filter=other\nnone -filter\n";
+    fs::write(top.join(".gitattributes"), attributes)?;
+    assert!(unfiltered(&top, &paths)?.is_empty());
+    let ran = top.join("ran");
+    git(&top, &["config", "filter.outputs.clean", "echo > ran"]);
+    assert_eq!(unfiltered(&top, &paths)?, paths[..2]);
     assert!(!ran.exists());
     Ok(())
 }
