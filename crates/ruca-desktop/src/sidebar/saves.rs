@@ -1,6 +1,6 @@
 //! Changes of the catalog that ask Git about their workspace, written off the UI thread, one
 //! after another in the order they were made.
-use super::{Desktop, Job, Navigation, Patch, Project, Workspace, egui};
+use super::{Desktop, Job, Patch, Project, Workspace, egui};
 use crate::Store;
 use std::{
     io,
@@ -112,7 +112,7 @@ impl Desktop {
             || self.removal.is_some()
             || !self.adding.is_empty()
             || self.base_search.is_some()
-            || matches!(self.next, Some(Navigation::Refresh))
+            || matches!(self.next, Some(super::Navigation::Refresh))
     }
 
     /// Writes what still waits when no frame will come any more, for at most `limit`: a Git that
