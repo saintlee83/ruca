@@ -475,7 +475,8 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Show creation phases, cancellation and draft-based retry — `creation.rs`, `creation/progress.rs`.
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
-- ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. The branch and child workspaces stay. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
+- ✓ [M] Force delete one worktree with local changes, after listing what is lost — `sidebar/force_delete.rs`, `lineage/force.rs`. Confirmed each time, with no saved skip. Child workspaces stay, and the branch unless its box is ticked. Locked, pinned and main checkouts, and worktrees holding other repositories, are refused.
+- ✓ [M] Run the project's archive script before a workspace is deleted, and offer its merged branch — `sidebar/along.rs`, `ruca-workspace lineage/branch.rs`, `ruca-sessions chat/archive_script.rs` — The script runs only when ticked or trusted as it is; a branch goes only with `git branch -d` and never by default. The dialogs count commits that only a log has, and Delete all takes only the workspaces it listed.
 - ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
 - ✓ [M] Set project initials, emoji, color or a PNG and open the project preview — `sidebar/marks.rs`.
