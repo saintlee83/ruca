@@ -2128,7 +2128,14 @@ impl Chat {
                 let blocked =
                     self.find.open || finding || self.updated.is_none() || scroll_target.is_some();
                 let resuming = self.transcript.off_tail();
+                let ends =
+                    |turns: &[Turn]| [turns.first(), turns.last()].map(|t| t.map(|t| t.number));
+                let before = ends(&self.turns);
                 let mut geometry = self.transcript.prepare(&mut self.turns, jump, blocked);
+                if ends(&self.turns) != before {
+                    // What stands between an earlier page's turns comes with the next look.
+                    self.seen = None;
+                }
                 if resuming && !self.transcript.off_tail() {
                     // The newest turns and queued prompts can both have
                     // changed while this view held a historical window.

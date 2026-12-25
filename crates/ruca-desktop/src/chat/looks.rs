@@ -55,10 +55,10 @@ impl Chat {
     }
 
     /// Lets go of what a closed tab's chat can read again when it is reopened. What the user left
-    /// in it stays: drafts and their files, answers, a message on its way, what is unfolded and
-    /// the place in the transcript.
+    /// in it stays: drafts and their files, answers, a message on its way, what is unfolded, and
+    /// the transcript of one who scrolled up in it.
     pub(super) fn release_closed(&mut self, frame: u64) {
-        if !self.turns.is_empty() && self.transcript.release(&self.turns, frame) {
+        if !self.turns.is_empty() && self.transcript.release(frame) {
             self.turns = Vec::new();
             // The tab strip names the chat before its next read.
             self.list.retain(|c| Some(c.id) == self.current);

@@ -177,18 +177,12 @@ impl Transcript {
     }
 
     /// Whether a pane that was not drawn in `frame` can give up its turns: the next read brings
-    /// them back, and the reader to their place. Not so for one who left far back in the chat.
-    pub(super) fn release(&mut self, turns: &[Turn], frame: u64) -> bool {
-        let page = &turns[turns.len().saturating_sub(PAGE)..];
-        let back = |anchor: Anchor| page.iter().any(|t| t.number == anchor.number);
-        if self.last_frame.is_none_or(|last| last >= frame)
-            || self.off_tail()
-            || self.view.detached && !self.view.anchor.is_none_or(back)
-        {
+    /// the newest ones. Whoever scrolled up keeps them, as the chat can go on in the meantime.
+    pub(super) fn release(&mut self, frame: u64) -> bool {
+        if self.last_frame.is_none_or(|last| last >= frame) || self.view.detached {
             return false;
         }
         self.view.paging = None;
-        self.reflow();
         true
     }
 
