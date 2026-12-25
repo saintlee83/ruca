@@ -40,8 +40,8 @@ This is a naming-only task. Do not edit files, run commands, use tools, or perfo
     )
 }
 
-/// The one-shot run without tools and out of the agent's own session history. Codex has both
-/// from its read-only, ephemeral run.
+/// The one-shot run without tools and out of the agent's own session history. Every run of
+/// Codex has both.
 pub(crate) fn run_args(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" => &[
@@ -172,7 +172,7 @@ impl Desktop {
 
     /// Names the chats whose first message was just sent, and shows the names that came.
     pub(crate) fn name_chats(&mut self, ctx: &egui::Context) {
-        let sent: Vec<Uuid> = self
+        let sent: Vec<(Uuid, bool)> = self
             .chat_panes
             .values_mut()
             .chain(self.conversations.values_mut())
@@ -182,8 +182,11 @@ impl Desktop {
             && !sent.is_empty()
             && let Some(agent) = self.commit_agent()
         {
-            for id in sent {
-                if !self.chat_naming.0.contains_key(&id) && !self.typed_tab_title(id) {
+            for (id, typed) in sent {
+                // A queued message goes out by itself. A custom command, which Ruca can't limit,
+                // only runs when the user does something.
+                let runs = typed || agent.command.is_none();
+                if runs && !self.chat_naming.0.contains_key(&id) && !self.typed_tab_title(id) {
                     self.start_naming(ctx, id, false, agent.clone());
                 }
             }

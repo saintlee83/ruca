@@ -109,7 +109,7 @@ pub(crate) fn resolve_conflicts(
 /// The most of a failure's output a prompt carries.
 const OUTPUT_LIMIT: usize = 8_000;
 
-fn clipped(output: &str) -> String {
+pub(crate) fn clipped(output: &str) -> String {
     if output.len() <= OUTPUT_LIMIT {
         return output.to_owned();
     }

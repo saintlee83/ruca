@@ -105,6 +105,37 @@ fn a_night_s_changes_are_reviewed_and_undone_together() -> io::Result<()> {
 }
 
 #[test]
+fn a_custom_command_is_never_run_at_night() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, bot) = window(root.path())?;
+    h.state().sessions.chats()?.set_tidy_up(bot, true)?;
+    let args = root.path().join("args");
+    let settings = &mut h.state_mut().settings;
+    settings.source_control_agent = crate::review::custom_command::CHOICE.into();
+    settings.source_control_command = format!("'{}'", root.path().join("bin/claude").display());
+    fs::write(root.path().join("answer"), answer(&h, bot))?;
+    let tomorrow = crate::sidebar::now_ms() + DAY;
+    night(&mut h, tomorrow);
+    assert!(h.state().bot_list.nightly.run.is_none());
+    until(&mut h, |h| {
+        h.query_by_label_contains("does not run while the Source Control agent is a custom")
+            .is_some()
+    });
+    assert!(!args.exists());
+    // It still proposes changes when the owner asks for them.
+    click(&mut h, "Tidy up");
+    until(&mut h, |h| h.query_by_label("Proposed changes").is_some());
+    assert_eq!(fs::read_to_string(&args)?, "\n");
+    // The night stays owed until there is an agent Ruca can limit.
+    h.state_mut().settings.source_control_agent.clear();
+    night(&mut h, tomorrow);
+    ended(&mut h);
+    assert!(fs::read_to_string(&args)?.contains("--tools\n\n--permission-mode\ndontAsk"));
+    assert_ne!(texts(&h, bot), BEFORE);
+    Ok(())
+}
+
+#[test]
 fn closing_ruca_ends_the_run_and_says_so() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, bot) = window(root.path())?;
