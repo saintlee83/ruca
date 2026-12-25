@@ -56,7 +56,6 @@ pub struct Saved {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub legacy_pane_owners: BTreeMap<Uuid, String>,
     /// The names the user gave terminal panes, by session.
-    // shortcut: the name of a session long gone stays in the file, prune with the strips above.
     pub pane_names: BTreeMap<Uuid, String>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
@@ -182,6 +181,8 @@ pub struct Settings {
     pub status_hidden: Vec<String>,
     /// Orca's onboarding was finished or put off; its Getting started row was hidden.
     pub onboarded: bool,
+    /// The step it was left on, where the next launch takes it up.
+    pub onboarding_step: usize,
     pub checklist_hidden: bool,
     /// Orca's Bots section folded, and the bots hidden from it, by id.
     pub bots_folded: bool,
@@ -526,6 +527,7 @@ impl Default for Settings {
             status_bar: true,
             status_hidden: Vec::new(),
             onboarded: false,
+            onboarding_step: 0,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
             browser_default_zoom: 100,
@@ -680,9 +682,13 @@ pub struct SavedTabs {
     /// Share of the workspace occupied by its second tab group.
     #[serde(default, skip_serializing_if = "Ratio::is_auto")]
     pub group_ratio: Ratio,
+    /// What a newer Ruca wrote here, kept for it.
+    #[serde(flatten)]
+    pub newer: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub enum SavedTab {
     /// The split shape, with each pane's session.
     Terminal(Split<Uuid>),
@@ -704,6 +710,46 @@ pub enum SavedTab {
     Settings,
     File(String),
     Image(String),
+    /// A tab of a newer Ruca, as it wrote it. It is not shown.
+    #[serde(skip)]
+    Unknown(serde_json::Value),
+}
+
+impl Serialize for SavedTab {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unknown(tab) => tab.serialize(out),
+            known => Self::serialize(known, out),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SavedTab {
+    fn deserialize<D: serde::Deserializer<'de>>(tab: D) -> Result<Self, D::Error> {
+        // As text, which `untagged` would not keep: a divider reads a number JSON cannot hold.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(tab)?;
+        Self::deserialize(&mut serde_json::Deserializer::from_str(raw.get()))
+            .or_else(|_| serde_json::from_str(raw.get()).map(Self::Unknown))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl SavedTabs {
+    /// Puts a tab this version does not show back in its place among the ones it does, or as near
+    /// to it as leaves it pinned or not.
+    pub(crate) fn keep_unknown(&mut self, at: usize, pinned: bool, tab: SavedTab) {
+        let at = if pinned {
+            at.min(self.pinned)
+        } else {
+            at.max(self.pinned).min(self.tabs.len())
+        };
+        if self.front >= at && self.front < self.tabs.len() {
+            self.front += 1;
+        }
+        self.side = self.side.map(|side| side + usize::from(side >= at));
+        self.pinned += usize::from(pinned);
+        self.tabs.insert(at, tab);
+    }
 }
 
 impl Saved {
@@ -940,6 +986,7 @@ mod tests {
                     group_before: false,
                     group_ratio: Ratio::default(),
                     side_ratio: Ratio::default(),
+                    newer: Default::default(),
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),

@@ -120,7 +120,7 @@ fn find_unopened(
     let named = match pane {
         Pane::ActiveIn(path) => path.clone(),
         Pane::Terminal(id) => {
-            let listed = sessions.list_for_desktop()?;
+            let listed = sessions.list_for_desktop(|other| other == *id)?;
             let found = listed.iter().find(|(info, _)| info.id == *id);
             let (info, recorded) = found.ok_or_else(|| io::Error::other(missing(pane)))?;
             let owner = owners.owner(info, recorded.as_deref());

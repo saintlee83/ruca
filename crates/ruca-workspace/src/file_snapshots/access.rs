@@ -161,10 +161,12 @@ pub(super) fn open_to_others(file: &File, until: Instant) -> bool {
 }
 
 /// Whether only this account and root can put something else in the place of what this canonical
-/// path names.
-fn stays(path: &Path, until: Instant) -> bool {
+/// path names. What `open` is in doesn't matter: that folder is open already.
+pub(super) fn stays(path: &Path, open: Option<&Path>, until: Instant) -> bool {
     use std::os::unix::fs::MetadataExt;
-    path.ancestors().skip(1).all(|folder| {
+    let above = path.ancestors().skip(1);
+    let mut above = above.take_while(|folder| Some(*folder) != open);
+    above.all(|folder| {
         let Ok(meta) = folder.metadata() else {
             return false;
         };
@@ -186,7 +188,7 @@ pub(super) fn private(folder: &Path, until: Instant) -> io::Result<bool> {
     Ok(crate::canonical_path(folder)? == folder
         && file.metadata()?.mode() & 0o077 == 0
         && !open_to_others(&file, until)
-        && stays(folder, until))
+        && stays(folder, None, until))
 }
 
 /// Whether only this account and root can change the objects of a repository. Git takes the name
@@ -217,7 +219,7 @@ pub(super) fn keeps_others_out(objects: &Path, until: Instant) -> io::Result<boo
     }
     // Git would also read the repositories that this file names.
     let borrows = objects.join("info/alternates").symlink_metadata().is_ok();
-    if borrows || !stays(objects, until) {
+    if borrows || !stays(objects, None, until) {
         return Ok(false);
     }
     match inside(objects, until) {

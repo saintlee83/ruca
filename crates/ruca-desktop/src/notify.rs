@@ -29,6 +29,12 @@ fn follow(ctx: &egui::Context, target: Option<Target>) {
     ctx.request_repaint();
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test would have shown, instead of showing it.
+    pub(crate) static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
+
 /// Shows a notification, whose click leads to `target`. Best effort: on a machine without the
 /// platform's tool nothing is shown, and the dot on the tab still says what happened.
 // shortcut: macOS and Linux only; add Windows when its notifications are taken up.
@@ -74,6 +80,8 @@ pub(crate) fn send(
             }
         });
     }
+    #[cfg(test)]
+    SENT.with_borrow_mut(|sent| sent.push(body.to_owned()));
     #[cfg(not(all(unix, not(test))))]
     let _ = (ctx, title, body, sound, volume, target);
 }

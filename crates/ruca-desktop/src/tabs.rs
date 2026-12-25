@@ -178,6 +178,10 @@ pub struct Tabs {
     pub group: Option<Group>,
     /// A tab strip remembers its last saved command for this window only.
     pub(crate) recent_quick: [Option<Box<crate::state::QuickCommand>>; 2],
+    /// Tabs and fields a newer Ruca saved, kept for it: each tab with its place in the saved
+    /// strip and whether it was pinned.
+    pub(crate) unknown: Vec<(usize, bool, crate::state::SavedTab)>,
+    pub(crate) newer: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Reopening restores the group's visual position, clamped to the current pin run.

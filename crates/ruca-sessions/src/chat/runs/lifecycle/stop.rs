@@ -68,14 +68,36 @@ impl Runs<'_> {
             .store
             .open(b.session.parse().map_err(io::Error::other)?)?;
         let info = session.info()?;
-        let dir = crate::control::open_directory(&self.cwd)?;
-        if info.cwd != self.cwd
-            || info.title != b.provider
-            || !matches!(session.activity_binding(&dir)?, Some((false, _)))
-        {
+        if info.cwd != self.cwd || info.title != b.provider {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(Some((task, session)))
+        let interactive = match crate::control::open_directory(&self.cwd) {
+            Ok(dir) => session
+                .activity_binding(&dir)?
+                .map(|(terminal, _)| terminal),
+            // The folder is gone, so nothing can stand in for the one the session recorded.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => session
+                .db
+                .query_row("SELECT interactive FROM workspace_activity", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(db_err)?,
+            Err(e) => return Err(e),
+        };
+        match interactive {
+            Some(false) => Ok(Some((task, session))),
+            Some(true) => Err(io::ErrorKind::PermissionDenied.into()),
+            None => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is not the folder this worker started in, so nothing was stopped. \
+                     Stop the worker with `ruca-session chat cancel {}`, then repeat this.",
+                    self.cwd.display(),
+                    b.chat
+                ),
+            )),
+        }
     }
 
     pub(in super::super) fn stop_claimed(
