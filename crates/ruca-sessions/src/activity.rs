@@ -293,7 +293,9 @@ pub fn remembered_worktree_names(
             s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
                 .map_err(db_err)?;
         let path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
-        let leaf = if let Some(rel) = own.iter().find_map(|root| path.strip_prefix(root).ok()) {
+        // The innermost first: one folder of the project can lie in another.
+        let mut roots = own.iter().rev();
+        let leaf = if let Some(rel) = roots.find_map(|root| path.strip_prefix(root).ok()) {
             rel.components().next()
         } else if let Ok(rel) = path.strip_prefix(managed) {
             let mut parts = rel.components();
@@ -380,6 +382,11 @@ mod tests {
         let trees = root.join("trees");
         store.set_worktree_folder(&project.path, Some(&trees))?;
         store.create_worktree(&project, "topic", None)?;
+        // One in the other.
+        for (folder, branch) in [("in", "one"), ("in/side", "two")] {
+            store.set_worktree_folder(&project.path, Some(Path::new(folder)))?;
+            store.create_worktree(&project, branch, None)?;
+        }
         store.set_worktree_folder(&project.path, None)?;
         let _sessions = Store::at(store.profile_dir())?;
         let managed = store.retirement_root(&project)?;
@@ -387,6 +394,8 @@ mod tests {
             trees.join("app/seahorse/src"),
             trees.join("other/coral"),
             managed.join("nautilus"),
+            repo.join("in/abalone"),
+            repo.join("in/side/albacore"),
         ] {
             let id = Uuid::new_v4().to_string();
             let dir = store.profile_dir().join("sessions").join(id);
@@ -400,7 +409,7 @@ mod tests {
         }
         let names = remembered_worktree_names(&store, &project)?;
         let names: Vec<_> = names.iter().map(String::as_str).collect();
-        assert_eq!(names, ["nautilus", "seahorse"]);
+        assert_eq!(names, ["abalone", "albacore", "nautilus", "seahorse"]);
         Ok(())
     }
 

@@ -25,11 +25,20 @@ pub(crate) type Fields = (String, String, [String; 3], Vec<(String, String)>, St
 pub(crate) struct Check {
     chosen: Option<Formatter>,
     job: Option<Job<bool>>,
+    /// When the page began to say that the program changed.
+    pub(super) told: Option<f64>,
 }
+
+/// What the refusal of a program that changed says, by which the page knows it too.
+const REPLACED: &str =
+    "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.";
 
 impl Check {
     pub(crate) fn of(chosen: Option<Formatter>) -> Self {
-        Self { chosen, job: None }
+        Self {
+            chosen,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn pending(&self) -> bool {
@@ -110,9 +119,7 @@ fn chosen_formatter(
                 .as_ref()
                 .is_some_and(|f| f.program == Path::new(typed));
         if kept && !stored.as_ref().is_some_and(same) {
-            return Err(io::Error::other(
-                "The formatter's program is not the one that was chosen. Press Save to choose it as it is now.",
-            ));
+            return Err(io::Error::other(REPLACED));
         }
     }
     Ok(chosen)
@@ -178,19 +185,18 @@ impl Desktop {
         }
     }
 
-    /// Checks what is on the page and starts to save it.
+    /// Checks what is on the page and starts to save it. A program that changed on disk is
+    /// `trusted` only by Save itself, on a page that had said so before it was pressed, or when
+    /// another command was typed.
     pub(super) fn save_project_page(
         &mut self,
         ctx: &egui::Context,
         page: &mut ProjectPage,
-        asked: bool,
+        trusted: bool,
     ) -> io::Result<()> {
         page.icon.validate()?;
         page.setup.validate()?;
         let fields = page.fields();
-        // Only Save itself, on a page that says so, or another command typed, trusts a program
-        // that changed on disk.
-        let trusted = asked && page.formatter.changed;
         let edited = |saved: &Fields| saved.2 != fields.2;
         let chosen = trusted || page.saved.as_ref().is_none_or(edited);
         let formatter = chosen.then(|| page.formatter.clone());
@@ -256,10 +262,7 @@ impl Desktop {
         if let Err(e) = result {
             if let Some(page) = shown {
                 page.setup.dirty |= saving.setup.dirty;
-                // It can be the program that is refused, which Save trusts once the page says so.
-                if !page.formatter.changed {
-                    page.check = Check::of(self.store.formatter(path).ok().flatten());
-                }
+                page.formatter.changed |= e.to_string() == REPLACED;
             }
             match left {
                 Some(page) => self.keep_refused(page, &e),

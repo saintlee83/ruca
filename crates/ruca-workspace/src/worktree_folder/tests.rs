@@ -126,7 +126,7 @@ fn new_worktrees_follow_the_folder_and_the_others_stay() -> io::Result<()> {
     }
     let head = run(&named, &["rev-parse", "HEAD"]);
     f.store
-        .remove_linked_worktree(&project, &named, head.trim())?;
+        .remove_linked_worktree(&project, &named, head.trim(), 0)?;
     assert!(!named.exists());
     Ok(())
 }

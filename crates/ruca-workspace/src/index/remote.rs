@@ -610,7 +610,8 @@ impl ForkSync {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Fork {
     pub upstream: String,
-    /// As `owner/repository`, or `origin` where it is not on a known host.
+    /// As `owner/repository`, after the name of a host other than GitHub, or `origin` where the
+    /// host is not a known one.
     pub origin: String,
 }
 
@@ -639,7 +640,11 @@ pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
     Ok(Some(Fork {
         upstream,
         // A URL can hold a password.
-        origin: origin.map_or_else(|| "origin".into(), |(_, slug)| slug),
+        origin: match origin {
+            Some(("github.com", slug)) => slug,
+            Some((host, slug)) => format!("{host}/{slug}"),
+            None => "origin".into(),
+        },
     }))
 }
 
@@ -745,16 +750,18 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     let new = tip("upstream")?;
     check_oid(&old)?;
     check_oid(&new)?;
-    let counts = lines(
-        path,
-        &[
-            "rev-list",
-            "--left-right",
-            "--count",
-            &format!("{old}...{new}"),
-        ],
-    )?;
-    let mut counts = counts.split_whitespace().map(str::parse::<u64>);
+    // With its lease the push is a forced one, so commits count as they are and not as they are
+    // replaced or grafted here.
+    let counts = git::git(path)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null")
+        .args(["rev-list", "--left-right", "--count"])
+        .arg(format!("{old}...{new}"))
+        .output()?;
+    let counts = git::checked(counts)?;
+    let mut counts = git::git_line(&counts)?
+        .split_whitespace()
+        .map(str::parse::<u64>);
     let mut count = || {
         counts
             .next()
@@ -810,6 +817,39 @@ mod limit_tests {
         while unsafe { libc::kill(started, 0) } == 0 {
             assert!(Instant::now() < deadline, "the child of Git still runs");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+
+    #[test]
+    fn a_fork_is_named_by_where_it_takes_pushes_and_without_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = git::git(dir.path()).args(args).status().unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/me/app"]);
+        assert!(fork(dir.path()).unwrap().is_none());
+        let upstream = "https://me:secret@github.com/Team/app.git";
+        git(&["remote", "add", "upstream", upstream]);
+        for (address, named) in [
+            ("https://me:secret@github.com/me/app.git", Some("me/app")),
+            ("git@gitlab.com:team/app.git", Some("gitlab.com/team/app")),
+            (
+                "https://me:secret@git.example.invalid/me/app",
+                Some("origin"),
+            ),
+            ("git@github.com:team/app.git", None),
+        ] {
+            git(&["remote", "set-url", "--push", "origin", address]);
+            let found = fork(dir.path()).unwrap();
+            assert_eq!(found.as_ref().map(|f| f.origin.as_str()), named);
+            assert!(found.is_none_or(|f| f.upstream == "Team/app"));
         }
     }
 }

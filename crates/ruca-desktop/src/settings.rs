@@ -772,6 +772,11 @@ impl Desktop {
                 .show(ui, &page.project, &mut self.running_fork_syncs);
         }
         page.check.poll(ui.ctx(), &mut page.formatter.changed);
+        // A Save pressed before that could be read does not mean the changed program.
+        let now = ui.input(|i| i.time);
+        let since = &mut page.check.told;
+        *since = since.or(Some(now)).filter(|_| page.formatter.changed);
+        let told = since.is_some_and(|since| now - since > 1.0);
         group(ui, "Formatter command", |ui| {
             let hint = "the full path of a program that formats what it reads";
             field(ui, "Command", &mut page.formatter.program, hint);
@@ -974,7 +979,7 @@ impl Desktop {
         }
         if save && let Some(mut page) = self.settings_project.take() {
             self.error = self
-                .save_project_page(ui.ctx(), &mut page, true)
+                .save_project_page(ui.ctx(), &mut page, told)
                 .err()
                 .map(|e| e.to_string());
             self.settings_project = Some(page);
