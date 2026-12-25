@@ -176,6 +176,49 @@ pub(super) fn store(tx: &Connection, chat: Uuid, name: &str, bytes: &[u8]) -> io
     Ok(id)
 }
 
+/// Removes a stored file in the caller's transaction, unless a message has it: with `keep_history`
+/// any message, else one that is queued or running. Says whether it is gone.
+pub(super) fn forget(
+    tx: &Connection,
+    chat: Uuid,
+    id: Uuid,
+    keep_history: bool,
+) -> io::Result<bool> {
+    get(tx, chat, id)?;
+    let in_use: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns t WHERE t.chat=?1
+            AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
+            UNION ALL SELECT 1 FROM turns t,json_each(t.image_ids) i
+            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
+            WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
+            UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
+            WHERE q.chat=?1 AND i.value=?2
+            UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
+            WHERE q.chat=?1 AND i.value=?2
+            UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s WHERE t.chat=?1
+            AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
+            AND json_extract(s.value,'$.steer') IS NOT NULL
+            AND instr(json_extract(s.value,'$.target'),?2)
+            UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
+            UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
+            params![chat.to_string(), id.to_string(), keep_history],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if in_use {
+        return Ok(false);
+    }
+    for sql in [
+        "DELETE FROM chat_attachment_chunks WHERE id=?",
+        "DELETE FROM chat_attachments WHERE id=?",
+    ] {
+        tx.execute(sql, [id.to_string()]).map_err(db_err)?;
+    }
+    Ok(true)
+}
+
 impl Chats {
     pub fn attachment_start(
         &self,
@@ -351,47 +394,24 @@ impl Chats {
         self.delete_attachment(chat, id, true)
     }
 
+    /// The same for several, once their message is gone. One that cannot go now, goes later.
+    pub fn discard_unused_attachments(&self, chat: Uuid, ids: impl IntoIterator<Item = Uuid>) {
+        for id in ids {
+            let _ = self.discard_unused_attachment(chat, id);
+        }
+    }
+
     fn delete_attachment(&self, chat: Uuid, id: Uuid, keep_history: bool) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        get(&tx, chat, id)?;
-        let in_use: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
-                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-                UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s,json_each(s.value,'$.steer.images') i
-                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
-                UNION ALL SELECT 1 FROM chat_steers q,json_each(q.image_ids) i
-                WHERE q.chat=?1 AND i.value=?2
-                UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
-                WHERE q.chat=?1 AND i.value=?2
-                UNION ALL SELECT 1 FROM turns t WHERE t.chat=?1
-                AND (?3 OR t.state IN ('queued','running')) AND instr(t.prompt,?2)
-                UNION ALL SELECT 1 FROM turns t,json_each(t.steps) s WHERE t.chat=?1
-                AND (?3 OR t.state IN ('queued','running')) AND instr(t.steps,?2)
-                AND json_extract(s.value,'$.steer') IS NOT NULL
-                AND instr(json_extract(s.value,'$.target'),?2)
-                UNION ALL SELECT 1 FROM chat_steers q WHERE q.chat=?1 AND instr(q.prompt,?2)
-                UNION ALL SELECT 1 FROM chat_prompts q WHERE q.chat=?1 AND instr(q.prompt,?2))",
-                params![chat.to_string(), id.to_string(), keep_history],
-                |row| row.get(0),
-            )
-            .map_err(db_err)?;
-        if in_use && keep_history {
-            return Ok(());
-        }
-        if in_use {
+        if !forget(&tx, chat, id, keep_history)? {
+            if keep_history {
+                return Ok(());
+            }
             return Err(invalid(
                 "Remove the queued prompt or wait for the active turn before removing its attachment",
             ));
         }
-        tx.execute(
-            "DELETE FROM chat_attachment_chunks WHERE id=?",
-            [id.to_string()],
-        )
-        .map_err(db_err)?;
-        tx.execute("DELETE FROM chat_attachments WHERE id=?", [id.to_string()])
-            .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         self.tidy_files();
         Ok(())

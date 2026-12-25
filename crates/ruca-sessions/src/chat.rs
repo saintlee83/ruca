@@ -1223,6 +1223,9 @@ impl Chats {
                     }
                 }
                 tools.open_code(&mut cmd, open_code_1)?;
+                if open_code_1 && look.is_empty() {
+                    self.grant_open_code(&mut cmd, info.id, || opencode::config(&agent));
+                }
             }
             Provider::Codex => {
                 cmd.arg("exec");

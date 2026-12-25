@@ -17,6 +17,8 @@ struct Returned {
     shown: Rewind,
     pictures: Vec<pictures::Kept>,
     attached: Vec<pictures::File>,
+    /// Names of files the user took from the chat before.
+    missing: Vec<String>,
     /// The files went back too, and those that were replaced or deleted are here.
     files: Option<Option<PathBuf>>,
 }
@@ -268,7 +270,12 @@ impl Chat {
                     .iter()
                     .map(|&id| pictures::Kept::read(&draw, &chats, chat, id, &shown.prompt))
                     .collect::<io::Result<_>>()?;
-                let attached = ruca_sessions::chat::files::split(&shown.prompt).1;
+                let stored = chats.attachments(chat)?;
+                let (attached, missing): (Vec<_>, Vec<_>) =
+                    ruca_sessions::chat::files::split(&shown.prompt)
+                        .1
+                        .into_iter()
+                        .partition(|file| stored.iter().any(|item| item.id == file.id));
                 let attached = attached
                     .iter()
                     .map(|file| {
@@ -291,6 +298,7 @@ impl Chat {
                     shown,
                     pictures,
                     attached,
+                    missing: missing.into_iter().map(|file| file.name).collect(),
                     files,
                 })
             };
@@ -312,8 +320,16 @@ impl Chat {
                 shown,
                 pictures,
                 attached,
+                missing,
                 files,
             }) => {
+                if !missing.is_empty() {
+                    let missing = missing.join(", ");
+                    toast::info(
+                        ctx,
+                        format!("Removed from this chat before, so not attached again: {missing}"),
+                    );
+                }
                 if let Some(replaced) = files {
                     let title = "The workspace files went back to before that message.";
                     match replaced {

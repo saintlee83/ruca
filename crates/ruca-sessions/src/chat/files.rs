@@ -2,12 +2,15 @@
 //! stands on the disk, and the message ends with a line for the agent that says where. The agent
 //! opens the copy with its own tools, in later turns too, so it stays as long as the attachment.
 
-use super::{Chats, Command, Provider, Uuid, attachments, db_err, invalid};
+use super::{Chats, Command, Provider, Uuid, attachments, db_err, invalid, now};
 use crate::private;
-use serde_json::{Value, json};
+use rusqlite::{Transaction, TransactionBehavior};
+use serde_json::{Map, Value, json};
 use std::{
-    collections::HashSet,
-    env, fs,
+    collections::HashMap,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Write},
     path::Path,
 };
@@ -61,9 +64,10 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// `given` as the copy is called: it cannot end its quotes in the line above.
+/// `given` as the copy is called: it can end neither its quotes nor the line above.
 pub fn name(given: &str) -> String {
-    given.trim().replace(['"', '`'], "_")
+    let odd = ['"', '`', '\u{2028}', '\u{2029}'];
+    given.trim().replace(odd, "_")
 }
 
 /// The end of a message with `files`, after all else: nothing for none.
@@ -101,45 +105,75 @@ fn folder(root: &Path, chat: Uuid) -> Option<String> {
     folder.chars().all(plain).then_some(folder)
 }
 
-/// OpenCode's permission to open what is outside its workspace, for `folder` only. It goes over
-/// the `own` rules the user has in that variable.
-fn open_code(own: &str, folder: &str) -> Option<String> {
-    let mut rules: Value = match own.trim() {
-        "" => json!({}),
-        own => serde_json::from_str(own).ok()?,
+fn nameable(root: &Path, chat: Uuid) -> io::Result<String> {
+    folder(root, chat).ok_or_else(|| {
+        invalid(
+            "The path of Ruca's folder has a character that agents' options can't name, so no file can be attached.",
+        )
+    })
+}
+
+/// Whether the user's own rules in OpenCode's `config` keep it from what is outside a workspace, or
+/// have it ask first. Ours would come after them, and the last rule that fits decides.
+fn restricted(config: &Value) -> bool {
+    let allows = |rule: &Value| match rule {
+        Value::Object(places) => places.values().all(|rule| rule == "allow"),
+        rule => rule == "allow",
     };
-    // The last rule that fits decides. Under its plain name this would take the place of the
-    // user's own rule for every other folder, so the name is a pattern that only it fits.
+    match &config["permission"] {
+        Value::Null => false,
+        Value::Object(rules) => rules.iter().any(|(name, rule)| {
+            let fixed = name.split(['*', '?']).next().unwrap_or_default();
+            "external_directory".starts_with(fixed) && !allows(rule)
+        }),
+        rule => !allows(rule),
+    }
+}
+
+/// OpenCode's permission to open what is outside its workspace, for `folder` only, after the `own`
+/// rules the user has in that variable. Those stay as they are written: their order counts.
+fn open_code(own: &str, folder: &str) -> Option<String> {
+    // Under its plain name this would take the place of the user's rule in a settings file for
+    // every other folder, so the name is a pattern that only it fits.
     const KEY: &str = "external_director?";
-    rules.as_object_mut()?.remove(KEY);
-    let rules = rules.to_string();
-    let rules = rules.strip_suffix('}')?;
-    let comma = if rules == "{" { "" } else { "," };
+    let own = match own.trim() {
+        "" => "{}",
+        own => own,
+    };
+    let rules: Map<String, Value> = serde_json::from_str(own).ok()?;
+    if rules.contains_key(KEY) {
+        return None;
+    }
+    let comma = if rules.is_empty() { "" } else { "," };
     let folder = json!({format!("{folder}/*"): "allow"});
-    Some(format!("{rules}{comma}\"{KEY}\":{folder}}}"))
+    let own = own.strip_suffix('}')?;
+    Some(format!("{own}{comma}\"{KEY}\":{folder}}}"))
 }
 
 impl Chats {
-    /// The bytes that all chats together can still store.
+    /// The bytes that all chats together can still store, or why no file can have a copy.
     pub fn attachment_room(&self) -> io::Result<u64> {
+        nameable(&self.store.root, Uuid::nil())?;
         Ok(attachments::free(&self.db)?.0)
     }
 
     /// Lays the copy of a stored attachment for the chat's agent.
     pub fn lay_file(&self, chat: Uuid, id: Uuid) -> io::Result<Attached> {
         let root = &self.store.root;
-        let folder = folder(root, chat).ok_or_else(|| {
-            invalid(
-                "The path of Ruca's folder has a character that agents' options can't name, so no file can be attached.",
-            )
-        })?;
+        let folder = nameable(root, chat)?;
         self.tidy_files();
         let (item, bytes) = self.verified_attachment(chat, id, attachments::MAX_BYTES)?;
-        let mut place = root.join(DIRECTORY);
-        private::directory(&place)?;
-        for part in [chat, id] {
-            place.push(part.to_string());
-            private::directory(&place)?;
+        let of_chat = root.join(DIRECTORY).join(chat.to_string());
+        let place = of_chat.join(id.to_string());
+        let make = || {
+            private::directory(&root.join(DIRECTORY))?;
+            private::directory(&of_chat)?;
+            private::directory(&place)
+        };
+        match make() {
+            // Another window's `tidy_files` can take the chat's folder while it is empty.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => make()?,
+            made => made?,
         }
         let mut options = fs::File::options();
         options.write(true).create_new(true);
@@ -158,8 +192,17 @@ impl Chats {
         })
     }
 
-    /// Removes the copies whose attachment is gone. One that cannot be removed now, such as an
-    /// open one on Windows, goes the next time.
+    fn forget_unsent(&self, chat: &str, id: &str) -> io::Result<bool> {
+        let parse = |id: &str| Uuid::parse_str(id).map_err(io::Error::other);
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let gone = attachments::forget(&tx, parse(chat)?, parse(id)?, true)?;
+        tx.commit().map_err(db_err)?;
+        Ok(gone)
+    }
+
+    /// Removes the copies whose attachment is gone, and with their attachment those that no message
+    /// has. One that cannot be removed now, such as an open one on Windows, goes the next time.
     pub(super) fn tidy_files(&self) {
         let list = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten();
         let chats: Vec<_> = list(&self.store.root.join(DIRECTORY)).collect();
@@ -168,20 +211,28 @@ impl Chats {
         if copies.is_empty() && chats.is_empty() {
             return;
         }
-        let stored = || -> io::Result<HashSet<String>> {
-            let mut ids = self
+        let stored = || -> io::Result<HashMap<String, (String, u64)>> {
+            let mut rows = self
                 .db
-                .prepare("SELECT id FROM chat_attachments")
+                .prepare("SELECT id,chat,updated FROM chat_attachments")
                 .map_err(db_err)?;
-            let ids = ids.query_map([], |r| r.get(0)).map_err(db_err)?;
-            ids.collect::<rusqlite::Result<_>>().map_err(db_err)
+            let rows = rows
+                .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))
+                .map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)
         };
         let Ok(stored) = stored() else { return };
+        let day_ago = now().saturating_sub(24 * 3600 * 1000);
         for copy in copies {
-            let kept = copy
-                .file_name()
-                .to_str()
-                .is_some_and(|id| stored.contains(id));
+            let name = copy.file_name();
+            let id = name.to_str().unwrap_or_default();
+            let kept = match stored.get(id) {
+                // A message is sent right after its files are laid. Without one, Ruca ended first.
+                Some((chat, updated)) if *updated < day_ago => {
+                    !self.forget_unsent(chat, id).unwrap_or(false)
+                }
+                stored => stored.is_some(),
+            };
             if !kept {
                 let _ = fs::remove_dir_all(copy.path());
             }
@@ -194,7 +245,7 @@ impl Chats {
 
     /// Lets a turn's agent read the files of its chat, and no other place that it could not read
     /// before. Codex reads everywhere in each of its sandboxes, and so does OpenCode 2 unless the
-    /// user's own rules say otherwise.
+    /// user's own rules say otherwise. What is added here takes the place of nothing the user set.
     pub(super) fn grant_files(&self, cmd: &mut Command, agent: Provider, chat: Uuid) {
         let Some(mut folder) = folder(&self.store.root, chat) else {
             return;
@@ -214,14 +265,37 @@ impl Chats {
             Provider::Copilot if has_files => {
                 cmd.args(["--add-dir", &folder]);
             }
-            Provider::OpenCode if has_files => {
-                const RULES: &str = "OPENCODE_PERMISSION";
-                let own = env::var(RULES).unwrap_or_default();
-                if let Some(rules) = open_code(&own, &folder) {
-                    cmd.env(RULES, rules);
-                }
-            }
             _ => {}
+        }
+    }
+
+    /// The same for OpenCode 1, unless the user's own rules are stricter. `config` is what it says
+    /// of all its settings together.
+    pub(super) fn grant_open_code(
+        &self,
+        cmd: &mut Command,
+        chat: Uuid,
+        config: impl FnOnce() -> io::Result<Option<String>>,
+    ) {
+        const RULES: &str = "OPENCODE_PERMISSION";
+        let folder = folder(&self.store.root, chat);
+        let Some(folder) = folder.filter(|folder| Path::new(folder).is_dir()) else {
+            return;
+        };
+        // One from the user's shell is set on the command only.
+        let own = match cmd.get_envs().find(|(name, _)| *name == RULES) {
+            Some((_, own)) => own.map(OsStr::to_owned),
+            None => env::var_os(RULES),
+        };
+        let Ok(own) = own.unwrap_or_default().into_string() else {
+            return;
+        };
+        let config = config().ok().flatten();
+        let config = config.and_then(|config| serde_json::from_str(&config).ok());
+        if config.is_some_and(|config| !restricted(&config))
+            && let Some(rules) = open_code(&own, &folder)
+        {
+            cmd.env(RULES, rules);
         }
     }
 }

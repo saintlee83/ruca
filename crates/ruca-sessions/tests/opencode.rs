@@ -213,6 +213,42 @@ fn opencode_1_chats_run_without_the_options_of_version_2() {
 }
 
 #[test]
+fn opencode_1_may_open_the_files_of_its_chat_where_the_users_settings_leave_it_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("bin")).unwrap();
+    fs::write(dir.join("recording"), RECORDING_1).unwrap();
+    let exe = dir.join("bin/opencode");
+    fs::write(&exe, include_bytes!("fixtures/opencode-1.py")).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let chat = run(dir, &["chat", "new", "--provider", "opencode"], true);
+    let store = ruca_sessions::Store::at(&dir.join("profile")).unwrap();
+    let chats = store.chats().unwrap();
+    let id = chat.parse().unwrap();
+    send(dir, &chat, "First question.", true);
+    let file = chats.attachment_start(id, "a.pdf", 1, None).unwrap().id;
+    chats.attachment_append(id, file, 0, b"a").unwrap();
+    chats.attachment_commit(id, file).unwrap();
+    let laid = chats.lay_file(id, file).unwrap();
+    send(dir, &chat, "continue", true);
+    fs::write(dir.join("config"), r#"{"permission":{"*":"ask"}}"#).unwrap();
+    send(dir, &chat, "continue", true);
+    let rules = fs::read_to_string(dir.join("rules")).unwrap();
+    let rules: Vec<Value> = rules
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let folder = Path::new(&laid.path).ancestors().nth(2).unwrap();
+    let ours = serde_json::json!({format!("{}/*", folder.display()): "allow"});
+    let ours = serde_json::json!({"external_director?": ours});
+    let given: Value = serde_json::from_str(rules[1].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&rules[0], given, &rules[2]),
+        (&Value::Null, ours, &Value::Null)
+    );
+}
+
+#[test]
 fn nothing_opencode_is_asked_in_a_handoff_sees_the_senders_keys() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

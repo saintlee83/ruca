@@ -95,6 +95,57 @@ fn a_file_that_changed_or_cannot_be_copied_leaves_the_draft() -> io::Result<()> 
 }
 
 #[test]
+fn a_deleted_message_leaves_nothing_of_its_attachments() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let file = root.path().join("a.bin");
+    fs::write(&file, BYTES)?;
+    let picture = root.path().join("b.png");
+    image::RgbaImage::new(9, 12).save(&picture).unwrap();
+    for button in ["Delete", "Clear all"] {
+        if f.chat(&h).composer().is_empty() {
+            let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+            chat.add_to_composer("Again");
+            h.run_steps(4);
+        }
+        f.picker(&mut h, vec![file.clone(), picture.clone()]);
+        agree(&mut h, &f);
+        wait(&mut h, |h| f.chat(h).pictures.ready());
+        f.submit(&mut h);
+        let path = split(&f.queued()?[0].prompt).1[0].path.clone();
+        assert_eq!(f.store.chats()?.attachments(f.id)?.len(), 2);
+        wait(&mut h, |h| h.query_by_label("Edit message").is_some());
+        if button == "Clear all" {
+            f.store.chats()?.queue_add(f.id, "Other".into())?;
+            wait(&mut h, |h| h.query_by_label("Other").is_some());
+        }
+        h.get_by_label(button).click();
+        wait(&mut h, |_| {
+            let chats = f.store.chats().unwrap();
+            chats.attachments(f.id).unwrap().is_empty()
+        });
+        assert!(
+            f.queued()?.is_empty() && !Path::new(&path).exists(),
+            "{button}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_picture_too_large_for_a_message_can_go_as_a_copy() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let large = root.path().join("scan.png");
+    fs::File::create(&large)?.set_len(pictures::BYTES + 1)?;
+    f.picker(&mut h, vec![large]);
+    assert!(f.chat(&h).pictures.is_empty());
+    agree(&mut h, &f);
+    h.get_by_label("Copy · scan.png · 8.0 MB");
+    Ok(())
+}
+
+#[test]
 fn only_a_regular_file_within_the_limits_is_copied() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("big.bin");

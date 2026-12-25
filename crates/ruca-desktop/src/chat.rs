@@ -834,7 +834,7 @@ impl Chat {
     }
 
     /// Takes the prompt at `index` out of the queue.
-    fn unqueue(&mut self, sessions: &Store, index: usize) -> io::Result<()> {
+    fn unqueue(&mut self, ctx: &egui::Context, sessions: &Store, index: usize) -> io::Result<()> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
@@ -847,8 +847,9 @@ impl Chat {
         self.updated = None;
         sessions
             .chats()?
-            .queue_edit(chat, queued.id, queued.revision, None)?;
-        self.queued.remove(index);
+            .queue_delete(chat, queued.id, queued.revision)?;
+        let queued = self.queued.remove(index);
+        queue::discard(ctx, sessions, chat, &[queued]);
         Ok(())
     }
 
@@ -2263,10 +2264,18 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
+                                                // One of only files or pictures has no words to
+                                                // open the menu on.
+                                                let message = if body.trim().is_empty() {
+                                                    message.with_new_rect(ui.min_rect())
+                                                } else {
+                                                    message
+                                                };
+                                                let words = files::words(&t.prompt, body);
                                                 let mut back = false;
                                                 let rewind = can_rewind.map(|on| (on, &mut back));
                                                 let (reply, find) = reply::menu(
-                                                    ui, &message, body, can_reply, None, None,
+                                                    ui, &message, &words, can_reply, None, None,
                                                     rewind,
                                                 );
                                                 if back {
@@ -3694,9 +3703,10 @@ mod tests {
         later.load(&sessions, root.path())?;
         assert_eq!(prompts(&later), ["first", "second"]);
 
+        let ctx = egui::Context::default();
         // One taken out elsewhere is reported here rather than removed twice.
-        later.unqueue(&sessions, 0)?;
-        assert!(chat.unqueue(&sessions, 0).is_err());
+        later.unqueue(&ctx, &sessions, 0)?;
+        assert!(chat.unqueue(&ctx, &sessions, 0).is_err());
         chat.load(&sessions, root.path())?;
         assert_eq!(prompts(&chat), ["second"]);
         Ok(())

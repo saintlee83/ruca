@@ -217,7 +217,9 @@ impl Chats {
         if deleted != 1 {
             return Err(changed());
         }
-        self.queue_edit(chat, id, revision, prompt)?;
-        tx.commit().map_err(db_err)
+        let files = self.change_queued(chat, id, revision, prompt)?;
+        tx.commit().map_err(db_err)?;
+        self.discard_unused_attachments(chat, files);
+        Ok(())
     }
 }

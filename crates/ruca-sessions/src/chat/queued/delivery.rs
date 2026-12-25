@@ -128,7 +128,8 @@ impl Chats {
     }
 
     /// Clear precisely the set the user reviewed. Never remove a prefix
-    /// when a different window has edited or claimed one of the messages.
+    /// when a different window has edited or claimed one of the messages. The caller discards their
+    /// attachments, as after `queue_delete`.
     pub fn clear_reviewed_queue(&self, chat: Uuid, expected: &str) -> io::Result<()> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;

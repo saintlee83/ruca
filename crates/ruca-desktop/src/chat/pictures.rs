@@ -17,7 +17,7 @@ use ruca_sessions::chat::{Chats, steps::Step};
 use std::{collections::HashMap, io, path::PathBuf};
 use viewer::{Gallery, Origin, Viewer};
 
-pub(super) use data::{deliver, prepare};
+pub(super) use data::{BYTES, deliver, prepare};
 pub(super) const MAX: usize = 4;
 #[cfg(target_os = "macos")]
 pub(super) const TYPES: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "heic", "heif"];

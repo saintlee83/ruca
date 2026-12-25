@@ -72,6 +72,15 @@ impl Fixture {
         fs::write(file, lines)
     }
 
+    /// A stored file and its copy.
+    fn attach(&self, name: &str) -> io::Result<ruca_sessions::chat::files::Attached> {
+        let chats = self.sessions.chats()?;
+        let id = chats.attachment_start(self.id, name, 3, None)?.id;
+        chats.attachment_append(self.id, id, 0, b"%P\xff")?;
+        chats.attachment_commit(self.id, id)?;
+        chats.lay_file(self.id, id)
+    }
+
     fn window(&self) -> Window {
         let mut chat = Chat::of(self.id);
         chat.providers = Some(vec![Provider::Claude, Provider::Codex, Provider::Gemini]);
@@ -395,17 +404,72 @@ fn a_message_returns_with_what_it_mentions_and_without_the_lines_for_the_agent()
 }
 
 #[test]
+fn a_message_of_only_a_file_has_its_menu_too() -> io::Result<()> {
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    f.turn(&notes(&[f.attach("a.pdf")?]), "completed", &[])?;
+    let mut h = f.window();
+    ask(&mut h, "a.pdf · PDF, 3 B");
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!((h.state().composer(), f.said()?.len()), ("", 3));
+    h.get_by_label("Copy · a.pdf · 3 B");
+    Ok(())
+}
+
+#[test]
+fn a_message_returns_without_a_file_that_was_removed_but_not_with_a_damaged_one() -> io::Result<()>
+{
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    let odd = f.attach("odd.pdf")?;
+    let gone = f.attach("gone.pdf")?;
+    f.turn(
+        &format!("Odd{}", notes(&[odd.clone(), gone.clone()])),
+        "completed",
+        &[],
+    )?;
+    f.sessions
+        .chats()?
+        .remove_attachment(f.id, gone.id, false)?;
+    let set = |sha: &str| {
+        let sql = "UPDATE chat_attachments SET sha=? WHERE id=?";
+        let old = "SELECT sha FROM chat_attachments WHERE id=?";
+        let id = odd.id.to_string();
+        let was: String = f.db.query_row(old, [&id], |r| r.get(0)).unwrap();
+        f.db.execute(sql, [sha, &id]).unwrap();
+        was
+    };
+    let sha = set("0");
+    let mut h = f.window();
+    let back = |h: &mut Window| {
+        ask(h, "Odd");
+        click(h, "Rewind");
+        wait(h, |h| !h.state().rewind.waiting());
+    };
+    back(&mut h);
+    assert!(h.state_mut().error.take().unwrap().contains("integrity"));
+    assert_eq!(f.said()?.len(), 4);
+    set(&sha);
+    back(&mut h);
+    assert_eq!(h.state().error, None);
+    h.get_by_label("Copy · odd.pdf · 3 B");
+    assert!(h.query_by_label_contains("gone.pdf").is_none());
+    let said = crate::toast::said(&h.ctx);
+    assert!(
+        said.iter()
+            .any(|said| said.ends_with("not attached again: gone.pdf")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_message_returns_with_its_files() -> io::Result<()> {
     use ruca_sessions::chat::files::{notes, split};
     let f = Fixture::new(Provider::Claude)?;
     let chats = f.sessions.chats()?;
-    let attach = |name: &str| -> io::Result<_> {
-        let id = chats.attachment_start(f.id, name, 3, None)?.id;
-        chats.attachment_append(f.id, id, 0, b"%P\xff")?;
-        chats.attachment_commit(f.id, id)?;
-        chats.lay_file(f.id, id)
-    };
-    let (own, later) = (attach("a.pdf")?, attach("b.pdf")?);
+    let (own, later) = (f.attach("a.pdf")?, f.attach("b.pdf")?);
     let sent = format!("Read it{}", notes(std::slice::from_ref(&own)));
     f.turn(&sent, "completed", &[])?;
     f.turn(&format!("More{}", notes(&[later])), "completed", &[])?;

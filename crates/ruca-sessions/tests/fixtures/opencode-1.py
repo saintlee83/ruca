@@ -364,6 +364,11 @@ if args == ["models", "local", "--verbose"]:
     for name, size in [("m10", 5), ("m1", 100000)]:
         say(f"local/{name}\n" + json.dumps({"id": name, "limit": {"context": size}}, indent=2) + "\n")
     sys.exit()
+if args == ["debug", "config"]:
+    config = here / "config"
+    say(config.read_text() if config.exists() else "{}")
+    sys.exit()
+keep("rules", os.environ.get("OPENCODE_PERMISSION"))
 if args == ["serve", "--hostname", "127.0.0.1", "--port", "0"]:
     serve()
 if args[:3] != ["run", "--format", "json"]:

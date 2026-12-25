@@ -38,10 +38,10 @@ fn a_message_is_told_apart_from_the_lines_about_its_files() {
     let root = tempfile::tempdir().unwrap();
     let (chats, chat) = chats(root.path());
     let pdf = file(&chats, chat, "My (final) report.pdf");
-    let odd = file(&chats, chat, &name(" 표 \"1\".`x "));
+    let odd = file(&chats, chat, &name(" 표 \"1\".`x\u{2028}y\u{2029} "));
     assert_eq!(
         (pdf.about.as_str(), odd.name.as_str()),
-        ("PDF, 6 B", "표 _1_._x")
+        ("PDF, 6 B", "표 _1_._x_y")
     );
     assert_eq!(fs::read(&pdf.path).unwrap(), b"%PDF\0\xff");
     let target = mentions::Target::Chat(chat);
@@ -57,7 +57,7 @@ fn a_message_is_told_apart_from_the_lines_about_its_files() {
     // A title can be made from a part of the message, and a message can be only its files.
     let title = |text: &str| crate::chat::vault_titles::display_title(text);
     let plain = format!("Read it{}", notes(&both));
-    for cut in [10, 30, plain.len()] {
+    for cut in [21, 30, plain.len()] {
         assert_eq!(title(&plain[..cut]).as_deref(), Some("Read it"));
     }
     let only = notes(&both);
@@ -87,6 +87,8 @@ fn a_copy_is_private_and_goes_with_its_attachment() {
         let private = if path.is_file() { 0o600 } else { 0o700 };
         assert_eq!(mode, private, "{}", path.display());
     }
+    chats.discard_unused_attachment(chat, unused.id).unwrap();
+    assert!(!Path::new(&unused.path).exists());
     let text = format!("Read{}", notes(std::slice::from_ref(&used)));
     for sent in [true, false] {
         let queued = (!sent).then(|| chats.queue_add(chat, text.clone()).unwrap());
@@ -106,10 +108,8 @@ fn a_copy_is_private_and_goes_with_its_attachment() {
                 .unwrap();
         }
     }
-    chats.discard_unused_attachment(chat, unused.id).unwrap();
-    assert!(!Path::new(&unused.path).exists());
-    assert!(Path::new(&used.path).exists());
-    chats.remove_attachment(chat, used.id, false).unwrap();
+    // It went with the message that nobody sent.
+    assert!(stored(&chats, chat).is_empty());
     // With the chat's last file goes its folder.
     let of_chat = Path::new(&used.path).ancestors().nth(2).unwrap();
     assert!(of_chat.ends_with(chat.to_string()) && !of_chat.exists());
@@ -172,12 +172,7 @@ fn each_agent_gets_the_folder_of_the_chat_and_no_other() {
             .map(|word| word.to_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let others = [
-        Provider::Gemini,
-        Provider::Copilot,
-        Provider::OpenCode,
-        Provider::Codex,
-    ];
+    let others = [Provider::Gemini, Provider::Copilot, Provider::Codex];
     for agent in others {
         assert!(granted(agent).is_empty(), "{agent:?}");
     }
@@ -197,23 +192,119 @@ fn each_agent_gets_the_folder_of_the_chat_and_no_other() {
     assert_eq!(granted(Provider::Gemini), ["--include-directories", own]);
     assert_eq!(granted(Provider::Copilot), ["--add-dir", own]);
     assert!(granted(Provider::Codex).is_empty());
-    let rules = granted(Provider::OpenCode).pop().unwrap();
-    let rules: Value = serde_json::from_str(&rules).unwrap();
-    assert_eq!(
-        rules,
-        json!({"external_director?":{format!("{own}/*"):"allow"}})
-    );
+}
 
-    // The user's own rules stay, before ours: the last one that fits decides.
-    let rules = open_code(r#"{"external_directory":"ask","webfetch":"deny"}"#, "/f").unwrap();
-    let mine = r#","external_director?":{"/f/*":"allow"}}"#;
-    assert!(rules.ends_with(mine), "{rules}");
-    let rules: Value = serde_json::from_str(&rules).unwrap();
-    assert_eq!(
-        (&rules["external_directory"], &rules["webfetch"]),
-        (&json!("ask"), &json!("deny"))
+#[test]
+fn open_code_gets_the_folder_only_where_the_users_own_rules_are_no_stricter() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let granted = |own: Option<&OsStr>, config: &str| {
+        let mut cmd = Command::new("opencode");
+        // As the user's login shell gave it.
+        match own {
+            Some(own) => cmd.env("OPENCODE_PERMISSION", own),
+            None => cmd.env_remove("OPENCODE_PERMISSION"),
+        };
+        chats.grant_open_code(&mut cmd, chat, || Ok(Some(config.to_owned())));
+        let rules = cmd.get_envs().next().unwrap().1;
+        rules.map(OsStr::to_owned)
+    };
+    // Not one with no file, which need not be asked for its settings either.
+    assert_eq!(granted(None, "{}"), None);
+    let path = file(&chats, chat, "a.pdf").path;
+    let own = Path::new(&path).ancestors().nth(2).unwrap();
+    let ours = json!({format!("{}/*", own.display()): "allow"});
+    let ours = format!("\"external_director?\":{ours}}}");
+    let rules = |own: &str, config: &str| {
+        let rules = granted(Some(own.as_ref()), config);
+        rules.unwrap().into_string().unwrap()
+    };
+    assert_eq!(granted(None, "{}").unwrap(), *format!("{{{ours}"));
+    // The last rule that fits decides, so the user's stay in their order, and stay at all.
+    let order = r#"{"bash":{"rm *":"ask","*":"deny"},"a":"deny"}"#;
+    let open = order.strip_suffix('}').unwrap();
+    assert_eq!(rules(order, "{}"), format!("{open},{ours}"));
+    let allows = [
+        r#"{"permission":"allow"}"#,
+        r#"{"permission":{"external_directory":{"*":"allow"},"notes_*":"deny","bash":"ask"}}"#,
+    ];
+    for config in allows {
+        assert_eq!(rules("{}", config), format!("{{{ours}"), "{config}");
+    }
+    let stricter = [
+        r#"{"permission":"ask"}"#,
+        r#"{"permission":{"*":"deny","read":"allow"}}"#,
+        r#"{"permission":{"external_directory":"deny"}}"#,
+        r#"{"permission":{"external_directory":{"*":"ask","/out/*":"allow"}}}"#,
+        r#"{"permission":{"external_*":"ask"}}"#,
+        "what it says of an error",
+    ];
+    for config in stricter {
+        assert_eq!(rules(order, config), order, "{config}");
+    }
+    for odd in ["\"allow\"", "[1", r#"{"external_director?":"deny"}"#] {
+        assert_eq!(rules(odd, "{}"), odd);
+    }
+    #[cfg(unix)]
+    {
+        let odd: &OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"{\"bash\":\"deny\"}\xff");
+        assert_eq!(granted(Some(odd), "{}").unwrap(), odd);
+    }
+}
+
+#[test]
+fn a_copy_that_no_message_ever_had_goes_after_a_day() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let [sent, lost, new] = ["sent", "lost", "new"].map(|name| file(&chats, chat, name));
+    asked(
+        &chats,
+        chat,
+        &format!("Read{}", notes(std::slice::from_ref(&sent))),
     );
-    assert_eq!(open_code("\"allow\"", "/f"), None);
+    // One that a client keeps for a later message has no copy.
+    let kept = attachments::store(&chats.db, chat, "a", b"a").unwrap();
+    for id in [sent.id, lost.id, kept] {
+        let old = "UPDATE chat_attachments SET updated=1 WHERE id=?";
+        chats.db.execute(old, [id.to_string()]).unwrap();
+    }
+    chats.tidy_files();
+    let mut left = [sent.id, new.id, kept];
+    left.sort();
+    assert_eq!(stored(&chats, chat), left);
+    assert!(Path::new(&sent.path).exists() && Path::new(&new.path).exists());
+    assert!(!Path::new(&lost.path).exists());
+}
+
+#[test]
+fn a_file_goes_with_the_queued_message_that_had_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (chats, chat) = chats(root.path());
+    let [shared, own] = ["shared", "own"].map(|name| file(&chats, chat, name));
+    let both = format!("One{}", notes(&[shared.clone(), own.clone()]));
+    let first = chats.queue_add(chat, both).unwrap();
+    let line = notes(std::slice::from_ref(&shared));
+    let second = chats.queue_add(chat, format!("Two{line}")).unwrap();
+    // An edit elsewhere can take the line about it out.
+    let less = Some(format!("One{line}"));
+    chats.queue_edit(chat, first.id, 1, less).unwrap();
+    assert_eq!(stored(&chats, chat), [shared.id]);
+    chats.queue_edit(chat, first.id, 2, None).unwrap();
+    assert_eq!(stored(&chats, chat), [shared.id]);
+    // One that is refused lets go of nothing.
+    assert!(chats.queue_edit(chat, second.id, 9, None).is_err());
+    assert_eq!(stored(&chats, chat), [shared.id]);
+
+    let editor = Uuid::new_v4();
+    let action = crate::chat::queued::EditAction::Acquire;
+    chats
+        .queue_hold(chat, second.id, 1, editor, action)
+        .unwrap();
+    chats
+        .queue_edit_held(chat, second.id, 1, editor, None)
+        .unwrap();
+    assert!(stored(&chats, chat).is_empty());
+    assert!(!Path::new(&shared.path).exists());
 }
 
 #[test]
@@ -223,8 +314,17 @@ fn a_folder_that_no_option_can_name_is_refused() {
     fs::create_dir(&odd).unwrap();
     let (chats, chat) = chats(&odd);
     let id = attachments::store(&chats.db, chat, "a", b"a").unwrap();
-    let error = chats.lay_file(chat, id).unwrap_err().to_string();
-    assert!(error.contains("no file can be attached"), "{error}");
+    // Said as the file is chosen, before a message makes a chat for it.
+    let refused = [
+        chats.attachment_room().unwrap_err(),
+        chats.lay_file(chat, id).unwrap_err(),
+    ];
+    for error in refused {
+        assert!(
+            error.to_string().contains("no file can be attached"),
+            "{error}"
+        );
+    }
     let mut cmd = Command::new(OsStr::new("claude"));
     chats.grant_files(&mut cmd, Provider::Claude, chat);
     assert_eq!(cmd.get_args().len(), 0);

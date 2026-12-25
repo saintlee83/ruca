@@ -90,6 +90,11 @@ fn printed(agent: &Agent, args: &[&str], limit: u64) -> io::Result<Option<String
     Ok(Some(said))
 }
 
+/// All of its settings together, those of files and variables.
+pub(super) fn config(agent: &Agent) -> io::Result<Option<String>> {
+    printed(agent, &["debug", "config"], 4 * 1024 * 1024)
+}
+
 /// The model of a message in an exported session.
 fn wrote(exported: &str, message: &str) -> Option<String> {
     let session: Value = serde_json::from_str(exported).ok()?;

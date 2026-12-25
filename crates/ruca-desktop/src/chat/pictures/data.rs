@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const BYTES: u64 = 8 * 1024 * 1024;
+pub(in crate::chat) const BYTES: u64 = 8 * 1024 * 1024;
 const EDGE: u32 = 2000;
 const MARKED_BYTES: usize = 5 * 1024 * 1024 / 4 * 3;
 
