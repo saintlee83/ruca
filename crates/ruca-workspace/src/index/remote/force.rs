@@ -1,7 +1,7 @@
 //! A force push the user agreed to. It is planned against the remote as it is now, shown with
 //! the commits it replaces, and goes out only while both sides are still what was shown.
-use super::{check_oid, checkout, lines, push_target, run, validate_remote};
-use crate::{git, invalid};
+use super::{check_oid, checkout, lines, push_target, run, set_upstream, validate_remote};
+use crate::{git, invalid, lineage::branch::plain};
 use std::{io, path::Path};
 
 /// How many of the replaced commits a plan names.
@@ -17,8 +17,10 @@ pub struct Plan {
     /// How many commits on the remote are not in the branch, and the latest of them.
     pub replaced: usize,
     pub latest: Vec<String>,
-    /// A shallow clone ends before the two histories meet, so there can be more of them.
+    /// They end where a shallow clone does, so there can be more of them.
     pub at_least: bool,
+    /// The one address the remote is pushed to.
+    address: String,
     /// The commit the remote's branch is at, and the one checked out.
     seen: String,
     head: String,
@@ -31,6 +33,19 @@ fn commit(path: &Path, name: &str) -> io::Result<String> {
     )?;
     check_oid(&id)?;
     Ok(id)
+}
+
+/// What Git reads from the history as the remote has it: a commit that is replaced or grafted
+/// here can hide the ones a push takes away.
+fn history(path: &Path, args: &[&str]) -> io::Result<String> {
+    let out = plain(path).args(args).output()?;
+    let text = git::checked(out)?;
+    Ok(String::from_utf8_lossy(&text).trim_end().to_owned())
+}
+
+fn push_address(path: &Path, remote: &str) -> io::Result<String> {
+    validate_remote(path, remote, true)?;
+    lines(path, &["remote", "get-url", "--push", "--", remote])
 }
 
 /// The remote's default branch as last fetched, or the usual names.
@@ -55,8 +70,10 @@ pub fn offered(path: &Path) -> io::Result<bool> {
 pub fn plan(path: &Path) -> io::Result<Plan> {
     checkout(path)?;
     let (branch, remote, target) = push_target(path)?;
-    validate_remote(path, &remote, false)?;
-    validate_remote(path, &remote, true)?;
+    let address = push_address(path, &remote)?;
+    // What counts is the place that is pushed to, where the remote is fetched from another one.
+    let apart = lines(path, &["remote", "get-url", "--", &remote])? != address;
+    let asked = if apart { &address } else { &remote };
     let there = format!("{remote}/{target}");
     let seen = commit(path, &format!("refs/remotes/{there}")).map_err(|_| {
         invalid(format!(
@@ -66,7 +83,7 @@ pub fn plan(path: &Path) -> io::Result<Plan> {
     let destination = format!("refs/heads/{target}");
     let listed = lines(
         path,
-        &["ls-remote", "--symref", "--", &remote, "HEAD", &destination],
+        &["ls-remote", "--symref", "--", asked, "HEAD", &destination],
     )
     .map_err(|_| {
         io::Error::other(format!(
@@ -80,8 +97,13 @@ pub fn plan(path: &Path) -> io::Result<Plan> {
     match find(&destination) {
         Some((now, _)) if now == seen => {}
         Some(_) => {
+            let first = if apart {
+                "It is pushed to another address than it is fetched from: look at what is there first."
+            } else {
+                "Choose Fetch, look at what is there now, and try again."
+            };
             return Err(invalid(format!(
-                "{there} is not where it was last fetched. Choose Fetch, look at what is there now, and try again."
+                "{there} is not where it was last fetched. {first}"
             )));
         }
         None => {
@@ -99,44 +121,48 @@ pub fn plan(path: &Path) -> io::Result<Plan> {
     );
     let head = commit(path, "HEAD")?;
     let ours = format!("^{head}");
-    let replaced = lines(path, &["rev-list", "--count", &seen, &ours, "--"])?
-        .parse()
-        .map_err(|_| invalid("Git could not count the commits."))?;
+    let count = |only: Option<&str>| -> io::Result<usize> {
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(only);
+        args.extend([&*seen, &*ours, "--"]);
+        let count = history(path, &args)?.parse();
+        count.map_err(|_| invalid("Git could not count the commits."))
+    };
+    let replaced = count(None)?;
+    // Git takes the last commits a shallow clone has for first ones.
     let at_least = lines(path, &["rev-parse", "--is-shallow-repository"])? == "true"
-        && lines(path, &["merge-base", &seen, &head]).is_err();
-    let latest = lines(
+        && count(Some("--max-parents=0"))? > 0;
+    let latest = history(
         path,
         &[
             "log",
             "--no-show-signature",
             "--no-color",
+            "--encoding=UTF-8",
             "--format=%h %an: %s",
             &format!("--max-count={NAMED}"),
             &seen,
             &ours,
             "--",
         ],
-    );
+    )?;
     Ok(Plan {
         branch,
         remote,
         target,
         default,
         replaced,
-        // The number stands for them where a subject is not UTF-8.
-        latest: latest
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect(),
+        latest: latest.lines().map(str::to_owned).collect(),
         at_least,
+        address,
         seen,
         head,
     })
 }
 
 impl Plan {
-    /// Refuses once the checkout is not the one the plan was shown for.
+    /// Refuses once the checkout, or the place it is pushed to, is not the one the plan was
+    /// shown for.
     pub fn check(&self, path: &Path) -> io::Result<()> {
         let now = push_target(path)?;
         let shown = (&self.branch, &self.remote, &self.target);
@@ -146,7 +172,17 @@ impl Plan {
                 self.branch
             )));
         }
-        Ok(())
+        self.check_address(path)
+    }
+
+    fn check_address(&self, path: &Path) -> io::Result<()> {
+        if push_address(path, &self.remote)? == self.address {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "{} is pushed to another address than when it was shown, so nothing was pushed. Choose the force push again.",
+            self.remote
+        )))
     }
 
     /// Pushes the branch, with what was committed on it since. The remote refuses where its
@@ -154,31 +190,29 @@ impl Plan {
     pub fn send(&self, path: &Path) -> io::Result<()> {
         checkout(path)?;
         let _mutation = super::super::activity::begin(path)?;
-        validate_remote(path, &self.remote, true)?;
-        let local = format!("refs/heads/{}", self.branch);
-        let ours = commit(path, &local)?;
+        self.check_address(path)?;
+        let ours = commit(path, &format!("refs/heads/{}", self.branch))?;
         // Then it replaces no commit that was not counted.
-        let follows = git::git(path)
-            .args(["merge-base", "--is-ancestor", &self.head, &ours])
-            .output()?;
-        if !follows.status.success() {
+        if history(path, &["merge-base", "--is-ancestor", &self.head, &ours]).is_err() {
             return Err(invalid(format!(
                 "{} no longer builds on what was shown, so it was not pushed.",
                 self.branch
             )));
         }
+        #[cfg(test)]
+        tests::BEFORE_PUSH.with_borrow(|race| race.iter().for_each(|race| race()));
         let destination = format!("refs/heads/{}", self.target);
         run(
             path,
             &[
                 "push",
-                "--set-upstream",
                 "--no-follow-tags",
                 "--recurse-submodules=no",
                 &format!("--force-with-lease={destination}:{}", self.seen),
                 "--",
                 &self.remote,
-                &format!("{local}:{destination}"),
+                // By its ID: the branch can move again right after it was looked at.
+                &format!("{ours}:{destination}"),
             ],
         )
         .map_err(|error| {
@@ -186,7 +220,9 @@ impl Plan {
                 "{error} {0}/{1} is only replaced while it is where it was shown. If it moved, choose Fetch and look at it first.",
                 self.remote, self.target
             ))
-        })
+        })?;
+        set_upstream(path, &self.branch, &self.remote, &destination);
+        Ok(())
     }
 }
 

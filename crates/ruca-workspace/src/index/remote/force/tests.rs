@@ -1,5 +1,10 @@
 use super::*;
-use std::{fs, path::PathBuf, process::Command};
+use std::{cell::RefCell, fs, path::PathBuf, process::Command};
+
+thread_local! {
+    /// What happens between the last look at the branch and its push.
+    pub(super) static BEFORE_PUSH: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -168,5 +173,151 @@ fn a_shallow_clone_does_not_claim_to_know_every_commit_it_replaces() -> io::Resu
     git(&shallow, &[&author[..], &amend[..]].concat());
     let plan = plan(&shallow)?;
     assert_eq!((plan.replaced, plan.at_least), (1, true));
+    Ok(())
+}
+
+#[test]
+fn a_replaced_or_grafted_commit_does_not_hide_what_is_lost() -> io::Result<()> {
+    let (dir, path) = rewritten();
+    let shown = plan(&path)?;
+    let (tip, lost) = (
+        there(dir.path(), "topic"),
+        git(&path, &["rev-parse", "HEAD"]),
+    );
+    let hides = |path: &Path| {
+        git(path, &["merge-base", "--is-ancestor", &tip, &lost]);
+    };
+    git(&path, &["replace", "--graft", "HEAD", &tip]);
+    hides(&path);
+    let found = plan(&path)?;
+    assert_eq!((found.replaced, &found.latest), (1, &shown.latest));
+    git(&path, &["replace", "--delete", "HEAD"]);
+    let info = path.join(".git/info");
+    fs::create_dir_all(&info)?;
+    fs::write(info.join("grafts"), format!("{lost} {tip}\n"))?;
+    hides(&path);
+    assert_eq!(plan(&path)?.replaced, 1);
+    // A branch that only seems to build on what was shown is not pushed either.
+    fs::remove_file(info.join("grafts"))?;
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    save(&path, "unrelated");
+    git(&path, &["replace", "--graft", "HEAD", &lost]);
+    git(&path, &["merge-base", "--is-ancestor", &lost, "HEAD"]);
+    assert!(shown.send(&path).is_err());
+    assert_eq!(there(dir.path(), "topic"), tip);
+    Ok(())
+}
+
+#[test]
+fn subjects_are_named_in_every_encoding() -> io::Result<()> {
+    let (_dir, path) = rewritten();
+    git(&path, &["switch", "-q", "--detach", "origin/topic"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "caf\u{e9}"]);
+    git(&path, &["push", "-q", "origin", "HEAD:topic"]);
+    git(&path, &["switch", "-q", "topic"]);
+    git(&path, &["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+    let plan = plan(&path)?;
+    assert_eq!((plan.replaced, plan.latest.len()), (2, 2));
+    assert!(
+        plan.latest[0].ends_with(" Ada: caf\u{e9}"),
+        "{:?}",
+        plan.latest
+    );
+    Ok(())
+}
+
+#[test]
+fn the_address_that_is_pushed_to_is_asked_and_kept() -> io::Result<()> {
+    let (dir, path) = rewritten();
+    let root = dir.path();
+    git(root, &["clone", "-q", "--bare", "remote.git", "fork.git"]);
+    let fork = root.join("fork.git");
+    git(&fork, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    let before = plan(&path)?;
+    assert!(!before.default);
+    let pushed_to = |to: &Path| {
+        let to = to.to_str().unwrap();
+        git(&path, &["remote", "set-url", "--push", "origin", to]);
+    };
+    pushed_to(&fork);
+    // It has the same commit there, but it is not the place that was shown.
+    for refused in [before.check(&path), before.send(&path)] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("another address"), "{refused}");
+    }
+    let shown = plan(&path)?;
+    assert!(shown.default);
+    // What is there now counts, not what is where the remote is fetched from.
+    let main = git(&path, &["rev-parse", "main"]);
+    git(&fork, &["update-ref", "refs/heads/topic", &main]);
+    let refused = plan(&path).err().unwrap().to_string();
+    assert!(refused.contains("another address"), "{refused}");
+    assert!(shown.send(&path).is_err());
+    git(
+        &path,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "elsewhere",
+        ],
+    );
+    assert!(plan(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_branch_that_moves_at_the_last_moment_is_pushed_as_it_was_looked_at() -> io::Result<()> {
+    let (dir, path) = rewritten();
+    let own = git(&path, &["rev-parse", "HEAD"]);
+    git(&path, &["branch", "--unset-upstream"]);
+    let shown = plan(&path)?;
+    let repo = path.clone();
+    let race = move || drop(git(&repo, &["reset", "-q", "--hard", "main"]));
+    BEFORE_PUSH.set(Some(Box::new(race)));
+    let sent = shown.send(&path);
+    BEFORE_PUSH.set(None);
+    sent?;
+    assert_eq!(there(dir.path(), "topic"), own);
+    assert_eq!(
+        git(&path, &["rev-parse", "--symbolic-full-name", "@{upstream}"]),
+        "refs/remotes/origin/topic"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shallow_clone_that_cuts_off_a_merged_branch_says_so() -> io::Result<()> {
+    let (dir, path) = rewritten();
+    git(&path, &["switch", "-qc", "side", "main"]);
+    for name in ["one", "two", "three"] {
+        save(&path, name);
+    }
+    git(&path, &["switch", "-q", "topic"]);
+    git(&path, &["merge", "-q", "--no-edit", "side"]);
+    git(&path, &["push", "-q", "--force", "origin", "topic"]);
+    let remote = dir.path().join("remote.git").display().to_string();
+    let remote = remote.replace('\\', "/");
+    let url = format!("file:///{}", remote.trim_start_matches('/'));
+    let args = [
+        "clone",
+        "-q",
+        "--depth=2",
+        "--branch=topic",
+        &url,
+        "shallow",
+    ];
+    git(dir.path(), &args);
+    let shallow = crate::canonical_path(&dir.path().join("shallow"))?;
+    git(&shallow, &["reset", "-q", "--hard", "HEAD^1"]);
+    // The histories meet, and still two of the merged commits are not known here.
+    git(&shallow, &["merge-base", "origin/topic", "HEAD"]);
+    let found = plan(&shallow)?;
+    assert_eq!((found.replaced, found.at_least), (2, true));
+    git(&path, &["reset", "-q", "--hard", "HEAD^1"]);
+    let whole = plan(&path)?;
+    assert_eq!((whole.replaced, whole.at_least), (4, false));
     Ok(())
 }
