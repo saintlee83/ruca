@@ -210,7 +210,7 @@ impl Chats {
         let review = Review {
             bot_id: id,
             revision: bot.role.revision()?,
-            empty: empty(&tx, id)?,
+            empty: empty(&tx, id)? && self.count_bot_skills(id)? == 0,
         };
         tx.commit().map_err(db_err)?;
         Ok(review)
@@ -234,7 +234,8 @@ impl Chats {
             return Ok(false);
         }
         let profile = self.bot(id)?;
-        if profile.role.revision()? != revision || !empty(&tx, id)? {
+        let unused = empty(&tx, id)? && self.count_bot_skills(id)? == 0;
+        if profile.role.revision()? != revision || !unused {
             return Err(invalid(
                 "Review the current role and remove only an unused bot",
             ));
@@ -251,6 +252,8 @@ impl Chats {
         {
             return Err(invalid("The bot registration changed"));
         }
+        // What is left of skills it had once.
+        self.drop_bot_skills(id)?;
         tx.commit().map_err(db_err)?;
         Ok(true)
     }

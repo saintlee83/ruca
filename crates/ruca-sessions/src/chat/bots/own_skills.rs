@@ -42,13 +42,32 @@ pub(super) fn text(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| invalid("A bot's skills need a Ruca profile whose path is UTF-8"))
 }
 
+/// `path` in a rule of Claude's, which is a pattern as in `.gitignore`, behind one more level of
+/// backslashes: `[ab]` in a folder's name would open the folder next to it instead.
+/// shortcut: a path with a `?`, or a `)` before a space, matches nothing in Claude 2.1.358, so the
+/// agent cannot read what a skill refers to. Pass another option when somebody has such a profile.
+fn literal(path: &str) -> String {
+    let mut rule = String::new();
+    for c in path.chars() {
+        rule.push_str(match c {
+            '\\' => r"\\\",
+            '*' | '?' | '[' => r"\\",
+            '(' | ')' => r"\",
+            _ => "",
+        });
+        rule.push(c);
+    }
+    rule
+}
+
 /// Without the rule Claude would refuse to read what a skill refers to, outside its workspace.
 pub(super) fn claude(cmd: &mut Command, folder: &Path) -> io::Result<()> {
     let mut path = text(folder)?.to_owned();
     if cfg!(windows) {
         path = format!("/{}", path.replace(':', "").replace('\\', "/"));
     }
-    cmd.arg("--allowedTools").arg(format!("Read(/{path}/**)"));
+    cmd.arg("--allowedTools")
+        .arg(format!("Read(/{}/**)", literal(&path)));
     cmd.arg("--plugin-dir").arg(folder);
     Ok(())
 }
@@ -97,9 +116,12 @@ impl Chats {
         // Its owner can have deleted the bot meanwhile, which holds this lock.
         let _tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        if let Err(gone) = self.bot(bot) {
-            self.drop_bot_skills(bot)?;
-            return Err(gone);
+        if let Err(e) = self.bot(bot) {
+            // Any other failure says nothing about the bot, and its skills stay.
+            if e.kind() == io::ErrorKind::NotFound {
+                self.drop_bot_skills(bot)?;
+            }
+            return Err(e);
         }
         saved.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => invalid(&format!(

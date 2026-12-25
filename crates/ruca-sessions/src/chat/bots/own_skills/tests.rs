@@ -81,5 +81,28 @@ fn a_working_bot_keeps_its_skills_and_a_deleted_one_takes_them_along() -> io::Re
     assert!(chats.add_bot_skill(bot, "pdf", &pdf).is_err());
     assert!(!chats.bot_plugin(bot).exists());
     assert_eq!(chats.count_bot_skills(other)?, 1);
+
+    // The check for an unused bot does not take away what nobody asked about.
+    let review = chats.review_bot_removal(other)?;
+    assert!(!review.empty);
+    assert!(chats.remove_empty_bot(other, &review.revision).is_err());
+    assert_eq!(chats.count_bot_skills(other)?, 1);
+    chats.remove_bot_skill(other, "pdf")?;
+    let review = chats.review_bot_removal(other)?;
+    assert!(review.empty && chats.remove_empty_bot(other, &review.revision)?);
+    assert!(!chats.bot_plugin(other).exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_may_read_that_folder_only_whatever_its_name() -> io::Result<()> {
+    let mut cmd = Command::new("claude");
+    claude(&mut cmd, Path::new(r"/a [bc]/d*(e)\f?"))?;
+    let given: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    // As Claude 2.1.358 was seen to take it: that folder, and not `/a b/…` or `/a [bc]/dXX…`.
+    let rule = r"Read(//a \\[bc]/d\\*\(e\)\\\\f\\?/**)";
+    assert_eq!(given[..2], ["--allowedTools", rule]);
+    assert_eq!(given[2..], ["--plugin-dir", r"/a [bc]/d*(e)\f?"]);
     Ok(())
 }
