@@ -270,11 +270,17 @@ pub fn with_pictures(
     let prefix = if workspace.starts_with('/') { "" } else { "/" };
     let mut shown = String::with_capacity(text.len());
     let mut copied = 0;
+    let mut unread = std::collections::HashSet::new();
     let mut events = parser(text).into_offset_iter();
     // Asked of the parser: an image-looking literal in code is part of the rendered text and
     // must never become a private loader URL.
     while let Some((event, whole)) = events.next() {
-        let Event::Start(Tag::Image { dest_url, .. }) = event else {
+        let Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            ..
+        }) = event
+        else {
             continue;
         };
         let label = whole.start + 2;
@@ -302,7 +308,11 @@ pub fn with_pictures(
         if let Some(link) = given.get_mut(&uri) {
             link.seen = seen;
         } else {
+            if unread.contains(&uri) {
+                continue;
+            }
             let Some((bytes, revision)) = read(&path) else {
+                unread.insert(uri);
                 continue;
             };
             ctx.include_bytes(uri.clone(), bytes);
@@ -317,8 +327,22 @@ pub fn with_pictures(
         }
         shown.push_str(&text[copied..whole.start]);
         // In angle brackets: the workspace's own path can hold spaces and parentheses.
-        shown.push_str(&format!("![{}](<{uri}>)", &text[label..end]));
+        shown.push_str(&format!("![{}](<", &text[label..end]));
+        for c in uri.chars() {
+            match c {
+                // They would end the address, or the table's cell it is in.
+                '<' | '>' | '\\' | '&' | '|' | '\n' | '\r' => {
+                    shown.push_str(&format!("&#{};", u32::from(c)));
+                }
+                c => shown.push(c),
+            }
+        }
+        shown.push_str(">)");
         copied = whole.end;
+        // The parser leaves the empty brackets of `![name][]` out of the picture.
+        if link_type == LinkType::Collapsed && text[copied..].starts_with("[]") {
+            copied += 2;
+        }
     }
     shown.push_str(&text[copied..]);
     shown
@@ -518,7 +542,7 @@ mod tests {
         // brackets in the text, and an address given elsewhere.
         let shown = with_pictures(
             &ctx,
-            "![a [x]](<my img/a (1).png>) `![no](b.png)` ![c][pic] ![](d(2).png 'T')\n\n[pic]: e.png\n",
+            "![a [x]](<my img/a (1).png>) `![no](b.png)` ![c][pic] ![pic][] ![](d(2).png 'T')\n\n[pic]: e.png\n",
             Path::new("/w"),
             Path::new(""),
             &mut given,
@@ -527,8 +551,42 @@ mod tests {
         assert_eq!(
             shown,
             "![a [x]](<bytes://workspace/w/my img/a (1).png>) `![no](b.png)` \
-             ![c](<bytes://workspace/w/e.png>) ![](<bytes://workspace/w/d(2).png>)\n\n[pic]: e.png\n"
+             ![c](<bytes://workspace/w/e.png>) ![pic](<bytes://workspace/w/e.png>) \
+             ![](<bytes://workspace/w/d(2).png>)\n\n[pic]: e.png\n"
         );
+        // Pictures in links and tables, one with characters that end an address or a cell.
+        let asked = std::cell::Cell::new(0);
+        let shown = with_pictures(
+            &ctx,
+            "[![a](b.png)](https://x)\n\n|![a\\|b](f/a\\|&lt;\\>.png)|![m][m]|![m]|\n|-|-|-|\n\n[m]: gone.png\n",
+            Path::new("/w"),
+            Path::new(""),
+            &mut given,
+            |path| {
+                asked.set(asked.get() + 1);
+                (path != Path::new("gone.png")).then(|| (vec![5], None))
+            },
+        );
+        let addresses: Vec<_> = parser(&shown)
+            .filter_map(|event| match event {
+                Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+                    Some(dest_url.into_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "https://x",
+                "bytes://workspace/w/b.png",
+                "bytes://workspace/w/f/a|<>.png",
+                "gone.png",
+                "gone.png"
+            ]
+        );
+        // A picture that is not there is looked for once, however often it is linked.
+        assert_eq!(asked.get(), 3);
         // A link's escapes are read, and the picture is still one under a path with spaces.
         let spaced = with_pictures(
             &ctx,
