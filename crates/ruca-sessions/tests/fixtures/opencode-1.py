@@ -47,6 +47,7 @@ class Server(BaseHTTPRequestHandler):
     events = queue.Queue()
     waiting = {}
     shells = []
+    stopped = queue.Queue()
 
     def log_message(self, *_):
         pass
@@ -98,6 +99,11 @@ class Server(BaseHTTPRequestHandler):
             threading.Thread(target=turn, args=[body["parts"][-1]["text"]], daemon=True).start()
         elif what[:1] == ["abort"]:
             keep("aborts", id)
+            if id != native:
+                if (here / "busy").exists():
+                    return self.answer(500)
+                self.stopped.put(id)
+                return self.answer(200, True)
             # Longer than a stop gives a program that did not ask for time.
             time.sleep(0.5)
             for shell in self.shells:
@@ -129,8 +135,8 @@ def part(kind, session=native, **more):
     tell("message.part.updated", session, part=more)
 
 
-def call(id, tool, status, session=native, **state):
-    part("tool", session, tool=tool, callID=id, state={"status": status, "input": {}, **state})
+def call(id, tool, status, session=native, own=None, **state):
+    part("tool", session, id=own or f"prt_{id}", tool=tool, callID=id, state={"status": status, "input": {}, **state})
 
 
 def ask(id, permission, patterns, metadata, session=native, **more):
@@ -179,6 +185,66 @@ def finish(reason="stop"):
     tell("session.idle")
 
 
+def task(id, name, status, child, session=native, **state):
+    metadata = {"parentSessionId": session, "sessionId": child}
+    given = {"description": name, "prompt": f"{name} well", "subagent_type": "general"}
+    call(id, "task", status, session, input=given, metadata=metadata, **state)
+
+
+def report(child, text):
+    return f'<task id="{child}" state="completed">\n<task_result>\n{text}\n</task_result>\n</task>'
+
+
+def work(child, name, *more):
+    """What the real one tells of a subagent: its prompt, its words, a command and the tokens."""
+    tell("session.created", child, info={"id": child, "parentID": native})
+    part("text", child, id=f"prt_{name}0", text=f"{name} well")
+    part("step-start", child)
+    part("text", child, id=f"prt_{name}1", text="", time={"start": 1})
+    part("text", child, id=f"prt_{name}1", text=f"{name} first", time={"start": 1, "end": 2})
+    ran = {"input": {"command": f"make {name}"}, "time": {"start": 1000, "end": 3000}}
+    call("c1", "bash", "running", child, own=f"prt_{name}2", **ran)
+    call("c1", "bash", "completed", child, own=f"prt_{name}2", output="ok", metadata={"exit": 0}, **ran)
+    tokens = {"total": 110, "input": 60, "output": 10, "reasoning": 0, "cache": {"read": 40, "write": 0}}
+    part("step-finish", child, reason="tool-calls", tokens=tokens)
+
+
+def agents():
+    """Two subagents at once, one with another inside, one that asks. Recorded from 1.19.6."""
+    inner = "ses_inner"
+    for _ in range(2):
+        task("c1", "Look", "running", "ses_a")
+        task("c2", "Fetch", "running", "ses_b")
+    work("ses_a", "a")
+    task("c9", "Dig", "running", inner, "ses_a")
+    work(inner, "c")
+    part("text", inner, id="prt_c3", text="Dug", time={"start": 1, "end": 2})
+    tell("session.idle", inner)
+    task("c9", "Dig", "completed", inner, "ses_a", output=report(inner, "Dug"))
+    work("ses_b", "b")
+    call("c5", "webfetch", "running", "ses_b", input={"url": "http://a.test/"})
+    of = {"tool": {"messageID": "msg_1", "callID": "c5"}}
+    ask("per_1", "webfetch", ["http://a.test/"], {}, "ses_b", **of)
+    assert Server.stopped.get() == "ses_b"
+    # It does not take back what the subagent asked.
+    aborted = {"name": "MessageAbortedError", "data": {"message": "Aborted"}}
+    tell("session.error", "ses_b", error=aborted)
+    tell("session.idle", "ses_b")
+    task("c2", "Fetch", "error", "ses_b", error="Task cancelled")
+    call("c5", "webfetch", "error", "ses_b", input={"url": "http://a.test/"}, error="aborted")
+    await_file("go")
+    part("text", "ses_a", id="prt_a3", text="Seen", time={"start": 1, "end": 2})
+    tell("session.idle", "ses_a")
+    task("c1", "Look", "completed", "ses_a", output=report("ses_a", "Seen"))
+    # In the background, a task's call ends at once and its result comes as a message.
+    begun = '<task id="ses_d" state="running">\n<task_result>\nWait\n</task_result>\n</task>'
+    task("c3", "Later", "running", "ses_d")
+    task("c3", "Later", "completed", "ses_d", output=begun)
+    work("ses_d", "d")
+    part("text", id="prt_s", synthetic=True, text=report("ses_d", "Late"))
+    finish()
+
+
 def turn(prompt):
     child = "ses_child"
     of = {"tool": {"messageID": "msg_1", "callID": "c1"}}
@@ -211,6 +277,8 @@ def turn(prompt):
         part("text", child, id="prt_c", text="aside", time={"end": 2})
         tell("session.idle", child)
         finish()
+    elif prompt == "agents":
+        agents()
     elif prompt == "two":
         call("c1", "edit", "running", input={"filePath": "/w/a", "oldString": "one", "newString": "two"})
         diff = "--- /w/a\n+++ /w/a\n@@ -1,1 +1,1 @@\n-one\n+two\n"
