@@ -353,8 +353,8 @@ Use `ruca-session bot remove-empty BOT_UUID` to check whether a bot can be
 removed and read its current role revision. After review, pass that value
 to `ruca-session bot remove-empty BOT_UUID --revision REVISION`. Only the
 unused registration is removed. The workspace folder and its files stay in
-place. A thread, task, prompt, membership, handoff, tool selection, avatar,
-memory record or schedule blocks removal. A retry with the same UUID and
+place. A thread, task, prompt, membership, handoff, tool selection, skill,
+avatar, memory record or schedule blocks removal. A retry with the same UUID and
 revision confirms the earlier removal. Creation receipts remain bound to
 the original ID.
 

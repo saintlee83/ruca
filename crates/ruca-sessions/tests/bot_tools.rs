@@ -1,4 +1,4 @@
-//! A bot's own MCP servers, from the saved tool to the agent a turn starts and its servers.
+//! A bot's own MCP servers and skills, from what is saved to the agent a turn starts.
 #![cfg(unix)]
 use ruca_sessions::{
     Store, Uuid,
@@ -48,8 +48,25 @@ impl World {
         Ok(tool)
     }
 
+    /// Adds a skill and gives the folder an agent is told, the bot's plugin.
+    fn add_skill(&self, name: &str) -> io::Result<String> {
+        let source = self.root.path().join(name);
+        fs::create_dir(&source)?;
+        fs::write(source.join("SKILL.md"), "---\nname: x\n---\n")?;
+        let contents = ruca_workspace::skill_copy::read(&source)?;
+        self.chats.add_bot_skill(self.bot, name, &contents)?;
+        let folder = self.chats.bot_skills_folder(self.bot).canonicalize()?;
+        Ok(folder.parent().unwrap().to_str().unwrap().to_owned())
+    }
+
     /// Runs one task of the bot and gives its chat, its turn and what its agent wrote down.
     fn run(&self) -> io::Result<(Uuid, Turn, Value)> {
+        self.run_in(&Value::Null)
+    }
+
+    /// The same with `env` around it, as a command that an agent runs has.
+    fn run_in(&self, env: &Value) -> io::Result<(Uuid, Turn, Value)> {
+        let env = env.as_object().into_iter().flatten();
         let root = self.root.path();
         let path = [&root.join("bin"), Path::new("/usr/bin"), Path::new("/bin")];
         let out = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
@@ -64,6 +81,7 @@ impl World {
             .env("RUCA_BOT_TOOL_SHELL_NOTES_KEY", VALUE)
             .env_remove("NOT_SET")
             .env_remove("OPENCODE_CONFIG_CONTENT")
+            .envs(env.map(|(name, value)| (name, value.as_str().unwrap())))
             .output()?;
         let said = String::from_utf8_lossy(&out.stdout);
         let task: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{out:?}"));
@@ -219,5 +237,107 @@ fn copilot_gets_them_over_its_protocol() -> io::Result<()> {
     assert_eq!(server["name"], "notes");
     assert_eq!(server["headers"][0]["value"], VALUE);
     assert!(!world.kept());
+    Ok(())
+}
+
+#[test]
+fn claude_loads_the_skills_as_a_plugin_it_may_read() -> io::Result<()> {
+    let world = World::new(Provider::Claude, "claude")?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let args: Vec<_> = ran["args"].as_array().unwrap().iter().collect();
+    let at = args
+        .iter()
+        .position(|arg| *arg == "--allowedTools")
+        .unwrap();
+    let rule = format!("Read(/{plugin}/**)");
+    assert_eq!(
+        args[at..at + 4],
+        ["--allowedTools", &rule, "--plugin-dir", &plugin]
+    );
+    let about = fs::read_to_string(Path::new(&plugin).join(".claude-plugin/plugin.json"))?;
+    assert_eq!(serde_json::from_str::<Value>(&about)?["name"], "ruca-bot");
+
+    world.chats.remove_bot_skill(world.bot, "pdf")?;
+    let (_, _, ran) = world.run()?;
+    let args = ran["args"].to_string();
+    assert!(
+        !args.contains("--plugin-dir") && !args.contains("--allowedTools"),
+        "{args}"
+    );
+    Ok(())
+}
+
+#[test]
+fn open_code_gets_the_skills_beside_the_folders_of_the_user_s_settings() -> io::Result<()> {
+    let world = World::new(Provider::OpenCode, "opencode")?;
+    let config = r#"{"model":"a/b","skills":{"paths":["./mine"]}}"#;
+    fs::write(world.root.path().join("config"), config)?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let given = ran["env"]["OPENCODE_CONFIG_CONTENT"].as_str().unwrap();
+    let given: Value = serde_json::from_str(given)?;
+    let paths = serde_json::json!(["./mine", format!("{plugin}/skills")]);
+    assert_eq!(given["skills"]["paths"], paths);
+    assert!(given["model"].is_null());
+
+    // Without the user's folders they would be missing from the turn.
+    fs::write(world.root.path().join("config"), "no JSON")?;
+    let (_, turn, _) = world.run()?;
+    let error = turn.error.unwrap();
+    assert!(error.contains("opencode debug config"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_an_open_code_bot_starts_does_not_get_what_that_bot_has() -> io::Result<()> {
+    let mut world = World::new(Provider::OpenCode, "opencode")?;
+    fs::write(world.root.path().join("config"), "{}")?;
+    world.add("files", program(key("TOKEN", "NOTES_KEY")))?;
+    world.add_skill("pdf")?;
+    let first = world.bot;
+    let role = world.chats.bot(first)?.role;
+    let folder = world.root.path().to_owned();
+    let other = world
+        .chats
+        .register_bot(&folder, Provider::OpenCode, role)?;
+    let name = "OPENCODE_CONFIG_CONTENT";
+    for own in [None, Some(r#"{"model":"a/b"}"#)] {
+        world.bot = first;
+        let around = own.map_or(Value::Null, |own| serde_json::json!({ name: own }));
+        let (_, turn, ran) = world.run_in(&around)?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert!(ran["env"][name].as_str().unwrap().contains("bot-skills"));
+        world.bot = other;
+        let (_, turn, nested) = world.run_in(&ran["env"])?;
+        assert_eq!(turn.state, "completed", "{turn:?}");
+        assert_eq!(nested["env"].get(name).and_then(Value::as_str), own);
+        assert!(!nested["env"].to_string().contains(VALUE));
+    }
+    Ok(())
+}
+
+#[test]
+fn copilot_loads_the_skills_as_a_plugin() -> io::Result<()> {
+    let world = World::new(Provider::Copilot, "copilot")?;
+    let agent = world.root.path().join("bin/copilot");
+    fs::write(agent, include_bytes!("fixtures/copilot.py"))?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, opened) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    let args = serde_json::json!(["--acp", "--plugin-dir", plugin]);
+    assert_eq!(opened["args"], args);
+    Ok(())
+}
+
+#[test]
+fn codex_is_started_as_before() -> io::Result<()> {
+    let world = World::new(Provider::Codex, "codex")?;
+    let plugin = world.add_skill("pdf")?;
+    let (_, turn, ran) = world.run()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    assert!(!ran["args"].to_string().contains(&plugin));
     Ok(())
 }

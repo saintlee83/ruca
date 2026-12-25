@@ -18,6 +18,7 @@ mod picture;
 mod preferences;
 mod settings;
 mod sidebar;
+mod skills;
 #[cfg(test)]
 mod tests;
 mod tools;

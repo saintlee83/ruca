@@ -25,6 +25,18 @@ pub struct Contents {
     executable: BTreeSet<PathBuf>,
 }
 
+impl Contents {
+    pub fn files(&self) -> usize {
+        self.entries.values().flatten().count()
+    }
+
+    /// The bytes of its SKILL.md, which `read` makes sure of.
+    pub fn doc(&self) -> &[u8] {
+        let doc = self.entries.get(Path::new("SKILL.md"));
+        doc.and_then(Option::as_deref).unwrap_or_default()
+    }
+}
+
 /// A folder agents read skills from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -193,21 +205,30 @@ pub fn copy(source: &Path, place: &Place, shown: &Path) -> io::Result<bool> {
         Held::Other => return Err(taken()),
         Held::Missing => {}
     }
-    let root = shown
+    match save(&contents, shown) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken()),
+        other => other.map(|()| true),
+    }
+}
+
+/// Writes `contents` to `dest`, complete or not at all. Something that is there already stays, and
+/// the error is `AlreadyExists`.
+pub fn save(contents: &Contents, dest: &Path) -> io::Result<()> {
+    let name = dest
+        .file_name()
+        .ok_or_else(|| invalid("The destination has no name."))?;
+    let root = dest
         .parent()
         .ok_or_else(|| invalid("The destination has no parent folder."))?;
     let created: Vec<&Path> = root.ancestors().take_while(|p| !p.exists()).collect();
-    let written = fs::create_dir_all(root).and_then(|()| write(&contents, root, name));
+    let written = fs::create_dir_all(root).and_then(|()| write(contents, root, name));
     if written.is_err() {
         // Only folders made just now, and only while empty.
         for folder in created {
             let _ = fs::remove_dir(folder);
         }
     }
-    match written {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken()),
-        other => other.map(|()| true),
-    }
+    written
 }
 
 /// Writes a temporary sibling, then renames it to `name` unless something is there by now.

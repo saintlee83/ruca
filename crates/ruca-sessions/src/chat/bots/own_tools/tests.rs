@@ -1,5 +1,6 @@
 use super::*;
 use crate::Store;
+use std::fs;
 
 fn secret(key: &str, variable: &str) -> Secret {
     Secret {
@@ -29,7 +30,7 @@ pub(super) fn program(name: &str, args: &[&str], env: &[(&str, &str)]) -> Tool {
     }
 }
 
-fn fixture() -> io::Result<(tempfile::TempDir, Chats, Uuid)> {
+pub(in crate::chat::bots) fn fixture() -> io::Result<(tempfile::TempDir, Chats, Uuid)> {
     let root = tempfile::tempdir()?;
     let chats = Store::at(&root.path().join("profile"))?.chats()?;
     let role = Role {
@@ -134,8 +135,13 @@ fn what_could_be_read_as_something_else_is_refused() {
 }
 
 #[test]
-fn only_the_bot_s_own_turns_have_its_tools() -> io::Result<()> {
+fn only_the_bot_s_own_turns_have_its_tools_and_skills() -> io::Result<()> {
     let (root, chats, bot) = fixture()?;
+    let source = root.path().join("pdf");
+    fs::create_dir(&source)?;
+    fs::write(source.join("SKILL.md"), "")?;
+    let skill = ruca_workspace::skill_copy::read(&source)?;
+    chats.add_bot_skill(bot, "pdf", &skill)?;
     chats.save_bot_tool(bot, None, &web("notes", &[]))?;
     let sql = |sql: &str, params: &[&str]| {
         let params = rusqlite::params_from_iter(params);
@@ -149,7 +155,12 @@ fn only_the_bot_s_own_turns_have_its_tools() -> io::Result<()> {
         );
         session
     };
-    let has = |turn: Uuid| chats.turn_tools(turn).unwrap().len() == 1;
+    let has = |turn: Uuid| {
+        let given = chats.tools_of_turn(turn).unwrap();
+        let tools = chats.turn_tools(turn).unwrap();
+        assert_eq!(given.skills.is_some(), tools.len() == 1);
+        tools.len() == 1
+    };
 
     let home = chats.open_bot_thread(bot, "home")?;
     assert!(has(turn(home)));

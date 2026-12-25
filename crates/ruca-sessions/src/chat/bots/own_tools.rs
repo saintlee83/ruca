@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 pub(crate) mod launch;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const NAME: usize = 64;
 const TEXT: usize = 4096;
@@ -200,21 +200,30 @@ impl Chats {
         (gone == 1).then_some(()).ok_or_else(changed)
     }
 
-    /// The tools `turn` starts with. A task from another bot runs without what this bot's owner
-    /// gives it, and a look around only reads, also when its chat goes on before the owner picks
-    /// another permission mode.
-    pub(in crate::chat) fn turn_tools(&self, turn: Uuid) -> io::Result<Vec<Tool>> {
-        read(
-            &self.db,
-            "SELECT b.name,b.server FROM turns t JOIN bot_tools b ON b.bot=(
+    /// The bot whose own tools and skills `turn` starts with. A task from another bot runs without
+    /// what this bot's owner gives it, and a look around only reads, also when its chat goes on
+    /// before the owner picks another permission mode.
+    pub(super) fn lending_bot(&self, turn: Uuid) -> io::Result<Option<Uuid>> {
+        let bot = self.db.query_row(
+            "SELECT b.id FROM turns t JOIN bots b ON b.id=(
                 SELECT bot FROM bot_work WHERE chat=t.chat UNION ALL SELECT bot FROM bot_threads WHERE chat=t.chat
                 UNION ALL SELECT bot FROM bot_group_chats WHERE chat=t.chat)
              WHERE t.session=? AND NOT EXISTS(SELECT 1 FROM bot_handoffs h WHERE h.turn=t.number)
                 AND NOT EXISTS(SELECT 1 FROM bot_look_chats l JOIN chat_options o ON o.chat=l.chat
-                    WHERE l.chat=t.chat AND o.permission='ask')
-             ORDER BY b.rowid",
+                    WHERE l.chat=t.chat AND o.permission='ask')",
             [turn.to_string()],
-        )
+            |r| r.get::<_, String>(0),
+        );
+        bot.optional()
+            .map_err(db_err)?
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
+    }
+
+    /// The tools `turn` starts with.
+    pub(in crate::chat) fn turn_tools(&self, turn: Uuid) -> io::Result<Vec<Tool>> {
+        let bot = self.lending_bot(turn)?;
+        bot.map_or(Ok(vec![]), |bot| self.bot_tools(bot))
     }
 }
 
