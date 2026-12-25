@@ -160,9 +160,24 @@ fn a_file_opened_anyway_takes_no_edits_and_still_follows_the_disk() -> io::Resul
     fs::write(&file, b"next\0")?;
     h.state_mut().explorer.as_mut().unwrap().reload()?;
     assert!(active(&h).text.starts_with("next"));
+    // One that nobody wrote is not decoded again for a change elsewhere.
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    assert!(explorer.documents.last().unwrap().untouched(&explorer.root));
     // Once the editor can read it, it is a document like any other.
+    click_source(&mut h, "wide.txt");
+    h.run_steps(4);
     fs::write(&file, "plain")?;
     refresh(&mut h)?;
+    assert!(!active(&h).read_only);
+    // Undo does not bring back what was shown for the bytes that could not be read.
+    h.run_steps(90);
+    command(&mut h, Key::Z);
+    assert_eq!(active(&h).text, "plain");
+    assert!(source(&h, "wide.txt").has_focus());
+    // Asked for once more, the choice makes no readable file read-only.
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.documents.pop();
+    explorer.open_in_slot("wide.txt".into(), None, true)?;
     assert!(!active(&h).read_only);
     Ok(())
 }

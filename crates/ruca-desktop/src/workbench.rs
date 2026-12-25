@@ -3353,6 +3353,10 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 crate::text_menu::drawn(&output, markdown);
+                if doc.read_only {
+                    // Once the file can be edited, undo must not bring back what could not be read.
+                    output.state.clear_undoer();
+                }
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
