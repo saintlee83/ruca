@@ -571,6 +571,7 @@ impl Terminal {
                 self.conversation = false;
                 self.prompt = None;
             } else if agent && sure && self.prompt.is_none() {
+                self.typed_work(&line);
                 self.prompt = prompt_title::typed(&line);
             }
         }

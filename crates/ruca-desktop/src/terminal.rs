@@ -19,12 +19,14 @@ mod prompt_title;
 mod search;
 mod selection;
 mod session_title;
+mod work;
 use crate::terminal_session::{Attachment, Copied};
 use crate::theme;
 pub(crate) use claude_panel::open_regular;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use feel::Feel;
 pub(crate) use session_title::{clean as clean_title, home_folder};
+pub(crate) use work::{Work, tells_work};
 
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
 pub(crate) use links::{
@@ -82,6 +84,8 @@ pub struct Terminal {
     typed: session_title::Typed,
     /// Made from the conversation's first prompt sent here.
     prompt: Option<String>,
+    /// That prompt itself, until the window takes it to name an unnamed workspace after.
+    work: Option<Work>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -264,6 +268,7 @@ impl Terminal {
         self.argv = Some(argv.to_vec());
         self.conversation = !argv.is_empty();
         self.prompt = ruca_terminal::agents::prompt(argv).and_then(prompt_title::derive);
+        self.launched_for(argv);
     }
 
     /// The startup directory comes from the session record, independent of OSC 7 reports.
@@ -313,6 +318,7 @@ impl Terminal {
             conversation: false,
             typed: Default::default(),
             prompt: None,
+            work: None,
             argv: None,
             ended: false,
             working: false,
@@ -501,7 +507,9 @@ impl Terminal {
             bytes.push(3);
         }
         // Another program sent it: whoever reads further up here stays there.
-        self.type_in(&bytes)
+        let sent = self.type_in(&bytes);
+        self.work_is_not_the_user_s();
+        sent
     }
 
     /// The pane that requested a paste owns its image, including in a split.

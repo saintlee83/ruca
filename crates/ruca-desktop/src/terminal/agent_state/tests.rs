@@ -473,3 +473,42 @@ fn a_bell_and_the_end_of_its_turn_are_one_notification() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_first_prompt_counts_only_where_an_agent_that_was_started_here_reads_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let prompt = b"Fix the login page\r";
+    let own = Some(("Fix the login page".to_owned(), true));
+    let wrapped: Vec<_> = ["/bin/sh", "-c", "./setup\nexec \"$@\"", "sh", "claude"]
+        .map(Into::into)
+        .into();
+    // A shell's line, and one a setup script asked for, can be a password.
+    f.pane().note_input(prompt);
+    f.pane().title = "claude".into();
+    f.pane().note_input(prompt);
+    f.pane().started_with(&wrapped);
+    f.pane().note_input(prompt);
+    assert_eq!(f.pane().take_work(), None);
+    // The agent says that it runs by now.
+    f.pane().started_with(&wrapped);
+    f.says("idle");
+    f.pane().poll();
+    f.pane().note_input(b"/init\r");
+    f.pane().note_input(prompt);
+    f.pane().note_input(b"And the other page\r");
+    assert_eq!(f.pane().take_work(), own);
+    // One kept from an earlier run of Ruca is in the middle of its conversation.
+    f.pane().argv = None;
+    f.pane().prompt = None;
+    f.pane().note_input(prompt);
+    assert_eq!(f.pane().take_work(), None);
+    f.pane()
+        .started_with(&["claude", "--", "Fix the login page"].map(Into::into));
+    f.pane().note_input(b"And the other page\r");
+    assert_eq!(f.pane().take_work(), own);
+    f.pane().started_with(&["claude".into()]);
+    let _ = f.pane().type_from_cli("Fix the login page", true, false);
+    assert_eq!(f.pane().take_work(), own.map(|(text, _)| (text, false)));
+    Ok(())
+}

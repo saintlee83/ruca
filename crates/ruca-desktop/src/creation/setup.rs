@@ -55,6 +55,8 @@ pub(crate) fn setup_rows(ui: &mut egui::Ui, choice: &mut SetupChoice, review: bo
 pub(crate) struct Opening {
     pub chat: Option<Composer>,
     setup: Option<(String, bool)>,
+    /// What the agent is asked once the setup script before it in the same terminal is through.
+    prompt: Option<String>,
 }
 
 impl Opening {
@@ -64,12 +66,16 @@ impl Opening {
         agent: Option<&str>,
         mut argv: Vec<OsString>,
     ) -> (Self, Vec<OsString>, Option<String>) {
-        let mut opening = Self { chat, setup: None };
+        let mut opening = Self {
+            chat,
+            ..Self::default()
+        };
         let mut title = None;
         if let Some(choice) = setup.filter(|choice| choice.run) {
             if opening.chat.is_some() || (!choice.wait && agent.is_some()) {
                 opening.setup = Some((choice.script.clone(), choice.wait));
             } else {
+                opening.prompt = ruca_terminal::agents::prompt(&argv).map(str::to_owned);
                 argv = crate::after_setup(&choice.script, argv);
                 title = Some(agent.unwrap_or("Shell").to_owned());
             }
@@ -102,6 +108,10 @@ impl Opening {
         if let Some(chat) = self.chat {
             chat.open(app, ctx, target);
         } else {
+            if let Some(prompt) = self.prompt {
+                let path = target.workspace.path.clone();
+                app.workspace_naming.launched.push((path, prompt));
+            }
             let before = app.session_starts.len();
             // The dialog resolved the requested surface, including an
             // explicit terminal override of a chat-by-default agent.
@@ -135,6 +145,18 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    #[cfg(all(test, unix))]
+    pub(super) fn never_ready(target: Target) -> Self {
+        Self {
+            target,
+            composer: Composer::new(ruca_sessions::chat::Provider::Codex, false, String::new()),
+            ready: mpsc::channel().1,
+            session: None,
+            poll: None,
+            last: None,
+        }
+    }
+
     fn outcome(&mut self, ctx: &egui::Context, store: &ruca_sessions::Store) -> Option<bool> {
         if self.session.is_none() {
             self.session = Some(match self.ready.try_recv() {

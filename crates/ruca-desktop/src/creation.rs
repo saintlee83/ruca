@@ -2,6 +2,7 @@
 mod composer;
 pub(crate) mod file_drop;
 mod lookup;
+pub(crate) mod naming;
 pub(crate) use lookup::Lookup;
 pub(crate) use lookup::pull_number;
 mod setup;
@@ -87,6 +88,7 @@ impl Desktop {
             sparse,
             note,
             name,
+            made_up,
             existing,
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
@@ -156,6 +158,9 @@ impl Desktop {
                 use ruca_workspace::lineage::{Checkout, CreationSource};
                 if let Err(error) = Checkout::read(&target.path, &workspace.path).and_then(|pin| {
                     progress.created(pin.clone());
+                    if made_up {
+                        store.remember_made_up_name(&target, &workspace, &pin)?;
+                    }
                     store.record_workspace_creation(
                         &target,
                         &workspace,

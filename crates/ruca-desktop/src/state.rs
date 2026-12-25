@@ -218,6 +218,8 @@ pub struct Settings {
     pub jira_uppercase_key: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
+    /// Orca's Automatically rename branches and worktrees. Off, as it asks an agent once more.
+    pub workspace_auto_name: bool,
     /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
     /// branch such as `origin/main` fetches it and moves the local branch of that name up to it.
     pub refresh_local_base: bool,
@@ -566,6 +568,7 @@ impl Default for Settings {
             pull_as_draft: false,
             open_created_pull: false,
             staged_first: false,
+            workspace_auto_name: false,
             refresh_local_base: false,
             local_base_suggestion_dismissed: false,
             show_git_ignored: true,

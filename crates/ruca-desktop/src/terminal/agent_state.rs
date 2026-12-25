@@ -107,6 +107,11 @@ impl Terminal {
         self.reported.by_hand.is_some()
     }
 
+    /// Whether an agent that runs here has said anything yet.
+    pub(super) fn has_reported(&self) -> bool {
+        self.reported.on && self.reported.reports.current().is_some() || self.session.has_said()
+    }
+
     /// Orca's Agent needs input: whether its agent asked the user something since the last ask.
     pub fn asked(&mut self) -> bool {
         std::mem::take(&mut self.reported.asked)
