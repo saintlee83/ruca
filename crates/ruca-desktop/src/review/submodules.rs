@@ -155,11 +155,20 @@ impl Modules {
         })
     }
 
-    /// Whether a discard of several unstaged rows can take this one. The changes of a submodule
-    /// or a nested repository are its own to discard, and one among the paths would refuse them
-    /// all.
+    /// Why a discard cannot take this unstaged row, if so. The changes of a submodule or a nested
+    /// repository are its own to discard, and one among several paths would refuse them all.
+    pub(super) fn undiscardable(&self, entry: &Entry) -> Option<&'static str> {
+        if self.key(entry, ChangeView::Unstaged).is_some() {
+            Some("This is a submodule. Discard its changes in the submodule itself.")
+        } else if self.nested_in(entry).is_some() {
+            Some("This file is in a Git repository of its own. Discard its changes there.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn discardable(&self, entry: &Entry) -> bool {
-        self.key(entry, ChangeView::Unstaged).is_none() && self.nested_in(entry).is_none()
+        self.undiscardable(entry).is_none()
     }
 
     /// The discard of the rows that one can take, and the nested repositories it leaves alone.

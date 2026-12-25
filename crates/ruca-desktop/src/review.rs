@@ -2468,6 +2468,9 @@ impl Review {
                                 };
                                 // The row's own actions appear while the pointer or the keyboard is on it.
                                 let hot = crate::focus::within(ui, rect);
+                                let refused = Some(entry)
+                                    .filter(|e| hot && !staged_section && e.conflict.is_none())
+                                    .and_then(|e| self.submodules.undiscardable(e));
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
@@ -2552,13 +2555,13 @@ impl Review {
                                             request = Some(Op::Stage(vec![target.clone()]));
                                         }
                                         let label = format!("Discard {name}");
-                                        if controls::small_icon_button(
-                                            &mut actions,
-                                            Icon::Undo,
-                                            &label,
-                                        )
-                                        .clicked()
-                                        {
+                                        let discard = actions.add_enabled_ui(refused.is_none(), |ui| {
+                                            controls::small_icon_button(ui, Icon::Undo, &label)
+                                        }).inner;
+                                        if let Some(why) = refused {
+                                            ui.ctx().accesskit_node_builder(discard.id, |n| n.set_description(why));
+                                        }
+                                        if discard.clicked() {
                                             self.discarding = Some(Discard {
                                                 paths: vec![target],
                                                 ..Default::default()
@@ -2650,7 +2653,11 @@ impl Review {
                                         entry.path,
                                         crate::recipes::conflict_kind(code)
                                     ),
-                                    None => label.into_owned(),
+                                    // Also what shows over a button that is off.
+                                    None => refused.map_or_else(
+                                        || label.to_string(),
+                                        |why| format!("{label}\n{why}"),
+                                    ),
                                 };
                                 let held = ui.input(|i| i.modifiers);
                                 let response = response.on_hover_text(hover);
