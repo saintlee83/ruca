@@ -408,10 +408,7 @@ pub(super) fn add_worktree(
         }
         if stray_branch {
             // Git took its checkout back but not the branch, which would refuse the next try.
-            // Only while the branch is still where it was made.
-            let _ = git(&project.path)
-                .args(["update-ref", "-d", &format!("refs/heads/{branch}"), head])
-                .output();
+            drop_branch(project, branch, head);
         }
         return Err(error);
     }
@@ -425,4 +422,27 @@ pub(super) fn add_worktree(
         plan.record(&crate::Store::new(profile.to_owned()), project,&workspace,root).map_err(|e|io::Error::other(format!("Git created branch {branch} at {}, but its parent was not recorded: {e}. Inspect this existing checkout and confirm its parent with worktree set-parent.",workspace.path.display())))?;
     }
     Ok(workspace)
+}
+
+/// Deletes a branch just made at `head`, unless it moved or another checkout is on it by now.
+/// Whether it is gone.
+fn drop_branch(project: &Project, branch: &str, head: &str) -> bool {
+    let name = format!("refs/heads/{branch}");
+    let run = |args: &[&str]| checked(git(&project.path).args(args).output()?);
+    run(&["for-each-ref", "--format=%(worktreepath)", &name])
+        .is_ok_and(|used| used.trim_ascii().is_empty())
+        && run(&["update-ref", "-d", &name, head]).is_ok()
+}
+
+/// Removes a worktree that [`add_worktree`] just made, and its branch unless that was there
+/// before. Whether the branch it made had to stay.
+pub(super) fn take_back(project: &Project, made: &Workspace, existing: bool) -> io::Result<bool> {
+    checked(
+        git(&project.path)
+            .args(["worktree", "remove", "--force", "--"])
+            .arg(&made.path)
+            .output()?,
+    )?;
+    let made = made.branch.as_ref().zip(made.head.as_ref());
+    Ok(!existing && made.is_some_and(|(branch, head)| !drop_branch(project, branch, head)))
 }

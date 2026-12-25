@@ -183,9 +183,27 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
     );
     let fresh = start_pty(&root)?;
     assert_eq!(
-        peer.call(method, strict).await?["result"],
+        peer.call(method, strict.clone()).await?["result"],
         json!({"handle":fresh.0.id()})
     );
+    // One that runs there and cannot be read hides no other, but nothing is certain with it.
+    let damaged = start_pty(&root)?;
+    let db = rusqlite::Connection::open(
+        home.join("sessions")
+            .join(damaged.0.id().to_string())
+            .join("session.sqlite3"),
+    )?;
+    db.execute_batch("ALTER TABLE session RENAME COLUMN state TO lost")?;
+    let list = peer.call("terminal.list", json!({})).await?;
+    let active = peer.call(method, json!({})).await?;
+    let certain = peer.call(method, strict).await?;
+    // Its own worker has to write there to end.
+    db.execute_batch("ALTER TABLE session RENAME COLUMN lost TO state")?;
+    let shown = list["result"]["terminals"].to_string();
+    assert!(shown.contains(&fresh.0.id().to_string()), "{list}");
+    assert!(!shown.contains(&damaged.0.id().to_string()), "{list}");
+    assert_eq!(active["result"], json!({"handle":fresh.0.id()}));
+    assert!(certain.get("error").is_some(), "{certain}");
     Ok(())
 }
 

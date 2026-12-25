@@ -101,6 +101,13 @@ fn general_settings_a_narrow_window_keeps_the_folder_picker_and_app_controls_rea
     h.get_by_label("Folder per project").click();
     h.run_steps(2);
     assert_ne!(before, h.state().settings.folder_per_project);
+    // Only a folder inside each project has no use for it.
+    for (typed, off) in [("~/worktrees", false), (".ruca/worktrees", true)] {
+        h.state_mut().settings.workspace_directory = typed.into();
+        h.run_steps(2);
+        let switch = h.get_by_label("Folder per project");
+        assert_eq!(switch.accesskit_node().is_disabled(), off, "{typed}");
+    }
     choose(&mut h, "terminal command", "Open in apps");
     assert!(h.state().settings_sub.is_none());
     let add = h.get_by_label("Add app").rect();

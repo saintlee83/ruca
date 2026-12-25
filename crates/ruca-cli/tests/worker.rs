@@ -147,7 +147,7 @@ fn worker_and_owner_share_declared_settings_and_keep_private_data_separate() {
     );
     manifest["contributes"]["settings"][0]["default"] = json!("last");
     fs::write(&manifest_path, manifest.to_string()).unwrap();
-    result(run(&["install", "--path", pkg.to_str().unwrap()]));
+    update(&profile, &pkg);
     assert_eq!(result(run(&["setting", "counter", "count"])), 2);
     assert_eq!(
         result(run(&["setting", "counter", "count", "--reset"])),
@@ -167,7 +167,7 @@ fn worker_and_owner_share_declared_settings_and_keep_private_data_separate() {
     assert!(run(&["run", "counter", "read"]).status.success());
     manifest["contributes"]["settings"] = json!([]);
     fs::write(&manifest_path, manifest.to_string()).unwrap();
-    result(run(&["install", "--path", pkg.to_str().unwrap()]));
+    update(&profile, &pkg);
     assert!(!run(&["run", "counter", "read"]).status.success());
     result(run(&["remove", "counter"]));
     let db = rusqlite::Connection::open(profile.join("plugin-workers.sqlite3")).unwrap();
@@ -216,7 +216,7 @@ fn installed_workers_use_the_snapshot_and_commit_only_successful_private_storage
             .success()
     );
     write_plugin(&pkg, json!([]));
-    result(worker(&["install", "--path", pkg.to_str().unwrap()]));
+    update(&profile, &pkg);
     let denied = worker(&["run", "counter", "read"]);
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("Missing capability"));
@@ -331,16 +331,7 @@ fn worktree_creation_dispatches_to_capability_scoped_installed_workers() {
     assert_eq!(read(), tree.to_str().unwrap());
 
     write_plugin(&pkg, json!([{"kind":"storage:own"}]));
-    result(call(
-        &profile,
-        &[
-            "plugin",
-            "worker",
-            "install",
-            "--path",
-            pkg.to_str().unwrap(),
-        ],
-    ));
+    update(&profile, &pkg);
     create("no-workspace-capability");
     assert_eq!(read(), tree.to_str().unwrap());
 }
@@ -425,11 +416,18 @@ fn package_snapshots_resolve_static_cycles_directory_indexes_and_dynamic_imports
     ] {
         assert!(!run(forbidden).status.success(), "{forbidden}");
     }
-    assert_ne!(result(install())["snapshotId"], id);
+    let changed = install();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("ruca plugin refresh counter"));
+    assert_eq!(
+        result(run("../lazy.mjs"))["value"],
+        json!([2, "from snapshot", 3])
+    );
+    assert_ne!(update(&profile, &pkg)["snapshotId"], id);
     fs::remove_dir_all(&pkg).unwrap();
     assert_eq!(
         result(run("../lazy.mjs"))["value"],
-        json!([3, "replacement", 3])
+        json!([3, "replacement", 4])
     );
 }
 
@@ -483,7 +481,7 @@ fn failed_static_resolution_and_limits_leave_the_previous_bundle_installed() {
         "preserved"
     );
     fs::remove_file(pkg.join("127.mjs")).unwrap();
-    result(install()); // Installation compiles the static graph without executing its top level.
+    update(&profile, &pkg); // Installation compiles the static graph without executing its top level.
     assert!(
         !worker(&profile, &["run", "counter", "read"])
             .status
@@ -567,10 +565,7 @@ fn original_single_file_database_runs_offline_and_upgrades_without_losing_storag
         "export const load=orca=>orca.storage.get('path')",
     )
     .unwrap();
-    result(worker(
-        &profile,
-        &["install", "--path", pkg.to_str().unwrap()],
-    ));
+    update(&profile, &pkg);
     assert_eq!(result(read())["value"], "legacy state");
     db.execute(
         "UPDATE worker_packages SET dependencies='{}' WHERE worker_id='counter'",
@@ -580,6 +575,15 @@ fn original_single_file_database_runs_offline_and_upgrades_without_losing_storag
     let damaged = read();
     assert!(!damaged.status.success());
     assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
+    update(&profile, &pkg);
+    assert_eq!(result(read())["value"], "legacy state");
+    db.execute("UPDATE workers SET manifest='{' WHERE id='counter'", [])
+        .unwrap();
+    let refused = worker(&profile, &["install", "--path", pkg.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("ruca plugin refresh counter"));
+    update(&profile, &pkg);
+    assert_eq!(result(read())["value"], "legacy state");
     result(worker(&profile, &["remove", "counter"]));
     assert_eq!(
         db.query_row("SELECT count(*) FROM worker_packages", [], |r| r
@@ -640,6 +644,13 @@ fn lifecycle(profile: &Path, args: &[&str]) -> Value {
         String::from_utf8_lossy(&out.stderr)
     );
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["plugin"].clone()
+}
+
+/// Takes in the changed code of a worker that is on, as its owner does after a review.
+fn update(profile: &Path, pkg: &Path) -> Value {
+    let next = lifecycle(profile, &["inspect", pkg.to_str().unwrap()]);
+    let approval = next["approvalFingerprint"].as_str().unwrap();
+    lifecycle(profile, &["refresh", "counter", "--approve", approval])
 }
 
 #[test]

@@ -64,7 +64,7 @@ ruca git unstage -- README.md
 ruca git commit -m 'Handle an empty array'
 ```
 
-Paths are relative to the worktree root and both square brackets and asterisks are treated as part of file names. When selecting a different registration path, specify `--worktree <path>`. Commits use the Git hooks and signing settings of the current index and repository. Multi-line messages are passed using `-F <file>` or `-F -`.
+Paths are relative to the worktree root and both square brackets and asterisks are treated as part of file names. `commit-diff` compares a merge with its first parent. When selecting a different registration path, specify `--worktree <path>`. Commits use the Git hooks and signing settings of the current index and repository. Multi-line messages are passed using `-F <file>` or `-F -`.
 
 `ruca git fetch`, `pull --ff-only`, `push` use remote repositories registered in the system. `fork-sync --expected-upstream OWNER/REPO` checks out the source and fast-forwards the default branch of a fork. `remote-commit-url` and `remote-file-url` generate shared links for GitHub·GitLab·Bitbucket. `ruca agent version <agent>` queries the version of the installed launcher.
 
@@ -374,7 +374,7 @@ ruca plugin worker list
 ruca plugin worker remove hello-orca
 ```
 
-Installation verifies v2 `orca-plugin.json`'s `execution: trusted-worker` and saves the UTF-8 `.js`·`.mjs` module inside the package to the profile. The result's `snapshotId` is a serialized manifest along with SHA-256 identifiers for the module path and content. Even if the original folder is moved or modified, the installed version is used during execution. Changes are applied upon reinstallation at the same path, and saved key-value pairs are preserved. A single-file worker installed from a previous version can be executed immediately. The `snapshotId` of this worker is issued upon reinstallation.
+Installation verifies v2 `orca-plugin.json`'s `execution: trusted-worker` and saves the UTF-8 `.js`·`.mjs` module inside the package to the profile. The result's `snapshotId` is a serialized manifest along with SHA-256 identifiers for the module path and content. Even if the original folder is moved or modified, the installed version is used during execution. Installing again from the same path takes in changes while the worker is disabled. While it is enabled, changed code is refused: review it, then run `ruca plugin refresh <worker-key> --approve <approvalFingerprint>`. Saved key-value pairs are preserved. A single-file worker installed from a previous version can be executed immediately. The `snapshotId` of this worker is issued when it is refreshed.
 
 Static `import`·`export … from` and dynamic `import()` are connected only within the package using relative paths from the current module's `./` or `../`. If no extension is specified, they are searched in the order of `.js`, `.mjs`, `/index.js`, `/index.mjs`. When installing, QuickJS compiles the static dependencies of the entry point. Modules loaded dynamically are compiled the first time they are used. TypeScript source files to be deployed must be pre-converted to JavaScript. Hidden items and `node_modules` are excluded from collection, and symbolic links are not allowed in the package root or collection target. Modules are limited to a maximum of 128, 1 MiB per file, and a total of 4 MiB. Directory traversal is limited to 24 levels and 2,048 items.
 

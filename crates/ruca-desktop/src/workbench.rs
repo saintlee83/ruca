@@ -60,7 +60,7 @@ pub(crate) use terminal_launch::LaunchTarget;
 /// The largest file the editor colors.
 pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
-mod picture;
+pub(crate) mod picture;
 
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
@@ -2063,6 +2063,11 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        // The explorer undoes file changes while nothing else has the keyboard, so it must not
+        // take over from a text or a drawing that was clicked since.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.tree_keys = false;
+        }
         if self.session_drop(ui, &path, index) {
             return;
         }
@@ -2404,8 +2409,12 @@ impl Desktop {
                     .conflict_reviews
                     .entry(path.clone())
                     .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
-                if let Some(file) = review.show(ui) {
-                    self.next = Some(Navigation::File(file));
+                match review.show(ui, &self.store, self.review.file_generation) {
+                    Some(crate::conflicts::Ask::Open(file)) => {
+                        self.next = Some(Navigation::File(file))
+                    }
+                    Some(crate::conflicts::Ask::Changed) => self.review.invalidate(),
+                    None => {}
                 }
             }
             Some(Tab::Graph) => {
@@ -2892,9 +2901,14 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                    if doc.dirty() {
+                    let state = if doc.read_only {
+                        Some("Read-only")
+                    } else {
+                        doc.dirty().then_some("Unsaved")
+                    };
+                    if let Some(state) = state {
                         ui.add(
-                            Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
+                            Label::new(RichText::new(state).size(12.0).color(p.foreground))
                                 .selectable(false),
                         );
                     }
@@ -3142,6 +3156,9 @@ impl Desktop {
                         None => find.step(&now, step == Some(Step::Next)),
                     };
                 }
+                Some(Step::Replace | Step::ReplaceAll) if doc.read_only => {
+                    crate::toast::info(ui.ctx(), "This file is read-only: it was opened anyway.");
+                }
                 Some(Step::Replace) => {
                     reveal = find.replace(&mut doc.text);
                     edited = true;
@@ -3311,9 +3328,10 @@ impl Desktop {
                 let marks = ui.painter().add(egui::Shape::Noop);
 
                 // Keep the hit target registered in both groups so the very first
-                // press can place the caret. Only the front document can mutate.
+                // press can place the caret. Only the front document can mutate, and not
+                // one opened anyway: its edits could never be saved.
                 let mut background;
-                let text: &mut dyn egui::TextBuffer = if focused {
+                let text: &mut dyn egui::TextBuffer = if focused && !doc.read_only {
                     &mut doc.text
                 } else {
                     background = doc.text.as_str();
@@ -3344,6 +3362,10 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 crate::text_menu::drawn(&output, markdown);
+                if doc.read_only {
+                    // Once the file can be edited, undo must not bring back what could not be read.
+                    output.state.clear_undoer();
+                }
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
@@ -3723,6 +3745,7 @@ impl Desktop {
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let queued = self.queued_tab_switch.take();
+        let undoing = std::mem::take(&mut self.app_menu.typed);
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3751,6 +3774,9 @@ impl Desktop {
         if let Some(switch) = queued
             && switch.resume(self, ctx)
         {
+            return;
+        }
+        if undoing {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -3916,27 +3942,7 @@ impl Desktop {
     /// Command with plus, minus or zero sizes a focused picture, terminal
     /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
-        let command = egui::Modifiers::COMMAND;
-        let step = ctx.input_mut(|i| {
-            // egui lets Shift and Alt pass when matching; with them these are other keys.
-            if i.modifiers.alt {
-                return None;
-            }
-            let shift = i.modifiers.shift;
-            if i.consume_key(command, egui::Key::Plus)
-                || i.consume_key(command, egui::Key::Equals)
-                || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
-            {
-                Some(1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Minus) {
-                Some(-1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Num0) {
-                Some(0.0)
-            } else {
-                None
-            }
-        });
-        let Some(step) = step else {
+        let Some(step) = picture::zoom_step(ctx) else {
             return;
         };
         let terminal = self.terminal_has_keyboard();

@@ -248,9 +248,8 @@ impl Desktop {
                 ui,
                 "Root directory where workspace folders are created. Use a relative path (e.g. .ruca/worktrees) for a per-project location, or an absolute path for one shared folder.",
             );
-            let relative = std::path::Path::new(self.settings.workspace_directory.trim())
-                .is_relative()
-                && !self.settings.workspace_directory.trim().is_empty();
+            let folder = crate::provision::expand_home(&self.settings.workspace_directory);
+            let relative = folder.is_relative() && !folder.as_os_str().is_empty();
             ui.add_enabled_ui(!relative, |ui| {
                 controls::switch_row(
                     ui,

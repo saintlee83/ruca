@@ -39,12 +39,7 @@ pub enum GitInspect<'a> {
         skip: u32,
         path: Option<&'a Path>,
     },
-    /// The commits of every branch and tag as `git log --graph` draws them: the drawing, then
-    /// the commit, its date, the names that point at it, and its author and subject, with a
-    /// tab between each. A line that only joins lanes holds the drawing alone.
-    Graph {
-        limit: u16,
-    },
+    /// A merge is compared with its first parent.
     CommitDiff {
         commit: &'a str,
         path: Option<&'a Path>,
@@ -89,25 +84,25 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                 .arg(format!("--skip={skip}"));
             path
         }
-        GitInspect::Graph { limit } => {
-            if !(1..=1000).contains(&limit) {
-                return Err(invalid("Choose a history limit of 1 to 1000 commits"));
-            }
-            cmd.args(["log", "--no-show-signature", "--graph", "--date-order"])
-                .arg("--format=%H%x09%aI%x09%D%x09%an %s")
-                .arg(format!("--max-count={limit}"))
-                .args(["--branches", "--remotes", "--tags", "HEAD"]);
-            None
-        }
         GitInspect::CommitDiff { commit, path } => {
             let commit = pinned_commit(worktree, commit)?;
             cmd.args([
+                // The user's own settings must not hide what a merge or a first commit brought.
+                "-c",
+                "log.diffMerges=separate",
                 "show",
+                "--root",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-show-signature",
                 "--format=fuller",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                // A merge without conflicts would show nothing: compare it with its first parent.
+                "-m",
+                "--first-parent",
                 "--patch",
+                "--full-index",
             ])
             .arg(format!("{commit}^{{commit}}"));
             path
@@ -238,14 +233,36 @@ pub enum SequenceOperation {
 }
 
 pub enum BranchAction<'a> {
-    Create { name: &'a str, start: &'a str },
-    Switch { name: &'a str },
-    Detach { commit: &'a str },
-    FastForward { commit: &'a str },
-    CherryPick { commit: &'a str },
-    Revert { commit: &'a str },
-    Merge { commit: &'a str },
-    Rebase { base: &'a str },
+    Create {
+        name: &'a str,
+        start: &'a str,
+    },
+    /// A new branch the checkout moves to. Git makes none when it refuses the move.
+    CreateAndSwitch {
+        name: &'a str,
+        start: &'a str,
+    },
+    Switch {
+        name: &'a str,
+    },
+    Detach {
+        commit: &'a str,
+    },
+    FastForward {
+        commit: &'a str,
+    },
+    CherryPick {
+        commit: &'a str,
+    },
+    Revert {
+        commit: &'a str,
+    },
+    Merge {
+        commit: &'a str,
+    },
+    Rebase {
+        base: &'a str,
+    },
     Continue(SequenceOperation),
     Abort(SequenceOperation),
 }
@@ -287,19 +304,18 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
     match action {
-        BranchAction::Create { name, start } => {
+        BranchAction::Create { name, start } | BranchAction::CreateAndSwitch { name, start } => {
             git::check_branch(worktree, name)?;
             if name == "@" || name.contains(char::is_whitespace) {
                 return Err(invalid("Expected a valid new branch name"));
             }
             let start = pinned_object(worktree, start, "object")?;
-            cmd.args([
-                "branch",
-                "--no-track",
-                "--",
-                name,
-                &format!("{start}^{{commit}}"),
-            ]);
+            let start = format!("{start}^{{commit}}");
+            if matches!(action, BranchAction::CreateAndSwitch { .. }) {
+                cmd.args(["switch", "--no-track", "--create", name, &start]);
+            } else {
+                cmd.args(["branch", "--no-track", "--", name, &start]);
+            }
             result_ref = format!("refs/heads/{name}");
         }
         BranchAction::Switch { name } => {

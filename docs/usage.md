@@ -24,7 +24,9 @@ When you reopen Ruca, it checks the previous window bounds against the connected
 
 macOS shows the application, **Edit**, **View**, **Window** and **Help** menus in its menu bar. On Linux and Windows the same entries are in Ruca's window: choose **Application menu** (…) at the left end of the title row, above the app rail. **File** holds Settings, Restart and Exit there, and **Help** holds **About Ruca** with the running version. **About Ruca** opens **Settings → General**. An entry that has a shortcut shows the current one from **Settings → Shortcuts**.
 
-With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
+With the keyboard, press Tab until the button has the focus, then Enter. The up and down arrows move between entries, the right arrow opens a submenu, the left arrow goes back, Enter chooses and Escape closes the menu. Opened with the mouse, **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All** act on the field, terminal or file list that had the keyboard before.
+
+**Undo** and **Redo** in **Edit** act on the text field, file or message that has the keyboard, and on a drawing over a web page. In the explorer, **Undo** takes back the last rename, move or deletion, and there is no **Redo**. In a terminal both are disabled. On Linux and Windows, Ctrl+Z goes to the program there.
 
 ### Desktop recovery
 
@@ -165,6 +167,8 @@ Use **Settings → Input & Editing → Diffs** to select a layout and set word w
 
 **Source control** handles staging, commits, branches, merges, rebases and remote operations. When a merge or rebase stops, resolve individual files, then continue or abort. In **Changes**, click a file to preview the diff, double-click to keep its tab, or Alt-click to open it in the other group. Command/Ctrl and Shift still select multiple editable rows. Use F7 and Shift+F7 to step through changes. You can mark files Viewed and attach notes to a line or range.
 
+A changed picture shows its original and modified versions, also in a commit opened from **History** or **Git Graph**. Point at a picture and choose **Expand image**, or reach the button with Tab, to see that version large. Click or use Command/Ctrl with plus, minus or zero to zoom, drag to pan, and press Escape to close. In a pull request's **Files**, pictures appear when both the pull request and its base branch are on this computer. Ruca does not download them: fetch both with Git and refresh, or open the files on GitHub. A partial clone leaves out file contents, so its pictures can stay missing after a fetch.
+
 In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose **All changes** to compare the branch with its base. For a GitHub.com origin, open a pull request to see its diff, checks, reviews, and line comments. In **Source Control**, **Create PR** opens the form for a new pull request. If the branch has commits that are not on GitHub, the button is **Push & Create PR** and pushes to origin first. Uncommitted changes are not included. A branch that is behind its upstream has to be pulled first. **New pull request** in the list of pull requests offers the branch as it is on GitHub. Both require write access.
 
 With write access, a pull request's page can also merge, squash or rebase it, close and reopen it, mark a draft ready, and change reviewers and labels. You can comment on lines, reply and resolve threads there. Ruca asks before it merges, and asks again if the pull request changed.
@@ -267,7 +271,7 @@ In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest messag
 
 ### Project settings
 
-Save sparse checkout presets in the project settings to use them in **Create workspace**. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+Save sparse checkout presets in the project settings to use them in **Create workspace**. If Git cannot apply the preset, Ruca removes the new worktree again, and its new branch unless that changed or is in use by then, and says why. Ruca also saves changed project settings when you leave the page. If something is refused, open the page again to correct it. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 

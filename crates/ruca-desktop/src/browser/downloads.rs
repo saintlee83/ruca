@@ -438,11 +438,9 @@ impl List {
                                                 });
                                             }
                                             if ui.button("Open").clicked() {
-                                                present(
-                                                    ui,
-                                                    &row.path,
-                                                    crate::open_with_default_app,
-                                                );
+                                                present(ui, &row.path, |path| {
+                                                    crate::open_with_default_app(ui.ctx(), path)
+                                                });
                                             }
                                         }
                                         ui.with_layout(Layout::top_down(Align::Min), |ui| {

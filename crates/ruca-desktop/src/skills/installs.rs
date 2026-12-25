@@ -364,7 +364,7 @@ fn state(ui: &mut Ui, dest: &Path, held: Held, name: Option<&String>) {
             );
         }
         if held != Held::Missing && ui.small_button("Reveal").clicked() {
-            crate::open_with_default_app(dest);
+            crate::open_with_default_app(ui.ctx(), dest);
         }
         ui.add(
             egui::Label::new(

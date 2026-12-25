@@ -15,8 +15,9 @@ use crate::theme::{self, Palette};
 pub(crate) use base_ref::Selection;
 use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
+pub(crate) use recovery::clean;
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Revision, Scope};
+use ruca_workspace::comparison::{self, Revision, Scope, history};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
@@ -470,9 +471,9 @@ impl SwitchTo {
         let name = self.name();
         let mut done = format!("Switched to {name}.");
         match self {
-            Self::Local(_) => {}
+            Self::Local(_) => change_branch(path, BranchAction::Switch { name })?,
             Self::Track(_, start) => {
-                change_branch(path, BranchAction::Create { name, start })?;
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
             Self::New(_) => {
                 let head = GitInspect::History {
@@ -482,11 +483,11 @@ impl SwitchTo {
                 };
                 let log = inspect_git(path, head)?;
                 let start = log.text.split(' ').next().unwrap_or_default();
-                change_branch(path, BranchAction::Create { name, start })?;
                 done = format!("Created {name}.");
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
-        }
-        change_branch(path, BranchAction::Switch { name }).map(|_| done)
+        };
+        Ok(done)
     }
 }
 
@@ -595,6 +596,16 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+    /// Untracked repositories, which Git names without the files in them.
+    nested: Vec<String>,
+}
+
+/// What a discard is asked about.
+#[derive(Default)]
+struct Discard {
+    paths: Vec<PathBuf>,
+    /// Other repositories among the files, which stay as they are.
+    kept: std::collections::BTreeSet<String>,
 }
 
 /// Lines added and deleted, by path and whether staged.
@@ -646,20 +657,11 @@ impl Review {
         if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
             self.commits_for = Some(wanted);
             let path = worktree.to_owned();
-            self.commits_job = Some(Job::start(ui.ctx(), move || {
-                let log = GitInspect::History {
-                    limit: 30,
-                    skip: 0,
-                    path: None,
-                };
-                inspect_git(&path, log).map(|out| out.text)
-            }));
+            self.commits_job = Some(Job::start(ui.ctx(), move || history::recent(&path, 30)));
         }
         if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
             self.commits_job = None;
-            self.commits = result
-                .map(|text| crate::history::log_lines(&text))
-                .unwrap_or_default();
+            self.commits = result.unwrap_or_default();
         }
         let folded = self.folded.contains("Commits");
         let label = format!("Commits, {}", self.commits.len());
@@ -704,11 +706,7 @@ impl Review {
         let shown: Vec<_> = self
             .commits
             .iter()
-            .filter(|(id, _, summary)| {
-                wanted.is_empty()
-                    || summary.to_lowercase().contains(&wanted)
-                    || id.starts_with(&wanted)
-            })
+            .filter(|row| crate::history::matches(row, &wanted))
             .collect();
         if self.commits_job.is_some() && self.commits.is_empty() {
             ui.label(egui::RichText::new("Loading commits…").size(12.0).weak());
@@ -718,8 +716,10 @@ impl Review {
             ui.label(egui::RichText::new("No matching commits").size(12.0).weak());
         }
         let mut asked = None;
-        for (id, day, summary) in shown {
-            let short = &id[..id.len().min(8)];
+        for row in shown {
+            let (id, subject) = (&row.id, &row.subject);
+            let (short, day) = (&id[..8], row.date.get(..10).unwrap_or(&row.date));
+            let summary = format!("{} {subject}", row.author);
             let (rect, response) =
                 controls::row(ui, 24.0, false, true, fill, &format!("{short} {summary}"));
             let middle = rect.center().y;
@@ -735,7 +735,7 @@ impl Review {
                 ui,
                 pos2(rect.left() + 16.0 + used, middle),
                 rect.width() - used - 24.0,
-                summary,
+                &summary,
                 theme::sans(12.5),
                 p.foreground,
             );
@@ -745,12 +745,12 @@ impl Review {
                     ui.close();
                 }
                 if ui.button("Copy commit message").clicked() {
-                    crate::toast::copy(ui.ctx(), summary.clone(), "commit message");
+                    crate::toast::copy(ui.ctx(), subject.clone(), "commit message");
                     ui.close();
                 }
                 if ui.button("Explain changes").clicked() {
                     asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
-                        id, summary,
+                        id, subject,
                     )));
                     ui.close();
                 }
@@ -890,6 +890,11 @@ fn parse_status(text: &str) -> Status {
         } else {
             None
         };
+        if index == '?'
+            && let Some(folder) = path.strip_suffix('/')
+        {
+            status.nested.push(folder.to_owned());
+        }
         if !comparison::file::valid_path(path) {
             continue;
         }
@@ -1008,8 +1013,8 @@ pub struct Review {
     picked_anchor: Option<(String, ChangeView)>,
     /// Orca's Commits section: the commits read, the read in flight and what it was for,
     /// and the filter typed.
-    commits: Vec<(String, String, String)>,
-    commits_job: Option<Job<String>>,
+    commits: Vec<history::Row>,
+    commits_job: Option<Job<Vec<history::Row>>>,
     commits_for: Option<(PathBuf, u64)>,
     commit_filter: String,
     /// Orca's branch search in the branch picker.
@@ -1018,8 +1023,8 @@ pub struct Review {
     abort_armed: Option<std::time::Instant>,
     /// Orca's Filter files.
     filter: String,
-    /// Paths waiting for the user to confirm a discard.
-    discarding: Option<Vec<PathBuf>>,
+    /// A discard waiting for the user to confirm it.
+    discarding: Option<Discard>,
     /// The local branches, read when the branch menu opens.
     branches: Option<Job<Vec<Branch>>>,
     branch_list: Result<Vec<Branch>, String>,
@@ -1241,6 +1246,25 @@ impl Review {
         }
     }
 
+    /// The notes being written on the changes, by worktree.
+    pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
+        let shown = self.worktree.as_ref().zip(self.patch.as_ref());
+        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
+        (self.noted.iter().chain(shown))
+            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+    }
+
+    /// Drops what is kept of a worktree that is gone.
+    pub(crate) fn forget(&mut self, worktree: &Path) {
+        self.notes.remove(worktree);
+        self.noted.remove(worktree);
+        self.comparisons.remove(worktree);
+        // Leaving it would keep the note on it once more.
+        if self.worktree.as_deref() == Some(worktree) {
+            self.patch = None;
+        }
+    }
+
     /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
     /// to send them, in place of its pull requests or history.
     pub fn reveal_notes(&mut self, worktree: &Path) -> bool {
@@ -1347,9 +1371,20 @@ impl Review {
         self.actions.start(context, job);
     }
 
+    /// Lets a conflict that is being settled in any repository end when the window closes.
+    pub(crate) fn finish_resolving(&self) {
+        self.actions.finish_resolving();
+        self.parked
+            .values()
+            .for_each(recovery::Actions::finish_resolving);
+        self.sections
+            .values()
+            .for_each(|section| section.finish_resolving());
+    }
+
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(paths) = &self.discarding else {
+        let Some(Discard { paths, kept }) = &self.discarding else {
             return;
         };
         let p = theme::palette(ctx);
@@ -1377,6 +1412,17 @@ impl Review {
                     .size(13.0)
                     .color(p.muted_foreground),
                 );
+                if !kept.is_empty() {
+                    let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
+                    let more = format!("{} more", kept.len() - names.len());
+                    if kept.len() > names.len() {
+                        names.push(&more);
+                    }
+                    ui.label(format!(
+                        "Left as they are, because they are Git repositories of their own: {}.",
+                        names.join(", ")
+                    ));
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
@@ -1389,7 +1435,7 @@ impl Review {
                     },
                 );
             });
-        if confirmed && let Some(paths) = self.discarding.take() {
+        if confirmed && let Some(Discard { paths, .. }) = self.discarding.take() {
             self.start(ctx, target, store, Op::Discard(paths));
         } else if modal.should_close() {
             self.discarding = None;
@@ -2242,12 +2288,14 @@ impl Review {
                                     })));
                                 }
                                 // Orca's Discard all, asked first.
-                                let discards = || entries.iter().filter(|e| self.submodules.discardable(e));
-                                if discards().next().is_some()
+                                if entries.iter().any(|e| self.submodules.discardable(e))
                                     && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
                                         .clicked()
                                 {
-                                    self.discarding = Some(discards().flat_map(Entry::paths).collect());
+                                    let mut discard = self.submodules.discard(entries.iter());
+                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    discard.kept.extend(status.nested.iter().filter(named).cloned());
+                                    self.discarding = Some(discard);
                                 }
                             }
                             if folded {
@@ -2280,11 +2328,13 @@ impl Review {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
                                                 request = Some(Op::StageAll(Some(inside)));
                                             }
-                                            let discards = || rows().filter(|e| self.submodules.discardable(e));
-                                            if discards().next().is_some()
+                                            if rows().any(|e| self.submodules.discardable(e))
                                                 && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
                                             {
-                                                self.discarding = Some(discards().flat_map(Entry::paths).collect());
+                                                let mut discard = self.submodules.discard(rows());
+                                                let within = |name: &&String| name.starts_with(&within);
+                                                discard.kept.extend(status.nested.iter().filter(within).cloned());
+                                                self.discarding = Some(discard);
                                             }
                                         }
                                     }
@@ -2421,7 +2471,10 @@ impl Review {
                                         )
                                         .clicked()
                                         {
-                                            self.discarding = Some(vec![target]);
+                                            self.discarding = Some(Discard {
+                                                paths: vec![target],
+                                                ..Default::default()
+                                            });
                                         }
                                     }
                                 }
@@ -2634,8 +2687,8 @@ impl Review {
         self.discard_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
-            let body = "Every review note of this worktree goes away.";
-            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+            let count = self.notes.get(worktree).map_or(0, Vec::len);
+            match ask_to_clear(ui.ctx(), count, None) {
                 Some(controls::Answer::Confirm { .. }) => {
                     self.clearing_notes = false;
                     self.notes.remove(worktree);
@@ -3118,8 +3171,19 @@ impl Review {
                     if controls::ghost_button(ui, true, "Send to new agent").clicked() {
                         sent = Some(Ask::ReviewAgent(batch()));
                     }
+                    let clearing = ui.id().with(("clearing-notes", worktree));
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
-                        notes.retain(|note| !belongs(note));
+                        ui.data_mut(|d| d.insert_temp(clearing, true));
+                    }
+                    if ui.data(|d| d.get_temp::<bool>(clearing)).is_some() {
+                        let count = notes.iter().filter(|n| belongs(n)).count();
+                        let file = target.map(|target| &*target.path);
+                        if let Some(answer) = ask_to_clear(ui.ctx(), count, file) {
+                            ui.data_mut(|d| d.remove::<bool>(clearing));
+                            if answer != controls::Answer::Cancel {
+                                notes.retain(|note| !belongs(note));
+                            }
+                        }
                     }
                 });
             });
@@ -3128,6 +3192,16 @@ impl Review {
         }
         sent
     }
+}
+
+/// Orca's question before Clear Notes, asked every time: nothing brings the notes back.
+fn ask_to_clear(ctx: &egui::Context, count: usize, file: Option<&str>) -> Option<controls::Answer> {
+    let notes = if count == 1 { "note" } else { "notes" };
+    let place = file.map_or("this workspace", |path| {
+        path.rsplit('/').next().unwrap_or(path)
+    });
+    let body = format!("Clear {count} {notes} from {place}?");
+    controls::confirm_always(ctx, "clear-notes", "Clear Notes", &body, "Clear Notes")
 }
 
 /// A one-line note above a pane's content.
@@ -3249,6 +3323,45 @@ esac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_branch_is_only_made_when_the_checkout_moves_to_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        };
+        let commit = |text: &str| {
+            std::fs::write(path.join("file"), text).unwrap();
+            assert!(git(&["add", "."]).0 && git(&["commit", "-qm", "step"]).0);
+        };
+        assert!(git(&["init", "-q", "-b", "main"]).0);
+        commit("base\n");
+        assert!(git(&["switch", "-qc", "side"]).0);
+        commit("side\n");
+        let side = git(&["rev-parse", "HEAD"]).1.trim().to_owned();
+        assert!(git(&["switch", "-q", "main"]).0);
+        std::fs::write(path.join("file"), "edited\n")?;
+        let track = SwitchTo::Track("tracked".into(), side);
+        assert!(track.switch(&path).is_err());
+        commit("main\n");
+        assert!(!git(&["merge", "side"]).0);
+        let new = SwitchTo::New("new".into());
+        assert!(new.switch(&path).is_err());
+        let names = || git(&["branch", "--format=%(refname:short)"]).1;
+        assert_eq!(names(), "main\nside\n");
+        assert!(git(&["merge", "--abort"]).0);
+        assert_eq!(new.switch(&path)?, "Created new.");
+        assert_eq!(track.switch(&path)?, "Switched to tracked.");
+        assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
 
     #[test]
     fn source_control_only_refreshes_details_for_a_new_successful_status() -> io::Result<()> {
@@ -3459,6 +3572,7 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
-
+#[cfg(test)]
+mod note_tests;
 #[cfg(test)]
 mod picture_tests;

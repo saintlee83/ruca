@@ -380,6 +380,19 @@ impl State {
         self.draft.as_ref().is_some_and(Draft::typed)
     }
 
+    /// The note being written, once it has text.
+    pub fn unfinished(&self) -> Option<Note> {
+        let draft = self.draft.as_ref().filter(|draft| draft.typed())?;
+        Some(draft.clone().finish())
+    }
+
+    #[cfg(test)]
+    pub fn begin(&mut self, note: Note) {
+        let mut draft = Draft::new(Pos2::ZERO, note);
+        draft.editor.text.clone_from(&draft.note.text);
+        self.draft = Some(draft);
+    }
+
     /// The first line the note being written is on.
     pub fn noted(&self) -> Option<usize> {
         self.draft.as_ref()?;

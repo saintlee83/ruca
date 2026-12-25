@@ -3,7 +3,13 @@ use super::{activity, checkout, git, local_files};
 use crate::{Store, invalid};
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
-use std::{ffi::OsStr, fs::File, io, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ffi::OsStr,
+    fs::File,
+    io,
+    path::Path,
+};
 use tempfile::TempPath;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +39,90 @@ impl Resolution {
             _ => false,
         }
     }
+}
+
+/// What Git has of a path it could not merge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unmerged {
+    /// The two letters `git status` gives it, such as `UU` or `UD`.
+    pub code: &'static str,
+    /// A side of it is a submodule's commit.
+    pub submodule: bool,
+    /// The objects of the base and the two sides, as far as there are any.
+    objects: Vec<String>,
+}
+
+impl Unmerged {
+    /// Those of `lines`, given without their ends, that the base or a side has in its own text.
+    /// Git did not write them there to mark a conflict.
+    pub fn own<'a>(
+        &self,
+        worktree: &Path,
+        lines: &HashSet<&'a [u8]>,
+    ) -> io::Result<HashSet<&'a [u8]>> {
+        let mut own = HashSet::new();
+        for object in self.objects.iter().filter(|_| !lines.is_empty()) {
+            let text = git::checked(
+                checkout(worktree)?
+                    .args(["cat-file", "blob", object])
+                    .output()?,
+            )?;
+            let has = text.split(|byte| *byte == b'\n');
+            own.extend(has.filter_map(|line| lines.get(line.strip_suffix(b"\r").unwrap_or(line))));
+        }
+        Ok(own)
+    }
+}
+
+/// How long Git makes the markers of a conflict in this file. Those of a renamed one can be
+/// longer.
+pub fn marker_size(worktree: &Path, path: &str) -> io::Result<usize> {
+    let listed = git::checked(
+        checkout(worktree)?
+            .args(["check-attr", "-z", "conflict-marker-size", "--", path])
+            .output()?,
+    )?;
+    let value = listed.split(|byte| *byte == 0).nth(2);
+    let size = value.and_then(|value| std::str::from_utf8(value).ok()?.parse().ok());
+    Ok(size.filter(|size| *size > 0).unwrap_or(7))
+}
+
+/// The paths of a worktree that are still unmerged. They come from the index alone, so this
+/// is quick in a large checkout and complete however much else changed.
+pub fn unmerged(worktree: &Path) -> io::Result<BTreeMap<String, Unmerged>> {
+    // By which of the base (1), our side (2) and their side (4) the index holds.
+    const CODES: [&str; 8] = ["", "DD", "AU", "UD", "UA", "DU", "AA", "UU"];
+    let listed = git::checked(
+        checkout(worktree)?
+            .args(["ls-files", "--unmerged", "-z"])
+            .output()?,
+    )?;
+    let mut sides: BTreeMap<String, (usize, bool, Vec<String>)> = BTreeMap::new();
+    // Each record is `<mode> <object> <stage>\t<path>`.
+    for record in listed.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let (entry, path) = (&record[..tab], &record[tab + 1..]);
+        let side = match entry.last() {
+            Some(b'1') => 1,
+            Some(b'2') => 2,
+            Some(b'3') => 4,
+            _ => continue,
+        };
+        let path = String::from_utf8_lossy(path).into_owned();
+        let found = sides.entry(path).or_default();
+        found.0 |= side;
+        found.1 |= entry.starts_with(b"160000 ");
+        let object = entry.split(|byte| *byte == b' ').nth(1).unwrap_or_default();
+        found.2.push(String::from_utf8_lossy(object).into_owned());
+    }
+    let unmerged = |(sides, submodule, objects)| Unmerged {
+        code: CODES[sides],
+        submodule,
+        objects,
+    };
+    Ok(sides.into_iter().map(|(p, s)| (p, unmerged(s))).collect())
 }
 
 fn stale() -> io::Error {
@@ -123,7 +213,13 @@ pub fn resolve(
     // Hold Git's actual index lock while checking the live conflict. Git prepares its new index
     // using index.lock as an alternate index in the same directory (including split indexes).
     let lock_name = index.with_file_name("index.lock");
-    let mut writer = File::create_new(&lock_name)?;
+    let mut writer = File::create_new(&lock_name).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => invalid(format!(
+            "Another Git command is changing this worktree's index. Try again when it ends. If no Git command is running, delete {}.",
+            lock_name.display()
+        )),
+        _ => e,
+    })?;
     let lock = TempPath::try_from_path(lock_name)?;
     let admin = Dir::open_ambient_dir(
         index.parent().ok_or_else(stale)?,
@@ -162,19 +258,22 @@ pub fn resolve(
     )?;
     permitted(&status, path, resolution, original.is_some())?;
     let remove = resolution == Resolution::KeepDeletion;
+    // `update-index --add` would lose an executable bit or a link where the filesystem has none.
+    // A conflicted file is there to be settled also when it is outside a sparse checkout.
+    let change: &[&str] = if remove {
+        &["update-index", "--force-remove", "--"]
+    } else {
+        &["-c", "core.sparseCheckout=false", "add", "--"]
+    };
     git::checked(
         git::git(worktree)
             .env("GIT_INDEX_FILE", &*lock)
-            .args([
-                "--literal-pathspecs",
-                "update-index",
-                if remove { "--force-remove" } else { "--add" },
-                "--",
-            ])
+            .arg("--literal-pathspecs")
+            .args(change)
             .arg(path)
             .output()?,
     )?;
-    // update-index consumes individual file names, never recursively stages a directory.
+    // What took the file's place meanwhile, as a folder whose files are staged now, is refused.
     let current_parent = local_files::conflict_parent(store, worktree, path)?;
     if snapshot(current_parent.as_ref(), leaf)? != original
         || snapshot(parent.as_ref(), leaf)? != original

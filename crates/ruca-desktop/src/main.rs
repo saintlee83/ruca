@@ -308,7 +308,7 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
 }
 
 /// Opens `path` in the system's default app for it.
-pub(crate) fn open_with_default_app(path: &Path) {
+pub(crate) fn open_with_default_app(ctx: &egui::Context, path: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -317,14 +317,9 @@ pub(crate) fn open_with_default_app(path: &Path) {
         "xdg-open"
     };
     let mut command = std::process::Command::new(program);
-    command
-        .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Waited for off the UI thread, so the tool leaves no zombie behind.
-    if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || drop(child.wait()));
-    }
+    command.arg(path).stdout(std::process::Stdio::null());
+    // Explorer reports a failure even when it opened the file.
+    sidebar::launch(ctx, command, path, cfg!(windows));
 }
 
 #[cfg(test)]
@@ -677,13 +672,13 @@ fn workspace_destination(
     project: &Project,
     branch: &str,
 ) -> Option<PathBuf> {
-    let root = settings.workspace_directory.trim();
-    if root.is_empty() {
+    let root = provision::expand_home(&settings.workspace_directory);
+    if root.as_os_str().is_empty() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
-    let mut place = project.path.join(root);
-    if settings.folder_per_project && Path::new(root).has_root() {
+    let mut place = project.path.join(&root);
+    if settings.folder_per_project && root.has_root() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -2020,7 +2015,7 @@ impl Desktop {
                 }
                 ctx.request_repaint();
             }
-            "Open with default app" => open_with_default_app(&workspace.join(&path)),
+            "Open with default app" => open_with_default_app(ctx, &workspace.join(&path)),
             _ => {}
         }
     }
@@ -2204,6 +2199,25 @@ impl Desktop {
             }
             workspaces.insert(key.to_owned(), saved);
         }
+        let mut review_notes: std::collections::BTreeMap<String, Vec<diff::Note>> = self
+            .review
+            .notes
+            .iter()
+            .filter(|(_, notes)| !notes.is_empty())
+            .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
+            .collect();
+        // One still being written is nowhere else: after a quit it is back among the others.
+        let files = self.benches.iter().flat_map(|(path, tabs)| {
+            tabs.list.iter().filter_map(move |tab| match tab {
+                Tab::Diff(view) => Some((&**path, view.unfinished()?)),
+                _ => None,
+            })
+        });
+        for (path, note) in self.review.unfinished().chain(files) {
+            if let Some(path) = path.to_str() {
+                review_notes.entry(path.to_owned()).or_default().push(note);
+            }
+        }
         // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
         // is gone, unless a tab this version cannot read has it.
         let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
@@ -2263,13 +2277,7 @@ impl Desktop {
                 .filter(|(_, choice)| **choice != review::Selection::default())
                 .filter_map(|(path, choice)| Some((path.to_str()?.to_owned(), choice.clone())))
                 .collect(),
-            review_notes: self
-                .review
-                .notes
-                .iter()
-                .filter(|(_, notes)| !notes.is_empty())
-                .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
-                .collect(),
+            review_notes,
             newer: self.saved.newer.clone(),
         }
     }
@@ -3510,6 +3518,7 @@ impl Desktop {
         }
         if workspace_changed {
             self.review.invalidate();
+            self.blame.again();
             self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
@@ -3896,6 +3905,7 @@ impl eframe::App for Desktop {
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
+        self.finish_conflicts();
         self.end_creation();
         self.end_provision();
         self.finish_window_writes();
@@ -6441,6 +6451,15 @@ mod tests {
             workspace_destination(&settings, &project, "fix"),
             Some(PathBuf::from("/src/app/.ruca/worktrees/fix"))
         );
+        // As a shell reads it: one shared folder in the home folder, not a folder named `~`.
+        let home = std::env::home_dir().unwrap();
+        for (typed, root) in [(" ~/w ", home.join("w")), ("~", home)] {
+            settings.workspace_directory = typed.into();
+            assert_eq!(
+                workspace_destination(&settings, &project, "fix"),
+                Some(root.join("app/fix"))
+            );
+        }
     }
 
     #[test]
@@ -7298,14 +7317,12 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
-        harness.get_by_label("1 unresolved conflicts");
+        conflicts::tests::wait(&mut harness, "1 unresolved conflicts");
         harness.get_by_label("Accept Incoming").click();
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "Mark resolved");
         assert_eq!(std::fs::read_to_string(repo.join("file"))?, "feature\n");
         harness.get_by_label("Mark resolved").click();
-        harness.run_steps(3);
-        harness.get_by_label("All conflicts resolved");
+        conflicts::tests::wait(&mut harness, "All conflicts resolved");
         assert_eq!(git(&repo, &["diff", "--name-only", "--diff-filter=U"])?, "");
         Ok(())
     }
@@ -7354,10 +7371,9 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "not UTF-8");
         // Nothing offers to rewrite it: its bytes would not survive.
         assert!(harness.query_by_label("Accept Incoming").is_none());
-        harness.get_by_label_contains("not UTF-8");
         assert_eq!(std::fs::read(repo.join("file"))?, before);
         Ok(())
     }
@@ -7411,7 +7427,7 @@ mod tests {
             .entry(workspace)
             .or_default()
             .reveal(Tab::Conflicts);
-        harness.run_steps(3);
+        conflicts::tests::wait(&mut harness, "This is a link");
         assert!(harness.query_by_label("Accept Incoming").is_none());
         assert_eq!(std::fs::read_to_string(&outside)?, markers);
         Ok(())
