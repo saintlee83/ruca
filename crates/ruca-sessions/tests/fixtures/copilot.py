@@ -176,8 +176,10 @@ while True:
         emit(id=90, method="session/request_permission", params={"sessionId": session, "options": [
             {"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]})
         outcome = receive()["result"]["outcome"]
+        shot = {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAA"
+                "EElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg=="}
         update(sessionUpdate="tool_call_update", toolCallId="t", status="completed",
-               rawOutput={"content": "seen"})
+               rawOutput={"content": "seen"}, content=[{"type": "content", "content": shot}])
         say(f"{text} {outcome['optionId']}")
         result = {"stopReason": "end_turn"}
     emit(id=request["id"], result=result)

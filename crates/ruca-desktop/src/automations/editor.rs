@@ -327,8 +327,8 @@ impl Editor {
             }
         });
         ui.end_row();
-        ui.label("Grace").on_hover_text(GRACE_HELP);
-        egui::ComboBox::from_id_salt("automation-grace")
+        let caption = ui.label("Grace").on_hover_text(GRACE_HELP);
+        let combo = egui::ComboBox::from_id_salt("automation-grace")
             .selected_text(grace_words(self.grace))
             .show_ui(ui, |ui| {
                 for minutes in GRACE {
@@ -338,6 +338,7 @@ impl Editor {
             })
             .response
             .on_hover_text(GRACE_HELP);
+        controls::label_combo(&combo, caption.id);
         ui.end_row();
         let caption = ui.label("Precheck");
         ui.add(
@@ -352,7 +353,7 @@ impl Editor {
         );
         ui.end_row();
         if !self.precheck.trim().is_empty() {
-            ui.label("Timeout");
+            let caption = ui.label("Timeout");
             let shown = TIMEOUTS
                 .iter()
                 .find(|(seconds, _)| *seconds == self.precheck_seconds)
@@ -360,13 +361,14 @@ impl Editor {
                     || format!("{} sec", self.precheck_seconds),
                     |(_, label)| (*label).to_owned(),
                 );
-            egui::ComboBox::from_id_salt("automation-precheck-timeout")
+            let combo = egui::ComboBox::from_id_salt("automation-precheck-timeout")
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for (seconds, label) in TIMEOUTS {
                         ui.selectable_value(&mut self.precheck_seconds, seconds, label);
                     }
                 });
+            controls::label_combo(&combo.response, caption.id);
             ui.end_row();
         }
         let (_, provider) = self.destination();
@@ -476,16 +478,17 @@ impl Editor {
                 ui.end_row();
             }
         } else {
-            ui.label("Agent");
-            egui::ComboBox::from_id_salt("automation-agent")
+            let caption = ui.label("Agent");
+            let combo = egui::ComboBox::from_id_salt("automation-agent")
                 .selected_text(format!("{:?}", self.provider))
                 .show_ui(ui, |ui| {
                     for provider in providers {
                         ui.selectable_value(&mut self.provider, *provider, format!("{provider:?}"));
                     }
                 });
+            controls::label_combo(&combo.response, caption.id);
             ui.end_row();
-            ui.label("Workspace");
+            let caption = ui.label("Workspace");
             let options = [(false, "Worktree"), (true, "New run")];
             let mode = ui.horizontal(|ui| controls::segmented(ui, self.new_run, &options));
             mode.response.on_hover_text(MODE_HELP);
@@ -500,7 +503,7 @@ impl Editor {
             ui.label("");
             let title = selected(places, &self.workspace)
                 .map_or_else(|| place(&self.workspace), |p| p.label.clone());
-            egui::ComboBox::from_id_salt("automation-workspace")
+            let combo = egui::ComboBox::from_id_salt("automation-workspace")
                 .selected_text(&title)
                 .width(300.)
                 .truncate()
@@ -516,6 +519,7 @@ impl Editor {
                 })
                 .response
                 .on_hover_text(self.workspace.display().to_string());
+            controls::label_combo(&combo, caption.id);
             ui.end_row();
         }
     }
@@ -540,10 +544,10 @@ impl Editor {
     }
 
     fn new_run_controls(&mut self, ui: &mut Ui, store: &Store, places: &[Place]) {
-        ui.label("Project");
+        let caption = ui.label("Project");
         let current = selected(places, &self.workspace).filter(|p| p.new_run_project());
         let title = current.map_or("Choose a Git project", |p| p.project.name.as_str());
-        egui::ComboBox::from_id_salt("automation-project")
+        let combo = egui::ComboBox::from_id_salt("automation-project")
             .selected_text(title)
             .width(300.)
             .truncate()
@@ -563,6 +567,7 @@ impl Editor {
                     }
                 }
             });
+        controls::label_combo(&combo.response, caption.id);
         ui.end_row();
         let Some(project) = current.map(|p| &p.project) else {
             return;
@@ -589,8 +594,8 @@ impl Editor {
     }
 
     fn timing_controls(&mut self, ui: &mut Ui) {
-        ui.label("Schedule");
-        egui::ComboBox::from_id_salt("automation-preset")
+        let caption = ui.label("Schedule");
+        let combo = egui::ComboBox::from_id_salt("automation-preset")
             .selected_text(
                 PRESETS
                     .iter()
@@ -602,48 +607,55 @@ impl Editor {
                     ui.selectable_value(&mut self.preset, preset, label);
                 }
             });
+        controls::label_combo(&combo.response, caption.id);
         ui.end_row();
         match self.preset {
             Preset::Interval => {
-                ui.label("Every");
+                let caption = ui.label("Every");
                 ui.add(
                     egui::DragValue::new(&mut self.seconds)
                         .range(1..=366 * 24 * 3600)
                         .suffix(" seconds"),
-                );
+                )
+                .labelled_by(caption.id);
                 ui.end_row();
             }
             Preset::Custom => {
-                ui.label("Cron or RRULE");
+                let caption = ui.label("Cron or RRULE");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cron)
                         .hint_text("0 9 * * 1-5")
                         .desired_width(300.),
-                );
+                )
+                .labelled_by(caption.id);
                 ui.end_row();
             }
             Preset::Hourly => {
-                ui.label("Minute");
-                ui.add(egui::DragValue::new(&mut self.minute).range(0..=59));
+                let caption = ui.label("Minute");
+                ui.add(egui::DragValue::new(&mut self.minute).range(0..=59))
+                    .labelled_by(caption.id);
                 ui.end_row();
             }
             _ => {
                 if self.preset == Preset::Weekly {
-                    ui.label("Day");
-                    egui::ComboBox::from_id_salt("automation-weekday")
+                    let caption = ui.label("Day");
+                    let combo = egui::ComboBox::from_id_salt("automation-weekday")
                         .selected_text(WEEKDAYS[usize::from(self.weekday)])
                         .show_ui(ui, |ui| {
                             for (index, day) in WEEKDAYS.iter().enumerate() {
                                 ui.selectable_value(&mut self.weekday, index as u8, *day);
                             }
                         });
+                    controls::label_combo(&combo.response, caption.id);
                     ui.end_row();
                 }
                 ui.label("Time");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.hour).range(0..=23));
+                    let hour = ui.add(egui::DragValue::new(&mut self.hour).range(0..=23));
+                    controls::name(&hour, "Hour");
                     ui.label(":");
-                    ui.add(egui::DragValue::new(&mut self.minute).range(0..=59));
+                    let minute = ui.add(egui::DragValue::new(&mut self.minute).range(0..=59));
+                    controls::name(&minute, "Minute");
                 });
                 ui.end_row();
             }
@@ -835,6 +847,70 @@ mod tests {
             does: None,
             reports: None,
         }
+    }
+
+    #[test]
+    fn every_control_has_a_name() {
+        let mut silent = vec![];
+        for (preset, new_run) in [
+            (Preset::Weekly, false),
+            (Preset::Hourly, true),
+            (Preset::Interval, false),
+            (Preset::Custom, false),
+        ] {
+            let mut editor = Editor::new(Path::new("/w"), Provider::Codex, None, None);
+            (editor.preset, editor.new_run) = (preset, new_run);
+            editor.precheck = "true".into();
+            let places = [Place {
+                project: Project {
+                    name: "app".into(),
+                    path: "/w".into(),
+                    kind: ProjectKind::Git,
+                },
+                workspace: "/w".into(),
+                label: "app".into(),
+            }];
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900., 1200.))
+                .build_state(
+                    move |ctx, editor: &mut Editor| {
+                        let store = Store::new("unused".into());
+                        editor.show(ctx, &store, &places, &[Provider::Codex], &[]);
+                    },
+                    editor,
+                );
+            h.run_steps(4);
+            silent.extend(crate::focus::tests::nameless(&h));
+        }
+        assert!(silent.is_empty(), "{silent:#?}");
+    }
+
+    #[test]
+    fn what_is_pressed_in_the_list_is_a_button() -> io::Result<()> {
+        use egui::accesskit::Role;
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let app = h.state_mut();
+        let cwd = app.workspace.clone().unwrap();
+        let provider = Provider::Codex;
+        app.sessions.chats()?.save_local_schedule(
+            Save::Create { enabled: false },
+            Target::Workspace {
+                cwd: &cwd,
+                provider,
+            },
+            "Nightly audit",
+            "Review the workspace",
+            Timing::Interval(3600),
+        )?;
+        app.page = crate::Page::Automations;
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "Last run");
+        h.get_by_role_and_label(Role::Button, "Nightly audit")
+            .click();
+        h.run_steps(3);
+        h.get_by_label("Edit");
+        Ok(())
     }
 
     #[test]

@@ -222,9 +222,11 @@ pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
         }
         RunCommand::Create { objective, id } => println!(
             "{}",
-            serde_json::to_string_pretty(
-                &runs.create(id.unwrap_or_else(Uuid::new_v4), &objective)?
-            )?
+            serde_json::to_string_pretty(&runs.create_in(
+                chats.proven_chat()?,
+                id.unwrap_or_else(Uuid::new_v4),
+                &objective
+            )?)?
         ),
         RunCommand::List { before, limit } => println!(
             "{}",
