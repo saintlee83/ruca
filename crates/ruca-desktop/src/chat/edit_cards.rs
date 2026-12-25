@@ -257,6 +257,12 @@ impl EditCards {
         action
     }
 
+    /// Lets go of what is laid out again when it is next drawn.
+    pub(super) fn release(&mut self) {
+        self.diffs = HashMap::new();
+        self.rollups = HashMap::new();
+    }
+
     /// The files a finished turn changed, each once however often it was edited. Reports the
     /// file asked for.
     pub(super) fn rollup(&mut self, ui: &mut Ui, turn: &Turn, cwd: &Path) -> Option<FileAction> {

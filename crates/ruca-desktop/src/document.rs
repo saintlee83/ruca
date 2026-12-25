@@ -1,4 +1,5 @@
 mod encoding;
+use crate::image_decode::Revision;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
 use encoding::Format;
@@ -57,6 +58,8 @@ pub struct Document {
     pub stale: bool,
     /// Orca's Open anyway: text read past what it could decode, so never written back.
     pub read_only: bool,
+    /// The state of a file opened anyway when it was read.
+    revision: Option<Revision>,
 }
 
 pub(crate) fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
@@ -93,14 +96,16 @@ fn read_bytes(file: impl Read) -> io::Result<Vec<u8>> {
 
 /// The bytes of a regular file no larger than `limit`, for a viewer.
 pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = regular_file(root, path, false)?;
     let mut bytes = Vec::new();
-    regular_file(root, path, false)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(io::Error::other("This file is too large to show."));
+    // A preview asks again on every frame: a file known to be too large is not read for it.
+    if file.metadata()?.len() <= limit as u64 {
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() <= limit {
+            return Ok(bytes);
+        }
     }
-    Ok(bytes)
+    Err(io::Error::other("This file is too large to show."))
 }
 
 impl Document {
@@ -121,12 +126,14 @@ impl Document {
             identity: Arc::new(identity),
             stale: false,
             read_only: false,
+            revision: None,
         })
     }
 
     /// Orca's Open anyway: a file the editor refused, up to 16 MiB, its bytes read as text
     /// as far as they go. It stays read-only: saving would change what could not be read.
     pub fn open_anyway(root: &Dir, path: PathBuf) -> io::Result<Self> {
+        let revision = Revision::read(root, &path);
         let bytes = read_file(root, &path, 16 * 1024 * 1024)?;
         let (text, format) = Format::decode(&bytes).unwrap_or_else(|_| {
             (
@@ -144,7 +151,23 @@ impl Document {
             identity: Arc::new(FileIdentity::from_file(file.into_std())?),
             stale: false,
             read_only: true,
+            revision,
         })
+    }
+
+    /// Whether this is a file opened anyway that nobody wrote since. Decoding one can take half
+    /// a second, too long to repeat for every change elsewhere in the workspace.
+    pub(crate) fn untouched(&self, root: &Dir) -> bool {
+        self.revision.is_some() && self.revision == Revision::read(root, &self.path)
+    }
+
+    /// Opens a file the way the user chose. One opened `anyway` is an ordinary document as
+    /// soon as the editor can read it.
+    pub fn open_as(root: &Dir, path: PathBuf, anyway: bool) -> io::Result<Self> {
+        match Self::open(root, path.clone()) {
+            Err(_) if anyway => Self::open_anyway(root, path),
+            opened => opened,
+        }
     }
 
     /// Whether the file on disk is no longer the one the edits started from: another file

@@ -16,7 +16,7 @@ pub(crate) use base_ref::Selection;
 use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Revision, Scope};
+use ruca_workspace::comparison::{self, Revision, Scope, history};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
@@ -646,20 +646,11 @@ impl Review {
         if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
             self.commits_for = Some(wanted);
             let path = worktree.to_owned();
-            self.commits_job = Some(Job::start(ui.ctx(), move || {
-                let log = GitInspect::History {
-                    limit: 30,
-                    skip: 0,
-                    path: None,
-                };
-                inspect_git(&path, log).map(|out| out.text)
-            }));
+            self.commits_job = Some(Job::start(ui.ctx(), move || history::recent(&path, 30)));
         }
         if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
             self.commits_job = None;
-            self.commits = result
-                .map(|text| crate::history::log_lines(&text))
-                .unwrap_or_default();
+            self.commits = result.unwrap_or_default();
         }
         let folded = self.folded.contains("Commits");
         let label = format!("Commits, {}", self.commits.len());
@@ -704,11 +695,7 @@ impl Review {
         let shown: Vec<_> = self
             .commits
             .iter()
-            .filter(|(id, _, summary)| {
-                wanted.is_empty()
-                    || summary.to_lowercase().contains(&wanted)
-                    || id.starts_with(&wanted)
-            })
+            .filter(|row| crate::history::matches(row, &wanted))
             .collect();
         if self.commits_job.is_some() && self.commits.is_empty() {
             ui.label(egui::RichText::new("Loading commits…").size(12.0).weak());
@@ -718,8 +705,10 @@ impl Review {
             ui.label(egui::RichText::new("No matching commits").size(12.0).weak());
         }
         let mut asked = None;
-        for (id, day, summary) in shown {
-            let short = &id[..id.len().min(8)];
+        for row in shown {
+            let (id, subject) = (&row.id, &row.subject);
+            let (short, day) = (&id[..8], row.date.get(..10).unwrap_or(&row.date));
+            let summary = format!("{} {subject}", row.author);
             let (rect, response) =
                 controls::row(ui, 24.0, false, true, fill, &format!("{short} {summary}"));
             let middle = rect.center().y;
@@ -735,7 +724,7 @@ impl Review {
                 ui,
                 pos2(rect.left() + 16.0 + used, middle),
                 rect.width() - used - 24.0,
-                summary,
+                &summary,
                 theme::sans(12.5),
                 p.foreground,
             );
@@ -745,12 +734,12 @@ impl Review {
                     ui.close();
                 }
                 if ui.button("Copy commit message").clicked() {
-                    crate::toast::copy(ui.ctx(), summary.clone(), "commit message");
+                    crate::toast::copy(ui.ctx(), subject.clone(), "commit message");
                     ui.close();
                 }
                 if ui.button("Explain changes").clicked() {
                     asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
-                        id, summary,
+                        id, subject,
                     )));
                     ui.close();
                 }
@@ -1008,8 +997,8 @@ pub struct Review {
     picked_anchor: Option<(String, ChangeView)>,
     /// Orca's Commits section: the commits read, the read in flight and what it was for,
     /// and the filter typed.
-    commits: Vec<(String, String, String)>,
-    commits_job: Option<Job<String>>,
+    commits: Vec<history::Row>,
+    commits_job: Option<Job<Vec<history::Row>>>,
     commits_for: Option<(PathBuf, u64)>,
     commit_filter: String,
     /// Orca's branch search in the branch picker.
@@ -1238,6 +1227,25 @@ impl Review {
             && let Some(owner) = &self.worktree
         {
             self.noted.insert(owner.clone(), patch.view);
+        }
+    }
+
+    /// The notes being written on the changes, by worktree.
+    pub(crate) fn unfinished(&self) -> impl Iterator<Item = (&Path, Note)> {
+        let shown = self.worktree.as_ref().zip(self.patch.as_ref());
+        let shown = shown.map(|(worktree, patch)| (worktree, &patch.view));
+        (self.noted.iter().chain(shown))
+            .filter_map(|(worktree, view)| Some((&**worktree, view.unfinished()?)))
+    }
+
+    /// Drops what is kept of a worktree that is gone.
+    pub(crate) fn forget(&mut self, worktree: &Path) {
+        self.notes.remove(worktree);
+        self.noted.remove(worktree);
+        self.comparisons.remove(worktree);
+        // Leaving it would keep the note on it once more.
+        if self.worktree.as_deref() == Some(worktree) {
+            self.patch = None;
         }
     }
 
@@ -2634,8 +2642,8 @@ impl Review {
         self.discard_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
-            let body = "Every review note of this worktree goes away.";
-            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+            let count = self.notes.get(worktree).map_or(0, Vec::len);
+            match ask_to_clear(ui.ctx(), count, None) {
                 Some(controls::Answer::Confirm { .. }) => {
                     self.clearing_notes = false;
                     self.notes.remove(worktree);
@@ -3118,8 +3126,19 @@ impl Review {
                     if controls::ghost_button(ui, true, "Send to new agent").clicked() {
                         sent = Some(Ask::ReviewAgent(batch()));
                     }
+                    let clearing = ui.id().with(("clearing-notes", worktree));
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
-                        notes.retain(|note| !belongs(note));
+                        ui.data_mut(|d| d.insert_temp(clearing, true));
+                    }
+                    if ui.data(|d| d.get_temp::<bool>(clearing)).is_some() {
+                        let count = notes.iter().filter(|n| belongs(n)).count();
+                        let file = target.map(|target| &*target.path);
+                        if let Some(answer) = ask_to_clear(ui.ctx(), count, file) {
+                            ui.data_mut(|d| d.remove::<bool>(clearing));
+                            if answer != controls::Answer::Cancel {
+                                notes.retain(|note| !belongs(note));
+                            }
+                        }
                     }
                 });
             });
@@ -3128,6 +3147,16 @@ impl Review {
         }
         sent
     }
+}
+
+/// Orca's question before Clear Notes, asked every time: nothing brings the notes back.
+fn ask_to_clear(ctx: &egui::Context, count: usize, file: Option<&str>) -> Option<controls::Answer> {
+    let notes = if count == 1 { "note" } else { "notes" };
+    let place = file.map_or("this workspace", |path| {
+        path.rsplit('/').next().unwrap_or(path)
+    });
+    let body = format!("Clear {count} {notes} from {place}?");
+    controls::confirm_always(ctx, "clear-notes", "Clear Notes", &body, "Clear Notes")
 }
 
 /// A one-line note above a pane's content.
@@ -3459,6 +3488,7 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
-
+#[cfg(test)]
+mod note_tests;
 #[cfg(test)]
 mod picture_tests;

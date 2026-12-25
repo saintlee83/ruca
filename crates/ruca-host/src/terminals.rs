@@ -154,6 +154,10 @@ pub(super) fn query(
             {
                 continue;
             }
+            // It does not hide the others of its folder.
+            if info.unread() {
+                continue;
+            }
             let session = sessions.open(info.id).map_err(|_| UNAVAILABLE)?;
             let binding = session
                 .launch_directory_matches(share.directory())

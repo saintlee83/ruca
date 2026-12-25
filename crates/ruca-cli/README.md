@@ -64,7 +64,7 @@ ruca git unstage -- README.md
 ruca git commit -m 'Handle an empty array'
 ```
 
-Paths are relative to the worktree root and both square brackets and asterisks are treated as part of file names. When selecting a different registration path, specify `--worktree <path>`. Commits use the Git hooks and signing settings of the current index and repository. Multi-line messages are passed using `-F <file>` or `-F -`.
+Paths are relative to the worktree root and both square brackets and asterisks are treated as part of file names. `commit-diff` compares a merge with its first parent. When selecting a different registration path, specify `--worktree <path>`. Commits use the Git hooks and signing settings of the current index and repository. Multi-line messages are passed using `-F <file>` or `-F -`.
 
 `ruca git fetch`, `pull --ff-only`, `push` use remote repositories registered in the system. `fork-sync --expected-upstream OWNER/REPO` checks out the source and fast-forwards the default branch of a fork. `remote-commit-url` and `remote-file-url` generate shared links for GitHub·GitLab·Bitbucket. `ruca agent version <agent>` queries the version of the installed launcher.
 

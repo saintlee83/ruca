@@ -51,6 +51,8 @@ pub(crate) struct ArtifactsPage {
     listed: Vec<Row>,
     loaded: Option<Instant>,
     error: Option<String>,
+    /// Why the last automatic read of the list failed.
+    unlisted: Option<String>,
     search: String,
     kind: Option<&'static str>,
     since: Option<u64>,
@@ -185,12 +187,13 @@ impl ArtifactsPage {
                     toast::info(ctx, "The artifact changed before it finished loading.");
                 }
                 self.listed = rows;
+                self.unlisted = None;
             }
             Err(error) => {
                 self.pending = None;
                 self.open = None;
                 self.listed.clear();
-                self.error = Some(error.to_string());
+                self.unlisted = Some(error.to_string());
             }
         }
     }
@@ -498,7 +501,7 @@ impl Desktop {
             ui.ctx()
                 .request_repaint_after(REFRESH.saturating_sub(at.elapsed()));
         }
-        if let Some(error) = &page.error {
+        for error in page.unlisted.iter().chain(&page.error) {
             ui.colored_label(p.destructive, error);
         }
         let mut open = None;

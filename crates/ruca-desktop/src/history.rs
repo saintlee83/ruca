@@ -1,7 +1,7 @@
 //! The commits of the checked-out branch, newest first, and the diff of one of them.
 
 mod graph;
-pub(crate) use graph::{CommitDiff, Graph, Open};
+pub(crate) use graph::{CommitDiff, Graph, Open, rows::matches};
 
 use crate::controls::{self, RowFill};
 use crate::diff::DiffView;
@@ -9,38 +9,17 @@ use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::Changes;
+use ruca_workspace::comparison::history::{self, Row, Scope};
 use ruca_workspace::index::{GitInspect, inspect_git};
 use std::path::{Path, PathBuf};
 
 /// The commits listed; older ones are a terminal's `git log` away.
-const LIMIT: u16 = 200;
-
-#[derive(Debug, Default, PartialEq)]
-struct Commit {
-    /// Empty on a line of the graph that only joins lanes.
-    id: String,
-    /// The author's day, as `2026-01-31`.
-    day: String,
-    /// The author's name followed by the subject: the log line does not mark where one ends.
-    summary: String,
-    /// The lanes `git log --graph` draws before the commit. The plain list has none.
-    graph: String,
-    /// The branches and tags that point at the commit, as the graph names them.
-    refs: String,
-}
+const LIMIT: usize = 200;
 
 /// The width of one character of the graph's drawing: a lane takes two.
 const LANE: f32 = 7.0;
 /// The widest drawing given room: lanes beyond it run under the text.
 const LANES: usize = 40;
-
-/// The commits of a plain log as the Commits section lists them: id, day and the rest.
-pub(crate) fn log_lines(text: &str) -> Vec<(String, String, String)> {
-    parse(text)
-        .into_iter()
-        .map(|c| (c.id, c.day, c.summary))
-        .collect()
-}
 
 /// Orca's commit actions in the Git Graph.
 enum GraphAction {
@@ -67,7 +46,10 @@ impl GraphAction {
                         start: &commit,
                     },
                 )?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
+                // The branch is there now: said, or a second try would only find it taken.
+                change_branch(&path, BranchAction::Switch { name: &name }).map_err(|e| {
+                    std::io::Error::other(format!("Created {name}, but did not switch to it. {e}"))
+                })?;
                 Ok(format!("Created {name}."))
             }
             GraphAction::CherryPick(commit) => {
@@ -80,46 +62,6 @@ impl GraphAction {
             }
         })
     }
-}
-
-/// Reads the log lines `inspect_git` prints: commit, author date, author and subject.
-fn parse(text: &str) -> Vec<Commit> {
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, ' ');
-            let (id, date) = (parts.next()?, parts.next()?);
-            Some(Commit {
-                id: id.to_owned(),
-                day: date.get(..10)?.to_owned(),
-                summary: parts.next().unwrap_or_default().to_owned(),
-                ..Default::default()
-            })
-        })
-        .collect()
-}
-
-/// Reads the lines of `GitInspect::Graph`: the drawing, then the commit when the line has one.
-fn parse_graph(text: &str) -> Vec<Commit> {
-    text.lines()
-        .map(|line| {
-            let mut parts = line.splitn(4, '\t');
-            let lead = parts.next().unwrap_or_default();
-            let mut part = || parts.next().unwrap_or_default();
-            let (date, refs, summary) = (part(), part(), part());
-            // The commit is the last word before the first tab.
-            let cut = match date {
-                "" => lead.len(),
-                _ => lead.rfind(' ').map_or(0, |space| space + 1),
-            };
-            Commit {
-                id: lead[cut..].to_owned(),
-                day: date.get(..10).unwrap_or_default().to_owned(),
-                summary: summary.to_owned(),
-                graph: lead[..cut].to_owned(),
-                refs: refs.to_owned(),
-            }
-        })
-        .collect()
 }
 
 /// Paints one line of the graph's drawing from `left`, with the lines above and below it to
@@ -173,7 +115,7 @@ struct Patch {
 }
 
 enum Reply {
-    List(Vec<Commit>),
+    List(Vec<Row>),
     Diff(String, Changes),
 }
 
@@ -182,7 +124,7 @@ pub(super) struct History {
     /// Every branch as a graph, instead of the checked-out one as a list.
     // shortcut: the choice lasts as long as the view, keep it in the settings if that annoys.
     graph: bool,
-    rows: Vec<Commit>,
+    rows: Vec<Row>,
     patch: Option<Patch>,
     pending: Option<Job<Reply>>,
     error: Option<String>,
@@ -233,17 +175,9 @@ impl History {
         let graph = self.graph;
         self.pending = Some(Job::start(ctx, move || match commit {
             None if graph => {
-                let log = GitInspect::Graph { limit: LIMIT };
-                inspect_git(&path, log).map(|log| Reply::List(parse_graph(&log.text)))
+                history::list(&path, &Scope::All, LIMIT).map(|page| Reply::List(page.rows))
             }
-            None => {
-                let log = GitInspect::History {
-                    limit: LIMIT,
-                    skip: 0,
-                    path: None,
-                };
-                inspect_git(&path, log).map(|log| Reply::List(parse(&log.text)))
-            }
+            None => history::recent(&path, LIMIT).map(Reply::List),
             Some(id) => {
                 let show = GitInspect::CommitDiff {
                     commit: &id,
@@ -369,7 +303,7 @@ impl History {
         if self.rows.is_empty() && self.error.is_none() {
             controls::empty_state(ui, "No commits yet.");
         }
-        let drawn = self.rows.iter().map(|row| row.graph.len()).max();
+        let drawn = self.rows.iter().map(|row| row.lanes.len()).max();
         let drawn = drawn.unwrap_or(0).min(LANES) as f32 * LANE;
         let fill = RowFill {
             hover: p.hover(p.background),
@@ -388,18 +322,13 @@ impl History {
                         // The graph's lanes run from row to row without a gap.
                         let (gap, height) = if self.graph { (0.0, 24.0) } else { (1.0, 28.0) };
                         ui.spacing_mut().item_spacing.y = gap;
-                        let line = |index: usize| self.rows.get(index).map_or("", |row| &row.graph);
+                        let line = |index: usize| self.rows.get(index).map_or("", |row| &row.lanes);
                         for (index, row) in self.rows.iter().enumerate() {
                             // Filtered, only the commits that match are listed, lanes left out.
-                            if !wanted.is_empty()
-                                && (row.id.is_empty()
-                                    || !(row.summary.to_lowercase().contains(&wanted)
-                                        || row.id.starts_with(&wanted)
-                                        || row.refs.to_lowercase().contains(&wanted)))
-                            {
+                            if !wanted.is_empty() && !matches(row, &wanted) {
                                 continue;
                             }
-                            let around = [line(index.wrapping_sub(1)), &row.graph, line(index + 1)];
+                            let around = [line(index.wrapping_sub(1)), &row.lanes, line(index + 1)];
                             if row.id.is_empty() {
                                 // A line that only joins lanes needs half the room.
                                 let size = egui::vec2(ui.available_width(), height / 2.0);
@@ -408,7 +337,8 @@ impl History {
                                 continue;
                             }
                             let short = &row.id[..row.id.len().min(8)];
-                            let label = format!("{short} {}", row.summary);
+                            let day = row.date.get(..10).unwrap_or(&row.date);
+                            let label = format!("{short} {} {}", row.author, row.subject);
                             let (rect, response) =
                                 controls::row(ui, height, false, true, fill, &label);
                             lanes(ui.painter(), rect.left() + 10.0, rect, around);
@@ -416,9 +346,10 @@ impl History {
                             let mut x = rect.left() + 10.0 + drawn;
                             for (text, font, color) in [
                                 (short, theme::mono(12.0), p.link),
-                                (row.day.as_str(), theme::mono(12.0), p.muted_foreground),
+                                (day, theme::mono(12.0), p.muted_foreground),
                                 (row.refs.as_str(), theme::sans(12.0), p.git_added),
-                                (row.summary.as_str(), theme::sans(13.0), p.foreground),
+                                (row.author.as_str(), theme::sans(13.0), p.muted_foreground),
+                                (row.subject.as_str(), theme::sans(13.0), p.foreground),
                             ] {
                                 if text.is_empty() {
                                     continue;
@@ -437,7 +368,7 @@ impl History {
                                     ui.close();
                                 }
                                 if ui.button("Copy commit message").clicked() {
-                                    ui.ctx().copy_text(row.summary.clone());
+                                    ui.ctx().copy_text(row.subject.clone());
                                     ui.close();
                                 }
                                 ui.separator();
@@ -465,13 +396,13 @@ impl History {
                                 ui.separator();
                                 if ui.button("Explain changes").clicked() {
                                     explain =
-                                        Some(crate::recipes::explain_commit(&row.id, &row.summary));
+                                        Some(crate::recipes::explain_commit(&row.id, &row.subject));
                                     ui.close();
                                 }
                             });
                         }
                         let commits = self.rows.iter().filter(|row| !row.id.is_empty());
-                        if commits.count() == usize::from(LIMIT) {
+                        if commits.count() == LIMIT {
                             crate::review::notice(ui, "The last 200 commits.");
                         }
                     });
@@ -499,45 +430,104 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+    use std::time::{Duration, Instant};
 
-    #[test]
-    fn a_log_line_gives_the_commit_its_day_and_the_rest() {
-        let log = "0123456789abcdef 2026-01-31T09:30:00+09:00 Jay Lee Add the thing\nbroken\n";
-        assert_eq!(
-            parse(log),
-            [Commit {
-                id: "0123456789abcdef".into(),
-                day: "2026-01-31".into(),
-                summary: "Jay Lee Add the thing".into(),
-                ..Default::default()
-            }]
-        );
+    fn git(path: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(path)
+            .args(["-c", "user.name=Ada Lovelace"])
+            .args(["-c", "user.email=ada@example.invalid"])
+            .args(["-c", "commit.gpgSign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
 
     #[test]
-    fn a_graph_line_gives_the_lanes_and_the_commit_when_it_has_one() {
-        let log = "* | ab12\t2026-01-31T09:30:00Z\tHEAD -> main, tag: v1\tAn Author Fix\ta tab\n|/  \n* cd34\t2026-01-30T09:30:00Z\t\tAn Author Start\n";
-        let rows = parse_graph(log);
-        let commit = |id: &str, day: &str, summary: &str, graph: &str, refs: &str| Commit {
-            id: id.into(),
-            day: day.into(),
-            summary: summary.into(),
-            graph: graph.into(),
-            refs: refs.into(),
+    fn a_commit_s_message_is_copied_without_its_author_and_a_new_repository_has_none()
+    -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(
+                |ui, pane: &mut Option<History>| {
+                    if let Some(pane) = pane {
+                        pane.show(ui, false);
+                    }
+                },
+                None,
+            );
+        crate::configure_style(&h.ctx);
+        for graph in [false, true] {
+            read(&mut h, path, graph);
+            h.get_by_label("No commits yet.");
+        }
+        std::fs::write(path.join("file"), "one\n")?;
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", "Count the engine"]);
+        for graph in [false, true] {
+            read(&mut h, path, graph);
+            h.get_by_label_contains("Ada Lovelace Count the engine")
+                .click_secondary();
+            h.run_steps(3);
+            h.get_by_label("Copy commit message").click();
+            h.step();
+            let copied = h.output().platform_output.commands.iter().any(
+                |c| matches!(c, egui::OutputCommand::CopyText(text) if text == "Count the engine"),
+            );
+            assert!(copied, "{:?}", h.output().platform_output.commands);
+            h.run_steps(3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_made_but_not_switched_to_is_said_to_be_there() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        git(path, &["init", "-q", "-b", "main"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(path.join("file"), text)?;
+            git(path, &["add", "."]);
+            git(path, &["commit", "-qm", text.trim()]);
+        }
+        let older = history::recent(path, 2)?.remove(1).id;
+        std::fs::write(path.join("file"), "unsaved work\n")?;
+        let job = GraphAction::Branch("topic".into(), older).start(path, &Default::default());
+        let refused = loop {
+            if let Some(result) = job.poll() {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(
-            rows,
-            [
-                commit(
-                    "ab12",
-                    "2026-01-31",
-                    "An Author Fix\ta tab",
-                    "* | ",
-                    "HEAD -> main, tag: v1"
-                ),
-                commit("", "", "", "|/  ", ""),
-                commit("cd34", "2026-01-30", "An Author Start", "* ", ""),
-            ]
+        let said = refused.unwrap_err().to_string();
+        assert!(
+            said.starts_with("Created topic, but did not switch to it. "),
+            "{said}"
         );
+        git(path, &["rev-parse", "--verify", "topic"]);
+        assert_eq!(
+            std::fs::read_to_string(path.join("file"))?,
+            "unsaved work\n"
+        );
+        Ok(())
+    }
+
+    fn read(h: &mut egui_kittest::Harness<'_, Option<History>>, path: &Path, graph: bool) {
+        let mut pane = History::open(path, &h.ctx);
+        pane.graph = graph;
+        pane.reload(&h.ctx);
+        *h.state_mut() = Some(pane);
+        let until = Instant::now() + Duration::from_secs(30);
+        while h.state().as_ref().unwrap().busy() {
+            assert!(Instant::now() < until, "still reading");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.run_steps(2);
     }
 }

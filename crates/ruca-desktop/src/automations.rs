@@ -13,7 +13,7 @@ use crate::settings::worktree_base::short;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
-use ruca_sessions::chat::schedule::{Run, Schedule, local::BotTarget};
+use ruca_sessions::chat::schedule::{Run, Schedule, WaitingRun, local::BotTarget};
 use ruca_sessions::chat::{Chats, Provider};
 use ruca_workspace::simplified_path;
 use std::io;
@@ -158,6 +158,8 @@ pub(crate) struct Automations {
     deleting: Option<Schedule>,
     /// Runs started by hand. A new run creates its worktree first.
     starting: Vec<crate::job::Job<()>>,
+    /// The terminals that already waited for the user at the last pass.
+    waiting: std::collections::HashSet<Uuid>,
     bots: Vec<BotTarget>,
     requested_bot: Option<Uuid>,
     view: View,
@@ -174,6 +176,17 @@ pub(crate) struct Pass {
     started: bool,
     /// A precheck still decides whether its run starts.
     checking: bool,
+    waiting: Vec<WaitingRun>,
+}
+
+/// Agents of terminal runs get the folder trust any agent gets in Ruca's terminals, no more.
+#[cfg(unix)]
+fn trust_run_folders(chats: &mut Chats, trust: Option<(ruca_workspace::Store, egui::Context)>) {
+    if let Some((store, ctx)) = trust {
+        chats.before_terminal_runs(move |cwd, argv| {
+            crate::agent_hooks::trust::before_start(&ctx, store.clone(), cwd, cwd, argv);
+        });
+    }
 }
 
 fn grace_words(minutes: Option<u32>) -> String {
@@ -272,7 +285,8 @@ enum Ask {
     History(Uuid),
     Automation(Uuid),
     /// The run's folder, its chat and the bot that ran it.
-    OpenRun(PathBuf, Uuid, Uuid),
+    /// Its folder, chat, bot and, when it works in one, its terminal.
+    OpenRun(PathBuf, Uuid, Uuid, Option<Uuid>),
 }
 
 fn name_and_menu(
@@ -528,6 +542,8 @@ impl Desktop {
                                 "Fresh each run"
                             };
                             detail(ui, "Session", session.into());
+                            let place = if options.terminal { "Terminal" } else { "Chat" };
+                            detail(ui, "Open in", place.into());
                             detail(ui, "Missed-run grace", grace_words(options.grace_minutes));
                             match &options.precheck {
                                 Some(precheck) => detail(
@@ -871,7 +887,9 @@ impl Desktop {
                 page.selected = Some(id);
                 page.view = View::Automations;
             }
-            Some(Ask::OpenRun(place, chat, bot)) => open_run = Some((place, chat, bot)),
+            Some(Ask::OpenRun(place, chat, bot, terminal)) => {
+                open_run = Some((place, chat, bot, terminal));
+            }
             None => {}
         }
         if let Some(schedule) = page.deleting.as_ref() {
@@ -895,12 +913,18 @@ impl Desktop {
         // Run the selected snapshot, never the bot's same-named prompt.
         if let Some(schedule) = run_now {
             let sessions = self.sessions.clone();
+            #[cfg(unix)]
+            let trust = (self.settings.agent_workspace_trust)
+                .then(|| (self.store.clone(), ui.ctx().clone()));
             page.error = None;
             page.starting
                 .push(crate::job::Job::start(ui.ctx(), move || {
                     let worker = std::env::current_exe()?;
-                    sessions
-                        .chats()?
+                    #[cfg_attr(not(unix), expect(unused_mut))]
+                    let mut chats = sessions.chats()?;
+                    #[cfg(unix)]
+                    trust_run_folders(&mut chats, trust);
+                    chats
                         .run_schedule_once(&schedule, Uuid::new_v4(), &worker)
                         .map(drop)
                 }));
@@ -923,8 +947,8 @@ impl Desktop {
             page.error = result.err().map(|error| error.to_string());
             ui.ctx().request_repaint();
         }
-        if let Some((folder, chat, bot)) = open_run {
-            self.open_automation_run(folder, chat, bot);
+        if let Some((folder, chat, bot, terminal)) = open_run {
+            self.open_automation_run(folder, chat, bot, terminal);
         }
     }
 
@@ -971,7 +995,13 @@ impl Desktop {
         self.rows_stale = true;
     }
 
-    fn open_automation_run(&mut self, folder: PathBuf, chat: Uuid, bot: Uuid) {
+    fn open_automation_run(
+        &mut self,
+        folder: PathBuf,
+        chat: Uuid,
+        bot: Uuid,
+        terminal: Option<Uuid>,
+    ) {
         // The history may have refreshed while a different workspace was
         // selected. Never follow a chat ID into an unreviewed replacement.
         let original = self.sessions.chats().and_then(|chats| chats.info(chat));
@@ -995,17 +1025,27 @@ impl Desktop {
                 return;
             }
         }
-        match self.bot_owner(&folder) {
-            Ok((_, workspace)) if self.workspace.as_ref() == Some(&workspace) => {
+        let terminal = terminal.map(crate::activity::ThreadKey::Terminal);
+        match (self.bot_owner(&folder), terminal) {
+            (Ok((_, workspace)), Some(key)) if self.workspace.as_ref() == Some(&workspace) => {
+                self.open_thread(workspace, key);
+            }
+            (Ok((_, workspace)), Some(key)) => {
+                self.next = Some(crate::navigation::Navigation::Activity(
+                    workspace,
+                    Some(key),
+                ));
+            }
+            (Ok((_, workspace)), None) if self.workspace.as_ref() == Some(&workspace) => {
                 self.request_session(&workspace, chat, target);
                 self.page = crate::Page::Workbench;
             }
-            Ok((_, workspace)) => {
+            (Ok((_, workspace)), None) => {
                 self.next = Some(crate::navigation::Navigation::ResumeConversation(
                     workspace, chat, target,
                 ))
             }
-            Err(error) => self.automations.error = Some(error.to_string()),
+            (Err(error), _) => self.automations.error = Some(error.to_string()),
         }
     }
 
@@ -1019,6 +1059,35 @@ impl Desktop {
     #[cfg(all(test, unix))]
     pub(crate) fn automations_error(&self) -> Option<&str> {
         self.automations.error.as_deref()
+    }
+
+    /// Says once of each run that waits in a terminal this window does not show: an open one
+    /// says it itself.
+    fn waiting_news(&mut self, runs: Vec<WaitingRun>) -> Vec<crate::Quiet> {
+        let now = runs.iter().map(|run| run.session).collect();
+        let before = std::mem::replace(&mut self.automations.waiting, now);
+        runs.into_iter()
+            .filter(|run| {
+                let muted = |key| self.settings.muted_workspaces.iter().any(|m| m == key);
+                !before.contains(&run.session)
+                    && !self.shows_terminal(&run.workspace, run.session)
+                    && !run.workspace.to_str().is_some_and(muted)
+                    && self.settings.notify_needs_input
+            })
+            .map(|run| {
+                let place = run
+                    .workspace
+                    .file_name()
+                    .unwrap_or(run.workspace.as_os_str());
+                (
+                    format!("{} needs your input.", run.name),
+                    place.to_owned(),
+                    run.workspace.clone(),
+                    crate::activity::ThreadKey::Terminal(run.session),
+                    true,
+                )
+            })
+            .collect()
     }
 
     /// Starts the automations that are due, about every half minute, while the app runs.
@@ -1045,6 +1114,8 @@ impl Desktop {
                         self.listings_stale = true;
                         self.rows_stale = true;
                     }
+                    let news = self.waiting_news(pass.waiting);
+                    self.announce(ctx, &news);
                 }
                 Err(e) => self.error = Some(format!("Automations: {e}")),
             }
@@ -1061,9 +1132,15 @@ impl Desktop {
         let (sessions, store) = (self.sessions.clone(), self.store.clone());
         let behavior = self.settings.chat_behavior;
         let open = self.idle_open_chats();
+        #[cfg(unix)]
+        let trust =
+            (self.settings.agent_workspace_trust).then(|| (self.store.clone(), ctx.clone()));
         self.dispatching = Some(crate::job::Job::start(ctx, move || {
             let worker = std::env::current_exe()?;
-            let chats = sessions.chats()?;
+            #[cfg_attr(not(unix), expect(unused_mut))]
+            let mut chats = sessions.chats()?;
+            #[cfg(unix)]
+            trust_run_folders(&mut chats, trust);
             let runs = chats.dispatch_due(&worker);
             // A schedule that cannot start must not hold back a chat waiting for its usage limit.
             let archived = store.archived_paths()?;
@@ -1074,6 +1151,7 @@ impl Desktop {
             Ok(Pass {
                 started: runs?.iter().any(|run| run.chat.is_some()),
                 checking: chats.precheck_pending()?,
+                waiting: chats.waiting_runs()?,
             })
         }));
         ctx.request_repaint_after(PASS_EVERY);

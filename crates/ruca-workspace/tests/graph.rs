@@ -226,3 +226,84 @@ fn annotated_tags_use_the_tagged_commit_and_replacement_refs_cannot_change_its_p
     );
     Ok(())
 }
+
+#[test]
+fn a_merge_s_commit_diff_shows_what_it_brought_in() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(path, &["switch", "-qc", "topic"]);
+    fs::write(path.join("brought"), "in\n")?;
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "topic"]);
+    git(path, &["switch", "-q", "main"]);
+    git(path, &["merge", "-q", "--no-ff", "-m", "merged", "topic"]);
+    let diff = || {
+        let commit = git(path, &["rev-parse", "HEAD"]);
+        let view = ruca_workspace::index::GitInspect::CommitDiff {
+            commit: &commit,
+            path: None,
+        };
+        ruca_workspace::index::inspect_git(path, view).map(|diff| diff.text)
+    };
+    let brought = |diff: &str, files: usize| {
+        assert!(diff.contains("+in\n"), "{diff}");
+        assert_eq!(diff.matches("\n+++ b/").count(), files, "{diff}");
+    };
+    brought(&diff()?, 1);
+    // One with three parents is also compared with the first alone, whatever the user's Git
+    // shows for a merge.
+    for branch in ["left", "right"] {
+        git(path, &["switch", "-qc", branch, "main"]);
+        fs::write(path.join(branch), "in\n")?;
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", branch]);
+    }
+    git(path, &["switch", "-q", "main"]);
+    git(
+        path,
+        &["merge", "-q", "--no-ff", "-m", "both", "left", "right"],
+    );
+    git(path, &["config", "log.diffMerges", "combined"]);
+    git(path, &["config", "diff.noprefix", "true"]);
+    brought(&diff()?, 2);
+    // One that keeps only its own side has nothing to show but itself.
+    git(path, &["switch", "-qc", "dropped"]);
+    git(path, &["rm", "-q", "left"]);
+    git(path, &["commit", "-qm", "dropped"]);
+    git(path, &["switch", "-q", "main"]);
+    git(
+        path,
+        &[
+            "merge", "-q", "--no-ff", "-s", "ours", "-m", "kept", "dropped",
+        ],
+    );
+    let kept = diff()?;
+    assert!(kept.contains("    kept\n") && !kept.contains("diff --git"));
+    // A first commit has all it holds to show.
+    git(path, &["config", "log.showRoot", "false"]);
+    git(path, &["switch", "-q", "--orphan", "fresh"]);
+    fs::write(path.join("first"), "in\n")?;
+    git(path, &["add", "first"]);
+    git(path, &["commit", "-qm", "first"]);
+    brought(&diff()?, 1);
+    Ok(())
+}
+
+#[test]
+fn recent_commits_keep_the_author_apart_and_an_unborn_branch_has_none() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    assert!(history::recent(tmp.path(), 30)?.is_empty());
+    let tmp = fixture()?;
+    let rows = history::recent(tmp.path(), 2)?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, git(tmp.path(), &["rev-parse", "HEAD"]));
+    assert_eq!(rows[0].author, "Jay Lee");
+    assert_eq!(
+        rows[0].subject,
+        git(tmp.path(), &["log", "-1", "--format=%s"])
+    );
+    Ok(())
+}
