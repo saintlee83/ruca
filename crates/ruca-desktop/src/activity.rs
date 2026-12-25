@@ -465,11 +465,15 @@ impl Desktop {
         }
     }
 
-    /// Follows a click on a notification: to its thread, else its workspace, else nowhere.
-    pub(crate) fn open_notified(&mut self, (workspace, key): crate::notify::Target) {
+    /// Follows a click on a notification: to its thread, else its workspace. False when that is
+    /// gone too.
+    pub(crate) fn open_notified(&mut self, (workspace, key): crate::notify::Target) -> bool {
         // An open prompt keeps its own request.
-        if self.next.is_some() || !workspace.is_dir() {
-            return;
+        if self.next.is_some() {
+            return true;
+        }
+        if !workspace.is_dir() {
+            return false;
         }
         if self.workspace.as_ref() == Some(&workspace) {
             self.page = crate::Page::Workbench;
@@ -478,7 +482,10 @@ impl Desktop {
         } else if self.listed_owner(&workspace).is_some() {
             self.show_latest(&workspace, key);
             self.next = Some(Navigation::Activity(workspace, Some(key)));
+        } else {
+            return false;
         }
+        true
     }
 
     /// Orca's scroll to the new output: a pane the user scrolled back returns to its end. One
@@ -510,6 +517,13 @@ impl Desktop {
         match key {
             ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
                 self.page = crate::Page::Workbench;
+                // The terminal of an automation's run opens without a tab of this window.
+                let run = !self.shows_terminal(&workspace, pane)
+                    && (self.sessions.chats())
+                        .is_ok_and(|c| c.is_run_terminal(pane).is_ok_and(|r| r));
+                if run {
+                    self.attach_session(workspace.clone(), pane, false);
+                }
                 self.focus_agent_pane(&workspace, pane);
             }
             ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
@@ -523,6 +537,11 @@ impl Desktop {
                 ))
             }
         }
+    }
+
+    pub(crate) fn shows_terminal(&self, workspace: &std::path::Path, session: Uuid) -> bool {
+        (self.benches.get(workspace))
+            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(session)))
     }
 
     pub(crate) fn focus_agent_pane(&mut self, workspace: &std::path::Path, pane: Uuid) {

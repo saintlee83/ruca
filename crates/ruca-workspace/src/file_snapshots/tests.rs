@@ -700,9 +700,14 @@ fn git_data_that_other_accounts_can_change_gives_no_snapshot() {
     for (folder, path) in [
         (f.at(""), ".git"),
         (f.at(""), ".git/index"),
+        (f.at(""), ".git/config"),
         (linked.clone(), ".git"),
         (linked.clone(), "../work/.git/worktrees/linked"),
-        (linked, "../work/.git/worktrees/linked/index"),
+        // Another folder could come in the place of that one.
+        (linked.clone(), "../work/.git/worktrees"),
+        (linked.clone(), "../work"),
+        (linked.clone(), "../work/.git/config"),
+        (linked.clone(), "../work/.git/worktrees/linked/index"),
     ] {
         drop(open(&folder).unwrap());
         let path = folder.join(path);
@@ -712,6 +717,10 @@ fn git_data_that_other_accounts_can_change_gives_no_snapshot() {
         assert!(error.to_string().contains("Git data"), "{path:?} {error}");
         fs::set_permissions(&path, usual).unwrap();
     }
+    // What was looked at is what Git uses.
+    let snapshots = open(&linked).unwrap();
+    fs::write(linked.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    snapshots.take(Uuid::new_v4()).unwrap();
 }
 
 #[test]
@@ -1032,5 +1041,8 @@ fn an_object_that_another_account_could_replace_is_not_borrowed() {
     fs::remove_file(&one).unwrap();
     assert!(alone());
     access::tests::admit(&f.at(".git"));
+    // On Linux the mode tells that these rules let nobody write.
+    assert_eq!(alone(), cfg!(target_os = "linux"));
+    fs::set_permissions(f.at(".git"), fs::Permissions::from_mode(0o770)).unwrap();
     assert!(!alone());
 }

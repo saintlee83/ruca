@@ -222,7 +222,7 @@ impl Desktop {
                     "Font family",
                 );
                 end_row_before_combo(ui);
-                egui::ComboBox::from_id_salt("terminal-font-weight")
+                let chooser = egui::ComboBox::from_id_salt("terminal-font-weight")
                     .selected_text(self.settings.terminal_font_weight.clone())
                     .show_ui(ui, |ui| {
                         for weight in ["Regular", "Medium", "SemiBold", "Bold"] {
@@ -233,6 +233,7 @@ impl Desktop {
                             );
                         }
                     });
+                controls::name(&chooser.response, "Font weight");
             });
             let family = self.settings.terminal_font_family.trim();
             if !family.is_empty() && !theme::terminal_family_found(ui.ctx()) {
@@ -528,7 +529,7 @@ impl Desktop {
                 ui,
                 "Wrap long lines in file editors instead of requiring horizontal scrolling.",
             );
-            controls::switch_row(ui, &mut self.settings.inline_blame, "Inline git blame");
+            controls::switch_row(ui, &mut self.settings.inline_blame, "Inline Git blame");
             quiet(
                 ui,
                 "Show who last changed the cursor line, and when, at the end of the line.",
@@ -590,10 +591,7 @@ impl Desktop {
             quiet(ui, "Native system notifications for background events.");
             #[cfg(target_os = "macos")]
             if self.settings.notifications && crate::notify::refused(ui.ctx()) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "macOS is not showing Ruca's notifications. Turn on Allow notifications for ruca in System Settings.",
-                );
+                ui.colored_label(ui.visuals().warn_fg_color, crate::notify::REFUSED);
             }
             controls::rule(ui);
             ui.add_enabled_ui(self.settings.notifications, |ui| {
@@ -631,17 +629,7 @@ impl Desktop {
                 }
             });
             controls::rule(ui);
-            if ui.button("Send test notification").clicked() {
-                let s = &self.settings;
-                crate::notify::send(
-                    ui.ctx(),
-                    "Ruca",
-                    "Notifications are on.",
-                    &s.notify_sound,
-                    s.notify_volume,
-                    None,
-                );
-            }
+            crate::notify::test_button(ui, &self.settings);
         });
         // Orca's Notification sound.
         group(ui, "Notification sound", |ui| {

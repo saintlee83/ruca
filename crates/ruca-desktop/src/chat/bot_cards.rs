@@ -11,7 +11,7 @@ use std::collections::HashSet;
 const PREVIEW: usize = 200;
 
 /// What a row leads to, for the window to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Item {
         bot: Uuid,
@@ -276,6 +276,14 @@ impl BotCards {
         }
         self.record = record;
         true
+    }
+
+    /// Whether a question to the owner is open, which runs out without a write.
+    pub fn waits(&self) -> bool {
+        self.record
+            .entries
+            .iter()
+            .any(|entry| matches!(&entry.what, What::Gate { status, .. } if status == "pending"))
     }
 
     pub fn is_empty(&self) -> bool {

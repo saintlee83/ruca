@@ -115,6 +115,8 @@ impl Desktop {
                 .truncate()
                 .sense(egui::Sense::click()),
             );
+            let name = format!("Getting started · {count} of {}", progress.len());
+            crate::controls::name_button(&row, &name, "");
             if row
                 .on_hover_ui(|ui| {
                     for (step, done) in progress {

@@ -72,6 +72,7 @@ else
     test "$5 $6" = "--session $NATIVE_TEST_ID"
     case "$prompt" in
       continue)
+        echo '{"level":30,"msg":"A plugin logs"}'
         sed -n '1p' recording
         sed -n '2s/local answer/local before/p' recording
         sed -n '2,3p' recording

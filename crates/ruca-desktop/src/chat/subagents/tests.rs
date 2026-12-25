@@ -3,6 +3,7 @@ use crate::chat::{
     Chat,
     edit_cards::tests::{PATCH, Window, click, drawn, edit, window},
 };
+use crate::toast;
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -43,10 +44,12 @@ fn read(target: &str) -> Step {
     }
 }
 
-/// Draws frames without a new read, which would find that no worker has the turn.
+/// Draws frames without a new read, which would find that no worker has the turn. A press takes three
+/// frames, which can be long on a busy machine, so the last read counts as one of later.
 fn steady(h: &mut Harness<'static, Window>, frames: usize) {
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
     for _ in 0..frames {
-        h.state_mut().chat.updated = Some(std::time::Instant::now());
+        h.state_mut().chat.updated = Some(later);
         h.run_steps(1);
     }
 }
@@ -483,15 +486,19 @@ fn a_step_says_how_its_background_command_stands_and_an_old_one_reads_as_before(
     Ok(())
 }
 
-/// Reads the turns again, then waits for what the dock reads beside them.
+/// Reads the turns again, then waits for what the dock reads beside them. No read goes on after it, which
+/// would move the rows while a test presses one.
 fn reread(h: &mut Harness<'static, Window>, done: impl Fn(&Harness<'static, Window>) -> bool) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let reading = |h: &Harness<'static, Window>| h.state().chat.subagents.beside.reading();
     loop {
-        h.state_mut().chat.updated = None;
+        if !reading(h) {
+            h.state_mut().chat.updated = None;
+        }
         h.run_steps(2);
         std::thread::sleep(std::time::Duration::from_millis(20));
         h.run_steps(2);
-        if done(h) {
+        if !reading(h) && done(h) {
             return;
         }
         assert!(
@@ -646,5 +653,260 @@ fn a_task_in_another_chat_is_counted_apart_and_leads_there() -> io::Result<()> {
         .unwrap();
     reread(&mut h, |h| !drawn(h, chip));
     assert!(drawn(&h, "3 failed"));
+    Ok(())
+}
+
+/// The bot of a run that the shown chat created, and the chat and session of each worker, which
+/// have no agent.
+fn run_workers(
+    h: &Harness<'static, Window>,
+    root: &Path,
+    states: &[(&str, &str)],
+) -> io::Result<(Uuid, Vec<(Uuid, Uuid)>)> {
+    let db = profile(root);
+    let chats = Store::at(&root.join("profile"))?.chats()?;
+    let role = ruca_sessions::chat::bots::Role {
+        name: "Builder".into(),
+        purpose: "Test".into(),
+        watches: None,
+        does: None,
+        reports: None,
+    };
+    let bot = chats.register_bot(root, ruca_sessions::chat::Provider::Claude, role)?;
+    let coordinator = h.state().chat.current;
+    let run = Uuid::new_v4();
+    let runs = chats.runs(root)?;
+    runs.create_in(coordinator, run, "Ship")?;
+    // Both still count as ones whose worker is starting.
+    let far = 4_102_444_800_000;
+    let soon = timing::now_ms().cast_signed() + 11_000;
+    let mut workers = vec![];
+    for (saved, state) in states {
+        chats.save_prompt(bot, saved, "Do it")?;
+        let (task, session) = (Uuid::new_v4(), Uuid::new_v4());
+        runs.add_task(
+            run,
+            ruca_sessions::chat::runs::Plan {
+                id: task,
+                bot,
+                saved: (*saved).into(),
+                parent: None,
+                requires: vec![],
+            },
+        )?;
+        let chat = chats.open_bot_thread(bot, saved)?;
+        let ids = [chat, bot, session, task].map(|id| id.to_string());
+        db.execute(
+            "INSERT INTO bot_work(chat,bot,title,created) VALUES(?,?,'',1)",
+            [&ids[0], &ids[1]],
+        )
+        .unwrap();
+        let created = if *state == "queued" { soon } else { far };
+        db.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created,error)
+             SELECT ?1,?2,prompt,?3,?5,iif(?3='failed','Out of room'||char(10)||'more',NULL)
+             FROM run_tasks WHERE id=?4",
+            rusqlite::params![ids[0], ids[2], state, ids[3], created],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO run_workers(task,chat,turn,created)
+             SELECT ?,chat,number,4102444800000 FROM turns WHERE session=?",
+            [&ids[3], &ids[2]],
+        )
+        .unwrap();
+        workers.push((chat, session));
+    }
+    Ok((bot, workers))
+}
+
+#[test]
+fn the_workers_of_a_chat_s_run_stand_first_and_lead_to_their_chats() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let steps = vec![
+        started("Look", State::Working, vec![], ""),
+        command("web", State::Working),
+    ];
+    let mut h = window(root.path(), &[steps])?;
+    let db = profile(root.path());
+    // Far in the future, so that the turns still count as ones whose worker is starting.
+    db.execute_batch("UPDATE turns SET state='running',finished=NULL,created=4102444800000")
+        .unwrap();
+    let states = [
+        ("Build", "running"),
+        ("Check", "queued"),
+        ("Test", "failed"),
+    ];
+    let (bot, workers) = run_workers(&h, root.path(), &states)?;
+    // One that waits for its worker counts for a few seconds only.
+    let waits = || {
+        let sql = "UPDATE turns SET created=? WHERE state='queued'";
+        db.execute(sql, [timing::now_ms().cast_signed()]).unwrap();
+    };
+    waits();
+    let chip = "1 failed, 2 workers, 1 subagent, 1 background command running";
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, chip)
+    });
+    click(&mut h, chip);
+    let failed = "Open the chat of Builder · Test, failed: Out of room";
+    let running = "Open the chat of Builder · Build, running";
+    let top = |h: &Harness<'static, Window>, label: &str| h.get_by_label(label).rect().top();
+    assert!(top(&h, failed) < top(&h, running));
+    assert!(top(&h, running) < top(&h, "Go to Look"));
+    assert!(drawn(&h, "Open the chat of Builder · Check, running"));
+    assert!(!drawn(&h, "Other chats") && !drawn(&h, "Stop Builder · Test"));
+    for row in ["Build", "Check"] {
+        h.get_by_role_and_label(
+            egui::accesskit::Role::Button,
+            &format!("Stop Builder · {row}"),
+        );
+    }
+    click(&mut h, running);
+    let title = "Build".to_owned();
+    let (chat, _) = workers[0];
+    let open = h.state_mut().chat.take_bot_card();
+    assert_eq!(open, Some(Target::Chat { bot, chat, title }));
+
+    click(&mut h, chip);
+    click(&mut h, "Clear Builder · Test");
+    let left = "2 workers, 1 subagent, 1 background command running";
+    assert!(drawn(&h, left));
+    let cleared = || -> u64 {
+        db.query_row("SELECT count(*) FROM chat_dock_cleared", [], |r| r.get(0))
+            .unwrap()
+    };
+    reread(&mut h, |_| {
+        waits();
+        cleared() == 1
+    });
+    assert!(drawn(&h, left) && h.state().chat.error.is_none());
+    Ok(())
+}
+
+#[test]
+fn the_other_rows_stay_in_place_when_one_leaves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[vec![]])?;
+    let db = profile(root.path());
+    let states = [("One", "queued"), ("Two", "queued")];
+    let (_, workers) = run_workers(&h, root.path(), &states)?;
+    // One that waits for its worker counts for a few seconds only.
+    let waits = || {
+        let sql = "UPDATE turns SET created=? WHERE state='queued'";
+        db.execute(sql, [timing::now_ms().cast_signed()]).unwrap();
+    };
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, "2 workers running")
+    });
+    click(&mut h, "2 workers running");
+    steady(&mut h, 2);
+    let end = "UPDATE turns SET state='completed',finished=1 WHERE session=?";
+    db.execute(end, [workers[1].1.to_string()]).unwrap();
+    h.state_mut().chat.updated = None;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !drawn(&h, "1 worker running") {
+        assert!(std::time::Instant::now() < until, "the row never left");
+        waits();
+        h.run_steps(1);
+    }
+    let place = |h: &Harness<'static, Window>| h.get_by_label("Stop Builder · One").rect();
+    let first = place(&h);
+    steady(&mut h, 2);
+    assert_eq!(first, place(&h));
+    Ok(())
+}
+
+#[test]
+fn a_worker_is_stopped_from_its_row_and_the_others_are_not() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[vec![]])?;
+    let db = profile(root.path());
+    let states = ["One", "Two", "Three", "Four"].map(|saved| (saved, "queued"));
+    let (_, workers) = run_workers(&h, root.path(), &states)?;
+    let state = |worker: usize| -> String {
+        let (_, session) = workers[worker];
+        let sql = "SELECT state FROM turns WHERE session=?";
+        db.query_row(sql, [session.to_string()], |r| r.get(0))
+            .unwrap()
+    };
+    // One that waits for its worker counts for a few seconds only.
+    let waits = || {
+        let sql = "UPDATE turns SET created=? WHERE state='queued'";
+        db.execute(sql, [timing::now_ms().cast_signed()]).unwrap();
+    };
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, "4 workers running")
+    });
+    click(&mut h, "4 workers running");
+
+    // The newest stands first. When the one above ends, the focus stays on this one's Stop.
+    h.get_by_label("Stop Builder · Three").focus();
+    h.run_steps(2);
+    let end = "UPDATE turns SET state='completed',finished=1 WHERE session=?";
+    db.execute(end, [workers[3].1.to_string()]).unwrap();
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, "3 workers running")
+    });
+    h.key_press(egui::Key::Enter);
+    steady(&mut h, 2);
+    reread(&mut h, |h| {
+        waits();
+        drawn(h, "2 workers running")
+    });
+    let now = [0, 1, 2, 3].map(state);
+    assert_eq!(now, ["queued", "queued", "canceled", "completed"]);
+    assert!(!toast::showing(&h.ctx, dock::OVER));
+
+    // This one ends by itself after the list was read.
+    db.execute(end, [workers[1].1.to_string()]).unwrap();
+    waits();
+    h.get_by_label("Stop Builder · Two").click();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !toast::showing(&h.ctx, dock::OVER) {
+        assert!(
+            std::time::Instant::now() < until,
+            "nothing said it was over"
+        );
+        steady(&mut h, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    steady(&mut h, 2);
+    assert_eq!([0, 1].map(state), ["queued", "completed"]);
+    assert!(!drawn(&h, "Builder · Two") && drawn(&h, "Stop Builder · One"));
+    assert!(h.state().chat.error.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_worker_that_could_not_be_stopped_says_why_and_a_failed_one_s_error_is_copied() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[vec![]])?;
+    // Nothing of the running one's process is left to stop.
+    let states = [("Build", "running"), ("Test", "failed")];
+    run_workers(&h, root.path(), &states)?;
+    let chip = "1 failed, 1 worker running";
+    reread(&mut h, |h| drawn(h, chip));
+    click(&mut h, chip);
+    h.get_by_label("Stop Builder · Build").click();
+    h.run_steps(1);
+    reread(&mut h, |h| drawn(h, "It could not be stopped. Try again."));
+    let stop = h.get_by_label("Stop Builder · Build");
+    assert!(!stop.accesskit_node().is_disabled());
+
+    // Another read finds that nothing runs, which moves the rows.
+    steady(&mut h, 2);
+    h.get_by_label("Copy the error of Builder · Test").click();
+    let copied = (0..4).any(|_| {
+        steady(&mut h, 1);
+        let whole = egui::OutputCommand::CopyText("Out of room\nmore".into());
+        h.output().platform_output.commands.contains(&whole)
+    });
+    assert!(copied);
     Ok(())
 }

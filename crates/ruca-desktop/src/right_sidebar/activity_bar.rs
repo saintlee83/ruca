@@ -284,7 +284,7 @@ impl Desktop {
         }
         if side {
             let rest = ui.available_rect_before_wrap();
-            ui.interact(rest, ui.id().with("activity-space"), Sense::click())
+            ui.interact(rest, ui.id().with("activity-space"), Sense::CLICK)
                 .context_menu(|ui| tabs.menu(ui, None, &mut edit));
         }
         if let Some(activity) = picked {

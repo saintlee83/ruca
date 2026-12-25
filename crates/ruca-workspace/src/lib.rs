@@ -464,19 +464,39 @@ impl Store {
             )?
         };
         if let Some(dirs) = dirs {
-            let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;
-            git::checked(
-                git::git(&workspace.path)
-                    .args(["sparse-checkout", "set", "--cone", "--"])
-                    .args(dirs)
-                    .output()?,
-            )
-            .map_err(|e| {
-                io::Error::other(format!(
-                    "Worktree created at {} but sparse checkout failed: {e}",
-                    workspace.path.display()
-                ))
-            })?;
+            let set = (|| {
+                let _mutation = index::activity::begin_in(self.profile_dir(), &workspace.path)?;
+                git::checked(
+                    git::git(&workspace.path)
+                        .args(["sparse-checkout", "set", "--cone", "--"])
+                        .args(dirs)
+                        .output()?,
+                )
+            })();
+            if let Err(e) = set {
+                return Err(io::Error::other(
+                    match git::take_back(project, &workspace, existing) {
+                        Ok(stays) => {
+                            // Also forgotten by the next creation at this path.
+                            let _ = self.forget_previous(project, &workspace.path);
+                            let branch = if stays {
+                                format!(
+                                    ", but its branch {branch} stays because it changed or is in use"
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "Sparse checkout failed, so the new worktree was removed{branch}: {e}"
+                            )
+                        }
+                        Err(kept) => format!(
+                            "Worktree created at {} but sparse checkout failed: {e}. It could not be removed: {kept}",
+                            workspace.path.display()
+                        ),
+                    },
+                ));
+            }
         }
         Ok(workspace)
     }

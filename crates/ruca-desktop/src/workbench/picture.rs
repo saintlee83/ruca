@@ -51,15 +51,15 @@ pub(super) fn zoom_key(ctx: &Context, workspace: &Path, file: &Path, step: f32) 
 }
 
 #[derive(Clone, Copy)]
-struct View {
-    size: Vec2,
+pub(crate) struct View {
+    pub size: Vec2,
     // Relative to the fit. The center is expressed in original image pixels.
     zoom: f32,
     center: Vec2,
 }
 
 impl View {
-    fn new(size: Vec2) -> Self {
+    pub fn new(size: Vec2) -> Self {
         Self {
             size,
             zoom: 1.,
@@ -67,14 +67,14 @@ impl View {
         }
     }
 
-    fn fit_scale(&self, area: Rect, vector: bool) -> f32 {
+    pub fn fit_scale(&self, area: Rect, vector: bool) -> f32 {
         let inner = area.size() - Vec2::splat(32.).min(area.size() * 0.5);
         let ratio = inner / self.size;
         let scale = ratio.x.min(ratio.y).max(f32::EPSILON);
         if vector { scale } else { scale.min(1.) }
     }
 
-    fn contain(&mut self, area: Rect, fit: f32) {
+    pub fn contain(&mut self, area: Rect, fit: f32) {
         self.zoom = self
             .zoom
             .clamp(0.25_f32.min(1. / fit), 8.0_f32.max(1. / fit));
@@ -89,12 +89,19 @@ impl View {
         self.contain(area, fit);
     }
 
-    fn rect(&self, area: Rect, fit: f32) -> Rect {
+    pub fn step(&mut self, area: Rect, fit: f32, reset: bool, steps: i32) {
+        if reset {
+            *self = Self::new(self.size);
+        }
+        self.zoom_at(area, fit, self.zoom * STEP.powi(steps), area.center());
+    }
+
+    pub fn rect(&self, area: Rect, fit: f32) -> Rect {
         let scale = fit * self.zoom;
         Rect::from_min_size(area.center() - self.center * scale, self.size * scale)
     }
 
-    fn interact(&mut self, response: &egui::Response, fit: f32) {
+    pub fn interact(&mut self, response: &egui::Response, fit: f32) {
         let area = response.rect;
         let ctx = &response.ctx;
         if response.hovered()
@@ -155,6 +162,65 @@ impl View {
     }
 }
 
+/// The zoom controls of a picture, by their IDs.
+pub(crate) fn zoom_bar(ui: &mut Ui, view: &mut View, area: Rect, fit: f32, ready: bool) -> [Id; 4] {
+    ui.add_enabled_ui(ready, |ui| {
+        let mut next = None;
+        let minus = controls::small_icon_button(ui, Icon::Minus, "Zoom out");
+        if minus.clicked() {
+            next = Some(view.zoom / STEP);
+        }
+        let fit_button = controls::ghost_button(ui, true, "Fit").on_hover_text("Fit to view");
+        if fit_button.clicked() {
+            *view = View::new(view.size);
+        }
+        let plus = controls::small_icon_button(ui, Icon::Plus, "Zoom in");
+        if plus.clicked() {
+            next = Some(view.zoom * STEP);
+        }
+        let percent = if ready {
+            format!("{:.0}%", 100. * view.zoom * fit)
+        } else {
+            "—".to_owned()
+        };
+        let actual = ui.button(percent).on_hover_text("Actual Size");
+        ui.ctx()
+            .accesskit_node_builder(actual.id, |node| node.set_label("Actual Size"));
+        if actual.clicked() {
+            next = Some(1. / fit);
+        }
+        if let Some(zoom) = next {
+            view.zoom_at(area, fit, zoom, area.center());
+        }
+        [minus.id, fit_button.id, plus.id, actual.id]
+    })
+    .inner
+}
+
+/// Command with plus, minus or zero: a step up or down, or zero for the size it starts at.
+pub(crate) fn zoom_step(ctx: &Context) -> Option<f32> {
+    let command = egui::Modifiers::COMMAND;
+    ctx.input_mut(|i| {
+        // egui lets Shift and Alt pass when matching; with them these are other keys.
+        if i.modifiers.alt {
+            return None;
+        }
+        let shift = i.modifiers.shift;
+        if i.consume_key(command, egui::Key::Plus)
+            || i.consume_key(command, egui::Key::Equals)
+            || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
+        {
+            Some(1.0)
+        } else if !shift && i.consume_key(command, egui::Key::Minus) {
+            Some(-1.0)
+        } else if !shift && i.consume_key(command, egui::Key::Num0) {
+            Some(0.0)
+        } else {
+            None
+        }
+    })
+}
+
 impl Desktop {
     pub(super) fn picture(&mut self, ui: &mut Ui, workspace: &Path, file: &Path) {
         let Some(explorer) = &self.explorer else {
@@ -201,15 +267,7 @@ impl Desktop {
         view.contain(area, fit);
         if ready {
             if let Some(pending) = ui.data_mut(|d| d.remove_temp::<PendingZoom>(id)) {
-                if pending.reset {
-                    view = View::new(size);
-                }
-                view.zoom_at(
-                    area,
-                    fit,
-                    view.zoom * STEP.powi(pending.steps),
-                    area.center(),
-                );
+                view.step(area, fit, pending.reset, pending.steps);
             }
             view.interact(&canvas, fit);
             canvas.context_menu(|ui| {
@@ -223,40 +281,7 @@ impl Desktop {
             controls::bar(ui, 34., 8., p.card, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 let compact = ui.available_width() < 460.;
-                let [minus, fit_id, plus, actual] = ui
-                    .add_enabled_ui(ready, |ui| {
-                        let mut next = None;
-                        let minus = controls::small_icon_button(ui, Icon::Minus, "Zoom out");
-                        if minus.clicked() {
-                            next = Some(view.zoom / STEP);
-                        }
-                        let fit_button =
-                            controls::ghost_button(ui, true, "Fit").on_hover_text("Fit to view");
-                        if fit_button.clicked() {
-                            view = View::new(size);
-                        }
-                        let plus = controls::small_icon_button(ui, Icon::Plus, "Zoom in");
-                        if plus.clicked() {
-                            next = Some(view.zoom * STEP);
-                        }
-                        let percent = if ready {
-                            format!("{:.0}%", 100. * view.zoom * fit)
-                        } else {
-                            "—".to_owned()
-                        };
-                        let actual = ui.button(percent).on_hover_text("Actual Size");
-                        ui.ctx().accesskit_node_builder(actual.id, |node| {
-                            node.set_label("Actual Size")
-                        });
-                        if actual.clicked() {
-                            next = Some(1. / fit);
-                        }
-                        if let Some(zoom) = next {
-                            view.zoom_at(area, fit, zoom, area.center());
-                        }
-                        [minus.id, fit_button.id, plus.id, actual.id]
-                    })
-                    .inner;
+                let [minus, fit_id, plus, actual] = zoom_bar(ui, &mut view, area, fit, ready);
                 let refresh = controls::small_icon_button(ui, Icon::Refresh, "Reload");
                 reload = refresh.clicked();
                 let export = ui

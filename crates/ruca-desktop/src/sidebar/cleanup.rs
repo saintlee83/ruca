@@ -175,6 +175,8 @@ struct Pick {
     scan: Option<Reads<Found>>,
     /// The folders of the running sessions, or None when they could not be read.
     live: Option<Vec<(Uuid, PathBuf)>>,
+    /// Why they could not.
+    unsure: Option<String>,
     /// Projects whose worktrees could not be listed, and why.
     unread: Vec<String>,
     preset: Preset,
@@ -278,6 +280,7 @@ impl Desktop {
                 only.clone(),
             )),
             live: None,
+            unsure: None,
             unread: vec![],
             preset,
             query,
@@ -366,7 +369,8 @@ impl Desktop {
         };
         for found in found {
             match found {
-                Found::Sessions(live) => pick.live = live,
+                Found::Sessions(Ok(live)) => pick.live = Some(live),
+                Found::Sessions(Err(why)) => pick.unsure = Some(why),
                 Found::Project(project, Err(e)) => {
                     pick.unread.push(format!("{}: {e}", project.name));
                 }
@@ -580,7 +584,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
     }
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("cleanup-sort")
+            let chooser = egui::ComboBox::from_id_salt("cleanup-sort")
                 .selected_text(
                     ORDERS
                         .iter()
@@ -592,6 +596,7 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
                         ui.selectable_value(&mut pick.order, order, label);
                     }
                 });
+            controls::name(&chooser.response, "Sort by");
             ui.add(
                 egui::TextEdit::singleline(&mut pick.query)
                     .hint_text("Search workspaces")
@@ -659,6 +664,12 @@ fn pick_step(ui: &mut Ui, pick: &mut Pick, height: f32) -> Option<Asked> {
         ui.colored_label(
             p.status_warning,
             format!("Could not check {first}{more}. Some workspaces may be missing. Refresh to try again."),
+        );
+    }
+    if let Some(why) = &pick.unsure {
+        ui.colored_label(
+            p.status_warning,
+            format!("No workspace can be deleted now: {why}."),
         );
     }
     let left = (height - (ui.cursor().top() - top) - 62.0).max(ROW * 2.0);

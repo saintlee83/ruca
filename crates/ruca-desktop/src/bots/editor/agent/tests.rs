@@ -72,7 +72,7 @@ fn the_editor_asks_before_it_switches_the_agent_and_the_old_home_says_whose_it_i
     h.run_steps(3);
 
     // Nothing is saved before the question is answered, and Cancel keeps what was chosen.
-    turn("queued");
+    turn("running");
     choose(&mut h, zebra);
     pressed(&mut h, "Save");
     wait(&mut h, |h| says(h, "This bot is working."));

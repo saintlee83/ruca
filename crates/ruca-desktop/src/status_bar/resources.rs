@@ -19,7 +19,8 @@ fn popup_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::new(("resource-manager", ctx.viewport_id()))
 }
 
-fn foreground(ctx: &egui::Context) -> bool {
+/// Whether the user can see this window and works in it.
+pub(crate) fn foreground(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
 }
 
@@ -226,11 +227,12 @@ impl Usage {
         let label = pty_count(rows.len());
         let segment = ui
             .add(
-                Label::new(RichText::new(label).size(12.).color(p.muted_foreground))
+                Label::new(RichText::new(&label).size(12.).color(p.muted_foreground))
                     .selectable(false)
                     .sense(Sense::click()),
             )
             .on_hover_text("Resource Manager");
+        controls::name_button(&segment, &label, "Resource Manager");
         let mut open = None;
         egui::Popup::menu(&segment)
             .id(popup_id(ui.ctx()))

@@ -62,6 +62,8 @@ pub(crate) fn header(ui: &mut Ui, title: &str, state: &str, open: Option<bool>) 
 impl Review {
     /// Brings out one repository's section, or none, and puts the one before away whole.
     pub(crate) fn turn_to(&mut self, item: Option<&AttachedWorktree>) {
+        // A note being written must outlive the section.
+        self.leave_note();
         let mut next = item.map_or_else(Self::default, |item| {
             let path = &item.workspace.path;
             self.sections.remove(path).map_or_else(
@@ -88,6 +90,7 @@ impl Review {
         next.unfinished_pulls = std::mem::take(&mut self.unfinished_pulls);
         next.pulls_changed = self.pulls_changed.take();
         next.notes = std::mem::take(&mut self.notes);
+        next.noted = std::mem::take(&mut self.noted);
         next.comparisons = std::mem::take(&mut self.comparisons);
         next.file_generation = self.file_generation;
         next.upstream = self.upstream;

@@ -83,6 +83,29 @@ pub struct Explorer {
     pub active: usize,
 }
 
+/// Opens the folder of a workspace for as long as it is shown. cap-std's own way to do that
+/// lets nobody delete the folder on Windows meanwhile, Ruca included.
+pub(crate) fn open_root(path: &Path) -> io::Result<Dir> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        // The standard library shares the deletion unless it is told otherwise.
+        let folder = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        if !folder.metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Dir::from_std_file(folder))
+    }
+    #[cfg(not(windows))]
+    {
+        Dir::open_ambient_dir(path, cap_std::ambient_authority())
+    }
+}
+
 /// Copies a file, or a folder with what is in it, to `to`; links and other entries are left.
 fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
@@ -236,7 +259,7 @@ fn git_ignored(workspace: &Path, paths: &[PathBuf]) -> std::collections::BTreeSe
 impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
-            root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
+            root: open_root(path)?,
             scope: Default::default(),
             path: path.to_owned(),
             hide_ignored: false,
@@ -419,11 +442,14 @@ impl Explorer {
         self.scope.invalidate();
         self.marks_due = true;
         for doc in &mut self.documents {
+            if doc.untouched(&self.root) {
+                continue;
+            }
             if !doc.dirty() {
                 // A watcher echo must not invalidate a pending Undo on a
                 // freshly reloaded document that has not actually changed.
-                if let Ok(fresh) = Document::open(&self.root, doc.path.clone())
-                    && (doc.read_only || doc.stale || !doc.same_disk(&fresh))
+                if let Ok(fresh) = Document::open_as(&self.root, doc.path.clone(), doc.read_only)
+                    && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
                 {
                     *doc = fresh;
                 }
@@ -631,11 +657,7 @@ impl Explorer {
                 "Close an editor tab before opening another file.",
             ));
         }
-        let doc = if read_only {
-            Document::open_anyway(&self.root, path)?
-        } else {
-            Document::open(&self.root, path)?
-        };
+        let doc = Document::open_as(&self.root, path, read_only)?;
         if let Some(index) = slot {
             self.documents[index] = doc;
             self.active = index;
@@ -685,7 +707,7 @@ impl Explorer {
             if doc.dirty() {
                 doc.stale = doc.changed_on_disk(&self.root);
             } else {
-                *doc = Document::open(&self.root, doc.path.clone())?;
+                *doc = Document::open_as(&self.root, doc.path.clone(), doc.read_only)?;
             }
         }
         Ok(())

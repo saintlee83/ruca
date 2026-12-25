@@ -1,6 +1,6 @@
 //! Variables of the user's login shell for chat agents: an app started from the Finder or a
 //! launcher lacks what the shell profile exports. Only a process that calls `read` has them, and
-//! their values stay in memory and in the environment of the turns it starts.
+//! their values stay in memory and in the environment of the turns and terminal runs it starts.
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -201,6 +201,19 @@ pub(super) fn apply(cmd: &mut Command) {
             cmd.env_remove(&key);
         }
     }
+}
+
+/// What the terminal of an automation's run is started with, which has nothing between it and its
+/// agent. As for a turn, the host and the command line give none.
+pub(super) fn of_terminal() -> Vec<(OsString, OsString)> {
+    if status() == Status::Unread {
+        return Vec::new();
+    }
+    let shell = settled();
+    select(&shell.variables, &shell.names, true)
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect()
 }
 
 impl Chats {

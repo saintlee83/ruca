@@ -798,8 +798,8 @@ fn stop_sessions(store: &Store, checkout: &Path) -> io::Result<()> {
     let mut result = Ok(());
     for info in sessions.list()? {
         // One that cannot be stopped does not keep the others running.
-        if info.unplaced() {
-            result = result.and(Err(io::Error::other(info.error.unwrap_or_default())));
+        if let Some(why) = info.unplaced_reason() {
+            result = result.and(Err(io::Error::other(why)));
         } else if ruca_workspace::simplified_path(&info.cwd).starts_with(checkout) {
             result = result.and(sessions.open(info.id).and_then(|s| s.stop()));
         }
@@ -970,7 +970,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             reuse_seconds,
         }) => {
             let policy = if cadence.is_some() || reuse_seconds.is_some() {
-                store.set_github_check_policy(cadence, reuse_seconds)?
+                store.set_github_check_policy(cadence.map(Some), reuse_seconds)?
             } else {
                 store.github_check_policy()?
             };

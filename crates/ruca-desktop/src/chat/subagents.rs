@@ -40,6 +40,8 @@ pub(super) struct Folds {
     pub stops: Option<Stops>,
     /// The steps whose Stop was pressed.
     pressed: Vec<String>,
+    /// The workers whose Stop was pressed, with their names.
+    halted: Vec<(Call, String)>,
     beside: dock::Beside,
     /// The failures whose Clear was pressed.
     clear: Vec<Call>,

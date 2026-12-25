@@ -443,3 +443,63 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
     h.get_by_label("Jump to latest");
     Ok(())
 }
+
+#[test]
+fn a_closed_chat_gives_up_its_turns_unless_its_reader_scrolled_up() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 142)?;
+    let mut h = fixture.window(root.path());
+    let close = |h: &mut WindowHarness| {
+        h.state_mut().visible = false;
+        h.run_steps(2);
+        let frame = h.ctx.cumulative_frame_nr();
+        h.state_mut().chat.release_closed(frame + 1);
+    };
+    close(&mut h);
+    assert!(h.state().chat.turns.is_empty());
+    fixture.add(143);
+    h.state_mut().visible = true;
+    h.run_steps(4);
+    assert_eq!(page(&h), (119, 143));
+    h.get_by_label("answer 143");
+    assert!(h.query_by_label("Jump to latest").is_none());
+
+    // The chat goes on while its tab is closed, so the newest page has other turns.
+    detach(&mut h);
+    move_to(&mut h, 400.);
+    let anchor = h.state().chat.transcript.view.anchor.unwrap().number;
+    let label = format!("question {anchor}");
+    let y = h.get_by_label(&label).rect().top();
+    close(&mut h);
+    for number in 144..=154 {
+        fixture.add(number);
+    }
+    assert!(anchor < 130);
+    h.state_mut().visible = true;
+    h.run_steps(4);
+    assert_eq!(page(&h).1, 154);
+    let after = h.get_by_label(&label).rect().top();
+    assert!((after - y).abs() <= 2., "moved from {y} to {after}");
+    Ok(())
+}
+
+#[test]
+fn an_earlier_page_of_an_idle_chat_shows_what_was_allowed_in_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 56)?;
+    fixture
+        .db
+        .execute(
+            "INSERT INTO chat_asks(item,chat,session,created,label,state,said)
+             SELECT ?,chat,session,created,'Bash','done','You allowed Bash' FROM turns
+             WHERE prompt='question 20'",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    let mut h = fixture.window(root.path());
+    detach(&mut h);
+    move_to(&mut h, 120.);
+    wait(&mut h, |h| page(h) == (7, 56));
+    wait(&mut h, |h| h.query_by_label("You allowed Bash").is_some());
+    Ok(())
+}

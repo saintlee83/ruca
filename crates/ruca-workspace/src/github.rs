@@ -224,10 +224,34 @@ pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
 }
 
 fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
-    Ok(api_pulls(base, token, "?state=open&per_page=100")?
-        .into_iter()
-        .map(Into::into)
-        .collect())
+    let (rows, end) = open_pulls(base, token);
+    end?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// The open pull requests, and whether these are surely all of them or why the next page was not
+/// read. One closed between two reads moves a row to the page read before, so only a single page is.
+fn open_pulls(base: &str, token: Option<&str>) -> (Vec<ApiPull>, io::Result<bool>) {
+    let mut rows: Vec<ApiPull> = Vec::new();
+    // shortcut: the first 1,000 only, say so in the list if a repository has more open.
+    for page in 1..=10 {
+        let query = format!("?state=open&per_page=100&page={page}");
+        let read = match api_pulls(base, token, &query) {
+            Ok(read) => read,
+            Err(e) => return (rows, Err(e)),
+        };
+        let more = read.len() >= 100;
+        for pull in read {
+            // One opened between two reads moves a row to the next page.
+            if rows.iter().all(|row| row.number != pull.number) {
+                rows.push(pull);
+            }
+        }
+        if !more {
+            return (rows, Ok(page == 1));
+        }
+    }
+    (rows, Ok(false))
 }
 
 fn api_pulls(base: &str, token: Option<&str>, query: &str) -> io::Result<Vec<ApiPull>> {
@@ -548,6 +572,27 @@ pub fn pull_action(path: &Path, action: PullAction<'_>) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_page_of_open_pull_requests_is_listed_once() {
+        let page = |numbers: std::ops::RangeInclusive<u64>| {
+            let rows: Vec<_> = numbers
+                .map(|n| json!({"number": n, "title": "x", "draft": false, "head": {"ref": "a"}, "base": {"ref": "main"}}))
+                .collect();
+            (200, json!(rows).to_string())
+        };
+        let steps = vec![page(1..=100), page(100..=103)];
+        let (rows, requests) = service_test::serve(steps, |origin| {
+            pulls_at(&format!("{origin}/repos/acme/repo/pulls"), None)
+        });
+        let numbers: Vec<_> = rows.unwrap().iter().map(|row| row.number).collect();
+        assert_eq!(numbers, (1..=103).collect::<Vec<_>>());
+        assert_eq!(
+            requests[1].target,
+            "/repos/acme/repo/pulls?state=open&per_page=100&page=2"
+        );
+    }
+
     #[test]
     fn merge_checks_the_expected_head_and_requires_a_confirmed_merge() {
         use std::{

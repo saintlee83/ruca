@@ -184,6 +184,51 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     out
 }
 
+/// The section a link's `#name` leads to: its index and its line. Names are GitHub's: the
+/// heading in lower case without its punctuation, spaces as hyphens, and a number after one
+/// that is taken. A heading inside a list or a quote leads to the section it is in.
+pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
+    let name = crate::terminal_session::decode_uri_path(name)?.to_lowercase();
+    let dropped = regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern");
+    let mut taken = std::collections::HashMap::<String, usize>::new();
+    let (mut title, mut heading, mut image) = (String::new(), false, false);
+    let sections = sections(text, first_line);
+    let (mut index, mut end) = (0, sections.first()?.text.len());
+    // The whole text once: what a section renders repeats every definition it refers to.
+    for (event, span) in parser(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                heading = true;
+                while span.start >= end {
+                    index += 1;
+                    end += sections[index].text.len();
+                }
+            }
+            Event::Start(Tag::Image { .. }) => image = true,
+            Event::End(TagEnd::Image) => image = false,
+            Event::Text(run) | Event::Code(run) if heading && !image => title.push_str(&run),
+            Event::SoftBreak if heading => title.push(' '),
+            Event::End(TagEnd::Heading(_)) => {
+                heading = false;
+                let title = std::mem::take(&mut title).to_lowercase();
+                let plain = dropped.replace_all(&title, "").replace(' ', "-");
+                let mut anchor = plain.clone();
+                while taken.contains_key(&anchor) {
+                    let count = taken.entry(plain.clone()).or_default();
+                    *count += 1;
+                    anchor = format!("{plain}-{count}");
+                }
+                if anchor == name {
+                    return Some((index, sections[index].line));
+                }
+                taken.insert(anchor, 0);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The workspace path a picture link of a document in `dir` names, when it is a plain path
 /// that stays inside the workspace. A link writes a space or a Korean letter as `%XX`.
 fn resolve(dir: &Path, link: &str) -> Option<PathBuf> {
@@ -221,25 +266,38 @@ pub fn with_pictures(
     if !text.contains("![") {
         return text.to_owned();
     }
-    // An image-looking literal in inline or fenced code is part of the
-    // rendered text. It must never become a private loader URL.
-    let images: std::collections::HashSet<_> = parser(text)
-        .into_offset_iter()
-        .filter_map(|(event, span)| {
-            matches!(event, Event::Start(Tag::Image { .. })).then_some(span.start)
-        })
-        .collect();
-    let link = regex::Regex::new(r#"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(\s+"[^"]*")?\s*\)"#)
-        .expect("a fixed pattern");
     let workspace = crate::slash_path(workspace);
     let prefix = if workspace.starts_with('/') { "" } else { "/" };
-    link.replace_all(text, |found: &regex::Captures<'_>| {
-        let whole = found[0].to_owned();
-        if !images.contains(&found.get(0).unwrap().start()) {
-            return whole;
+    let mut shown = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut unread = std::collections::HashSet::new();
+    let mut events = parser(text).into_offset_iter();
+    // Asked of the parser: an image-looking literal in code is part of the rendered text and
+    // must never become a private loader URL.
+    while let Some((event, whole)) = events.next() {
+        let Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        let label = whole.start + 2;
+        let (mut end, mut depth) = (label, 1);
+        for (event, span) in events.by_ref() {
+            match event {
+                Event::Start(Tag::Image { .. }) => depth += 1,
+                Event::End(TagEnd::Image) => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+            end = end.max(span.end);
         }
-        let Some(path) = resolve(dir, &found[2]) else {
-            return whole;
+        let Some(path) = resolve(dir, &dest_url) else {
+            continue;
         };
         let uri = format!(
             "bytes://workspace{prefix}{}/{}",
@@ -250,8 +308,12 @@ pub fn with_pictures(
         if let Some(link) = given.get_mut(&uri) {
             link.seen = seen;
         } else {
+            if unread.contains(&uri) {
+                continue;
+            }
             let Some((bytes, revision)) = read(&path) else {
-                return whole;
+                unread.insert(uri);
+                continue;
             };
             ctx.include_bytes(uri.clone(), bytes);
             given.insert(
@@ -263,10 +325,27 @@ pub fn with_pictures(
                 },
             );
         }
+        shown.push_str(&text[copied..whole.start]);
         // In angle brackets: the workspace's own path can hold spaces and parentheses.
-        format!("![{}](<{uri}>)", &found[1])
-    })
-    .into_owned()
+        shown.push_str(&format!("![{}](<", &text[label..end]));
+        for c in uri.chars() {
+            match c {
+                // They would end the address, or the table's cell it is in.
+                '<' | '>' | '\\' | '&' | '|' | '\n' | '\r' => {
+                    shown.push_str(&format!("&#{};", u32::from(c)));
+                }
+                c => shown.push(c),
+            }
+        }
+        shown.push_str(">)");
+        copied = whole.end;
+        // The parser leaves the empty brackets of `![name][]` out of the picture.
+        if link_type == LinkType::Collapsed && text[copied..].starts_with("[]") {
+            copied += 2;
+        }
+    }
+    shown.push_str(&text[copied..]);
+    shown
 }
 
 pub(crate) struct Geometry {
@@ -279,6 +358,11 @@ pub(crate) struct Geometry {
 /// Where a click on a link that is not a web address is left, for the editor to take up.
 pub(crate) fn clicked_link() -> egui::Id {
     egui::Id::new("markdown-preview-link")
+}
+
+/// Where a heading's name waits for the document of the editor `id` to be drawn.
+pub(crate) fn wanted_anchor(id: egui::Id) -> egui::Id {
+    id.with("markdown-anchor")
 }
 
 /// A web address goes to the browser. Anything else names a file: the system would look for it
@@ -379,6 +463,34 @@ mod tests {
     }
 
     #[test]
+    fn a_link_finds_its_heading_by_github_s_name_for_it() {
+        let text = "Intro\n# What's *new* in `v1.2`?\n## 설치 방법\n## Notes\n## 설치 방법\n\
+            ## Notes-1\n> ## Notes\n\n## snake_case & more ![logo](a.png)\n## [Guide][g]\n\n\
+            [g]: https://x\n";
+        for (name, found) in [
+            ("whats-new-in-v12", Some((1, 12))),
+            ("What%27s-new", None),
+            ("설치-방법", Some((2, 13))),
+            ("%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95-1", Some((4, 15))),
+            ("Notes", Some((3, 14))),
+            ("notes-1", Some((5, 16))),
+            ("notes-2", Some((5, 16))),
+            ("notes-1-1", None),
+            ("snake_case--more-", Some((6, 19))),
+            ("guide", Some((7, 20))),
+            ("", None),
+        ] {
+            assert_eq!(anchored(text, 11, name), found, "{name}");
+        }
+        // A long definition that every section refers to is not read again for each.
+        let long = format!("[g]:{}https://x\n\n", " ".repeat(1 << 20));
+        let text = long + &"## See [Guide][g]\n".repeat(3000);
+        let began = std::time::Instant::now();
+        assert_eq!(anchored(&text, 1, "see-guide-2999"), Some((3000, 3002)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
     fn front_matter_sections_and_picture_links_are_found() {
         let text = "---\ntitle: Plan\ntags: a\n---\nIntro\n# One\nText\n```\n# not a heading\n```\n## Two\n";
         let (front, body) = split_front_matter(text);
@@ -426,6 +538,55 @@ mod tests {
         );
         assert_eq!(other, "![a](<bytes://workspace/v/docs/img/a.png>)");
         assert_eq!(read.get(), 1);
+        // Every way Markdown writes a picture is one: spaces and parentheses in the address,
+        // brackets in the text, and an address given elsewhere.
+        let shown = with_pictures(
+            &ctx,
+            "![a [x]](<my img/a (1).png>) `![no](b.png)` ![c][pic] ![pic][] ![](d(2).png 'T')\n\n[pic]: e.png\n",
+            Path::new("/w"),
+            Path::new(""),
+            &mut given,
+            |_| Some((vec![4], None)),
+        );
+        assert_eq!(
+            shown,
+            "![a [x]](<bytes://workspace/w/my img/a (1).png>) `![no](b.png)` \
+             ![c](<bytes://workspace/w/e.png>) ![pic](<bytes://workspace/w/e.png>) \
+             ![](<bytes://workspace/w/d(2).png>)\n\n[pic]: e.png\n"
+        );
+        // Pictures in links and tables, one with characters that end an address or a cell.
+        let asked = std::cell::Cell::new(0);
+        let shown = with_pictures(
+            &ctx,
+            "[![a](b.png)](https://x)\n\n|![a\\|b](f/a\\|&lt;\\>.png)|![m][m]|![m]|\n|-|-|-|\n\n[m]: gone.png\n",
+            Path::new("/w"),
+            Path::new(""),
+            &mut given,
+            |path| {
+                asked.set(asked.get() + 1);
+                (path != Path::new("gone.png")).then(|| (vec![5], None))
+            },
+        );
+        let addresses: Vec<_> = parser(&shown)
+            .filter_map(|event| match event {
+                Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+                    Some(dest_url.into_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "https://x",
+                "bytes://workspace/w/b.png",
+                "bytes://workspace/w/f/a|<>.png",
+                "gone.png",
+                "gone.png"
+            ]
+        );
+        // A picture that is not there is looked for once, however often it is linked.
+        assert_eq!(asked.get(), 3);
         // A link's escapes are read, and the picture is still one under a path with spaces.
         let spaced = with_pictures(
             &ctx,

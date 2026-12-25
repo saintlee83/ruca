@@ -29,11 +29,12 @@ pub(crate) struct Trashed {
     put_back: PutBack,
 }
 
-/// Opens a folder from the workspace's top without following a link.
+/// Opens a folder from the workspace's top without following a link. The top is opened anew:
+/// on Windows the explorer's own handle lets others rename and delete it.
 fn open(root: &Dir, folder: &Path) -> io::Result<Dir> {
     folder
         .iter()
-        .try_fold(root.try_clone()?, |dir, name| dir.open_dir_nofollow(name))
+        .try_fold(root.open_dir(".")?, |dir, name| dir.open_dir_nofollow(name))
 }
 
 impl Trashed {
@@ -93,7 +94,7 @@ impl Desktop {
             self.tree_undo = Some((workspace, Undo::Trashed(items)));
             return;
         }
-        // Not kept with the items: on Windows an open folder cannot be deleted.
+        // Not kept with the items, which outlive the explorer.
         let root = match self.explorer.as_ref().map(|e| e.root.try_clone()) {
             Some(Ok(root)) => root,
             Some(Err(e)) => {

@@ -115,7 +115,7 @@ impl Desktop {
             let root = if dir.is_empty() {
                 self.store.profile_dir().to_owned()
             } else {
-                project.path.join(dir)
+                project.path.join(crate::provision::expand_home(dir))
             };
             if local(&root) {
                 roots.insert(root);

@@ -256,9 +256,11 @@ mod changes_mode;
 mod disk_change;
 
 mod preview_find;
+mod preview_links;
 mod preview_notes;
 
 mod folding;
 mod front_matter;
 
 mod brackets;
+mod menu_undo;

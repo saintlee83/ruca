@@ -1,4 +1,5 @@
 mod directory;
+use crate::job::Job;
 pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid, agent_report};
@@ -34,6 +35,14 @@ pub(super) struct Attachment {
     pub active_at: Instant,
 }
 
+/// What a program copied with OSC 52.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Copied {
+    Text(String),
+    /// More than the terminal takes: nothing of it was kept.
+    TooLarge,
+}
+
 /// The title the program last gave its window, as agents name their conversation, the
 /// bells it rang since they were last counted, and the directory its shell last reported.
 #[derive(Clone, Default)]
@@ -41,7 +50,7 @@ struct Titles(
     String,
     u32,
     directory::Directory,
-    Option<String>,
+    Option<Copied>,
     /// Legacy workers rely on the desktop to track modes and answer live queries.
     KeyboardModes,
     Vec<u8>,
@@ -111,8 +120,12 @@ impl Callbacks for Titles {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD.decode(data);
         if let Ok(Ok(text)) = decoded.map(String::from_utf8) {
-            self.3 = Some(text);
+            self.3 = Some(Copied::Text(text));
         }
+    }
+
+    fn copy_too_large(&mut self, _: &mut Screen) {
+        self.3 = Some(Copied::TooLarge);
     }
 }
 
@@ -190,7 +203,7 @@ impl Attachment {
     }
 
     /// What a program last copied with OSC 52 and nobody has taken yet.
-    pub fn take_clipboard(&mut self) -> Option<String> {
+    pub fn take_clipboard(&mut self) -> Option<Copied> {
         self.parser.callbacks_mut().3.take()
     }
 
@@ -248,13 +261,12 @@ impl Attachment {
         );
         let changed = self.parser.screen().size() != size;
         if changed {
-            let scroll = self.parser.screen().scrollback();
             self.parser.set_size(size.0, size.1);
-            self.parser.screen_mut().set_scrollback(scroll);
         }
         if first != self.position {
-            // Output is missing, and with it perhaps the answer.
+            // Output is missing, and with it perhaps the answer and the rest of a copy.
             self.parser.callbacks_mut().7 = None;
+            self.parser.drop_partial_sequence();
         }
         replay(&mut self.parser, first, &bytes, &resets);
         if self.revision == u64::MAX {
@@ -275,7 +287,7 @@ impl Attachment {
             // The screen goes on while its output cannot be saved.
             || self.session.info()?.error.is_some()
         {
-            self.parser.process(&s.bytes);
+            self.parser.process_snapshot(&s.bytes);
         }
         self.owner_keyboard = s.keyboard_flags;
         // Live owners answer in the PTY reader. Never type a historical query
@@ -372,7 +384,7 @@ impl Attachment {
     pub(super) fn clear(&mut self) -> io::Result<()> {
         // The scrollback and the screen are erased and the cursor goes home; a form feed
         // then asks a shell for its prompt and a full-screen program for its screen.
-        self.parser.process(b"\x1b[3J\x1b[2J\x1b[H");
+        self.parser.process_snapshot(b"\x1b[3J\x1b[2J\x1b[H");
         self.send(b"\x0c")
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -387,11 +399,13 @@ pub(super) struct History {
     path: Option<PathBuf>,
     last: Option<Instant>,
     entries: Vec<Info>,
+    reading: Option<Job<Vec<Info>>>,
     transcript: Option<(Uuid, String)>,
 }
 impl History {
     pub(super) fn refresh(&mut self) {
         self.last = None;
+        self.reading = None;
     }
     /// Lists the workspace's sessions; returns the one the user asked to attach.
     pub(super) fn show(
@@ -403,14 +417,23 @@ impl History {
     ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
-            self.last = None;
+            self.refresh();
+            self.entries.clear();
             self.transcript = None;
         }
-        if self
-            .last
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        if let Some(read) = self.reading.as_ref().and_then(Job::poll) {
+            self.reading = None;
+            self.entries = read?;
+        }
+        if self.reading.is_none()
+            && self
+                .last
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            self.entries = owners().in_workspace(sessions, path)?;
+            let (owners, sessions, path) = (owners(), sessions.clone(), path.to_owned());
+            self.reading = Some(Job::start(ui.ctx(), move || {
+                owners.in_workspace(&sessions, &path)
+            }));
             self.last = Some(Instant::now());
         }
         if self.entries.is_empty() {
@@ -434,7 +457,7 @@ impl History {
                         if ui.button("Attach").clicked() {
                             attach = Some(info.id);
                         }
-                        if ui.button("Stop").clicked() {
+                        if ui.button("End").clicked() {
                             stop = Some(info.id);
                         }
                     }
@@ -446,7 +469,7 @@ impl History {
         }
         if let Some(id) = stop {
             sessions.open(id)?.stop()?;
-            self.last = None;
+            self.refresh();
         }
         if let Some(id) = read {
             self.transcript = Some((
@@ -534,7 +557,8 @@ mod tests {
             rusqlite::Connection::open(folder.join("session.sqlite3")).map_err(io::Error::other)?;
         let change = |sql: &str| db.execute_batch(sql).map_err(io::Error::other);
         let owner = std::fs::File::open(folder.join("owner.lock"))?;
-        owner.try_lock().map_err(io::Error::other)?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
         change("UPDATE session SET state='running',stop=0,error=NULL")?;
         let mut pane = crate::Terminal::attach(sessions.open(id)?)?;
         // As the worker does it: the screen goes on while the journal stays where it is.
@@ -555,6 +579,40 @@ mod tests {
         change("UPDATE session SET revision=revision+1,error=NULL")?;
         h.run_steps(2);
         assert!(h.query_by_label(notice).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn session_history_is_read_beside_the_frames() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let sessions = Store::at(&cwd.join("profile"))?;
+        // A directory cannot be run, which leaves a record.
+        assert!(sessions.start(&cwd, &[], &cwd).is_err());
+        // While another process holds the record, a read of it waits.
+        let id = sessions.list()?[0].id;
+        let file = cwd.join(format!("profile/sessions/{id}/session.sqlite3"));
+        let other = rusqlite::Connection::open(file).unwrap();
+        other
+            .execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE",
+            )
+            .unwrap();
+        let mut history = History::default();
+        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+            let owners = crate::terminal_owners::Owners::default;
+            history.show(ui, &sessions, &cwd, owners).unwrap();
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label("Transcript").is_none());
+        drop(other);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.query_by_label("Transcript").is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+            h.run_steps(1);
+        }
         Ok(())
     }
 
@@ -653,9 +711,74 @@ mod tests {
         assert_eq!(parser.callbacks().6, None);
         // OSC 52 copies the text it carries; a question for the clipboard copies nothing.
         parser.process(b"\x1b]52;c;aGVsbG8=\x07");
-        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
+        let copied = parser.callbacks_mut().3.take();
+        assert_eq!(copied, Some(Copied::Text("hello".into())));
         parser.process(b"\x1b]52;c;?\x07");
         assert_eq!(parser.callbacks().3, None);
+    }
+
+    #[test]
+    fn a_long_copy_arrives_whole_or_not_at_all() {
+        use base64::Engine;
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(3), n(24), 12, Titles::default());
+        let copy = |text: &str| {
+            let data = base64::engine::general_purpose::STANDARD.encode(text);
+            format!("\x1b]52;cp;{data}\x07").into_bytes()
+        };
+        let long = "긴 텍스트\n".repeat(30_000);
+        let mut parser = make();
+        for chunk in copy(&long).chunks(8192) {
+            parser.process(chunk);
+        }
+        let copied = parser.callbacks_mut().3.take();
+        assert!(copied == Some(Copied::Text(long.clone())));
+
+        // Three bytes make four characters of base64: this one is just over the limit.
+        for (size, whole) in [(786_425, true), (786_429, false)] {
+            let text = "x".repeat(size);
+            for chunk in copy(&text).chunks(8192) {
+                parser.process(chunk);
+            }
+            let copied = parser.callbacks_mut().3.take();
+            let expected = if whole {
+                Copied::Text(text)
+            } else {
+                Copied::TooLarge
+            };
+            assert!(copied == Some(expected), "{size}");
+        }
+        assert_eq!(parser.screen().contents(), "");
+
+        // A snapshot in the middle of a copy neither cuts nor prints it.
+        let bytes = copy(&long);
+        let (start, end) = bytes.split_at(40_009);
+        parser.process(start);
+        parser.process_snapshot(make().screen().state_formatted().as_bytes());
+        assert_eq!(parser.callbacks().3, None);
+        parser.process(end);
+        assert!(parser.callbacks_mut().3.take() == Some(Copied::Text(long)));
+        assert_eq!(parser.screen().contents(), "");
+        // A copy whose rest was missed is dropped, and what follows is ordinary output.
+        parser.process(start);
+        parser.drop_partial_sequence();
+        parser.process(b"next\x07");
+        assert_eq!(parser.callbacks().3, None);
+        assert_eq!(parser.screen().contents(), "next");
+    }
+
+    #[test]
+    fn a_title_that_never_ends_stays_short() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(24), 12, Titles::default());
+        parser.process(b"\x1b]2;");
+        for _ in 0..100 {
+            parser.process("한글 제목 ".repeat(100).as_bytes());
+        }
+        parser.process(b"\x07done");
+        let title = &parser.callbacks().0;
+        assert!(title.starts_with("한글") && title.len() <= 1024 + 3);
+        assert_eq!(parser.screen().contents(), "done");
     }
 
     #[test]
@@ -736,7 +859,8 @@ mod tests {
         parser
             .process(b"\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?2004h\x1b[HTUI\x1b]52;c;YQ==\x07\x07");
         let alternate = parser.screen().contents();
-        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("a"));
+        let copied = parser.callbacks_mut().3.take();
+        assert_eq!(copied, Some(Copied::Text("a".into())));
         assert_eq!(std::mem::take(&mut parser.callbacks_mut().1), 1);
         parser.process(b"\x1b[38;2;5;");
         assert_eq!(parser.screen_mut().set_scrollback_capacity(2), 2);

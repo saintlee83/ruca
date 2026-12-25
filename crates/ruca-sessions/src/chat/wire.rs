@@ -8,6 +8,12 @@ pub(super) fn parse(line: &[u8]) -> serde_json::Result<Value> {
         .or_else(|_| serde_json::from_str(&whole(&String::from_utf8_lossy(line))))
 }
 
+/// Whether a line can be an event. What the agent loads or starts can print to its output too, as
+/// OpenCode's plugins: text, or an object as JavaScript shows it, `{ a: 1 }`.
+pub(super) fn event(line: &[u8]) -> bool {
+    line.trim_ascii_start().starts_with(b"{\"")
+}
+
 /// The UTF-16 unit whose escape begins at `at`.
 fn unit(text: &str, at: usize) -> Option<u16> {
     let hex = text.get(at..at + 6)?.strip_prefix("\\u")?;

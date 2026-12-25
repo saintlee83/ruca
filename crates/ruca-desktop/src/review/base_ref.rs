@@ -333,7 +333,7 @@ impl Review {
                 self.branch_scope = Load::default();
                 if self.view == ChangeView::Branch {
                     self.diff = Load::default();
-                    self.patch = None;
+                    self.leave_note();
                 }
             }
         }

@@ -803,3 +803,58 @@ fn a_file_that_is_refused_is_told_above_the_message_until_dismissed() -> io::Res
     assert!(f.chat(&h).documents.notice.is_none());
     Ok(())
 }
+
+#[test]
+fn a_paste_that_is_being_sent_does_not_come_back_as_text() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    paste(&mut h, &f, &"x".repeat(LONG_PASTE));
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (ctx, id) = (h.ctx.clone(), f.id);
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.pending = Some(crate::chat::Pending {
+        conversation: Some(id),
+        typed: Some(String::new()),
+        reply: None,
+        request: Job::start(&ctx, move || {
+            rx.recv().map_err(io::Error::other)?;
+            Ok(id)
+        }),
+    });
+    h.run_steps(2);
+    h.get_by_label("Goal").click();
+    h.run_steps(3);
+    assert!(f.chat(&h).goal_mode);
+    tx.send(()).unwrap();
+    wait(&mut h, |h| f.chat(h).pending.is_none());
+    assert_eq!((f.choices(&h), f.chat(&h).composer()), (0, ""));
+    Ok(())
+}
+
+#[test]
+fn an_attachment_can_be_sent_again_from_an_older_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.prompt.clear();
+    paste(&mut h, &f, &"x".repeat(LONG_PASTE));
+    let ctx = h.ctx.clone();
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.pending = Some(crate::chat::Pending {
+        conversation: Some(f.id),
+        typed: Some(String::new()),
+        reply: None,
+        request: Job::start(&ctx, || Err(io::Error::other("refused"))),
+    });
+    wait(&mut h, |h| f.chat(h).pending.is_none());
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.before = Some(chat.turns.last().unwrap().number + 1);
+    chat.updated = None;
+    h.run_steps(3);
+    h.get_by_label("Retry").click();
+    wait(&mut h, |h| f.choices(h) == 0);
+    assert_eq!(f.queued()?.len(), 1);
+    Ok(())
+}

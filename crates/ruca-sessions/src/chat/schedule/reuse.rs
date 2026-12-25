@@ -27,7 +27,8 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
             SELECT chat FROM schedule_run_options r
             WHERE state IN ('skipped_precheck','skipped_missed','canceled')
               AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=r.chat)
-            UNION ALL SELECT run FROM schedule_run_turns WHERE chat<>run;",
+            UNION ALL SELECT run FROM schedule_run_turns WHERE chat<>run
+            UNION ALL SELECT run FROM schedule_terminal_runs;",
     )
     .map_err(db_err)
 }

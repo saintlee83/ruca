@@ -750,3 +750,27 @@ fn independent_input_ends_a_pending_confirmation_before_the_next_enter() -> io::
 }
 
 mod plus_menu;
+
+#[test]
+fn undo_in_a_terminal_is_the_program_s_key_and_not_the_menu_s() -> io::Result<()> {
+    use crate::app_menu::{Action, State, choose_for_test};
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    let ctx = h.ctx.clone();
+    for action in [Action::Undo, Action::Redo] {
+        assert!(!State::read(h.state(), &ctx).allowed(action));
+        choose_for_test(h.state_mut(), action);
+        h.run_steps(2);
+    }
+    assert!(left.bytes().is_empty());
+    let control = Modifiers {
+        command: !cfg!(target_os = "macos"),
+        ..CTRL
+    };
+    for kind in [1, 3] {
+        h.input_mut().events.push(stroke(Key::Z, control, kind));
+    }
+    h.run_steps(2);
+    assert_eq!(left.bytes(), [0x1a]);
+    Ok(())
+}

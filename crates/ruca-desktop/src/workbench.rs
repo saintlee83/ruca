@@ -39,6 +39,7 @@ use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
+use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
@@ -59,7 +60,7 @@ pub(crate) use terminal_launch::LaunchTarget;
 /// The largest file the editor colors.
 pub(crate) const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
-mod picture;
+pub(crate) mod picture;
 
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
@@ -240,6 +241,16 @@ fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
 
 /// Orca's warning on the empty main area that a tool it needs is missing; says whether it
 /// was dismissed.
+/// Whether a program is where the login shell looks, and starts.
+pub(crate) fn runs(program: &str) -> bool {
+    crate::settings::tool(program).is_some_and(|path| {
+        std::process::Command::new(path)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    })
+}
+
 fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
     let p = theme::palette(ui.ctx());
     let mut dismissed = false;
@@ -445,9 +456,12 @@ fn tab_button(
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
-    if let Some(state) = &tab.tooltip {
+    // The close button's dot says to the eye that a tab is not saved.
+    let unsaved = tab.dirty.then_some("Unsaved changes");
+    let state: Vec<_> = unsaved.into_iter().chain(tab.tooltip.as_deref()).collect();
+    if !state.is_empty() {
         ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_description(state.clone()));
+            .accesskit_node_builder(response.id, |node| node.set_description(state.join(". ")));
     }
     let pill = Rect::from_center_size(rect.center(), vec2(width, theme::PILL_HEIGHT));
     let close_rect =
@@ -504,7 +518,12 @@ fn tab_button(
         let mut x = pill.left() + 8.0;
         let glyph = |x: f32| Rect::from_min_size(pos2(x, pill.center().y - 6.0), vec2(12.0, 12.0));
         if waiting {
-            icons::paint(painter, glyph(x), Icon::Bell, icons::AMBER);
+            let bell = if p.dark {
+                icons::AMBER
+            } else {
+                p.status_warning
+            };
+            icons::paint(painter, glyph(x), Icon::Bell, bell);
             x += 16.0;
         } else if tab.working {
             let time = ui.input(|i| i.time);
@@ -1127,18 +1146,25 @@ impl Desktop {
         }
     }
 
+    /// Whether Git and the GitHub CLI run. Neither is called missing before that is known.
+    fn tools_run(&mut self, ctx: &egui::Context) -> [bool; 2] {
+        use ruca_sessions::chat::shell_env::{Status, status};
+        if let Some(found) = self.trying_tools.as_ref().and_then(Job::poll) {
+            self.trying_tools = None;
+            self.tools_run = Some(found.unwrap_or([true; 2]));
+        }
+        // The login shell first says where to look, and then repaints.
+        if self.tools_run.is_none() && self.trying_tools.is_none() && status() != Status::Reading {
+            self.trying_tools = Some(Job::start(ctx, || Ok(["git", "gh"].map(runs))));
+        }
+        self.tools_run.unwrap_or([true; 2])
+    }
+
     /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
     /// Git is missing.
     fn landing(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
-        let runs = |program: &str| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
-        };
-        let git = *self.git_present.get_or_insert_with(|| runs("git"));
-        let gh = *self.gh_present.get_or_insert_with(|| runs("gh"));
+        let [git, gh] = self.tools_run(ui.ctx());
         ui.add_space((ui.available_height() * 0.28).max(24.0));
         ui.vertical_centered(|ui| {
             ui.add(
@@ -1208,7 +1234,8 @@ impl Desktop {
             _ => "",
         };
         // Escape leaves the page unless a field or a menu is taking the keys.
-        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let free = ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx());
         let escape = free
             && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
             && !(self.page == Page::Skills && self.skills.owns_escape())
@@ -2036,6 +2063,11 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        // The explorer undoes file changes while nothing else has the keyboard, so it must not
+        // take over from a text or a drawing that was clicked since.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.tree_keys = false;
+        }
         if self.session_drop(ui, &path, index) {
             return;
         }
@@ -2379,8 +2411,12 @@ impl Desktop {
                     .conflict_reviews
                     .entry(path.clone())
                     .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
-                if let Some(file) = review.show(ui) {
-                    self.next = Some(Navigation::File(file));
+                match review.show(ui, &self.store, self.review.file_generation) {
+                    Some(crate::conflicts::Ask::Open(file)) => {
+                        self.next = Some(Navigation::File(file))
+                    }
+                    Some(crate::conflicts::Ask::Changed) => self.review.invalidate(),
+                    None => {}
                 }
             }
             Some(Tab::Graph) => {
@@ -2804,6 +2840,7 @@ impl Desktop {
                                 .font(theme::mono(12.0))
                                 .desired_width(240.0),
                         );
+                        controls::name(&field, "File name");
                         if !field.has_focus() && !field.lost_focus() {
                             field.request_focus();
                         }
@@ -2828,6 +2865,10 @@ impl Desktop {
                             .sense(egui::Sense::click()),
                         )
                         .on_hover_text(format!("Rename file {name}"));
+                    // Not named a button: its tab is one of the same name.
+                    ui.ctx().accesskit_node_builder(path.id, |node| {
+                        node.set_description("Rename file");
+                    });
                     if path.clicked() {
                         header_rename = Some(name);
                     }
@@ -2862,9 +2903,14 @@ impl Desktop {
                             ui.close();
                         }
                     });
-                    if doc.dirty() {
+                    let state = if doc.read_only {
+                        Some("Read-only")
+                    } else {
+                        doc.dirty().then_some("Unsaved")
+                    };
+                    if let Some(state) = state {
                         ui.add(
-                            Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
+                            Label::new(RichText::new(state).size(12.0).color(p.foreground))
                                 .selectable(false),
                         );
                     }
@@ -2946,6 +2992,20 @@ impl Desktop {
             if view.md_toc { 0.16 } else { 0.18 },
             easing::quadratic_out,
         );
+        if markdown
+            && let Some(name) =
+                ui.data_mut(|d| d.remove_temp::<String>(crate::markdown::wanted_anchor(id)))
+        {
+            let (_, body) = crate::markdown::split_front_matter(&doc.text);
+            let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
+            match crate::markdown::anchored(body, first_line, &name) {
+                Some((index, _)) if preview || side => view.md_scroll_to = Some(index),
+                Some((_, line)) => self.reveal_line = Some((doc.path.clone(), line)),
+                None => {
+                    self.error = Some(format!("No heading in this document is named #{name}."));
+                }
+            }
+        }
         if markdown && !changes && (preview || side || toc > 0.0) {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
@@ -3050,14 +3110,14 @@ impl Desktop {
                 };
                 if preview {
                     draw(ui);
-                    self.open_preview_link(ui.ctx(), &root, &dir);
+                    self.open_preview_link(ui.ctx(), id, &root, &dir);
                     if focused
                         && (save
                             | ui.input_mut(|i| {
                                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
                             }))
                     {
-                        self.save_file();
+                        self.save_file(ui.ctx());
                     }
                     return;
                 }
@@ -3067,7 +3127,7 @@ impl Desktop {
                     .resizable(true)
                     .frame(Frame::new())
                     .show_inside(ui, draw);
-                self.open_preview_link(ui.ctx(), &root, &dir);
+                self.open_preview_link(ui.ctx(), id, &root, &dir);
             }
         }
         let Some(explorer) = &mut self.explorer else {
@@ -3097,6 +3157,9 @@ impl Desktop {
                         }
                         None => find.step(&now, step == Some(Step::Next)),
                     };
+                }
+                Some(Step::Replace | Step::ReplaceAll) if doc.read_only => {
+                    crate::toast::info(ui.ctx(), "This file is read-only: it was opened anyway.");
                 }
                 Some(Step::Replace) => {
                     reveal = find.replace(&mut doc.text);
@@ -3267,9 +3330,10 @@ impl Desktop {
                 let marks = ui.painter().add(egui::Shape::Noop);
 
                 // Keep the hit target registered in both groups so the very first
-                // press can place the caret. Only the front document can mutate.
+                // press can place the caret. Only the front document can mutate, and not
+                // one opened anyway: its edits could never be saved.
                 let mut background;
-                let text: &mut dyn egui::TextBuffer = if focused {
+                let text: &mut dyn egui::TextBuffer = if focused && !doc.read_only {
                     &mut doc.text
                 } else {
                     background = doc.text.as_str();
@@ -3300,6 +3364,10 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 crate::text_menu::drawn(&output, markdown);
+                if doc.read_only {
+                    // Once the file can be edited, undo must not bring back what could not be read.
+                    output.state.clear_undoer();
+                }
                 parent.expand_to_include_rect(ui.min_rect());
                 if let Some(view) = display.as_mut() {
                     let mut backdrop = vec![];
@@ -3374,7 +3442,7 @@ impl Desktop {
                                 egui::Align2::RIGHT_CENTER,
                                 line,
                                 font.clone(),
-                                p.muted_foreground.gamma_multiply(0.7),
+                                p.muted_foreground,
                             );
                             // Orca's gutter menu on the line's number.
                             let gutter = egui::Rect::from_x_y_ranges(
@@ -3384,7 +3452,8 @@ impl Desktop {
                             ui.interact(
                                 gutter,
                                 ui.id().with(("gutter", line)),
-                                egui::Sense::click(),
+                                // Tab would stop at every line of the file.
+                                egui::Sense::CLICK,
                             )
                             .context_menu(|ui| {
                                 for (label, kind) in [
@@ -3490,7 +3559,7 @@ impl Desktop {
                             egui::Align2::LEFT_CENTER,
                             said,
                             font.clone(),
-                            p.muted_foreground.gamma_multiply(0.8),
+                            p.muted_foreground,
                         );
                         ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
                             .on_hover_ui(|ui| crate::blame::card(ui, blame));
@@ -3588,7 +3657,7 @@ impl Desktop {
         });
         save |= ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         if save {
-            self.save_file();
+            self.save_file(ui.ctx());
         }
         if let Some((line, kind)) = gutter_copy {
             self.copy_line_reference(ui.ctx(), line, kind);
@@ -3614,18 +3683,43 @@ impl Desktop {
     }
 
     /// Opens the file a clicked link of a Markdown preview names, seen from the document's own
-    /// folder `dir`.
-    fn open_preview_link(&mut self, ctx: &egui::Context, workspace: &Path, dir: &Path) {
+    /// folder `dir`, or goes to the heading it names in the document of the editor `id`.
+    fn open_preview_link(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        workspace: &Path,
+        dir: &Path,
+    ) {
         let link = ctx.data_mut(|d| d.remove_temp::<String>(crate::markdown::clicked_link()));
         let (Some(href), Some(explorer)) = (link, &self.explorer) else {
             return;
         };
+        let want = |id, name: &str| {
+            let at = crate::markdown::wanted_anchor(id);
+            ctx.data_mut(|d| d.insert_temp(at, name.to_owned()));
+            ctx.request_repaint();
+        };
+        let (target, name) = href.split_once('#').unwrap_or((&href, ""));
+        if target.is_empty() && !name.starts_with("orca-native-chat-file") {
+            want(id, name);
+            return;
+        }
         let scope = crate::terminal::LinkWorkspace {
             path: workspace,
             root: &explorer.root,
         };
         match crate::chat::file_link_from(&href, scope, &workspace.join(dir)) {
-            Some(file) => self.request_terminal_file(file),
+            Some(file) => {
+                if file.position.is_none()
+                    && !target.is_empty()
+                    && !name.is_empty()
+                    && let Some(tabs) = self.benches.get(workspace)
+                {
+                    want(tabs.editor_id(workspace, &file.path), name);
+                }
+                self.request_terminal_file(file);
+            }
             None => {
                 self.error =
                     Some("This link does not identify a file in the current workspace.".into());
@@ -3653,6 +3747,7 @@ impl Desktop {
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let queued = self.queued_tab_switch.take();
+        let undoing = std::mem::take(&mut self.app_menu.typed);
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3681,6 +3776,9 @@ impl Desktop {
         if let Some(switch) = queued
             && switch.resume(self, ctx)
         {
+            return;
+        }
+        if undoing {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -3846,27 +3944,7 @@ impl Desktop {
     /// Command with plus, minus or zero sizes a focused picture, terminal
     /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
-        let command = egui::Modifiers::COMMAND;
-        let step = ctx.input_mut(|i| {
-            // egui lets Shift and Alt pass when matching; with them these are other keys.
-            if i.modifiers.alt {
-                return None;
-            }
-            let shift = i.modifiers.shift;
-            if i.consume_key(command, egui::Key::Plus)
-                || i.consume_key(command, egui::Key::Equals)
-                || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
-            {
-                Some(1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Minus) {
-                Some(-1.0)
-            } else if !shift && i.consume_key(command, egui::Key::Num0) {
-                Some(0.0)
-            } else {
-                None
-            }
-        });
-        let Some(step) = step else {
+        let Some(step) = picture::zoom_step(ctx) else {
             return;
         };
         let terminal = self.terminal_has_keyboard();
@@ -3975,7 +4053,7 @@ impl Desktop {
             }
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
-            // Orca's Select Workspace 1–9: the sidebar's workspace at that place.
+            // Orca's Select workspace 1–9: the sidebar's workspace at that place.
             Command::SelectWorkspace(number) => {
                 if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
                     self.page = Page::Workbench;
@@ -4351,12 +4429,8 @@ impl Desktop {
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
-    fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        if self
-            .benches
-            .get(&workspace)
-            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
-        {
+    pub(crate) fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
+        if self.shows_terminal(&workspace, id) {
             self.focus_agent_pane(&workspace, id);
             return;
         }
@@ -4601,6 +4675,26 @@ mod tests {
             Some(page)
         );
         assert_eq!(web_url("/local/path"), None);
+    }
+
+    #[test]
+    fn the_landing_warns_of_a_missing_tool_only_once_it_has_looked() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().join("state")))?;
+        assert_eq!(app.tools_run(&egui::Context::default()), [true; 2]);
+        assert!(
+            app.trying_tools.take().is_some(),
+            "it looks in the background"
+        );
+        app.tools_run = Some([true, false]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        h.run_steps(3);
+        h.get_by_label("GitHub CLI is not installed");
+        assert!(h.query_by_label("Git is not installed").is_none());
+        Ok(())
     }
 
     #[cfg(unix)]

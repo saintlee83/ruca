@@ -1,6 +1,6 @@
 //! Read-only Git Graph queries. Resolve choices from local refs and keep
 //! revision arguments separate from Git's path and option parsers.
-use super::{command, file::valid_path, root};
+use super::{command, current_head, file::valid_path, root};
 use crate::{
     Changes,
     changes::{bounded_output, complete_patch},
@@ -92,6 +92,44 @@ fn complete_lines(output: &Changes) -> impl Iterator<Item = &str> {
     text.lines()
 }
 
+/// A log line's commit, with what `git log --graph` drew before it.
+fn commit(line: &str) -> Option<Row> {
+    let mut fields = line.splitn(5, '\0');
+    let lead = fields.next()?;
+    let mut field = || fields.next().map(str::to_owned);
+    let (date, refs, author, subject) = (field()?, field()?, field()?, field()?);
+    let id = lead.rsplit(' ').next().filter(|id| valid_id(id))?;
+    Some(Row {
+        id: id.to_owned(),
+        lanes: lead[..lead.len() - id.len()].to_owned(),
+        author,
+        date,
+        refs,
+        subject,
+    })
+}
+
+/// The latest commits of the checked-out branch, without lanes or names: drawing a graph
+/// would read all of a large history first.
+pub fn recent(worktree: &Path, limit: usize) -> io::Result<Vec<Row>> {
+    let path = root(worktree)?;
+    if current_head(&path)?.is_none() {
+        return Ok(vec![]);
+    }
+    let mut log = git(&path);
+    log.args([
+        "log",
+        "--no-show-signature",
+        "--no-color",
+        "--no-notes",
+        "--format=%H%x00%aI%x00%x00%an%x00%s",
+    ])
+    .arg(format!("--max-count={limit}"))
+    .arg("--");
+    let text = bounded_output(log)?;
+    Ok(complete_lines(&text).filter_map(commit).collect())
+}
+
 /// Values passed to log are full object IDs from the live local ref list.
 /// Never accept arbitrary revspecs from the filter.
 pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
@@ -175,33 +213,16 @@ pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
     page.truncated |= text.truncated;
     let mut count = 0;
     for line in complete_lines(&text) {
-        let mut fields = line.splitn(5, '\0');
-        let lead = fields.next().unwrap_or_default();
-        if let (Some(date), Some(refs), Some(author), Some(subject)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        {
-            let (lanes, id) = lead
-                .rsplit_once(' ')
-                .map_or(("", lead), |(_, id)| (&lead[..lead.len() - id.len()], id));
-            if !valid_id(id) {
-                continue;
-            }
+        if let Some(row) = commit(line) {
             if count == limit {
                 page.more = true;
                 break;
             }
             count += 1;
+            page.rows.push(row);
+        } else if !line.contains('\0') && line.is_ascii() {
             page.rows.push(Row {
-                id: id.to_owned(),
-                lanes: lanes.to_owned(),
-                author: author.to_owned(),
-                date: date.to_owned(),
-                refs: refs.to_owned(),
-                subject: subject.to_owned(),
-            });
-        } else if lead.is_ascii() {
-            page.rows.push(Row {
-                lanes: lead.to_owned(),
+                lanes: line.to_owned(),
                 ..Default::default()
             });
         }
@@ -315,14 +336,18 @@ pub fn details(worktree: &Path, id: &str) -> io::Result<Details> {
 
 pub fn patch(worktree: &Path, id: &str) -> io::Result<Changes> {
     let path = root(worktree)?;
-    complete_patch(diff(&path, &metadata(&path, id)?, &["--patch"]))
-        .map_err(|_| invalid("This commit's patch is unavailable locally."))
+    complete_patch(diff(
+        &path,
+        &metadata(&path, id)?,
+        &["--patch", "--full-index"],
+    ))
+    .map_err(|_| invalid("This commit's patch is unavailable locally."))
 }
 
 pub(super) fn file_patch(path: &Path, id: &str) -> io::Result<Command> {
     Ok(diff(
         path,
         &metadata(path, id)?,
-        &["--raw", "--patch", "-z"],
+        &["--raw", "--patch", "-z", "--full-index"],
     ))
 }

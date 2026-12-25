@@ -113,12 +113,15 @@ impl<W: Write, R: BufRead> Peer<W, R> {
 
     fn read(&mut self) -> io::Result<Value> {
         let mut line = Vec::new();
-        self.output
-            .by_ref()
-            .take((FRAME_LIMIT + 1) as u64)
-            .read_until(b'\n', &mut line)?;
-        if line.is_empty() {
-            return Err(invalid("Copilot ended before it answered"));
+        while !wire::event(&line) {
+            line.clear();
+            self.output
+                .by_ref()
+                .take((FRAME_LIMIT + 1) as u64)
+                .read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                return Err(invalid("Copilot ended before it answered"));
+            }
         }
         if line.len() > FRAME_LIMIT {
             return Err(invalid("A Copilot message exceeds 32 MiB"));

@@ -42,6 +42,7 @@ fn listing(app: &Desktop, project: &Project) -> io::Result<Listing> {
         with_history: false,
         details: Default::default(),
         failed: None,
+        unnamed: vec![],
     })
 }
 fn fixture(dir: &Path) -> io::Result<Desktop> {

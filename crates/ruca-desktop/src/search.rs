@@ -72,10 +72,7 @@ fn fold(text: &str) -> String {
 /// `wbrs` finds `workbench.rs`.
 fn rank(path: &Path, query: &str) -> Option<u8> {
     let whole = fold(&crate::slash_path(path));
-    let name = path
-        .file_name()
-        .map(|name| fold(&name.to_string_lossy()))
-        .unwrap_or_default();
+    let name = whole.rsplit('/').next().unwrap_or_default();
     if name.starts_with(query) {
         Some(0)
     } else if name.contains(query) {
@@ -91,19 +88,31 @@ fn rank(path: &Path, query: &str) -> Option<u8> {
     }
 }
 
+fn wanted(query: &str) -> String {
+    fold(&crate::slash_path(Path::new(query.trim())))
+}
+
 /// The best `limit` answers to `query`, best first and shorter paths before longer ones.
 pub fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let query = fold(&crate::slash_path(Path::new(query.trim())));
+    best(files, query, limit).0
+}
+
+/// The best `limit` answers to `query` in order, and how many there are in all.
+fn best(files: &[PathBuf], query: &str, limit: usize) -> (Vec<PathBuf>, usize) {
+    let query = wanted(query);
     let mut ranked: Vec<_> = files
         .iter()
         .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
         .collect();
+    let total = ranked.len();
+    // Putting 50,000 paths in order takes far longer than finding the few that are shown.
+    if limit < total {
+        ranked.select_nth_unstable(limit);
+        ranked.truncate(limit);
+    }
     ranked.sort();
-    ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, path)| path.clone())
-        .collect()
+    let paths = ranked.into_iter().map(|(_, _, path)| path.clone());
+    (paths.collect(), total)
 }
 
 #[derive(Debug, PartialEq)]
@@ -261,6 +270,8 @@ pub struct QuickOpen {
     /// The listing in flight; a finished job must not be asked again.
     listing: Option<Job<(Vec<PathBuf>, bool)>>,
     files: Vec<PathBuf>,
+    /// The workspace holds more files than are listed.
+    partial: bool,
     /// The workspace's files opened lately, the latest first: Orca lists them first.
     recent: Vec<PathBuf>,
     /// The text the rows were ranked for, the rows with their sections, and how many other
@@ -272,11 +283,17 @@ impl QuickOpen {
     /// Opens the palette and lists the workspace's files on a worker thread.
     pub fn start(ctx: &egui::Context, workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
         let root = workspace.clone();
+        // Closed tabs remember files deleted or renamed since.
+        let recent = recent
+            .into_iter()
+            .filter(|path| workspace.join(path).is_file())
+            .collect();
         Self {
             query: String::new(),
             root,
             listing: Some(Job::start(ctx, move || Ok(files(&workspace)))),
             files: vec![],
+            partial: false,
             recent,
             shown: None,
         }
@@ -290,7 +307,7 @@ type FileRows = Vec<(PathBuf, &'static str)>;
 /// recent files that match, then the best other matches; and how many more match.
 fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) -> (FileRows, usize) {
     let query = query.trim();
-    let wanted = fold(query);
+    let wanted = wanted(query);
     let mut rows = vec![];
     let typed = Path::new(query);
     if typed.is_absolute()
@@ -305,14 +322,18 @@ fn file_rows(root: &Path, files: &[PathBuf], recent: &[PathBuf], query: &str) ->
         .take(5)
         .collect();
     rows.extend(recent.iter().map(|path| ((*path).clone(), "Recent")));
-    let best = matches(files, query, 12 + recent.len());
+    let (best, total) = best(files, query, 12 + recent.len());
     let rest: Vec<PathBuf> = best
         .into_iter()
         .filter(|path| !recent.contains(&path))
         .take(12)
         .collect();
-    let total = files.iter().filter(|p| rank(p, &wanted).is_some()).count();
-    let listed = rest.len() + files.iter().filter(|p| recent.contains(p)).count();
+    // Paths are slow to compare, their lengths are not.
+    let is_recent = |path: &&PathBuf| {
+        let mut recent = recent.iter();
+        recent.any(|r| r.as_os_str().len() == path.as_os_str().len() && r == path)
+    };
+    let listed = rest.len() + files.iter().filter(is_recent).count();
     rows.extend(rest.into_iter().map(|path| (path, "Files")));
     (rows, total.saturating_sub(listed))
 }
@@ -913,7 +934,7 @@ impl Desktop {
         if let Some(result) = palette.listing.as_ref().and_then(Job::poll) {
             palette.listing = None;
             match result {
-                Ok((files, _)) => palette.files = files,
+                Ok((files, partial)) => (palette.files, palette.partial) = (files, partial),
                 Err(e) => self.error = Some(e.to_string()),
             }
             palette.shown = None;
@@ -921,16 +942,21 @@ impl Desktop {
         let QuickOpen {
             query,
             root,
+            listing,
             files,
+            partial,
             recent,
             shown,
-            ..
         } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
             "quick-open",
             "Go to file",
-            "No file matches.",
+            if listing.is_some() {
+                "Loading files…"
+            } else {
+                "No file matches."
+            },
             None,
             query,
             |query| {
@@ -960,10 +986,19 @@ impl Desktop {
                         )
                     });
                 }
+                if *partial {
+                    rows.push(controls::PaletteRow {
+                        section: Some("Files"),
+                        ..controls::PaletteRow::new(
+                            format!("Only the first {MAX_FILES} files are listed"),
+                            "Enter a full path to open another",
+                        )
+                    });
+                }
                 rows
             },
         );
-        // The count of further matches is a note: choosing it changes nothing.
+        // The rows after the files are notes: choosing one changes nothing.
         let picked = chosen.and_then(|index| {
             let (_, paths, _) = self.quick_open.as_ref()?.shown.as_ref()?;
             paths.get(index).map(|(path, _)| path.clone())
@@ -1718,6 +1753,9 @@ mod tests {
             1
         );
         assert_eq!(rows.len() + more, files.len());
+        // Only what is shown is put in order, and it is the same as of a whole ordered list.
+        let ordered = matches(&files, "", usize::MAX);
+        assert_eq!(matches(&files, "", 5), ordered[..5]);
         // A recent file that does not match stays out.
         let (rows, _) = file_rows(root.path(), &files, &recent, "main");
         assert_eq!(rows, [(PathBuf::from("main.rs"), "Files")]);
@@ -1726,6 +1764,41 @@ mod tests {
         assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
         let (rows, _) = file_rows(root.path(), &files, &recent, "/elsewhere/main.rs");
         assert!(rows.iter().all(|(_, section)| *section != "Open file"));
+    }
+
+    #[test]
+    fn go_to_file_says_what_it_has_not_listed_and_offers_only_files_that_are_there()
+    -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let workspace = h.state().workspace.clone().unwrap();
+        fs::write(workspace.join("kept.rs"), "")?;
+        let recent = vec!["gone.rs".into(), "kept.rs".into()];
+        let mut palette = QuickOpen::start(&h.ctx, workspace, recent);
+        assert_eq!(palette.recent, [PathBuf::from("kept.rs")]);
+        // A listing that still runs has not missed anything yet.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        palette.listing = Some(Job::start(&h.ctx, move || {
+            let _ = wait.recv();
+            Ok((vec!["kept.rs".into()], true))
+        }));
+        palette.query = "nothing".into();
+        h.state_mut().quick_open = Some(palette);
+        h.run_steps(3);
+        h.get_by_label("Loading files…");
+        assert!(h.query_by_label("No file matches.").is_none());
+        go.send(()).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while h
+            .query_by_label("Only the first 50000 files are listed")
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < until, "no note");
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     #[test]

@@ -171,7 +171,10 @@ pub enum RunCommand {
 }
 pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
     use ruca_sessions::chat::runs::coordinator::{Progress, Ticket};
-    let runs = chats.runs(cwd)?;
+    let runs = match cmd {
+        RunCommand::Stop { .. } | RunCommand::WorkerStop { .. } => chats.runs_to_stop(cwd)?,
+        _ => chats.runs(cwd)?,
+    };
     match cmd {
         RunCommand::Review {
             run,
@@ -209,16 +212,21 @@ pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
                     }
                 }
             }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&runs.coordinator_status(run)?)?
-            );
+            let status = runs.coordinator_status(run)?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            if status.is_none_or(|s| s.status != "completed") {
+                return Err(io::Error::other(
+                    "The run did not complete. `run tasks` shows the state of each task",
+                ));
+            }
         }
         RunCommand::Create { objective, id } => println!(
             "{}",
-            serde_json::to_string_pretty(
-                &runs.create(id.unwrap_or_else(Uuid::new_v4), &objective)?
-            )?
+            serde_json::to_string_pretty(&runs.create_in(
+                chats.proven_chat()?,
+                id.unwrap_or_else(Uuid::new_v4),
+                &objective
+            )?)?
         ),
         RunCommand::List { before, limit } => println!(
             "{}",

@@ -394,6 +394,172 @@ fn a_checkout_git_could_not_fill_leaves_no_branch_in_the_way_of_the_next_try() -
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_sparse_checkout_takes_back_only_what_this_creation_made() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let repo = &project.path;
+    git(repo, &["branch", "mine"]);
+    store.sparse_preset(repo, "code", Some(&["src".to_owned()]))?;
+    // The lock it leaves lets Git finish the checkout and then refuse the sparse one.
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(
+        &hook,
+        "#!/bin/sh\n: > untracked\n: > \"$(git rev-parse --absolute-git-dir)/index.lock\"\n\
+         case $(git symbolic-ref HEAD) in\n\
+         *used) git --git-dir=\"$(git rev-parse --git-common-dir)\" symbolic-ref HEAD refs/heads/used;;\n\
+         *moved) git update-ref refs/heads/moved \"$(git -c user.name=Test \
+         -c user.email=test@example.invalid commit-tree -m more HEAD^{tree})\";;\n\
+         esac\n",
+    )?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    let path = temp.path().join("topic");
+    let branches = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = branches();
+    for failed in [
+        store.create_worktree_with(&project, "topic", Some(&path), None, Some("code")),
+        store.create_worktree_on_branch(&project, "mine", Some(&path), Some("code")),
+    ] {
+        let error = failed.unwrap_err().to_string();
+        assert!(error.contains("the new worktree was removed"), "{error}");
+        assert!(!path.exists());
+        assert_eq!(workspaces(&project)?.len(), 1);
+        assert_eq!(branches(), before);
+    }
+    // One that a hook committed on or that another checkout took stays, and that is said.
+    for branch in ["moved", "used"] {
+        let error = store
+            .create_worktree_with(&project, branch, Some(&path), None, Some("code"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("its branch {branch} stays")),
+            "{error}"
+        );
+        assert!(!path.exists());
+        git(
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        );
+    }
+    fs::remove_file(&hook)?;
+    store.create_worktree_with(&project, "topic", Some(&path), None, Some("code"))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn one_clone_is_cancelled_without_the_others() -> io::Result<()> {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let clones = temp.path().join("clones");
+    fs::create_dir(&clones)?;
+    // It takes the connection and never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("https://{}/demo.git", server.local_addr()?);
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let clone = scope.spawn(|| {
+            store.provision_until(&clones.join("demo"), ProjectKind::Git, Some(&url), &cancel)
+        });
+        let limit = Instant::now() + Duration::from_secs(60);
+        while fs::read_dir(&clones).unwrap().next().is_none() {
+            assert!(Instant::now() < limit, "the clone never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+        cancel.store(true, Ordering::Relaxed);
+        let error = clone.join().unwrap().unwrap_err().to_string();
+        assert!(error.contains("No project was created"), "{error}");
+    });
+    assert!(fs::read_dir(&clones)?.next().is_none());
+    let source = project.path.to_str().unwrap();
+    store.provision(&clones.join("copy"), ProjectKind::Git, Some(source))?;
+    assert!(clones.join("copy/file").exists());
+    Ok(())
+}
+
+#[test]
+fn a_bare_repository_is_refused_plainly() -> io::Result<()> {
+    let temp = tempdir()?;
+    git(temp.path(), &["init", "-q", "--bare", "store.git"]);
+    let store = Store::new(temp.path().join("profile"));
+    let error = store.add(&temp.path().join("store.git")).unwrap_err();
+    assert!(
+        error.to_string().contains("is a bare repository"),
+        "{error}"
+    );
+    assert!(store.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_worktree_goes_where_one_was_deleted_by_hand() -> io::Result<()> {
+    let temp = tempdir()?;
+    let (store, project) = project_with_a_file(temp.path())?;
+    let root = canonical_path(temp.path())?;
+    let make = |branch: &str, folder: &str| {
+        store.create_worktree(&project, branch, Some(&root.join(folder)))
+    };
+    let registered = |folder: &str| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project.path)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("worktree ") && line.ends_with(&format!("/{folder}")))
+            .count()
+    };
+    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
+        make(folder, folder)?;
+    }
+    git(
+        &project.path,
+        &["worktree", "lock", root.join("locked").to_str().unwrap()],
+    );
+    fs::create_dir(project.path.join(".git/worktrees/modules/modules"))?;
+    let record = temp.path().join("profile/worktree-removals/one");
+    fs::create_dir_all(&record)?;
+    let working = serde_json::json!({"working": root.join("interrupted")});
+    fs::write(record.join("record.json"), working.to_string())?;
+    for folder in ["gone", "other", "locked", "modules", "interrupted"] {
+        fs::remove_dir_all(root.join(folder))?;
+    }
+
+    // With a new branch, and with the one the missing folder had checked out.
+    make("again", "gone")?;
+    assert!(root.join("gone/file").exists());
+    fs::remove_dir_all(root.join("gone"))?;
+    store.create_worktree_on_branch(&project, "again", Some(&root.join("gone")), None)?;
+    assert_eq!((registered("gone"), registered("other")), (1, 1));
+
+    for folder in ["locked", "modules", "interrupted"] {
+        let error = make(&format!("{folder}-again"), folder).unwrap_err();
+        assert!(error.to_string().contains("is a missing but"), "{error}");
+        assert_eq!(registered(folder), 1);
+        assert!(!root.join(folder).exists());
+    }
+    Ok(())
+}
+
 #[test]
 fn a_base_git_does_not_know_and_a_repository_without_a_commit_are_said_plainly() -> io::Result<()> {
     let temp = tempdir()?;

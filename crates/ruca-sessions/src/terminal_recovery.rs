@@ -26,9 +26,9 @@ fn unknown(id: Uuid, status: &'static str) -> Value {
 // Never open an extra raw SQLite descriptor on Unix. Closing it could
 // release a writer's POSIX record locks in this process.
 #[cfg(unix)]
-type FileId = (u64, u64);
+pub(super) type FileId = (u64, u64);
 #[cfg(unix)]
-fn entry_id(path: &Path) -> io::Result<FileId> {
+pub(super) fn entry_id(path: &Path) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
     let m = path.symlink_metadata()?;
     if !m.is_file() || m.nlink() != 1 || m.uid() != unsafe { libc::geteuid() } {
@@ -37,9 +37,9 @@ fn entry_id(path: &Path) -> io::Result<FileId> {
     Ok((m.dev(), m.ino()))
 }
 #[cfg(windows)]
-type FileId = [u8; 24];
+pub(super) type FileId = [u8; 24];
 #[cfg(windows)]
-fn entry_id(path: &Path) -> io::Result<FileId> {
+pub(super) fn entry_id(path: &Path) -> io::Result<FileId> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,

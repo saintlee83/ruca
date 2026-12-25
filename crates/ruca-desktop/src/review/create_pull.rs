@@ -54,8 +54,7 @@ impl Review {
         }
         // A branch started from origin/main tracks that until it is published itself.
         let (upstream, ahead, behind) = tracking_of(&status.tracking);
-        let published = upstream.is_some_and(|name| name == format!("origin/{branch}"))
-            && !status.tracking.ends_with("[gone]");
+        let published = upstream.is_some_and(|name| name == format!("origin/{branch}"));
         let behind = published && behind > 0;
         let label = if published && ahead == 0 {
             "Create PR"
@@ -111,5 +110,24 @@ impl Review {
             self.outdate();
             self.pulls_changed = Some(worktree.to_owned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_begun_in_the_list_keeps_its_text_when_the_pane_is_left() {
+        let path = Path::new("project");
+        let mut review = Review {
+            github: Some(Pulls::drafting(path, "Typed by hand")),
+            ..Default::default()
+        };
+        review.leave_pulls();
+        assert!(review.github.is_none());
+        review.enter_pulls(path, || Pulls::unloaded_tasks(path));
+        let title = review.github.as_ref().and_then(Pulls::draft_title);
+        assert_eq!(title, Some("Typed by hand"));
     }
 }

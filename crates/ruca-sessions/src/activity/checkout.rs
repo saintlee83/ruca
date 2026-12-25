@@ -16,30 +16,45 @@ pub fn checkout_busy(profile: &Path, checkout: &Path) -> io::Result<bool> {
             return Err(invalid("Too many sessions to verify checkout activity"));
         }
         let entry = entry?;
-        if entry
+        let Some(id) = entry
             .file_name()
             .to_str()
-            .is_none_or(|v| Uuid::parse_str(v).is_err())
-        {
+            .and_then(|v| Uuid::parse_str(v).ok())
+        else {
             continue;
-        }
+        };
         let dir = entry.path();
-        private::existing_directory(&dir)?;
-        let db = read_only(&dir.join("session.sqlite3"))?;
-        let active: Option<Vec<u8>> = db
-            .query_row(
-                "SELECT cwd FROM session WHERE state IN ('starting','running','lost')",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-        if let Some(bytes) = active {
-            let cwd = PathBuf::from(serde_json::from_slice::<OsString>(&bytes)?);
-            if cwd.starts_with(checkout) {
-                return Ok(true);
+        let cwd = match active_folder(&dir) {
+            Ok(None) => continue,
+            Ok(Some(cwd)) => cwd,
+            // An ended session that can never be read again must not hold every checkout.
+            Err(e) => {
+                let info = Info::unreadable(id, &dir, &e);
+                if let Some(why) = info.unplaced_reason() {
+                    return Err(io::Error::other(why));
+                }
+                info.cwd
             }
+        };
+        if cwd.starts_with(checkout) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The folder of a session that has not ended.
+fn active_folder(dir: &Path) -> io::Result<Option<PathBuf>> {
+    private::existing_directory(dir)?;
+    let active: Option<Vec<u8>> = read_only(&dir.join("session.sqlite3"))?
+        .query_row(
+            "SELECT cwd FROM session WHERE state IN ('starting','running','lost')",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    active
+        .map(|bytes| Ok(PathBuf::from(serde_json::from_slice::<OsString>(&bytes)?)))
+        .transpose()
 }

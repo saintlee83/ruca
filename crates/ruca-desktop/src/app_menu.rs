@@ -18,6 +18,8 @@ pub(crate) enum Action {
     Updates,
     Restart,
     Quit,
+    Undo,
+    Redo,
     Cut,
     Copy,
     Paste,
@@ -84,6 +86,9 @@ pub(crate) const MENU: &[Entry] = &[
     More(
         "Edit",
         &[
+            Item("Undo", Action::Undo, On::Both),
+            Item("Redo", Action::Redo, On::Both),
+            Line(On::Both),
             Item("Cut", Action::Cut, On::Both),
             Item("Copy", Action::Copy, On::Both),
             Item("Paste", Action::Paste, On::Both),
@@ -148,7 +153,18 @@ impl Action {
     }
 
     pub(crate) fn edits(self) -> bool {
-        matches!(self, Self::Cut | Self::Copy | Self::Paste | Self::SelectAll)
+        self.undo_key().is_some()
+            || matches!(self, Self::Cut | Self::Copy | Self::Paste | Self::SelectAll)
+    }
+
+    /// The key that every field, the explorer and a drawing undo or redo by.
+    fn undo_key(self) -> Option<KeyboardShortcut> {
+        let modifiers = match self {
+            Self::Undo => Modifiers::COMMAND,
+            Self::Redo => Modifiers::COMMAND | Modifiers::SHIFT,
+            _ => return None,
+        };
+        Some(KeyboardShortcut::new(modifiers, Key::Z))
     }
 
     /// Whether the entry is on or off, and shows which.
@@ -175,6 +191,7 @@ impl Action {
             Self::Zoom(1) => kb_shortcuts::ZOOM_IN,
             Self::Zoom(-1) => kb_shortcuts::ZOOM_OUT,
             Self::Zoom(_) => kb_shortcuts::ZOOM_RESET,
+            Self::Undo | Self::Redo => self.undo_key()?,
             _ => {
                 let command = match self {
                     Self::Settings => Command::Settings,
@@ -206,12 +223,29 @@ pub(crate) struct State {
     editing: bool,
     terminal: bool,
     tree_paste: bool,
+    undo: bool,
+    redo: bool,
 }
 
 impl State {
     pub(crate) fn read(app: &Desktop, ctx: &Context) -> Self {
         let focused = ctx.memory(|m| m.focused());
         let editing = focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        let (undo, redo) = if editing {
+            (true, true)
+        } else if app.tree_has_keys(ctx) {
+            (app.tree_can_undo(), false)
+        } else {
+            // Only macOS shows the page in the window, where it can be drawn on.
+            #[cfg(target_os = "macos")]
+            {
+                app.drawing_steps(ctx)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                (false, false)
+            }
+        };
         Self {
             blocked: app.onboarding.is_some()
                 || app.form.is_some()
@@ -232,6 +266,8 @@ impl State {
             editing,
             terminal: app.terminal_has_keyboard() && !editing && !app.search.tree_focused(ctx),
             tree_paste: !editing && app.tree_paste_enabled(ctx),
+            undo,
+            redo,
         }
     }
 
@@ -253,6 +289,8 @@ impl State {
         }
         match action {
             Action::Tasks | Action::Automations => self.rail,
+            Action::Undo => self.undo,
+            Action::Redo => self.redo,
             Action::Cut => self.editing,
             Action::SelectAll => self.editing || self.terminal,
             Action::Paste => self.editing || self.terminal || self.tree_paste,
@@ -274,6 +312,8 @@ pub(crate) struct AppMenu {
     chosen: Option<Action>,
     /// The button or submenu row a key opened, whose first entry takes the keyboard.
     enter: Option<Id>,
+    /// Undo or Redo put its key into this frame. No command may run by it.
+    pub(crate) typed: bool,
 }
 
 impl AppMenu {
@@ -433,7 +473,7 @@ impl Rows<'_> {
 }
 
 /// Clicked with Enter or Space, or by an assistive tool.
-fn by_key(response: &egui::Response) -> bool {
+pub(crate) fn by_key(response: &egui::Response) -> bool {
     response.clicked() && !response.ctx.input(|i| i.pointer.any_click())
 }
 
@@ -474,6 +514,7 @@ impl Desktop {
             state.editing = before.editing;
             state.terminal = before.terminal;
             state.tree_paste = before.tree_paste;
+            (state.undo, state.redo) = (before.undo, before.redo);
         }
         let mut rows = Rows {
             state,
@@ -503,9 +544,12 @@ impl Desktop {
         // Elsewhere the click that closed the menu may have given the keyboard to a field.
         if closed && (chosen.is_some() || ui.memory(|m| m.focused().is_none())) {
             self.app_menu.enter = None;
-            if let Some((Some(id), _)) = self.app_menu.before {
-                ui.memory_mut(|m| m.request_focus(id));
-            }
+            ui.memory_mut(|m| match (self.app_menu.before, m.focused()) {
+                (Some((Some(id), _)), _) => m.request_focus(id),
+                // The entry a key chose, whose row would keep the keyboard from the explorer.
+                (Some((None, _)), Some(row)) => m.surrender_focus(row),
+                _ => {}
+            });
             ui.ctx().request_repaint();
         }
     }
@@ -554,6 +598,24 @@ impl Desktop {
             }
             // AppKit's own, and only in its menu.
             Action::Front => {}
+            Action::Undo | Action::Redo => {
+                if let Some(KeyboardShortcut {
+                    modifiers,
+                    logical_key: key,
+                }) = action.undo_key()
+                {
+                    self.app_menu.typed = true;
+                    ctx.input_mut(|i| {
+                        i.events.push(Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        });
+                    });
+                }
+            }
             Action::Cut => ctx.send_viewport_cmd(ViewportCommand::RequestCut),
             Action::Copy => ctx.send_viewport_cmd(ViewportCommand::RequestCopy),
             Action::Paste
@@ -598,7 +660,7 @@ impl Desktop {
                 if let Some(home) = std::env::home_dir() {
                     let reports = home.join("Library/Logs/DiagnosticReports");
                     if reports.is_dir() {
-                        crate::open_with_default_app(&reports);
+                        crate::open_with_default_app(ctx, &reports);
                     } else {
                         self.error = Some("The crash reports folder is unavailable.".into());
                     }
@@ -611,6 +673,12 @@ impl Desktop {
 #[cfg(test)]
 pub(crate) fn paste_for_test(app: &mut Desktop, ctx: &Context) {
     app.apply_menu_action(ctx, Action::Paste);
+}
+
+/// Chooses an entry as a click on it does: the next frame carries it out.
+#[cfg(test)]
+pub(crate) fn choose_for_test(app: &mut Desktop, action: Action) {
+    app.app_menu.chosen = Some(action);
 }
 
 #[cfg(test)]
@@ -712,7 +780,14 @@ mod tests {
         }
         let state = State::read(h.state(), &ctx);
         assert!(state.blocked && state.editing);
-        for action in [Action::Cut, Action::Copy, Action::Paste, Action::SelectAll] {
+        for action in [
+            Action::Undo,
+            Action::Redo,
+            Action::Cut,
+            Action::Copy,
+            Action::Paste,
+            Action::SelectAll,
+        ] {
             assert!(state.allowed(action));
             assert!(action.edits());
             assert!(
@@ -958,6 +1033,95 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_come_first_in_edit_of_both_menus() {
+        for menu in [On::Bar, On::Button] {
+            let edit = MENU.iter().find_map(|entry| match entry {
+                More("Edit", entries) => Some(entries),
+                _ => None,
+            });
+            let names: Vec<_> = edit
+                .unwrap()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Item(label, _, on) if on.has(menu) => Some(*label),
+                    Line(on) if on.has(menu) => Some("-"),
+                    _ => None,
+                })
+                .collect();
+            let first = ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"];
+            assert_eq!(names[..7], first);
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_from_the_button_s_menu_change_the_field_once() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let app = h.state_mut();
+        app.app_menu.shown = true;
+        // An edited key file can give a command the key of Undo.
+        app.settings.shortcuts.insert(
+            shortcuts::name(Command::ToggleSidebar),
+            shortcuts::Chord::of_binding(Modifiers::COMMAND, Some(Key::Z)).into(),
+        );
+        app.search.focus_query();
+        let sidebar = app.sidebar_open;
+        h.run_steps(3);
+        let field = h.ctx.memory(|m| m.focused());
+        // Each pause leaves an undo point of its own.
+        for typed in ["one", "two", "three"] {
+            h.input_mut().events.push(Event::Text(typed.into()));
+            h.run_steps(90);
+        }
+        let mut choose = |label: &str| {
+            point(&mut h, "Application menu");
+            point(&mut h, "Edit");
+            point(&mut h, label);
+            assert_eq!(h.ctx.memory(|m| m.focused()), field);
+            assert_eq!(h.state().sidebar_open, sidebar);
+            h.state().search.draft.query.clone()
+        };
+        assert_eq!(choose("Undo"), "onetwo");
+        assert_eq!(choose("Undo"), "one");
+        assert_eq!(choose("Redo"), "onetwo");
+        h.state_mut().search.draft.query.clear();
+        h.ctx.memory_mut(|m| m.surrender_focus(field.unwrap()));
+        h.run_steps(2);
+        point(&mut h, "Application menu");
+        point(&mut h, "Edit");
+        for label in ["Undo", "Redo"] {
+            assert!(h.get_by_label(label).accesskit_node().is_disabled());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn undo_chosen_with_the_keys_reaches_the_explorer() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        h.state_mut().app_menu.shown = true;
+        // The button is drawn before the explorer in the rail and after it in the tab strip.
+        for rail in [true, false] {
+            let app = h.state_mut();
+            app.settings.app_rail = rail;
+            app.sidebar_open = rail;
+            app.change_entry(crate::sidebar::Prompt::Rename {
+                path: "notes".into(),
+                name: "renamed".into(),
+            })?;
+            app.tree_keys = true;
+            h.run_steps(3);
+            assert_eq!(h.ctx.memory(|m| m.focused()), None);
+            point(&mut h, "Application menu");
+            press(&mut h, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowRight]);
+            assert!(h.get_by_label("Undo").accesskit_node().is_focused());
+            press(&mut h, &[Key::Enter]);
+            assert!(temp.path().join("project/notes").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn keys_walk_the_button_s_menu_and_stay_in_it() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let mut h = crate::tests::window(temp.path())?;
@@ -1046,9 +1210,9 @@ mod tests {
         press(&mut h, &[Key::ArrowUp]);
         assert!(h.get_by_label("File").accesskit_node().is_focused());
         press(&mut h, &[Key::ArrowDown, Key::ArrowRight]);
-        assert!(h.get_by_label("Cut").accesskit_node().is_focused());
+        assert!(h.get_by_label("Undo").accesskit_node().is_focused());
         h.input_mut().events.push(Event::Text(" ".into()));
-        press(&mut h, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown]);
+        press(&mut h, &[Key::ArrowDown; 5]);
         h.input_mut().events.push(Event::Text(" ".into()));
         assert!(h.get_by_label("Select All").accesskit_node().is_focused());
         press(&mut h, &[Key::Space]);

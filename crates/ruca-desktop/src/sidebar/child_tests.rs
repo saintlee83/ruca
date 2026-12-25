@@ -604,14 +604,104 @@ fn a_removed_project_leaves_no_filter_and_shows_when_it_is_added_again() -> io::
 fn an_app_that_cannot_open_a_location_says_so() {
     let mut h = Harness::new(|ctx| crate::toast::show(ctx, &mut None, false));
     configure_style(&h.ctx);
-    launch_command(&h.ctx, "exit 3; echo", Path::new("/nowhere/notes"));
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while h
-        .query_by_label_contains("Could not open notes. The command ended with")
-        .is_none()
-    {
-        assert!(Instant::now() < deadline, "the failure was not shown");
-        std::thread::sleep(Duration::from_millis(10));
-        h.step();
+    for (name, command, why) in [
+        ("silent", "exit 3; echo", "The command ended with"),
+        (
+            "colored",
+            r"printf '\n\033[31mUnable to find the app\033[0m\nMore\n' >&2; exit 1; echo",
+            "Unable to find the app",
+        ),
+        (
+            "foreign",
+            r"printf '\377\376\n' >&2; exit 1; echo",
+            "The command ended with",
+        ),
+    ] {
+        launch_command(&h.ctx, command, &Path::new("/nowhere").join(name));
+        let said = format!("Could not open {name}. {why}");
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while h.query_by_label_contains(&said).is_none() {
+            assert!(Instant::now() < deadline, "the failure was not shown");
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_that_outlives_its_launcher_writes_on_but_not_to_the_disk() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let wrote = temp.path().join("wrote");
+    // More than a pipe holds, after the launcher has ended.
+    let command = "{ perl -e 'exit !-p STDERR' && sleep 1 && head -c 999999 /dev/zero >&2 && \
+                   : > \"$1\"; } & exit 0; echo";
+    launch_command(&egui::Context::default(), command, &wrote);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !wrote.exists() {
+        assert!(Instant::now() < deadline, "the app could not write");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_whose_path_cannot_be_decoded_is_named_at_its_project() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (mut h, _) = two_projects(&root)?;
+    let project = h.state().projects[0].path.clone();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    h.state_mut().projects[0].kind = ProjectKind::Git;
+    git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+    git(&["worktree", "add", "-q", "-b", "odd", "../odd"]);
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+    if std::fs::rename(root.join("odd"), &odd).is_ok() {
+        let mut line = odd.as_os_str().as_bytes().to_vec();
+        line.extend(b"/.git\n");
+        std::fs::write(project.join(".git/worktrees/odd/gitdir"), line)?;
+    }
+    h.state_mut().listings_stale = true;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !h.state().listings.contains_key(&project) {
+        assert!(Instant::now() < deadline, "the scan did not end");
+        std::thread::sleep(Duration::from_millis(10));
+        let ctx = h.ctx.clone();
+        h.state_mut().load_listings(&ctx);
+    }
+    if !odd.exists() {
+        // macOS has no such names, so its scan is stood in for.
+        h.state_mut().listings.get_mut(&project).unwrap().unnamed = vec![odd];
+    }
+    h.run_steps(2);
+    let name = &h.state().projects[0].name;
+    let mark = format!("Worktree scan incomplete for {name}. Retry scan");
+    h.get_by_label(&mark).hover();
+    h.run_steps(4);
+    h.get_by_label("Some worktrees are not shown");
+    h.get_by_label("Details").click();
+    h.run_steps(2);
+    h.get_by_label_contains("odd-\u{fffd}: its path is not valid UTF-8");
+    Ok(())
 }

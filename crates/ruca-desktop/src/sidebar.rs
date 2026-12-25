@@ -49,7 +49,7 @@ use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ pub(crate) struct ProjectPage {
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
 /// spaces, the patterns of the files it is for by lines.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FormatterFields {
     pub program: String,
     pub arguments: String,
@@ -205,21 +205,77 @@ pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     launch(ctx, command, path, cfg!(windows));
 }
 
-/// Runs `command` off the UI thread, reaps it and says when it could not open `path`.
-fn launch(ctx: &egui::Context, mut command: std::process::Command, path: &Path, spawned: bool) {
+/// A command that runs this long did open what it was given, however it ends.
+const OPENS: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `command` off the UI thread, reaps it and says why when it could not open `path`.
+pub(crate) fn launch(
+    ctx: &egui::Context,
+    mut command: std::process::Command,
+    path: &Path,
+    spawned: bool,
+) {
     let ctx = ctx.clone();
     let name = path.file_name().unwrap_or(path.as_os_str());
     let failed = format!("Could not open {}", name.to_string_lossy());
     std::thread::spawn(move || {
+        let mut drain = drain();
+        command.stderr(match drain.as_mut().and_then(|drain| drain.stdin.take()) {
+            Some(input) => input.into(),
+            None => std::process::Stdio::null(),
+        });
         let started = std::time::Instant::now();
-        let why = match command.status() {
-            // An app that ran for a while did open, however it ended.
-            Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
-            Ok(status) => format!("The command ended with {status}."),
-            Err(error) => error.to_string(),
+        let ended = command.status();
+        // With this end of the pipe open, the drain would not end.
+        drop(command);
+        let said = drain.as_mut().and_then(|drain| drain.stdout.take());
+        let why = match ended {
+            Ok(status) if status.success() || spawned || started.elapsed() >= OPENS => None,
+            Ok(status) => Some(
+                said.and_then(first_line)
+                    .unwrap_or_else(|| format!("The command ended with {status}.")),
+            ),
+            Err(error) => Some(error.to_string()),
         };
-        crate::toast::info(&ctx, format!("{failed}. {why}"));
+        if let Some(why) = why {
+            crate::toast::info(&ctx, format!("{failed}. {why}"));
+        }
+        if let Some(mut drain) = drain {
+            let _ = drain.wait();
+        }
     });
+}
+
+/// Takes what a command and the apps it starts write to standard error, and hands on its start.
+/// A process of its own: an app can outlive Ruca, and must then neither fill the disk nor end
+/// by a closed pipe. None on Windows, where the exit status is all that is shown.
+fn drain() -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    if cfg!(windows) {
+        return None;
+    }
+    Command::new("/bin/sh")
+        .args(["-c", "head -c 4096; exec cat >/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// The first line of `said`, if there is one that can be read.
+fn first_line(mut said: std::process::ChildStdout) -> Option<String> {
+    let (send, bytes) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = std::io::Read::read_to_end(&mut said, &mut bytes);
+        let _ = send.send(bytes);
+    });
+    // Something the failed command left behind can keep it open.
+    let bytes = bytes.recv_timeout(2 * OPENS).ok()?;
+    let text = crate::review::clean(&String::from_utf8_lossy(&bytes));
+    let line: String = text.lines().next()?.chars().take(200).collect();
+    (!line.contains(char::REPLACEMENT_CHARACTER)).then_some(line)
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.
@@ -339,6 +395,8 @@ pub(crate) struct Listing {
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
+    /// The worktrees the list leaves out, because their path is not UTF-8.
+    unnamed: Vec<PathBuf>,
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -867,12 +925,40 @@ pub(crate) fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
     marks
 }
 
+impl Listing {
+    /// How the scan ended when the list is not whole, then the title and the details of
+    /// [`scan_failure`]'s card.
+    fn trouble(&self) -> Option<(&'static str, &'static str, String)> {
+        if let Some(failed) = &self.failed {
+            return Some(("failed", "Couldn't scan worktrees", failed.clone()));
+        }
+        let lines: Vec<_> = self
+            .unnamed
+            .iter()
+            .map(|path| {
+                format!(
+                    "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
+                    path.display()
+                )
+            })
+            .collect();
+        let title = "Some worktrees are not shown";
+        (!lines.is_empty()).then(|| ("incomplete", title, lines.join("\n")))
+    }
+}
+
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
 /// again, and a hover shows its card, whose Details hold Git's words and their copy button.
 /// Whether a scan was asked for.
-fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning: bool) -> bool {
+fn scan_failure(
+    ui: &mut Ui,
+    at: Rect,
+    project: &Project,
+    (end, title, failed): &(&str, &str, String),
+    scanning: bool,
+) -> bool {
     let p = theme::palette(ui.ctx());
-    let label = format!("Worktree scan failed for {}. Retry scan", project.name);
+    let label = format!("Worktree scan {end} for {}. Retry scan", project.name);
     let id = egui::Id::new(("scan-failed", &project.path));
     let mark = ui.interact(at, id, Sense::click());
     mark.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
@@ -893,7 +979,7 @@ fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning
     mark.on_hover_ui(|ui| {
         let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         ui.set_width(232.0);
-        ui.label(RichText::new("Couldn't scan worktrees").size(13.0).strong());
+        ui.label(RichText::new(*title).size(13.0).strong());
         ui.horizontal(|ui| {
             let chevron = if open {
                 Icon::ChevronUp
@@ -2119,7 +2205,7 @@ impl Desktop {
                         if controls::small_icon_button(
                             ui,
                             Icon::ExternalLink,
-                            "Open page in default browser",
+                            "Open Page In Default Browser",
                         )
                         .clicked()
                         {
@@ -2450,7 +2536,8 @@ impl Desktop {
         let mut request = None;
         // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
         // one and Command+Backspace deletes it. A click or another field ends it.
-        if self.list_cursor.is_some() {
+        // The keys belong to a dialog over the list, such as the one that deletes a card.
+        if self.list_cursor.is_some() && ui.memory(|m| m.top_modal_layer().is_none()) {
             let count = self.card_order.len();
             let ctx = ui.ctx().clone();
             let elsewhere =
@@ -2662,10 +2749,7 @@ impl Desktop {
                     request = Some(Request::Settings(project.clone()));
                 }
                 // A failed scan's mark follows the name, clear of the hover actions.
-                let failed = self
-                    .listings
-                    .get(&project.path)
-                    .and_then(|l| l.failed.clone());
+                let failed = self.listings.get(&project.path).and_then(Listing::trouble);
                 let used = controls::text(
                     ui,
                     pos2(rect.left() + 28.0, middle),
@@ -2707,6 +2791,7 @@ impl Desktop {
                 // arrow. They stay while the menu is open, with the pointer on it.
                 let menu_id = id.with("actions");
                 let hovering = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    || crate::focus::within(ui, rect)
                     || ui
                         .ctx()
                         .pointer_hover_pos()
@@ -2947,6 +3032,7 @@ impl Desktop {
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
+                    controls::name(&edit, "Workspace name");
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
@@ -3318,8 +3404,7 @@ impl Desktop {
             self.error = Some(error.to_string());
         }
         if let Some(path) = review_conflicts {
-            self.conflict_reviews.remove(&path);
-            self.benches.entry(path).or_default().reveal(Tab::Conflicts);
+            self.open_conflicts(&path);
             leave_page = true;
         }
         if let Some(group) = delete_group {
@@ -3508,7 +3593,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.open_project_page(project);
+                self.open_project_page(ui.ctx(), project);
             }
             None => {}
         }
@@ -4252,7 +4337,7 @@ impl Desktop {
                             "" => "No status".to_owned(),
                             id => crate::board::status_label(id),
                         };
-                        egui::ComboBox::from_id_salt("workspace-status")
+                        let combo = egui::ComboBox::from_id_salt("workspace-status")
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 let known = crate::board::statuses();
@@ -4267,8 +4352,8 @@ impl Desktop {
                                     ui.selectable_value(status, other.clone(), other);
                                 }
                             })
-                            .response
-                            .labelled_by(label.id);
+                            .response;
+                        controls::label_combo(&combo, label.id);
                         let label = ui.horizontal(|ui| {
                             let label = ui.add(
                                 Label::new(RichText::new("Notes").size(13.0)).selectable(false),
@@ -4291,7 +4376,8 @@ impl Desktop {
                         (Some("Save"), false)
                     }
                     Prompt::Delete(plan, force) => {
-                        ui.heading("Delete worktree?");
+                        let meta = self.metadata.get(&plan.workspace.path);
+                        ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
                         if plan.removable && force.is_none() {
                             quiet(
@@ -4303,7 +4389,7 @@ impl Desktop {
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
-                            (Some("Delete worktree"), true)
+                            (Some("Delete"), true)
                         } else {
                             if plan.dirty_or_ignored {
                                 quiet(ui, "It holds uncommitted or ignored files.".into());
@@ -4621,9 +4707,9 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter`, the one chosen before stays.
+    /// Without a `formatter`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
-        &mut self,
+        store: &Store,
         project: &Project,
         name: &str,
         base: &str,
@@ -4631,7 +4717,7 @@ impl Desktop {
         presets: &[(String, String)],
     ) -> io::Result<()> {
         if project.kind == ProjectKind::Git {
-            let settings = self.store.repo_settings(&project.path)?;
+            let settings = store.repo_settings(&project.path)?;
             let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
@@ -4656,32 +4742,26 @@ impl Desktop {
             }
             let base = (!base.is_empty()).then_some(base);
             if settings.base_ref.as_deref() != base {
-                self.store.set_base(&project.path, base)?;
+                store.set_base(&project.path, base)?;
             }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
-                self.store.sparse_preset(&project.path, name, None)?;
+                store.sparse_preset(&project.path, name, None)?;
             }
             for (name, dirs) in wanted
                 .iter()
                 .filter(|(name, dirs)| stored.get(*name) != Some(dirs))
             {
-                self.store.sparse_preset(&project.path, name, Some(dirs))?;
+                store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
         if let Some(formatter) = formatter
-            && self.store.formatter(&project.path)? != formatter
+            && store.formatter(&project.path)? != formatter
         {
-            self.store.set_formatter(&project.path, formatter)?;
+            store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
-            self.store.rename_project(&project.path, name)?;
-            // Not a refresh, which opens the workspace again and asks about unsaved files.
-            let open = self.project.iter_mut().chain(&mut self.projects);
-            for known in open.filter(|p| p.path == project.path) {
-                known.name = name.trim().to_owned();
-            }
+            store.rename_project(&project.path, name)?;
         }
-        self.listings_stale = true;
         Ok(())
     }
 
@@ -4698,7 +4778,7 @@ impl Desktop {
         self.next.get_or_insert(Navigation::Refresh);
     }
 
-    fn let_go(&mut self, path: &Path) {
+    pub(crate) fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

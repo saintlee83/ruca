@@ -48,6 +48,15 @@ fn destination(header: &str) -> String {
         .to_owned()
 }
 
+/// A path as Git prints it alone on a header line, quoted or not.
+fn printed(path: &str) -> String {
+    let path = path.trim_end_matches('\t');
+    path.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .and_then(unescape)
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// Keep full IDs in the comparison text, but display the usual short IDs
 /// so Git bookkeeping does not force horizontal scrolling on both sides.
 pub(super) fn index_label(line: &str) -> Option<String> {
@@ -83,6 +92,13 @@ pub(super) fn files_of(text: &str, lines: &[Line]) -> Vec<File> {
             deleted = entries
                 .peek()
                 .is_some_and(|(_, (line, _))| line.starts_with("deleted file mode "));
+        } else if let Some(path) = line
+            .strip_prefix("diff --cc ")
+            .or_else(|| line.strip_prefix("diff --combined "))
+        {
+            // A file with conflicts.
+            files.push((at, printed(path), 0, 0));
+            previous = "";
         } else if let Some(file) = files.last_mut() {
             match kind {
                 Line::Added => file.2 += 1,
@@ -93,12 +109,7 @@ pub(super) fn files_of(text: &str, lines: &[Line]) -> Vec<File> {
                         .or_else(|| line.strip_prefix("copy to "))
                         .or_else(|| line.strip_prefix("+++ b/"))
                     {
-                        let path = path.trim_end_matches('\t');
-                        file.1 = path
-                            .strip_prefix('"')
-                            .and_then(|s| s.strip_suffix('"'))
-                            .and_then(unescape)
-                            .unwrap_or_else(|| path.to_owned());
+                        file.1 = printed(path);
                     }
                 }
                 _ => {}
@@ -132,9 +143,31 @@ impl DiffView {
         sections
     }
 
+    pub(crate) fn noting(&self) -> bool {
+        self.comments.noting()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn noting_on(note: super::Note) -> Self {
+        let mut view = Self::new(String::new());
+        view.comments.begin(note);
+        view
+    }
+
+    /// The note being written, as far as it is.
+    pub(crate) fn unfinished(&self) -> Option<super::Note> {
+        self.comments.unfinished()
+    }
+
+    /// Goes on with a note that has text, begun on another patch.
+    pub(crate) fn carry_note(&mut self, old: &Self) {
+        (self.comments).carry(&old.comments, &self.text, &self.lines, &self.files);
+    }
+
     /// A note being written stays while its own file's section is the same: its line numbers
-    /// then still name the same lines.
+    /// then still name the same lines. Once it has text it always stays.
     fn restore_draft(&mut self, old: &Self, was_truncated: bool, truncated: bool) {
+        self.carry_note(old);
         let Some(span) = old.comments.noted() else {
             return;
         };

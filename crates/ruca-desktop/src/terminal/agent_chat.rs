@@ -238,8 +238,7 @@ impl Terminal {
     pub(crate) fn draw_chat(&mut self, ui: &mut Ui) -> egui::Response {
         let id = self.input_id();
         self.poll();
-        self.unseen = false;
-        self.shown_at = Some(Instant::now());
+        self.look(ui.ctx());
         let current = self.check_not_left();
         let Some(view) = self.linked_chat.as_mut() else {
             return ui.allocate_response(ui.available_size(), egui::Sense::hover());

@@ -5,6 +5,8 @@
 #[cfg_attr(test, allow(dead_code))]
 mod mac;
 pub(crate) mod sound;
+#[cfg(test)]
+mod test_button_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -27,6 +29,12 @@ pub(crate) fn clicked() -> Option<Option<Target>> {
 fn follow(ctx: &egui::Context, target: Option<Target>) {
     *CLICKED.lock().unwrap() = Some(target);
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test would have shown, instead of showing it.
+    pub(crate) static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
 }
 
 /// Shows a notification, whose click leads to `target`. Best effort: on a machine without the
@@ -74,8 +82,36 @@ pub(crate) fn send(
             }
         });
     }
+    #[cfg(test)]
+    SENT.with_borrow_mut(|sent| sent.push(body.to_owned()));
     #[cfg(not(all(unix, not(test))))]
     let _ = (ctx, title, body, sound, volume, target);
+}
+
+/// Orca's Send test notification. It is off with the notifications, and says so when macOS
+/// would show nothing.
+pub(crate) fn test_button(ui: &mut egui::Ui, settings: &crate::state::Settings) {
+    let on = settings.notifications;
+    // Asked before the click: the system answers later.
+    #[cfg(target_os = "macos")]
+    let refused = on && refused(ui.ctx());
+    let button = egui::Button::new("Send test notification");
+    if !ui.add_enabled(on, button).clicked() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if refused {
+        crate::toast::info(ui.ctx(), REFUSED);
+        return;
+    }
+    send(
+        ui.ctx(),
+        "Ruca",
+        "This is a test notification from Ruca.",
+        &settings.notify_sound,
+        settings.notify_volume,
+        None,
+    );
 }
 
 /// Shows a notification with `notify-send` and waits until it is gone. True when it was clicked.
@@ -134,8 +170,20 @@ pub(crate) fn introduce(ctx: &egui::Context, settings: &mut crate::state::Settin
     );
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) const REFUSED: &str = "macOS is not showing Ruca's notifications. Turn on Allow notifications for ruca in System Settings.";
+
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    pub(crate) static REFUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether the user turned Ruca's notifications off in macOS, as last heard from the system.
 #[cfg(target_os = "macos")]
 pub(crate) fn refused(ctx: &egui::Context) -> bool {
+    #[cfg(test)]
+    if REFUSES.get() {
+        return true;
+    }
     mac::bundled() && mac::refused(ctx)
 }
