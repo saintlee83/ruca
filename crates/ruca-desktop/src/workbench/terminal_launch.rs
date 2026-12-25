@@ -795,7 +795,8 @@ mod tests {
         // A session that is not in the strip must not cost the user the strip either.
         change(running, "UPDATE session SET state='running',stop=0")?;
         let owner = std::fs::File::open(file(running, "owner.lock"))?;
-        owner.try_lock().map_err(io::Error::other)?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
         for broken in [ended, running] {
             change(broken, "UPDATE session SET rows=0")?;
             app.benches.remove(&path);
