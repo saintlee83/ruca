@@ -25,7 +25,8 @@ pub(crate) fn settings(ui: &mut egui::Ui, hours: &mut Option<u16>) {
     if let Some(value) = hours {
         ui.horizontal_wrapped(|ui| {
             ui.label("After");
-            ui.add(egui::DragValue::new(value).range(1..=168).suffix(" hours"));
+            let wait = ui.add(egui::DragValue::new(value).range(1..=168).suffix(" hours"));
+            crate::controls::name(&wait, "Hours out of view");
             ui.label("out of view");
         });
     }

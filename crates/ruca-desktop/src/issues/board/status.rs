@@ -242,7 +242,7 @@ impl Editor {
                 if options.choices.is_empty() {
                     ui.weak("No available status changes.");
                 } else {
-                    egui::ComboBox::from_id_salt(("status-choice", &card.id))
+                    let chooser = egui::ComboBox::from_id_salt(("status-choice", &card.id))
                         .selected_text(
                             selected
                                 .map_or("Choose a status", |i| options.choices[i].name.as_str()),
@@ -255,6 +255,7 @@ impl Editor {
                                 });
                             }
                         });
+                    controls::name(&chooser.response, "New status");
                 }
                 if options.limited {
                     ui.weak(format!("Open in {provider} to see all available actions."));

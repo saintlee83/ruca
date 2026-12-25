@@ -222,3 +222,84 @@ fn quitting_saves_what_a_passing_failure_held_back() -> io::Result<()> {
     assert_eq!(Saved::load(&profile).0.page, Page::Tasks);
     Ok(())
 }
+
+#[test]
+fn a_tab_of_a_newer_ruca_stays_in_its_place_unseen() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    let path = h.state().workspace.clone().unwrap();
+    h.state_mut().save_state(&ctx);
+    let read = || {
+        io::Result::Ok(serde_json::from_slice::<serde_json::Value>(&fs::read(
+            profile.join(FILE),
+        )?)?)
+    };
+    let mut state = read()?;
+    let key = path.to_str().unwrap();
+    let hologram = serde_json::json!({"Hologram": {"depth": 2.5, "pane": 7}});
+    let strip = serde_json::json!({
+        "tabs": ["Chat", hologram, "Browser", "Orbit"], "front": 2, "side": 0, "pinned": 2,
+        "titles": {"orbit": "Mine"}, "mood": {"kept": [1]},
+    });
+    state["workspaces"][key] = strip.clone();
+    fs::write(profile.join(FILE), serde_json::to_vec(&state)?)?;
+    let mut older = Desktop::new(Store::new(profile.clone()))?;
+    assert!(!older.save_locked);
+    if !older.benches.contains_key(&path) {
+        older.restore_sessions(&path)?;
+    }
+    assert_eq!(older.benches[&path].list.len(), 2);
+    let save = |older: &mut Desktop| {
+        older.settings.show_whitespace = !older.settings.show_whitespace;
+        older.save_state(&ctx);
+        assert!(older.window_writes.stopped.is_none());
+        io::Result::Ok(read()?["workspaces"][key].take())
+    };
+    let written = save(&mut older)?;
+    for (name, value) in strip.as_object().unwrap() {
+        assert_eq!(&written[name], value, "{name}");
+    }
+    // It stays pinned when the tab pinned before it goes.
+    let tabs = older.benches.get_mut(&path).unwrap();
+    assert_eq!(tabs.pinned, 1);
+    tabs.list.remove(0);
+    (tabs.pinned, tabs.side, tabs.front) = (0, None, 0);
+    tabs.settle_groups();
+    let written = save(&mut older)?;
+    let strip = serde_json::json!([hologram, "Browser", "Orbit"]);
+    assert_eq!((&written["tabs"], &written["pinned"]), (&strip, &1.into()));
+    // With its neighbours closed the rest still holds together.
+    let tabs = older.benches.get_mut(&path).unwrap();
+    (tabs.list, tabs.side) = (vec![], None);
+    tabs.settle_groups();
+    let written = save(&mut older)?;
+    assert_eq!(written["tabs"], serde_json::json!([hologram, "Orbit"]));
+    assert_eq!(written["front"], 0);
+    Ok(())
+}
+
+#[test]
+fn the_name_of_a_pane_leaves_with_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    let [kept, closed] = [(); 2].map(|()| ruca_sessions::Uuid::new_v4());
+    let app = h.state_mut();
+    for id in [kept, closed] {
+        app.saved.pane_names.insert(id, "server".into());
+    }
+    // A workspace this window has not opened.
+    let strip = crate::state::SavedTabs {
+        tabs: vec![SavedTab::Terminal(crate::split::Split::Leaf(kept))],
+        ..Default::default()
+    };
+    app.saved.workspaces.insert("/elsewhere".into(), strip);
+    app.window_writes.ahead = true;
+    app.save_state(&ctx);
+    let names = Saved::load(&profile).0.pane_names;
+    assert_eq!(names.into_keys().collect::<Vec<_>>(), [kept]);
+    Ok(())
+}

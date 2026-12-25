@@ -209,13 +209,14 @@ impl Editor {
                         .as_str()
                         .unwrap_or("Project configuration")
                 };
-                egui::ComboBox::from_id_salt("suggested-script")
+                let chooser = egui::ComboBox::from_id_salt("suggested-script")
                     .selected_text(name(self.selected))
                     .show_ui(ui, |ui| {
                         for index in 0..rows.len() {
                             ui.selectable_value(&mut self.selected, index, name(index));
                         }
                     });
+                controls::name(&chooser.response, "Setup suggestion");
                 let row = &rows[self.selected];
                 for (key, prefix) in [("files", "From"), ("unsupportedFields", "Skipped")] {
                     let text = row[key]
