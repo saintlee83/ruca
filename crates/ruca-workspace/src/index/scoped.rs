@@ -6,7 +6,7 @@ use cap_std::fs::Dir;
 use std::{
     collections::BTreeSet,
     io::{self, Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -150,7 +150,13 @@ fn listed(mut cmd: Command, args: &[&str]) -> io::Result<BTreeSet<Vec<u8>>> {
         .collect())
 }
 
-pub fn stage(worktree: &Path, all: bool, configured: &BTreeSet<String>) -> io::Result<()> {
+/// Stages the tracked changes, with `all` the untracked files too, and of these those in `only`.
+pub fn stage(
+    worktree: &Path,
+    all: bool,
+    configured: &BTreeSet<String>,
+    only: Option<&[PathBuf]>,
+) -> io::Result<()> {
     let mut add = checkout(worktree)?;
     let _activity = activity::begin(worktree)?;
     let conflicts = listed(
@@ -194,6 +200,13 @@ pub fn stage(worktree: &Path, all: bool, configured: &BTreeSet<String>) -> io::R
         }
     }
     paths.retain(|p| !conflicts.contains(p));
+    if let Some(only) = only {
+        let only: BTreeSet<_> = only
+            .iter()
+            .map(|p| p.as_os_str().as_encoded_bytes())
+            .collect();
+        paths.retain(|p| only.contains(p.as_slice()));
+    }
     if paths.is_empty() {
         return Ok(());
     }
