@@ -166,7 +166,9 @@ pub(super) fn delete(
             ));
         }
         begun = true;
-        store.force_remove_worktree(project, &now)
+        store.force_remove_worktree(project, &now, || {
+            force_delete::stop_first(sessions, terminals, || Ok(true))
+        })
     });
     let why = match result {
         Ok(unrecorded) => return Outcome::Deleted(unrecorded),

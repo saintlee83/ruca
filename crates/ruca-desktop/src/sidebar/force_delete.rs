@@ -87,6 +87,33 @@ pub(super) fn close(
     Ok(closed)
 }
 
+/// Windows keeps a folder that a program runs in. So there the terminals that go with a worktree
+/// stop before its files do, if it `goes`. Elsewhere they stop once it is gone.
+pub(super) fn stop_first(
+    sessions: &ruca_sessions::Store,
+    shown: &[Uuid],
+    goes: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
+    if !cfg!(windows) || shown.is_empty() || !goes()? {
+        return Ok(());
+    }
+    let open = shown.iter().map(|id| sessions.open(*id));
+    let open = open.collect::<io::Result<Vec<_>>>()?;
+    for session in &open {
+        session.stop()?;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    for session in &open {
+        session.wait_stopped(until).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => {
+                io::Error::other("a terminal in it has not stopped yet. Try again in a moment")
+            }
+            _ => e,
+        })?;
+    }
+    Ok(())
+}
+
 fn names(files: &[String]) -> String {
     let named = files[..files.len().min(NAMED)].join(", ");
     match files.len().saturating_sub(NAMED) {
@@ -276,9 +303,15 @@ impl ForceDelete {
         let (shown, approved) = (held.terminals.clone(), plan.clone());
         self.step = Step::Deleting(
             Job::start(ctx, move || {
-                let _closed = close(&store, &sessions, &path, &shown)
-                    .map_err(|e| io::Error::other(format!("Nothing was deleted: {e}.")))?;
-                store.force_remove_worktree(&project, &approved)
+                let untouched =
+                    |e: io::Error| io::Error::other(format!("Nothing was deleted: {e}."));
+                let _closed = close(&store, &sessions, &path, &shown).map_err(untouched)?;
+                store.force_remove_worktree(&project, &approved, || {
+                    stop_first(&sessions, &shown, || {
+                        Ok(store.preview_force_removal(&project, &path)? == *approved)
+                    })
+                    .map_err(|e| io::Error::other(format!("{e}.")))
+                })
             }),
             plan,
         );

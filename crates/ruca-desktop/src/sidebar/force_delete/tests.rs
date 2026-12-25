@@ -265,7 +265,8 @@ fn a_session_that_runs_nobody_knows_where_keeps_every_worktree() -> io::Result<(
     let topic = path.join("topic");
     check_runs(&sessions, &topic, &[])?;
     let owner = fs::File::open(folder.join("owner.lock"))?;
-    owner.try_lock().map_err(io::Error::other)?;
+    // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+    owner.lock()?;
     let error = check_runs(&sessions, &topic, &[]).unwrap_err();
     assert!(error.to_string().contains(&id.to_string()), "{error}");
     Ok(())

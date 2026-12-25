@@ -141,6 +141,20 @@ fn a_replaced_target_never_receives_the_paste() -> io::Result<()> {
 }
 
 #[test]
+fn a_workspace_that_is_shown_and_copied_from_can_be_deleted() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("topic");
+    fs::create_dir(&path)?;
+    fs::write(path.join("one"), "x")?;
+    let explorer = Explorer::open(&path)?;
+    let copied = picked(&explorer, &["one"])?;
+    fs::remove_dir_all(&path)?;
+    assert!(!path.exists());
+    drop((explorer, copied));
+    Ok(())
+}
+
+#[test]
 fn an_open_missing_document_reserves_its_name_during_paste() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let base = root.path();

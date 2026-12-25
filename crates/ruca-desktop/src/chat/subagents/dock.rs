@@ -171,6 +171,11 @@ impl Folds {
 }
 
 impl Beside {
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        self.read.is_some()
+    }
+
     fn stop(&self, call: &Call) -> Stop {
         if self.stopping.iter().any(|(asked, ..)| asked == call) {
             Stop::Asked
