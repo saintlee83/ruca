@@ -333,6 +333,7 @@ fn wraps(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn laid<'a>(
     cache: &mut Option<Laid>,
     ui: &Ui,
