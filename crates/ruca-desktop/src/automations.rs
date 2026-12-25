@@ -994,6 +994,7 @@ impl Desktop {
         if let Ok(workspaces) = self.store.workspaces(project, false) {
             if self.project.as_ref() == Some(project) {
                 self.workspaces = workspaces;
+                self.rows_stale |= self.rows_job.is_some();
             } else if let Some(listing) = self.listings.get_mut(&project.path) {
                 listing.workspaces = workspaces;
             }
@@ -1018,9 +1019,9 @@ impl Desktop {
                 self.automations.error = Some(error.to_string());
             }
         }
-        if let Some(project) = self.project.as_ref().map(|p| p.path.clone()) {
-            self.list_run_worktrees(&project);
-        }
+        // A run may have made a worktree since the lists were read.
+        self.listings_stale = true;
+        self.rows_stale = true;
     }
 
     fn open_automation_run(
@@ -1151,10 +1152,9 @@ impl Desktop {
                         self.dispatched_at = Instant::now().checked_sub(PASS_EVERY - soon);
                         ctx.request_repaint_after(soon);
                     }
-                    if pass.started
-                        && let Some(project) = self.project.as_ref().map(|p| p.path.clone())
-                    {
-                        self.list_run_worktrees(&project);
+                    if pass.started {
+                        self.listings_stale = true;
+                        self.rows_stale = true;
                     }
                     let news = self.waiting_news(pass.waiting);
                     self.announce(ctx, &news);

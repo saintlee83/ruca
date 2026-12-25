@@ -830,6 +830,9 @@ fn env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// A folder's project, its worktrees, and the one of them to open.
+type Added = (Project, sidebar::Rows, Option<PathBuf>);
+
 struct Creation {
     /// Workspaces open here whose folder was gone when this began.
     gone: Vec<PathBuf>,
@@ -1010,6 +1013,18 @@ struct Desktop {
     /// A sidebar placement awaiting its atomic catalog write.
     ordering: Option<job::Job<sidebar::Placement>>,
     listings_stale: bool,
+    /// The open project's active and archived worktrees being read again, and whose they are.
+    rows_job: Option<(Project, job::Job<sidebar::Rows>)>,
+    rows_stale: bool,
+    /// What the worktree chosen for deletion holds, looked up before the dialog asks.
+    removal: Option<(Project, job::Job<ruca_workspace::lineage::Removal>)>,
+    /// The folders being added, in order, with the workspace that was open then.
+    adding: std::collections::VecDeque<(Option<PathBuf>, job::Job<Added>)>,
+    /// The branch search of the new worktree form that runs, and the project and text it is for.
+    base_search: Option<(PathBuf, String, job::Job<Vec<String>>)>,
+    /// The catalog change being written and those that wait for it, in order.
+    saving: Option<(sidebar::AfterSave, job::Job<()>)>,
+    saves: std::collections::VecDeque<(sidebar::AfterSave, sidebar::Save)>,
     /// Projects folded in the sidebar.
     collapsed: std::collections::BTreeSet<PathBuf>,
     filter: String,
@@ -1350,6 +1365,13 @@ impl Desktop {
             listings_job: None,
             ordering: None,
             listings_stale: true,
+            rows_job: None,
+            rows_stale: false,
+            removal: None,
+            adding: Default::default(),
+            base_search: None,
+            saving: None,
+            saves: Default::default(),
             collapsed,
             filter: String::new(),
             card_order: vec![],
@@ -1498,16 +1520,36 @@ impl Desktop {
                 return;
             }
         };
-        let preferred = preferred.or_else(|| self.project.as_ref().map(|p| p.path.as_path()));
+        let open = self.project.as_ref().map(|p| p.path.as_path());
+        let preferred = preferred.or(open);
         let project = projects
             .iter()
             .find(|p| Some(p.path.as_path()) == preferred)
             .or_else(|| projects.first())
             .cloned();
+        let same = project.as_ref().map(|p| p.path.as_path()) == open;
+        // Nothing is listed yet when the window opens.
+        let listed = |path: &PathBuf| {
+            open.is_none() || same && self.workspaces.iter().any(|w| w.path == *path)
+        };
+        let workspace = self.workspace.clone().filter(listed);
+        let stays = workspace.is_some()
+            && self.explorer.is_some()
+            && project
+                .as_ref()
+                .is_some_and(|p| p.kind == ProjectKind::Git && same);
         self.projects = projects;
         self.groups = self.store.groups().unwrap_or_default();
         self.listings_stale = true;
-        self.select_project(project, self.workspace.clone());
+        if let Some(project) = project.clone().filter(|_| stays) {
+            // The workspace stays as it is while the list is read again.
+            self.error = None;
+            self.rows_stale = true;
+            self.project = Some(project.clone());
+            self.reload_metadata(&project);
+            return;
+        }
+        self.select_project(project, workspace);
     }
 
     /// A worktree whose files are going would vanish under the user.
@@ -1519,21 +1561,40 @@ impl Desktop {
         deleted
     }
 
+    /// Opens a project with the worktrees last read of it, which are then read again.
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
         if preferred.as_ref().is_some_and(|path| self.vanishes(path)) {
             return;
         }
         let previous = self.workspace.take();
         let mut folder_tools = std::mem::take(&mut self.folder_tools);
-        self.project = project;
-        self.workspaces.clear();
-        self.archived.clear();
-        self.metadata.clear();
+        let rows = (
+            std::mem::take(&mut self.workspaces),
+            std::mem::take(&mut self.archived),
+        );
+        let metadata = std::mem::take(&mut self.metadata);
+        if let Some(left) = std::mem::replace(&mut self.project, project) {
+            let listing = self.listings.entry(left.path).or_default();
+            (listing.workspaces, listing.archived) = rows;
+            listing.metadata = metadata;
+        }
         self.explorer = None;
         self.error = None;
         let Some(project) = &self.project else { return };
-        match self.store.partition_workspaces(project) {
-            Ok((active, archived)) => (self.workspaces, self.archived) = (active, archived),
+        let known = self.listings.get(&project.path).filter(|row| {
+            project.kind == ProjectKind::Git
+                && match &preferred {
+                    Some(path) => row.workspaces.iter().any(|w| w.path == *path),
+                    None => !row.workspaces.is_empty(),
+                }
+        });
+        let known = known.map(|row| (row.workspaces.clone(), row.archived.clone()));
+        self.rows_job = None;
+        self.rows_stale = known.is_some();
+        // shortcut: a worktree no list has yet is looked up here, on the UI thread; have what
+        // opens one hand over its rows if that is ever felt.
+        match known.map_or_else(|| self.store.partition_workspaces(project), Ok) {
+            Ok(rows) => (self.workspaces, self.archived) = rows,
             Err(e) => {
                 self.error = Some(e.to_string());
                 return;
@@ -1585,6 +1646,7 @@ impl Desktop {
         if self.search.select(project, &path) {
             self.plus_files = None;
             self.renaming_entry = None;
+            self.header_rename = None;
             self.tree_scroll = None;
             self.tree_selection.clear();
             self.tree_anchor = None;
@@ -1603,29 +1665,19 @@ impl Desktop {
             }
         };
         // Opening a workspace is seeing its result: the unread mark goes.
-        if self.metadata.get(&path).is_some_and(|m| m.unread)
-            && let Some(project) = &self.project
-            && let Some(workspace) = self.workspaces.iter().find(|w| w.path == path)
+        let seen = self
+            .metadata
+            .get_mut(&path)
+            .is_some_and(|m| std::mem::take(&mut m.unread));
+        let opened = self.explorer.is_some();
+        if (seen || opened)
+            && let Some(project) = self.project.clone()
+            && let Some(workspace) = self.workspaces.iter().find(|w| w.path == path).cloned()
         {
-            let patch = ruca_workspace::workspace_meta::Patch {
-                unread: Some(false),
-                ..Default::default()
-            };
-            match self.store.workspace_metadata(project, workspace, patch) {
-                Ok(seen) => drop(self.metadata.insert(path.clone(), seen)),
-                Err(e) => self.error = Some(e.to_string()),
-            }
+            self.save_visit(project, workspace, seen, opened);
         }
-        if self.explorer.is_some() {
-            // The next run opens on the workspace opened last.
-            let selected = match (
-                &self.project,
-                self.workspaces.iter().find(|w| w.path == path),
-            ) {
-                (Some(project), Some(workspace)) => self.store.select_workspace(project, workspace),
-                _ => Ok(()),
-            };
-            if let Err(e) = selected.and_then(|()| self.restore_sessions(&path)) {
+        if opened {
+            if let Err(e) = self.restore_sessions(&path) {
                 self.error = Some(e.to_string());
             }
             if let Some(tabs) = self.benches.get_mut(&path) {
@@ -2282,25 +2334,49 @@ impl Desktop {
         }
     }
 
-    fn add_project(&mut self, path: &Path) {
-        match self.store.add(path) {
-            Ok(project) => {
-                self.form = None;
-                self.refresh(Some(&project.path));
-                // A folder inside a linked worktree opens that worktree, not the main one.
-                let inside = ruca_workspace::canonical_path(path).ok().and_then(|path| {
-                    self.workspaces
-                        .iter()
-                        .map(|w| &w.path)
-                        .filter(|root| path.starts_with(root))
-                        .max_by_key(|root| root.components().count())
-                        .cloned()
-                });
-                if let Some(root) = inside.filter(|root| self.workspace.as_ref() != Some(root)) {
-                    self.select_workspace(root);
-                }
+    fn add_project(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let store = self.store.clone();
+        let job = job::Job::start(ctx, move || {
+            let project = store.add(&path)?;
+            let rows = store.partition_workspaces(&project)?;
+            // A folder inside a linked worktree opens that worktree, not the main one.
+            let inside = ruca_workspace::canonical_path(&path).ok().and_then(|path| {
+                rows.0
+                    .iter()
+                    .map(|w| &w.path)
+                    .filter(|root| path.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .cloned()
+            });
+            Ok((project, rows, inside))
+        });
+        self.adding.push_back((self.workspace.clone(), job));
+    }
+
+    fn finish_adding(&mut self) {
+        let Some(result) = self.adding.front().and_then(|(_, job)| job.poll()) else {
+            return;
+        };
+        let open = self.adding.pop_front().and_then(|(open, _)| open);
+        let (project, rows, inside) = match result {
+            Ok(added) => added,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
             }
+        };
+        match self.store.list() {
+            Ok(projects) => self.projects = projects,
             Err(e) => self.error = Some(e.to_string()),
+        }
+        self.groups = self.store.groups().unwrap_or_default();
+        self.listings_stale = true;
+        let listing = self.listings.entry(project.path.clone()).or_default();
+        (listing.workspaces, listing.archived) = rows;
+        // Whoever went elsewhere, typed or has a dialog open meanwhile stays there: the project is
+        // in the list. Of several folders the last one opens.
+        if self.adding.is_empty() && self.workspace == open && !self.asking() && !self.has_edits() {
+            self.select_project(Some(project), inside);
         }
     }
 
@@ -2852,30 +2928,35 @@ impl Desktop {
                             // Two repositories can match the same search text
                             // with completely different base branches.
                             let id = egui::Id::new(("create-from-refs", &project.path));
-                            let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(id));
-                            let refs = match cached {
-                                Some((asked, refs)) if asked == query => refs,
-                                _ => {
-                                    // Local branches, remote ones and tags, by their short names.
-                                    let refs: Vec<String> = self
-                                        .store
-                                        .search_repo_refs(&project.path, &query, 6, false)
-                                        .unwrap_or_default()
-                                        .into_iter()
-                                        .map(|r| {
-                                            ["refs/heads/", "refs/remotes/", "refs/tags/"]
-                                                .iter()
-                                                .find_map(|p| r.strip_prefix(p))
-                                                .unwrap_or(&r)
-                                                .to_owned()
-                                        })
-                                        .collect();
-                                    ui.data_mut(|d| {
-                                        d.insert_temp(id, (query.clone(), refs.clone()))
-                                    });
-                                    refs
+                            if let Some((path, asked, job)) = &self.base_search
+                                && let Some(found) = job.poll()
+                            {
+                                if *path == project.path {
+                                    let found = (asked.clone(), found.unwrap_or_default());
+                                    ui.data_mut(|d| d.insert_temp(id, found));
                                 }
-                            };
+                                self.base_search = None;
+                            }
+                            let (asked, mut refs): (String, Vec<String>) =
+                                ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                            if asked != query {
+                                // Until its own answer is there: what the last one had of it.
+                                let typed = query.to_lowercase();
+                                refs.retain(|name| name.to_lowercase().contains(&typed));
+                                // One at a time: what is typed meanwhile is asked next.
+                                if self.base_search.is_none() {
+                                    let store = self.store.clone();
+                                    let (path, text) = (project.path.clone(), query.clone());
+                                    let job = job::Job::start(ui.ctx(), move || {
+                                        // Local branches, remote ones and tags, by their short names.
+                                        let refs = store.search_repo_refs(&path, &text, 6, false)?;
+                                        let short = settings::worktree_base::short;
+                                        Ok(refs.iter().map(|r| short(r).to_owned()).collect())
+                                    });
+                                    self.base_search =
+                                        Some((project.path.clone(), query.clone(), job));
+                                }
+                            }
                             let picked = refs.contains(&query);
                             for name in refs.into_iter().filter(|_| !picked) {
                                 if ui
@@ -3693,6 +3774,8 @@ impl Desktop {
         }
         self.unshallow(ctx);
         self.finish_provision(ctx);
+        self.finish_adding();
+        self.finish_saves(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
         #[cfg(target_os = "macos")]
@@ -3908,6 +3991,7 @@ impl eframe::App for Desktop {
         self.finish_conflicts();
         self.end_creation();
         self.end_provision();
+        self.end_saves(sidebar::END_LIMIT);
         self.finish_window_writes();
         #[cfg(unix)]
         self.agent_hooks.finish();
@@ -4281,6 +4365,7 @@ mod tests {
             .events
             .push(egui::Event::Text("fea".into()));
         harness.run_steps(2);
+        idle(&mut harness);
         // The sidebar names the branch too; the dialog's is the lower one, in its middle.
         let pick = harness
             .get_all_by_label("feature")
@@ -4443,6 +4528,7 @@ mod tests {
         // Onto the middle of another card, it goes under that card.
         let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
         drag(&mut harness, from.center(), to.center());
+        idle(&mut harness);
         let app = harness.state();
         assert_eq!(app.error, None);
         let path = |branch: &str| {
@@ -5127,7 +5213,14 @@ mod tests {
         let (answer, asked) = std::sync::mpsc::channel::<()>();
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
+        // The open project's own list is there already.
+        let open = app.project.clone().unwrap();
+        app.projects.push(Project {
+            path: root.path().join("unread"),
+            ..open.clone()
+        });
         app.listings.clear();
+        app.listings.insert(open.path, Default::default());
         app.listings_job = Some(job::Job::start(&ctx, move || {
             let _ = asked.recv();
             Ok(HashMap::new())
@@ -6969,6 +7062,7 @@ mod tests {
         );
         harness.get_by_label("Move to In progress").click();
         harness.run_steps(3);
+        idle(&mut harness);
         assert_eq!(status(&harness).as_deref(), Some("in-progress"));
         harness.get_by_label("In progress  1");
         harness.get_by_label("No status  0");
@@ -6989,6 +7083,7 @@ mod tests {
             Some((egui::PointerButton::Primary, false)),
         );
         harness.run_steps(2);
+        idle(&mut harness);
         assert_eq!(status(&harness).as_deref(), Some("todo"));
         harness.get_by_label("Todo  1");
 
@@ -7006,6 +7101,7 @@ mod tests {
         );
         harness.get_by_label("Move to No status").click();
         harness.run_steps(3);
+        idle(&mut harness);
         assert_eq!(status(&harness), None);
         assert_eq!(harness.state().error, None);
         Ok(())
@@ -7194,8 +7290,10 @@ mod tests {
         std::fs::create_dir(folder.join("docs"))?;
         harness.state_mut().next = Some(Navigation::File("notes".into()));
         harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
         for (into, moved) in [("missing", false), (" docs/ ", true)] {
             harness.state_mut().prompt = Some(sidebar::Prompt::Move {
+                workspace: workspace.clone(),
                 path: "notes".into(),
                 folder: into.into(),
             });
@@ -7687,6 +7785,7 @@ mod tests {
         visit(&mut harness, 1);
         wait_for(&mut harness, "docs");
         let ctx = harness.ctx.clone();
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         harness.state_mut().save_state(&ctx);
         *harness.state_mut() = Desktop::new(store.clone())?;
         wait_for(&mut harness, "docs");
@@ -7696,6 +7795,7 @@ mod tests {
         switch(&mut harness, "View as list");
         assert!(harness.query_by_label("src").is_none());
         assert!(harness.query_by_label("View as list").is_none());
+        harness.state_mut().end_saves(sidebar::END_LIMIT);
         harness.state_mut().save_state(&ctx);
         *harness.state_mut() = Desktop::new(store)?;
         wait_for(&mut harness, "src/lib.rs");
@@ -8082,6 +8182,7 @@ mod tests {
             }
             harness.get_by_label("Delete").click();
             harness.run_steps(2);
+            idle(harness);
         };
 
         // Work that is not committed is never deleted: the dialog only explains.
@@ -8108,6 +8209,17 @@ mod tests {
         Ok(())
     }
 
+    /// Lets what Git was asked for end, which goes on beside the frames.
+    fn idle(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while harness.state().busy() {
+            assert!(std::time::Instant::now() < deadline, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.step();
+        }
+        harness.run_steps(2);
+    }
+
     /// Lets a deletion that was confirmed end.
     fn deleted(harness: &mut egui_kittest::Harness<'_, Desktop>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
@@ -8118,6 +8230,7 @@ mod tests {
             harness.step();
         }
         harness.run_steps(4);
+        idle(harness);
     }
 
     #[test]
@@ -8183,6 +8296,7 @@ mod tests {
                 press(harness, card, egui::PointerButton::Secondary);
                 harness.get_by_label("Delete").click();
                 harness.run_steps(2);
+                idle(harness);
                 press(harness, choice, egui::PointerButton::Primary);
                 deleted(harness);
             };
@@ -8203,9 +8317,11 @@ mod tests {
         made_after(&harness, "moved/child", Some(&moved.path))?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         press(&mut harness, "moved/parent", egui::PointerButton::Secondary);
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         std::fs::write(moved.path.join("later"), "x")?;
         git(&moved.path, &["add", "later"])?;
         git(&moved.path, &["commit", "-q", "-m", "later"])?;
@@ -8224,9 +8340,11 @@ mod tests {
         let busy_child = made_after(&harness, "busy/child", Some(&busy.path))?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         std::fs::write(busy.path.join("unsaved work"), "x")?;
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
         deleted(&mut harness);
@@ -8235,6 +8353,7 @@ mod tests {
         press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         harness
             .state()
             .store
@@ -8248,6 +8367,7 @@ mod tests {
         git(&detached.path, &["checkout", "-q", "--detach"])?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         press(
             &mut harness,
             detached.path.file_name().unwrap().to_str().unwrap(),
@@ -8255,6 +8375,7 @@ mod tests {
         );
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         harness.get_by_label("It is on no branch.");
         assert!(harness.query_by_label("Delete all").is_none());
         // Close moves when the force delete has been read.
@@ -8276,6 +8397,7 @@ mod tests {
             .workspace_metadata(&project, &middle, pin)?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         delete(&mut harness, "deep/top", "Delete all");
         assert!(top.path.exists() && middle.path.exists() && bottom.path.exists());
         // A pinned parent is not offered either: its children would go before it refused.
@@ -8291,9 +8413,11 @@ mod tests {
             .workspace_metadata(&project, &pinned_parent, patch)?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         press(&mut harness, "pin/parent", egui::PointerButton::Secondary);
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         harness.get_by_label("It is pinned.");
         assert!(harness.query_by_label("Delete all").is_none());
         assert!(pinned_child.path.exists());
@@ -8306,6 +8430,7 @@ mod tests {
         let edit_bottom = made_after(&harness, "edit/bottom", Some(&edit_middle.path))?;
         harness.state_mut().next = Some(Navigation::Refresh);
         harness.run_steps(4);
+        idle(&mut harness);
         harness.state_mut().next = Some(Navigation::Workspace(edit_middle.path.clone()));
         harness.run_steps(4);
         harness.state_mut().next = Some(Navigation::File("readme".into()));
@@ -8317,6 +8442,7 @@ mod tests {
         press(&mut harness, "edit/top", egui::PointerButton::Secondary);
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
+        idle(&mut harness);
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
         deleted(&mut harness);
         assert!(edit_top.path.exists() && edit_middle.path.exists() && edit_bottom.path.exists());
@@ -10099,6 +10225,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         click(&mut harness, "alpha", egui::Modifiers::NONE);
+        // Each arrow stays with the tree, not only the first one.
+        for name in ["beta", "notes"] {
+            harness.key_press(egui::Key::ArrowDown);
+            harness.run_steps(2);
+            assert_eq!(picked(&harness), [name]);
+        }
+        click(&mut harness, "alpha", egui::Modifiers::NONE);
         click(&mut harness, "notes", egui::Modifiers::SHIFT);
         assert_eq!(picked(&harness), ["alpha", "beta", "notes"]);
         click(&mut harness, "beta", egui::Modifiers::COMMAND);
@@ -10108,10 +10241,11 @@ mod tests {
         harness.key_press(egui::Key::Delete);
         harness.run_steps(2);
         assert!(
-            matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany { paths, .. }) if paths.len() == 2)
         );
         harness.state_mut().prompt = None;
-        harness.run_steps(1);
+        // The tree gets the keyboard back from the dialog.
+        harness.run_steps(8);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());
@@ -10290,12 +10424,27 @@ mod tests {
         harness.run_steps(1);
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
+        idle(&mut harness);
         assert!(harness.state().renaming.is_none());
         let renamed = name(&harness).unwrap();
         assert!(
             renamed.contains("two") && renamed.contains("alpha"),
             "{renamed}"
         );
+
+        // While a change is still being written, the name shown can be the one before it.
+        let (go, waits) = std::sync::mpsc::channel::<()>();
+        let project = harness.state().project.clone().unwrap();
+        harness
+            .state_mut()
+            .save_change(sidebar::AfterSave::Notes(project), move |_| {
+                let _ = waits.recv();
+                Ok(())
+            });
+        double_click(&mut harness, at);
+        assert!(harness.state().renaming.is_none());
+        go.send(()).unwrap();
+        idle(&mut harness);
 
         double_click(&mut harness, at);
         harness
@@ -10361,6 +10510,7 @@ mod tests {
         );
         assert_eq!(harness.state().projects.len(), 1);
         drop(&mut harness, &extra, egui::pos2(100.0, 400.0));
+        idle(&mut harness);
         let names: Vec<_> = harness
             .state()
             .projects
@@ -10693,7 +10843,7 @@ mod tests {
         harness.get_by_label("Delete").click();
         harness.run_steps(2);
         assert!(
-            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash(path)) if path == Path::new("deep/guide.md"))
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash { path, .. }) if path == Path::new("deep/guide.md"))
         );
         harness.key_press(egui::Key::Escape);
         harness.run_steps(3);

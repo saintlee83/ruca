@@ -1,7 +1,7 @@
 //! Messages that went into a turn while it ran, drawn in the place where the agent read them.
 use super::{
     Quote, Store, Turn, appearance, controls, egui, find, folded, pictures, queue, reply,
-    transcript,
+    transcript, walk,
 };
 use egui::{Align, Frame, Layout, Margin, RichText, Ui};
 use ruca_sessions::chat::steps::Step;
@@ -68,12 +68,15 @@ pub(super) enum Fate {
 }
 
 pub(super) struct Bubble<'a> {
+    /// The message's own ID, which it keeps once it is read.
+    pub id: Option<&'a str>,
     pub turn: &'a Turn,
     pub sessions: &'a Store,
     pub assets: Option<pictures::Scope<'a>>,
     pub leading: f32,
     pub now: &'a jiff::Zoned,
     pub find: &'a mut find::Find,
+    pub walk: &'a mut walk::Walk,
     pub pictures: &'a mut pictures::Pictures,
     pub unfolded: &'a mut HashSet<(u64, usize)>,
 }
@@ -102,6 +105,7 @@ impl Bubble<'_> {
         let shown = folded.filter(|_| !whole).unwrap_or_else(|| body.to_owned());
         let width = ui.available_width() * 0.8;
         let mut find = false;
+        self.walk.start(ui);
         let mut content = |ui: &mut Ui| {
             let owner = self.assets.map(|scope| scope.owner);
             // One not read yet is kept with the queue, not with the turn.
@@ -116,6 +120,16 @@ impl Bubble<'_> {
                 .message(ui, key.0, part, find::Body::Prompt(&shown), |ui| {
                     ui.label(RichText::new(&shown).line_height(Some(self.leading)))
                 });
+            let read = match fate {
+                Fate::Read(at) => at,
+                Fate::Waiting | Fate::Unknown => None,
+            };
+            let said = find::Body::Prompt(body);
+            let name = match self.id {
+                Some(id) => egui::Id::new(("steer", id)),
+                None => walk::name(key.0, part),
+            };
+            self.walk.message(ui, name, "You", read, said, &message);
             let authored = super::documents::authored(&shown);
             self.pictures
                 .references(ui, self.assets, self.turn.session, false, authored);

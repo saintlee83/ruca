@@ -17,7 +17,7 @@ fn list(root: &Path) -> io::Result<Window> {
     }
     app.settings.view.sort = Sort::Name;
     app.next = Some(Navigation::Refresh);
-    h.run_steps(3);
+    until(&mut h, |h| !h.state().busy());
     Ok(h)
 }
 
@@ -134,7 +134,7 @@ fn a_range_starts_and_ends_at_the_card_that_was_clicked_not_at_its_pinned_one() 
     app.settings.cards.repeat_pinned = true;
     app.settings.view.group = Group::Project;
     app.next = Some(Navigation::Refresh);
-    h.run_steps(3);
+    until(&mut h, |h| !h.state().busy());
     let copies = h.query_all_by_role_and_label(Role::Button, "b").count();
     assert_eq!(copies, 2);
     click(&mut h, "b", Modifiers::COMMAND);

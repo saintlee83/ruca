@@ -296,7 +296,7 @@ impl Desktop {
     }
 
     /// Whether a dialog waits for an answer that a jump elsewhere would lose or change.
-    fn asking(&self) -> bool {
+    pub(crate) fn asking(&self) -> bool {
         self.next.is_some()
             || self.closing.is_some()
             || self.form.is_some()

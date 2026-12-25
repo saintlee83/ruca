@@ -2949,9 +2949,14 @@ impl Desktop {
             if path
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy() != name.trim())
+                && let Some(workspace) = self.workspace.clone()
             {
                 let name = name.trim().to_owned();
-                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename { path, name }) {
+                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename {
+                    workspace,
+                    path,
+                    name,
+                }) {
                     self.error = Some(e.to_string());
                 }
             }
@@ -3141,6 +3146,8 @@ impl Desktop {
         let mut closed = false;
         if let Some(find) = &mut view.find {
             let now = find.found(&doc.text);
+            let asked = |find: &find::Find| (find.query.clone(), find.case, find.word, find.regex);
+            let before = asked(find);
             let step = find.bar(
                 ui,
                 &now,
@@ -3170,7 +3177,12 @@ impl Desktop {
                 Some(Step::Close) => closed = true,
                 None => {}
             }
-            found = find.found(&doc.text);
+            // A search through a large file is slow: not twice for the same question.
+            found = if edited || asked(find) != before {
+                find.found(&doc.text)
+            } else {
+                now
+            };
         }
         let current = view.find.as_ref().and_then(|find| find.current.clone());
         if closed {

@@ -36,13 +36,8 @@ fn listing(app: &Desktop, project: &Project) -> io::Result<Listing> {
     Ok(Listing {
         workspaces: app.store.workspaces(project, false)?,
         metadata: app.store.project_metadata(project)?,
-        pulls: Default::default(),
         pulls_at: Some(Instant::now()),
-        pulls_job: None,
-        with_history: false,
-        details: Default::default(),
-        failed: None,
-        unnamed: vec![],
+        ..Default::default()
     })
 }
 fn fixture(dir: &Path) -> io::Result<Desktop> {

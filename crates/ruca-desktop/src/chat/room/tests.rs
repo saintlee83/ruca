@@ -242,6 +242,10 @@ fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Resu
     f.h.get_by_label("Stop Ivy");
     assert!(f.h.query_by_label("Reply to Ivy").is_some());
 
+    // Its text, not what the walk tells a screen reader.
+    let says = |h: &Window, text: &str| {
+        h.query_all_by_value(text).next().is_some() || h.query_by_label(text).is_some()
+    };
     // Written by another client while the room is open.
     f.db.execute(
         "UPDATE turns SET state='completed',answer='All green' WHERE state='running'",
@@ -250,7 +254,7 @@ fn a_room_shows_every_answer_live_and_loads_older_posts_on_request() -> io::Resu
     .map_err(other)?;
     f.post("Third", &[])?;
     wait(&mut f.h, |h| {
-        h.query_by_label_contains("All green").is_some() && h.query_by_label("Third").is_some()
+        says(h, "All green") && h.query_by_label("Third").is_some()
     });
     assert!(f.h.query_by_label("Stop Ivy").is_none());
 
@@ -657,5 +661,64 @@ fn an_answer_s_link_is_read_for_its_card_only_while_link_previews_are_on() -> io
     hover(&mut f.h, "the fix");
     wait(&mut f.h, |h| h.query_by_label("Fix the build").is_some());
     assert_eq!(READS.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn a_room_s_messages_are_walked_with_the_keyboard() -> io::Result<()> {
+    use egui::{Key, Modifiers};
+    use egui_kittest::kittest::NodeT;
+    let mut f = fixture(false)?;
+    let sage = f.bots[0];
+    f.post("First", &[(sage, "completed", "Looks good", None)])?;
+    f.post("Second", &[(sage, "completed", "Still good", None)])?;
+    f.refresh();
+    f.write("a");
+    let press = |f: &mut Fixture, modifiers, key| {
+        f.h.key_press_modifiers(modifiers, key);
+        f.h.run_steps(5);
+        let node = f.h.root().children_recursive().find(|n| n.is_focused());
+        node.and_then(|n| n.accesskit_node().label())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        press(&mut f, Modifiers::SHIFT, Key::Tab),
+        "Sage: Still good"
+    );
+    let post = press(&mut f, Modifiers::NONE, Key::ArrowUp);
+    assert!(
+        post.starts_with("You, ") && post.ends_with(": Second"),
+        "{post}"
+    );
+    let answer = press(&mut f, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(answer, "Sage: Looks good");
+    assert_eq!(press(&mut f, Modifiers::NONE, Key::Tab), "Reply to Sage");
+    press(&mut f, Modifiers::NONE, Key::Enter);
+    assert_eq!(f.h.state().room.draft(), "@Sage a");
+    assert_eq!(f.h.ctx.memory(|m| m.focused()), f.h.state().room.input);
+
+    // From the end of a long one the view goes along, and comes back to follow new answers.
+    let long = "More\n\n".repeat(60);
+    f.post(
+        "Long",
+        &[(sage, "completed", &format!("{long}The end"), None)],
+    )?;
+    f.refresh();
+    f.h.run_steps(4);
+    let seen = |f: &Fixture, text| crate::chat::walk::tests::painted(&f.h, text).is_some();
+    assert!(seen(&f, "The end") && !seen(&f, "Looks good"));
+    // Cancel reply stands before the field.
+    while !press(&mut f, Modifiers::SHIFT, Key::Tab).starts_with("Sage: ") {}
+    let first = press(&mut f, Modifiers::NONE, Key::Home);
+    assert!(first.ends_with(": First"), "{first}");
+    assert!(seen(&f, "Looks good") && !seen(&f, "The end"));
+    press(&mut f, Modifiers::NONE, Key::End);
+    f.post(
+        "Third",
+        &[(sage, "completed", &format!("{long}Over"), None)],
+    )?;
+    f.refresh();
+    f.h.run_steps(4);
+    assert!(f.h.state().room.at_end);
     Ok(())
 }

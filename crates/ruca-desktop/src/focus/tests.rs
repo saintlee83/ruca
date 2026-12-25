@@ -458,8 +458,9 @@ fn a_dialog_keeps_its_keys_from_the_list_and_the_page_under_it() -> io::Result<(
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
     let ask = |h: &mut Harness<'_, crate::Desktop>| {
-        let path = root.path().join("project/notes");
-        h.state_mut().prompt = Some(crate::sidebar::Prompt::Trash(path));
+        let workspace = h.state().workspace.clone().unwrap();
+        let path = "notes".into();
+        h.state_mut().prompt = Some(crate::sidebar::Prompt::Trash { workspace, path });
         h.run_steps(5);
     };
     let card = h.state().card_order[0].clone();

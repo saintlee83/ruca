@@ -18,7 +18,7 @@ fn worktrees(root: &Path, names: &[&str]) -> io::Result<(Window, BTreeMap<String
         paths.insert((*name).to_owned(), made.path);
     }
     app.next = Some(Navigation::Refresh);
-    h.run_steps(2);
+    until(&mut h, |h| !h.state().busy());
     Ok((h, paths))
 }
 

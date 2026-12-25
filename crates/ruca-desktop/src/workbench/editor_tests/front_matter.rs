@@ -163,6 +163,7 @@ fn front_matter_visibility_belongs_to_the_open_file_across_groups_rename_and_res
     assert!(h.query_by_label("title: Left").is_none());
     h.get_by_label("title = \"Right\"");
     h.state_mut().change_entry(crate::sidebar::Prompt::Rename {
+        workspace: workspace.clone(),
         path: "one.md".into(),
         name: "moved.md".into(),
     })?;
