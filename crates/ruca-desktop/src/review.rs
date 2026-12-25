@@ -1,4 +1,5 @@
 mod base_ref;
+mod commit_scope;
 mod create_pull;
 pub(crate) mod custom_command;
 pub(crate) mod file;
@@ -1098,6 +1099,7 @@ pub struct Review {
     counts_job: Option<Job<LineCounts>>,
     counts_for: Option<u64>,
     submodules: submodules::Modules,
+    commit_scope: commit_scope::CommitScope,
     totals: totals::Counting,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
@@ -1265,6 +1267,7 @@ impl Default for Review {
             counts_job: None,
             counts_for: None,
             submodules: Default::default(),
+            commit_scope: Default::default(),
             totals: Default::default(),
             picked_anchor: None,
             commits_job: None,
@@ -1989,7 +1992,7 @@ impl Review {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let status = match (&self.status.result, &self.parsed) {
                             (Some(Ok(data)), Some((_, status))) => {
-                                if data.truncated {
+                                if data.truncated && !self.commit_scope.shown() {
                                     // Orca's banner for a status too long to read whole.
                                     let shown = status.staged.len() + status.unstaged.len();
                                     ui.label(
@@ -2190,24 +2193,35 @@ impl Review {
                         // Orca's scope: the uncommitted changes, or all changes since the branch
                         // left its base.
                         ui.add_space(6.0);
-                        let scopes = [(false, "Uncommitted"), (true, "All changes")];
+                        let scopes = [(Some(false), "Uncommitted"), (Some(true), "All changes")];
                         let base = selection.target(self.upstream, Scope::CommittedFiles).base;
                         let truncated = matches!(&self.status.result, Some(Ok(data)) if data.truncated);
                         let generation = self.status.generation;
-                        let chosen = controls::segmented(ui, selection.all_changes, &scopes);
-                        let against = if selection.all_changes {
-                            Against::Base(base)
-                        } else {
-                            Against::Head
-                        };
-                        // Files that are not listed would be missing from the count.
-                        if !truncated
-                            && let Some(totals) =
+                        let current = (!self.commit_scope.shown()).then_some(selection.all_changes);
+                        let chosen = controls::segmented(ui, current, &scopes).flatten();
+                        ui.horizontal(|ui| {
+                            if self.commit_scope.button(ui, worktree, generation, &status.branch, &base) {
+                                activation = Some(Activation::Graph);
+                            }
+                            let totals = if self.commit_scope.shown() {
+                                self.commit_scope.totals()
+                            } else if truncated {
+                                // Files that are not listed would be missing from the count.
+                                None
+                            } else {
+                                let against = if selection.all_changes {
+                                    Against::Base(base)
+                                } else {
+                                    Against::Head
+                                };
                                 self.totals.poll(ui.ctx(), worktree, (generation, status), against)
-                        {
-                            totals::chip(ui, totals);
-                        }
+                            };
+                            if let Some(totals) = totals {
+                                totals::chip(ui, totals);
+                            }
+                        });
                         if let Some(all) = chosen {
+                            self.commit_scope.leave();
                             selection.all_changes = all;
                             self.comparisons
                                 .entry(worktree.to_owned())
@@ -2219,11 +2233,13 @@ impl Review {
                             self.picked.clear();
                             self.picked_anchor = None;
                         }
-                        if selection.compare_button(ui, self.upstream, &self.branch_scope) {
+                        let one_commit = self.commit_scope.shown();
+                        self.commit_scope.heading(ui);
+                        if !one_commit && selection.compare_button(ui, self.upstream, &self.branch_scope) {
                             choose_base = true;
                         }
                         let clean = status.staged.is_empty() && status.unstaged.is_empty();
-                        if clean && !selection.all_changes {
+                        if clean && !selection.all_changes && !one_commit {
                             controls::empty_state(ui, "No uncommitted changes.");
                             return;
                         }
@@ -2240,7 +2256,8 @@ impl Review {
                                 self.filter.clear();
                             }
                         });
-                        if clean {
+                        // One commit has files of its own, and nothing to stage or discard.
+                        if clean || one_commit {
                             return;
                         }
                         // Orca's Conflicts lead; the files in them leave the other sections.
@@ -2718,7 +2735,16 @@ impl Review {
                             }
                         }
                     });
-                if selection.all_changes
+                if self.commit_scope.shown() {
+                    match self.commit_files(ui, worktree, *show_tree, active_file) {
+                        Some(commit_scope::Ask::Commit(id)) => {
+                            self.history = Some(History::open_at(worktree, &id, ui.ctx()));
+                            commit_open = true;
+                        }
+                        Some(commit_scope::Ask::Row(row)) => activation = Some(row),
+                        None => {}
+                    }
+                } else if selection.all_changes
                     && self.parsed.is_some()
                     && let Some(row) = self.committed_section(
                         ui,

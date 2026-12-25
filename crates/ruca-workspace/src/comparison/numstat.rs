@@ -1,7 +1,7 @@
 //! How many lines changed, by file and in all, with the lines of tests and generated files told
 //! apart by Orca's rules, which look at the path alone.
-use super::{Base, comparison, current_head, diff, file, root};
-use crate::{Changes, changes::bounded_bytes};
+use super::{Base, comparison, current_head, diff, file, history, root};
+use crate::{Changes, changes::bounded_bytes, invalid};
 use regex_automata::meta::Regex;
 use std::{
     collections::{HashMap, HashSet},
@@ -213,6 +213,34 @@ fn untracked_lines(root: &Path, name: &str, counted: &mut Counted) -> io::Result
     };
     counted.0.insert(name.to_owned(), (size, time, lines));
     Ok(lines)
+}
+
+/// The files of one commit, against its first parent or the empty tree.
+pub struct Commit {
+    /// The records for [`files`], cut off where a list gets too long to show.
+    pub list: Changes,
+    pub totals: Option<Totals>,
+    /// A merge has several.
+    pub parents: usize,
+}
+
+pub fn commit(worktree: &Path, id: &str) -> io::Result<Commit> {
+    /// As much as other lists of files are read to.
+    const LIST: usize = 256 * 1024;
+    let path = root(worktree)?;
+    let commit = history::metadata(&path, id)?;
+    let mut list = output(history::diff(&path, &commit, &["--numstat", "-z"]))
+        .map_err(|_| invalid("The commit's files are not on this computer."))?;
+    let totals = (!list.truncated).then(|| Totals::of(&records(&list.text)));
+    if list.text.len() > LIST {
+        list.text.truncate(list.text.floor_char_boundary(LIST));
+        list.truncated = true;
+    }
+    Ok(Commit {
+        list,
+        totals,
+        parents: commit.parents.len(),
+    })
 }
 
 fn output(mut git: Command) -> io::Result<Changes> {

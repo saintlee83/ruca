@@ -60,6 +60,7 @@ fn finish_reads(h: &mut Window) {
             && !review.diff.busy()
             && !review.branch_scope.busy()
             && !review.totals.busy()
+            && !review.commit_scope.busy()
             && review.counts_job.is_none()
             && review.commits_job.is_none()
             && review.sequence.is_none()
@@ -510,6 +511,7 @@ fn all_changes_applies_the_filter_and_tree_mode_to_both_sections() -> io::Result
 
 mod file_tabs;
 
+mod commit_scope;
 mod range_tests;
 mod totals;
 

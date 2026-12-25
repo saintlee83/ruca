@@ -681,6 +681,101 @@ fn picture_sides_come_from_the_named_version_and_never_from_outside_the_workspac
 }
 
 #[test]
+fn a_branch_s_commits_end_at_its_base_and_one_is_missed_after_a_rebase() -> io::Result<()> {
+    use comparison::branch::{commits, has};
+    let tmp = repo()?;
+    let path = tmp.path();
+    let subjects = |base: &Base, limit| -> io::Result<(Vec<String>, bool, bool)> {
+        let found = commits(path, base, limit)?;
+        let subjects = found.rows.into_iter().map(|row| row.subject).collect();
+        Ok((subjects, found.more, found.on_top))
+    };
+    git(path, &["commit", "-qm", "more", "--allow-empty"]);
+    let picked = git(path, &["rev-parse", "HEAD"]);
+    let own = ["more".to_owned(), "work".to_owned()];
+    assert_eq!(subjects(&Base::Primary, 10)?, (own.to_vec(), false, true));
+    assert_eq!(
+        subjects(&Base::Primary, 1)?,
+        (own[..1].to_vec(), true, true)
+    );
+    // Its own branch on a remote is no base, and neither is one that is missing.
+    git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    git(path, &["remote", "add", "origin", "nowhere"]);
+    for base in [
+        "refs/heads/topic",
+        "refs/remotes/origin/topic",
+        "refs/heads/gone",
+    ] {
+        let (all, _, on_top) = subjects(&Base::Branch(base.into()), 10)?;
+        assert_eq!((all.len(), on_top), (3, false), "{base}");
+    }
+    assert!(has(path, &picked)?);
+    git(
+        path,
+        &["commit", "-q", "--amend", "-m", "reworded", "--allow-empty"],
+    );
+    assert!(!has(path, &picked)?);
+    assert!(has(path, "HEAD").is_err());
+    git(path, &["switch", "-q", "--orphan", "fresh"]);
+    assert!(!has(path, &picked)?);
+    assert!(subjects(&Base::Primary, 10)?.0.is_empty());
+    Ok(())
+}
+
+#[test]
+fn one_commit_s_files_are_counted_for_a_root_a_merge_a_rename_and_a_binary_file() -> io::Result<()>
+{
+    use comparison::numstat::{commit, files};
+    let tmp = repo()?;
+    let path = tmp.path();
+    let root = commit(path, &git(path, &["rev-parse", "main"]))?;
+    let listed = files(&root.list.text);
+    assert_eq!((root.parents, listed.len()), (0, 1));
+    assert_eq!((listed[0].path, listed[0].lines), ("file", Some((1, 0))));
+
+    git(path, &["mv", "file", "renamed name"]);
+    fs::write(path.join("picture.bin"), [0, 1, 2])?;
+    fs::create_dir(path.join("tests"))?;
+    fs::write(path.join("tests/한글.rs"), "one\ntwo")?;
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "side"]);
+    let one = commit(path, &git(path, &["rev-parse", "HEAD"]))?;
+    let listed: Vec<_> = files(&one.list.text)
+        .iter()
+        .map(|file| (file.old, file.path, file.lines))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (None, "picture.bin", None),
+            (Some("file"), "renamed name", Some((0, 0))),
+            (None, "tests/한글.rs", Some((2, 0))),
+        ]
+    );
+    let totals = one.totals.unwrap();
+    assert_eq!(
+        (totals.files, totals.tests.added, totals.source.added),
+        (3, 2, 0)
+    );
+
+    git(path, &["switch", "-q", "main"]);
+    fs::write(path.join("other"), "other\n")?;
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "other"]);
+    git(path, &["merge", "-q", "--no-edit", "topic"]);
+    // What the merge brought to main, not what main had.
+    let merge = commit(path, &git(path, &["rev-parse", "HEAD"]))?;
+    assert_eq!(merge.parents, 2);
+    let names: Vec<_> = files(&merge.list.text).iter().map(|f| f.path).collect();
+    assert_eq!(
+        names,
+        ["file", "picture.bin", "renamed name", "tests/한글.rs"]
+    );
+    assert!(commit(path, &"0".repeat(40)).is_err());
+    Ok(())
+}
+
+#[test]
 fn working_totals_count_each_line_once_with_untracked_files() -> io::Result<()> {
     use comparison::numstat::{Against, Counted, changed};
     let tmp = repo()?;
