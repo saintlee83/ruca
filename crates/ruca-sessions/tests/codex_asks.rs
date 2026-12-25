@@ -21,6 +21,10 @@ use std::{
 
 #[path = "asks/codex_steers.rs"]
 mod steers;
+#[path = "asks/subagent_tree.rs"]
+mod subagent_tree;
+#[path = "asks/codex_subagents.rs"]
+mod subagents;
 
 const THREAD: &str = "01a2a54d-0fdc-7303-a8c5-720a6d808d1e";
 
