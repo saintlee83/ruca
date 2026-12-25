@@ -126,6 +126,7 @@ fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 /// A field with a name of its own for a screen reader.
 fn field(ui: &mut Ui, text: &mut String, name: &str, hint: &str, width: f32) {
     let edit = egui::TextEdit::singleline(text)
+        .id_salt(name)
         .hint_text(hint)
         .desired_width(width);
     let shown = ui.add(edit);
@@ -162,6 +163,7 @@ fn secrets(ui: &mut Ui, rows: &mut Vec<Secret>, what: &str, hint: &str) {
     }
     if let Some(gone) = gone {
         rows.remove(gone);
+        crate::focus::fields_changed(ui);
     }
     if controls::ghost_button(ui, true, &format!("+ Add {}", what.to_lowercase())).clicked() {
         rows.push(Secret::default());
@@ -256,6 +258,7 @@ impl Form {
             }
             if let Some(gone) = gone {
                 self.args.remove(gone);
+                crate::focus::fields_changed(ui);
             }
             if controls::ghost_button(ui, true, "+ Add argument").clicked() {
                 self.args.push(String::new());
@@ -441,6 +444,10 @@ impl Tools {
             let saving = self.saving.is_some();
             let shown = ui.push_id(tool, |ui| form.ui(ui, bot, &read, saving));
             let (save, close) = shown.inner;
+            if save || close {
+                // The next new tool has the same fields.
+                crate::focus::fields_changed(ui);
+            }
             if save {
                 let (id, old, tool) = (bot.id, form.old.clone(), form.tool());
                 self.write(ui.ctx(), sessions, move |chats| {

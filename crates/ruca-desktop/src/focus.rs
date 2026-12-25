@@ -283,13 +283,28 @@ fn dialog(ctx: &Context, layer: LayerId) -> Id {
 }
 
 /// A dialog that opens again has the same fields, often for something else, such as one new item
-/// after another. Undo must not bring back what was typed there before.
-fn forget_undo(ctx: &Context, dialog: LayerId) {
-    let drawn: Vec<Id> = ctx.viewport(|v| {
-        let widgets = v.this_pass.widgets.get_layer(dialog);
-        widgets.map(|w| w.id).collect()
+/// after another. Undo must not bring back what was typed there before, also not in a field that
+/// is folded away until later.
+fn forget_undo(ctx: &Context, dialog: LayerId, opened: bool) {
+    forget_undo_of(ctx, dialog, |w| {
+        opened || ctx.viewport(|v| !v.prev_pass.widgets.contains(w.id))
     });
-    for id in drawn {
+}
+
+/// The fields of `ui` show something else from the next frame on, as the rows after a removed
+/// one do. Undo must not bring back what each showed until now.
+pub fn fields_changed(ui: &Ui) {
+    let inside = ui.min_rect();
+    forget_undo_of(ui.ctx(), ui.layer_id(), |w| {
+        inside.contains(w.rect.center())
+    });
+}
+
+fn forget_undo_of(ctx: &Context, layer: LayerId, which: impl Fn(&WidgetRect) -> bool) {
+    let mut drawn: Vec<WidgetRect> =
+        ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).copied().collect());
+    drawn.retain(which);
+    for WidgetRect { id, .. } in drawn {
         if let Some(mut field) = TextEdit::load_state(ctx, id) {
             field.clear_undoer();
             field.store(ctx, id);
@@ -339,6 +354,7 @@ pub fn finish(ctx: &Context, walked: bool) {
         state.levels.push(Level::default());
     }
     let shown = state.levels.last().and_then(|l| l.layer);
+    let mut opened = false;
     if shown != layer {
         state.closed = None;
         state.waited = 0;
@@ -357,10 +373,11 @@ pub fn finish(ctx: &Context, walked: bool) {
                 ..Default::default()
             });
             state.want = Want::Enter;
-            if let Some(dialog) = modal {
-                forget_undo(ctx, dialog);
-            }
+            opened = true;
         }
+    }
+    if let Some(dialog) = modal {
+        forget_undo(ctx, dialog, opened);
     }
     let held = focused
         .and_then(|id| find(ctx, id))
@@ -505,4 +522,4 @@ fn ring(ctx: &Context, held: Held) {
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
-mod undo_tests;
+pub(crate) mod undo_tests;

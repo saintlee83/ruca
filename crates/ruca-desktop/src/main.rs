@@ -495,10 +495,16 @@ fn preset_editor(
             "New sparse preset"
         };
         ui.label(egui::RichText::new(title).strong());
-        ui.add(egui::TextEdit::singleline(name).hint_text("Preset"));
+        // Undo stays with the fields of this preset.
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .id(id.with("name"))
+                .hint_text("Preset"),
+        );
         ui.label(egui::RichText::new("Directories").size(12.0).weak());
         ui.add(
             egui::TextEdit::multiline(dirs)
+                .id(id.with("directories"))
                 .font(egui::TextStyle::Monospace)
                 .hint_text("src\ndocs")
                 .desired_rows(3)

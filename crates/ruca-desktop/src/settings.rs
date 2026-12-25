@@ -918,6 +918,7 @@ impl Desktop {
                 }
                 if let Some(index) = gone {
                     page.presets.remove(index);
+                    crate::focus::fields_changed(ui);
                 }
                 if ui.button("New preset").clicked() {
                     page.presets.push((String::new(), String::new()));
@@ -1710,6 +1711,7 @@ impl Desktop {
                     }
                     if let Some(index) = gone {
                         env.remove(index);
+                        crate::focus::fields_changed(ui);
                     }
                     if ui.button("Add variable").clicked() {
                         env.push((String::new(), String::new()));
