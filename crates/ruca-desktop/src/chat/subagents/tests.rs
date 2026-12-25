@@ -582,6 +582,24 @@ fn a_failure_stays_in_the_dock_until_it_is_cleared() -> io::Result<()> {
 }
 
 #[test]
+fn the_chip_is_in_its_place_from_its_first_frame() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), &[failures()])?;
+    lately(&profile(root.path()));
+    h.state_mut().chat.updated = None;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !drawn(&h, "3 failed") {
+        assert!(std::time::Instant::now() < until, "no chip");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    let first = h.get_by_label("3 failed").rect();
+    h.step();
+    assert_eq!(h.get_by_label("3 failed").rect(), first);
+    Ok(())
+}
+
+#[test]
 fn a_failure_that_could_not_be_cleared_comes_back_with_the_reason() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path(), &[failures()])?;
