@@ -1,5 +1,8 @@
 //! Create a pull request for the checked-out branch, pushing the branch first when GitHub
 //! does not have its commit. GitHub's own copy of the branch decides, not a tracking ref.
+mod stack;
+pub use stack::{Parent, Parents, parents, stack_again};
+
 use super::{HttpFailure, PullAction, api_pulls, checks, invalid, read_json, request, sidebar};
 use crate::{git, index::remote};
 use reqwest::{Method, Url};
@@ -44,10 +47,14 @@ pub struct Fields<'a> {
     pub body: &'a str,
     pub base: &'a str,
     pub draft: bool,
+    /// The open pull request to stack this one on. Its branch is `base`.
+    pub above: Option<u64>,
 }
 
 pub enum Submitted {
     Created(u64),
+    /// This one is open, but not known to be in the stack it was meant for, and why.
+    Unstacked(u64, String),
     /// Someone else opened this one for the branch. Nothing was created.
     Open(u64),
     /// The checkout, branch or origin is not the one confirmed. Nothing was sent.
@@ -99,7 +106,7 @@ impl Repository {
         })
     }
 
-    fn name(&self) -> io::Result<&str> {
+    pub(super) fn name(&self) -> io::Result<&str> {
         self.url
             .rsplit_once("/repos/")
             .map(|(_, name)| name)
@@ -261,7 +268,10 @@ pub fn submit(
                 )));
             }
         }
-        create(repository, &plan.branch, &fields)
+        match fields.above {
+            Some(parent) => stack::create(path, repository, plan, &fields, parent),
+            None => create(repository, &plan.branch, &fields),
+        }
     })();
     result.map_err(|error| Failed {
         pushed,

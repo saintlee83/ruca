@@ -83,6 +83,12 @@ impl Reviewed {
         if current.revision != self.revision || current.base != self.base {
             return Err(changed());
         }
+        // GitHub's request for one merge does not take a stack. The one that does merges others too.
+        if now.stacked() {
+            return Err(invalid(
+                "This pull request is in a stack, which Ruca cannot merge. Nothing was sent. Merge it on GitHub, together with any open pull requests below it.",
+            ));
+        }
         let action = PullAction::Merge {
             number,
             commit: &self.revision.head,
@@ -263,6 +269,7 @@ mod tests {
             ("/base/repo/full_name", json!("other/repo")),
             ("/state", json!("closed")),
             ("/draft", json!(true)),
+            ("/stack", json!({"number":3})),
         ] {
             let (result, requests) = run(vec![(200, with(&[(pointer, value)]))]);
             let error = result.unwrap_err().to_string();

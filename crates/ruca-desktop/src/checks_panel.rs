@@ -793,7 +793,8 @@ impl Checks {
                                 let pane = self.pane.as_mut().map(|(_, pane)| &mut **pane);
                                 choice = pull_header(ui, branch, pull, pane, &mut open);
                                 if let Some((_, pane)) = &mut self.pane {
-                                    ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
+                                    let page = ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
+                                    open = page.inner.or(open.take());
                                 }
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),
