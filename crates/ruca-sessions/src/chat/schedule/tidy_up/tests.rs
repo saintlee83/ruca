@@ -324,3 +324,17 @@ fn failed_runs_wait_for_the_next_night_and_ten_turn_it_off() -> io::Result<()> {
     assert!(f.claim(later).is_some());
     Ok(())
 }
+
+#[test]
+fn a_clock_that_ran_far_ahead_does_not_hold_the_nights_back() -> io::Result<()> {
+    let f = Fixture::new(&["Uses tabs"])?;
+    let ahead = f.night + 400 * DAY;
+    assert!(f.claim(ahead).is_some());
+    // The night it is corrected in may have had its tidy-up. The next has one.
+    assert!(f.claim(f.night + 1).is_none());
+    assert!(f.claim(f.night + DAY).is_some());
+    // The same for one turned on by such a clock.
+    f.sql(&format!("UPDATE bot_tidy_ups SET on_since={ahead},night=0"));
+    assert!(f.claim(f.night + 2 * DAY).is_some());
+    Ok(())
+}

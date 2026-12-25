@@ -1,5 +1,6 @@
 //! Deleting a bot with everything it holds, as its owner on this computer.
-//! No agent is started or stopped, and no folder, file or agent session is touched.
+//! No agent is started or stopped, and no agent session, folder or file is touched but the copies
+//! of its skills.
 use super::{Bot, Chats, TransactionBehavior, Uuid, db_err, inbox, invalid, io, now, params};
 use crate::chat::{groups, idle_compaction, titles, vault_titles};
 use rusqlite::{Connection, OptionalExtension, Transaction};
@@ -19,6 +20,7 @@ pub struct Contents {
     pub memories: u64,
     pub automations: u64,
     pub groups: u64,
+    pub skills: u64,
 }
 
 pub(in crate::chat) const CHATS: &str =
@@ -26,6 +28,8 @@ pub(in crate::chat) const CHATS: &str =
     UNION SELECT chat FROM bot_group_chats WHERE bot=?1)";
 const SCHEDULES: &str = "(SELECT id FROM bot_schedules WHERE bot=?1)";
 const TRIGGERS: &str = "(SELECT id FROM bot_event_triggers WHERE bot=?1)";
+/// The slots of runs that are no longer in the history of its automations.
+const REMOVED_RUNS: &str = "(SELECT id FROM bot_schedules WHERE bot=?1) AND chat LIKE '-%'";
 /// Items no other bot ever held. Another bot's board counts its own events of an item that moved.
 const ITEMS: &str = "(SELECT number FROM bot_items i WHERE bot=?1
     AND NOT EXISTS(SELECT 1 FROM bot_item_events e WHERE e.item=i.number AND e.bot!=i.bot))";
@@ -36,10 +40,12 @@ const GOES: &[(&str, &str, &str)] = &[
     ("bot_schedule_chats", "schedule", SCHEDULES),
     ("bot_look_reads", "run", CHATS),
     ("scheduled_work", "chat", CHATS),
+    ("scheduled_work", "schedule", REMOVED_RUNS),
     ("schedule_run_options", "chat", CHATS),
     ("schedule_run_turns", "run", CHATS),
     ("schedule_terminal_runs", "run", CHATS),
     ("manual_schedule_runs", "chat", CHATS),
+    ("manual_schedule_runs", "schedule", REMOVED_RUNS),
     ("schedule_plans", "schedule", SCHEDULES),
     ("schedule_run_cancellations", "bot", "(?1)"),
     ("bot_schedules", "bot", "(?1)"),
@@ -85,7 +91,7 @@ pub(in crate::chat) fn count(db: &Connection, sql: &str, key: &str) -> io::Resul
     db.query_row(sql, [key], |r| r.get(0)).map_err(db_err)
 }
 
-fn contents(db: &Connection, bot: &Bot) -> io::Result<Contents> {
+fn contents(db: &Connection, bot: &Bot, skills: u64) -> io::Result<Contents> {
     let key = bot.id.to_string();
     let count = |sql: &str| count(db, sql, &key);
     Ok(Contents {
@@ -101,6 +107,7 @@ fn contents(db: &Connection, bot: &Bot) -> io::Result<Contents> {
             "SELECT (SELECT count(*) FROM bot_schedules WHERE bot=?1)+(SELECT count(*) FROM bot_event_triggers WHERE bot=?1)",
         )?,
         groups: count("SELECT count(*) FROM bot_group_members WHERE bot=?1")?,
+        skills,
     })
 }
 
@@ -192,7 +199,7 @@ fn refuse(db: &Connection, key: &str) -> io::Result<()> {
 /// A chat that loses its bot or group keeps its messages and `name`, and nothing starts in it
 /// by itself any more. One without any message is removed, which the answer says.
 pub(in crate::chat) fn release(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     chat: &str,
     name: Option<&str>,
 ) -> io::Result<bool> {
@@ -260,7 +267,7 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        contents(&tx, &bot)
+        contents(&tx, &bot, self.count_bot_skills(id)?)
     }
 
     /// Returns the chats that are gone, those without any message.
@@ -271,7 +278,7 @@ impl Chats {
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let bot = self.bot(id)?;
         refuse(&tx, &key)?;
-        if contents(&tx, &bot)? != *shown {
+        if contents(&tx, &bot, self.count_bot_skills(id)?)? != *shown {
             return Err(invalid(
                 "This bot changed since you were asked. Nothing was deleted. Check it again.",
             ));
@@ -351,6 +358,8 @@ impl Chats {
         .map_err(db_err)?;
         tx.execute("DELETE FROM bots WHERE id=?", [&key])
             .map_err(db_err)?;
+        // Once the bot is gone, nothing would lead to them any more.
+        self.drop_bot_skills(id)?;
         tx.commit().map_err(db_err)?;
         Ok(gone)
     }

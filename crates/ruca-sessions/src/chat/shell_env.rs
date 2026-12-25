@@ -189,6 +189,7 @@ pub(super) fn lend(cmd: &mut Command, shared: bool) {
 
 /// Gives the agent what its worker was started with for it.
 pub(super) fn apply(cmd: &mut Command) {
+    bots::own_tools::launch::without_another_bots(cmd);
     for (key, value) in env::vars_os() {
         if let Some(name) = key.to_str().and_then(|key| key.strip_prefix(PREFIX)) {
             cmd.env(name, value).env_remove(&key);

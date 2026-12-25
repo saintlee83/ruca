@@ -167,9 +167,9 @@ ruca-session bot disable SCHEDULE_UUID
 ruca-session bot enable SCHEDULE_UUID
 ```
 
-`--schedule` accepts `hourly`, `daily`, `weekdays`, `weekly` preset, 5-field cron, or the original's `FREQ=HOURLY|DAILY|WEEKLY` RRULE. Weekly presets allow specifying from Sunday to Saturday using `--day 0..6`. Weekly RRULE uses `BYDAY` list. Cron accepts ranges, lists, intervals, and English month/day designations. When both date and day-of-week fields are restricted, it executes if either matches. `--timezone` is omitted, the host's IANA time zone at registration time is saved.
+`--schedule` accepts `hourly`, `daily`, `weekdays`, `weekly` preset, 5-field cron, or the original's `FREQ=HOURLY|DAILY|WEEKLY` RRULE. Weekly presets allow specifying from Sunday to Saturday using `--day 0..6`. Weekly RRULE uses `BYDAY` list. Cron accepts ranges, lists, intervals, and English month/day designations. When both date and day-of-week fields are restricted, it executes if either matches. Without `--timezone` the schedule follows the host's time zone: after a change of zone it runs at the same time of day there, once a day. Schedules registered before this keep the zone they were saved with.
 
-Daily and weekly RRULEs corresponding to summer time jumps are executed later by the amount the clock has advanced. When a time overlaps with a recurrence, it is executed at the first occurrence. Since cron and time-based RRULEs actually verify alignment on a minute-by-minute basis, skipped minutes are omitted and overlapping minutes may match twice. `enable` computes the first scheduled occurrence after the reactivated time.
+Daily and weekly RRULEs, and cron expressions with a fixed minute and hour, that fall into a summer time jump are executed later by the amount the clock has advanced. When the clock goes back over such a time, it is executed at the first occurrence. Hourly RRULEs and cron expressions with `*` in the minute or hour go by the clock: skipped times are omitted and repeated ones match twice. `enable` computes the first scheduled occurrence after the reactivated time.
 
 Schedules preserve the prompt from registration. Register a schedule with `--disabled` to enable it later. In the current terminal, `scheduler` checks for due schedules once a second. The `--once` option processes up to eight due schedules and up to eight queued event jobs, then exits. Closing the scheduler prevents new launches. Conversations already running continue.
 
@@ -353,8 +353,8 @@ Use `ruca-session bot remove-empty BOT_UUID` to check whether a bot can be
 removed and read its current role revision. After review, pass that value
 to `ruca-session bot remove-empty BOT_UUID --revision REVISION`. Only the
 unused registration is removed. The workspace folder and its files stay in
-place. A thread, task, prompt, membership, handoff, tool selection, avatar,
-memory record or schedule blocks removal. A retry with the same UUID and
+place. A thread, task, prompt, membership, handoff, tool selection, skill,
+avatar, memory record or schedule blocks removal. A retry with the same UUID and
 revision confirms the earlier removal. Creation receipts remain bound to
 the original ID.
 

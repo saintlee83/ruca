@@ -21,7 +21,7 @@ const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// Titles named to the agent as already answered by the owner.
 const HISTORY: u32 = 50;
 /// The start of the year 9999, for a bot that only looks when asked.
-const NEVER_MS: u64 = 253_370_764_800_000;
+pub(super) const NEVER_MS: u64 = 253_370_764_800_000;
 
 /// The read-only sandbox does not cover MCP servers, apps and plugins, which can send things.
 /// Without the owner's configuration Codex does not trust the workspace's own either.
@@ -568,7 +568,7 @@ impl Chats {
                 "SELECT sw.chat,t.answer FROM bot_look_arounds l JOIN scheduled_work sw ON sw.schedule=l.schedule
                  JOIN schedule_run_turns r ON r.run=sw.chat JOIN turns t ON t.number=r.turn
                  WHERE l.bot=? AND t.state='completed'
-                   AND NOT EXISTS(SELECT 1 FROM bot_look_reads WHERE run=sw.chat) ORDER BY sw.slot",
+                   AND NOT EXISTS(SELECT 1 FROM bot_look_reads WHERE run=sw.chat) ORDER BY sw.rowid",
             )
             .map_err(db_err)?
             .query_map([bot.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))

@@ -104,7 +104,7 @@ fn open_code_keeps_the_config_the_user_gave_it() -> io::Result<()> {
         web("web", &[("X-Key", "KEY")]),
     ]);
     let own = r#"{"model":"a/{env:MODEL}","mcp":{"mine":{"type":"local","command":["x"]}}}"#;
-    let text = tools.open_code_config(own, true)?;
+    let text = tools.open_code_config(own, true, &[])?;
     // Only the user's own text is still replaced.
     assert_eq!(text.matches("{env:").count(), 1);
     assert!(!text.contains("{file:"));
@@ -117,10 +117,16 @@ fn open_code_keeps_the_config_the_user_gave_it() -> io::Result<()> {
     assert_eq!(files["enabled"], true);
     assert_eq!(config["mcp"]["web"]["headers"]["X-Key"], VALUE);
 
-    let second: Value = serde_json::from_str(&tools.open_code_config("", false)?)?;
+    let second: Value = serde_json::from_str(&tools.open_code_config("", false, &[])?)?;
     assert_eq!(second["mcp"]["servers"]["web"]["type"], "remote");
-    assert!(tools.open_code_config("{ // mine\n}", true).is_err());
-    assert!(tools.open_code_config(r#"{"mcp":[]}"#, true).is_err());
+    // OpenCode 2 joins the lists of its files itself, and has one here already.
+    let folder = ["/a/{b}".to_owned()];
+    let second = launch(vec![]).open_code_config(r#"{"skills":["./x"]}"#, false, &folder)?;
+    assert!(!second.contains("{b}"));
+    let second: Value = serde_json::from_str(&second)?;
+    assert_eq!(second["skills"], json!(["./x", "/a/{b}"]));
+    assert!(tools.open_code_config("{ // mine\n}", true, &[]).is_err());
+    assert!(tools.open_code_config(r#"{"mcp":[]}"#, true, &[]).is_err());
     Ok(())
 }
 

@@ -104,6 +104,51 @@ fn slots_wait_for_a_paused_bot_and_only_the_latest_one_starts_after_it() -> io::
 }
 
 #[test]
+fn a_clock_that_is_set_back_neither_repeats_a_slot_nor_stops_the_automations() -> io::Result<()> {
+    let (root, chats, _) = setup(Provider::Claude)?;
+    let job = hourly(&chats, root.path(), Options::default())?;
+    let claim = |at| -> io::Result<_> {
+        let claim = chats.claim_due(at)?.map(|claim| claim.dispatch);
+        // Its run ends at once.
+        chats
+            .db
+            .execute("UPDATE bot_work SET error='ended'", [])
+            .unwrap();
+        Ok(claim)
+    };
+    // A clock two days ahead, corrected after a run.
+    let ahead = claim(job.next_ms + 48 * HOUR)?.unwrap();
+    let at = job.next_ms;
+    assert!(claim(at)?.is_none());
+    let next = chats.schedule_by_id(job.id)?.next_ms;
+    assert!(next <= at + HOUR + CLOCK_SLACK_MS, "{next}");
+    let run = claim(next)?.unwrap();
+    assert!(run.chat.is_some() && run.chat != ahead.chat);
+    assert_eq!(chats.schedule_by_id(job.id)?.last_chat, run.chat);
+
+    // A correction by a moment moves nothing.
+    assert!(claim(next - 1000)?.is_none());
+    assert_eq!(chats.schedule_by_id(job.id)?.next_ms, next + HOUR);
+
+    // Turned off and on after that, it is planned for the same slot again.
+    let other = hourly(&chats, root.path(), Options::default())?;
+    for id in [job.id, other.id] {
+        let sql = "UPDATE bot_schedules SET next_ms=? WHERE id=?";
+        chats
+            .db
+            .execute(sql, params![next, id.to_string()])
+            .unwrap();
+    }
+    let mut runs = [claim(next)?.unwrap(), claim(next)?.unwrap()];
+    runs.sort_by_key(|run| run.schedule != job.id);
+    assert_eq!(runs[0].chat, None);
+    assert!(runs[1].schedule == other.id && runs[1].chat.is_some());
+    assert_eq!(chats.schedule_by_id(job.id)?.next_ms, next + HOUR);
+    assert_eq!(chats.schedule_history(job.id, 10)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_claimed_run_waits_when_the_pause_comes_before_its_turn() -> io::Result<()> {
     let (root, chats, _) = setup(Provider::Claude)?;
     let options = Options {
@@ -352,6 +397,16 @@ fn paused_bot_is_refused() -> io::Result<()> {
     });
     admitted("event", &|| chats.dispatch_pending_events(&worker).is_ok());
     admitted("slot", &|| send_claimed().is_err());
+    // The latest run is the one claimed last, also when the clock was set back before it.
+    let run = chats
+        .reserve_run(&chats.schedule_by_id(job)?, now() - 2 * HOUR, true)?
+        .0;
+    admitted("slot after the clock went back", &|| {
+        let admission = Admission::Schedule { schedule: job, run };
+        chats
+            .send_turn(run, "Read the notes", &worker, admission)
+            .is_err()
+    });
 
     // Its owner can always write to it.
     chats.pause_bot(bot, true)?;
@@ -439,19 +494,34 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
 
     let claude = register(&chats, root.path(), Provider::Claude, "Writer")?;
     let effort = Settings {
+        model: Some("gpt-5.6-terra".into()),
         effort: Some("high".into()),
         ..Default::default()
     };
     assert!(chats.set_bot_settings(claude, &effort).is_err());
+    // A new bot comes with its settings or not at all.
+    let make = |provider| {
+        let role = chats.bot(bot)?.role;
+        chats.register_bot_with(root.path(), provider, role, &effort)
+    };
+    let bots = chats.bots()?.len();
+    assert!(make(Provider::Claude).is_err());
+    assert_eq!(chats.bots()?.len(), bots);
+    let made = make(Provider::Codex)?;
+    assert_eq!(chats.bot(made)?.settings, effort);
     // An unused bot can still be removed, and takes its settings along.
     let unused = chats.register_bot(root.path(), Provider::Codex, chats.bot(bot)?.role)?;
     chats.pause_bot(unused, true)?;
+    chats.set_tidy_up(unused, true)?;
+    chats.set_look_focus(unused, "open questions")?;
     let review = chats.review_bot_removal(unused)?;
     assert!(review.empty && chats.remove_empty_bot(unused, &review.revision)?);
     let left: u64 = chats
         .db
         .query_row(
-            "SELECT count(*) FROM bot_settings WHERE bot=?",
+            "SELECT (SELECT count(*) FROM bot_settings WHERE bot=?1)
+                +(SELECT count(*) FROM bot_tidy_ups WHERE bot=?1)
+                +(SELECT count(*) FROM bot_look_focus WHERE bot=?1)",
             [unused.to_string()],
             |r| r.get(0),
         )
