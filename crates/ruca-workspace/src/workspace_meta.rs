@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 pub use target::Target;
 
+pub(crate) const NOTES_CHANGED: &str = "Notes changed since you opened them. Copy your draft and reopen the editor to see the latest notes.";
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Metadata {
@@ -139,8 +141,11 @@ impl Store {
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
             if previous.is_some()
-                && (p.path != project.path || p.kind != project.kind
-                    || c.archived.get(&p.path).is_some_and(|paths|paths.contains(&ws.path)))
+                && (p.path != project.path
+                    || p.kind != project.kind
+                    || c.archived
+                        .get(&p.path)
+                        .is_some_and(|paths| paths.contains(&ws.path)))
             {
                 return Err(invalid("The workspace is no longer active."));
             }
@@ -154,7 +159,7 @@ impl Store {
                 .entry(ws.path.clone())
                 .or_default();
             if previous.is_some_and(|original| original != m.comment) {
-                return Err(invalid("Notes changed since you opened them. Copy your draft and reopen the editor to see the latest notes."));
+                return Err(invalid(NOTES_CHANGED));
             }
             patch.apply(m);
             if p.kind == crate::ProjectKind::Folder {

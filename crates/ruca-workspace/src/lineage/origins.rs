@@ -89,6 +89,22 @@ pub enum WorkspaceIdentity {
     Folder(String, Option<String>),
 }
 
+impl Catalog {
+    pub(crate) fn workspace_identity(
+        &self,
+        owner: &Project,
+        checkout: Option<Checkout>,
+    ) -> Option<WorkspaceIdentity> {
+        match owner.kind {
+            ProjectKind::Git => checkout.map(WorkspaceIdentity::Git),
+            ProjectKind::Folder => Some(WorkspaceIdentity::Folder(
+                self.folder_id(owner),
+                self.folder_removal_ids.get(&owner.path).cloned(),
+            )),
+        }
+    }
+}
+
 impl Store {
     /// Called by a creator only after Git has published the linked checkout.
     /// The first source for an instance survives retries and branch changes.
@@ -188,14 +204,7 @@ impl Store {
                         Some(parsed)
                     })
                     .collect();
-                let identity = match owner.kind {
-                    ProjectKind::Git => checkout.map(WorkspaceIdentity::Git),
-                    ProjectKind::Folder => Some(WorkspaceIdentity::Folder(
-                        catalog.folder_id(owner),
-                        catalog.folder_removal_ids.get(&owner.path).cloned(),
-                    )),
-                }
-                .map(Arc::new);
+                let identity = catalog.workspace_identity(owner, checkout).map(Arc::new);
                 (
                     w.path.clone(),
                     WorkspaceDetails {

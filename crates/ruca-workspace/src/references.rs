@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, io, path::Path};
 use uuid::Uuid;
 
+mod details;
+pub use details::LinkEdits;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Origin {
@@ -285,6 +288,25 @@ pub enum Edit {
     Deselect,
 }
 
+/// Applies `edit` for one item to the links of a workspace.
+fn change_row(rows: &mut Vec<Reference>, mut item: Reference, edit: Edit) -> io::Result<()> {
+    match (edit, rows.iter().position(|r| r.key == item.key)) {
+        (Edit::Remove, Some(i)) => {
+            rows.remove(i);
+        }
+        (Edit::Select | Edit::Deselect, Some(i)) => rows[i].selected = matches!(edit, Edit::Select),
+        (Edit::Attach | Edit::Select, None) => {
+            if rows.len() >= 256 {
+                return Err(invalid("A workspace can store up to 256 references"));
+            }
+            item.selected = matches!(edit, Edit::Select);
+            rows.push(item);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl Store {
     /// Record only recognized links from a completed local conversation in its exact registered checkout.
     pub fn observe_chat_references(
@@ -392,7 +414,7 @@ impl Store {
         edit: Edit,
         expected: Option<&Checkout>,
     ) -> io::Result<Vec<Reference>> {
-        let mut item = Reference::parse(input)?;
+        let item = Reference::parse(input)?;
         self.change_catalog(|c| {
             let p = c.projects[project_index(&c.projects, &project.path)?].clone();
             if !workspaces(&p)?
@@ -413,22 +435,7 @@ impl Store {
                     "Use folder update linkedTask to change a folder's primary item",
                 ));
             }
-            match (edit, rows.iter().position(|r| r.key == item.key)) {
-                (Edit::Remove, Some(i)) => {
-                    rows.remove(i);
-                }
-                (Edit::Select | Edit::Deselect, Some(i)) => {
-                    rows[i].selected = matches!(edit, Edit::Select)
-                }
-                (Edit::Attach | Edit::Select, None) => {
-                    if rows.len() >= 256 {
-                        return Err(invalid("A workspace can store up to 256 references"));
-                    }
-                    item.selected = matches!(edit, Edit::Select);
-                    rows.push(item);
-                }
-                _ => {}
-            }
+            change_row(rows, item, edit)?;
             Ok(c.workspace_references(&p.path, &ws.path).into_owned())
         })
     }
