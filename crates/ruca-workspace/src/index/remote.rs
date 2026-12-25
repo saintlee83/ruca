@@ -605,6 +605,44 @@ impl ForkSync {
     }
 }
 
+/// The two ends of [`sync_fork`]: the GitHub repository `upstream` is, and the one that takes
+/// pushes to `origin`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fork {
+    pub upstream: String,
+    /// As `owner/repository`, or `origin` where it is not on a known host.
+    pub origin: String,
+}
+
+/// None if the remotes of the checkout are not those of a fork on GitHub.
+pub fn fork(path: &Path) -> io::Result<Option<Fork>> {
+    checkout(path)?;
+    let remotes = lines(path, &["remote"])?;
+    if !["origin", "upstream"]
+        .iter()
+        .all(|name| remotes.lines().any(|r| r == *name))
+    {
+        return Ok(None);
+    }
+    let url = lines(path, &["remote", "get-url", "upstream"])?;
+    let Some(("github.com", upstream)) = super::hosted::parse(&url) else {
+        return Ok(None);
+    };
+    let url = lines(path, &["remote", "get-url", "--push", "origin"])?;
+    let origin = super::hosted::parse(&url);
+    if origin
+        .as_ref()
+        .is_some_and(|(host, slug)| *host == "github.com" && slug.eq_ignore_ascii_case(&upstream))
+    {
+        return Ok(None);
+    }
+    Ok(Some(Fork {
+        upstream,
+        // A URL can hold a password.
+        origin: origin.map_or_else(|| "origin".into(), |(_, slug)| slug),
+    }))
+}
+
 pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     checkout(path)?;
     let Some(expected) = super::hosted::github_slug(expected) else {
@@ -677,6 +715,8 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
                 "fetch",
                 "--no-tags",
                 "--no-recurse-submodules",
+                // A configured refspec could write to a local branch besides.
+                "--refmap=",
                 "--",
                 remote,
                 &format!("+refs/heads/{branch}:{}", remote_ref(remote)),

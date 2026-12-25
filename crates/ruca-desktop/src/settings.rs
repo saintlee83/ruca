@@ -1,6 +1,7 @@
 //! The settings tab.
 
 mod agent_docs;
+pub(crate) mod fork_sync;
 mod general;
 mod integrations;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod scrollback;
 pub(crate) mod setup;
 mod visit;
 pub(crate) mod worktree_base;
+pub(crate) mod worktree_location;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -762,8 +764,14 @@ impl Desktop {
             if git {
                 page.base_picker
                     .show(ui, &self.store, &page.project, &mut page.base);
+                worktree_location::show(ui, &self.settings, &page.project, &mut page.location);
             }
         });
+        if git {
+            page.fork
+                .show(ui, &page.project, &mut self.running_fork_syncs);
+        }
+        page.check.poll(ui.ctx(), &mut page.formatter.changed);
         group(ui, "Formatter command", |ui| {
             let hint = "the full path of a program that formats what it reads";
             field(ui, "Command", &mut page.formatter.program, hint);
@@ -785,6 +793,11 @@ impl Desktop {
                 let changed =
                     "The program is not the one that was chosen. Saving chooses it as it is now.";
                 ui.colored_label(p.status_warning, changed);
+            } else if page.check.pending() {
+                quiet(
+                    ui,
+                    "Checking that the program is still the one that was chosen…",
+                );
             }
         });
         if let Some(script) = &page.setup.archive {

@@ -155,11 +155,33 @@ fn a_narrow_window_cuts_no_row_off() -> io::Result<()> {
         inside(&h, pane.title());
     }
     let project = h.state().projects[0].clone();
-    let page = h.state().project_page(project);
+    let page = h.state().project_page(project.clone());
     h.state_mut().settings_project = Some(page);
     h.run_steps(6);
     inside(&h, "Project");
+    let page = repository_page(&h, project);
+    h.state_mut().settings_project = Some(page);
+    h.run_steps(6);
+    h.get_by_label("Sync now");
+    inside(&h, "Repository");
     Ok(())
+}
+
+/// The page of a project as it would be for a fork on GitHub, with a folder of its own whose
+/// whole path takes more than one line of a narrow window.
+fn repository_page(
+    h: &Harness<'_, Desktop>,
+    project: crate::Project,
+) -> crate::sidebar::ProjectPage {
+    let mut page = h.state().project_page(project);
+    page.project.kind = ruca_workspace::ProjectKind::Git;
+    page.location = "a-long-name/".repeat(3);
+    let fork = ruca_workspace::index::remote::Fork {
+        upstream: "upstream-organization/repository".into(),
+        origin: "me/repository".into(),
+    };
+    page.fork = super::super::fork_sync::Look::Fork(fork, false);
+    page
 }
 
 fn button(pos: Pos2, pressed: bool) -> Event {
@@ -222,7 +244,7 @@ fn every_field_and_slider_has_a_name() -> io::Result<()> {
             open(&mut h, pane);
         } else {
             let project = h.state().projects[0].clone();
-            let mut page = h.state().project_page(project);
+            let mut page = repository_page(&h, project);
             page.presets.push(Default::default());
             h.state_mut().settings_project = Some(page);
             h.run_steps(6);

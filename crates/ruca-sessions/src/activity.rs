@@ -285,6 +285,7 @@ pub fn remembered_worktree_names(
     let managed = parent
         .parent()
         .expect("managed path includes a project name");
+    let own = store.own_worktree_roots(project)?;
     // The stored cwd is already canonical. Do not resolve a replaced managed parent: its
     // new target could be an unrelated directory whose session basenames are private.
     let unreadable = visit_profile(profile, false, None, |s, _| {
@@ -292,13 +293,22 @@ pub fn remembered_worktree_names(
             s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
                 .map_err(db_err)?;
         let path = PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?);
-        let Ok(rel) = path.strip_prefix(managed) else {
-            return Ok(());
+        let leaf = if let Some(rel) = own.iter().find_map(|root| path.strip_prefix(root).ok()) {
+            rel.components().next()
+        } else if let Ok(rel) = path.strip_prefix(managed) {
+            let mut parts = rel.components();
+            match parts.next() {
+                Some(std::path::Component::Normal(namespace))
+                    if store.same_retirement_namespace(project, namespace)? =>
+                {
+                    parts.next()
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
-        let mut parts = rel.components();
-        if let Some(std::path::Component::Normal(namespace)) = parts.next()
-            && let Some(std::path::Component::Normal(leaf)) = parts.next()
-            && store.same_retirement_namespace(project, namespace)?
+        if let Some(std::path::Component::Normal(leaf)) = leaf
             && let Some(name) = leaf.to_str()
         {
             let name = name.to_lowercase();
@@ -338,6 +348,59 @@ mod tests {
         fs::rename(&chat, &moved)?;
         symlink(moved, chat)?;
         assert!(workspaces(&alias, &targets).is_err());
+        Ok(())
+    }
+
+    /// A new worktree must not take over the history of one that was at its path before.
+    #[cfg(unix)]
+    #[test]
+    fn names_used_in_a_folder_of_the_project_s_own_are_remembered() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir()?;
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700))?;
+        let root = tmp.path().canonicalize()?;
+        let repo = root.join("app");
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            git.args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"]);
+            assert!(
+                git.arg("-C")
+                    .arg(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        fs::create_dir(&repo)?;
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let store = ruca_workspace::Store::new(root.join("profile"));
+        let project = store.add(&repo)?;
+        let trees = root.join("trees");
+        store.set_worktree_folder(&project.path, Some(&trees))?;
+        store.create_worktree(&project, "topic", None)?;
+        store.set_worktree_folder(&project.path, None)?;
+        let _sessions = Store::at(store.profile_dir())?;
+        let managed = store.retirement_root(&project)?;
+        for cwd in [
+            trees.join("app/seahorse/src"),
+            trees.join("other/coral"),
+            managed.join("nautilus"),
+        ] {
+            let id = Uuid::new_v4().to_string();
+            let dir = store.profile_dir().join("sessions").join(id);
+            private::directory(&dir)?;
+            let db = Connection::open(dir.join("session.sqlite3")).map_err(db_err)?;
+            db.execute_batch("CREATE TABLE session(cwd BLOB)")
+                .map_err(db_err)?;
+            let cwd = serde_json::to_vec(cwd.as_os_str())?;
+            db.execute("INSERT INTO session VALUES(?)", [cwd])
+                .map_err(db_err)?;
+        }
+        let names = remembered_worktree_names(&store, &project)?;
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        assert_eq!(names, ["nautilus", "seahorse"]);
         Ok(())
     }
 

@@ -647,7 +647,7 @@ struct NewWorktree {
     project: Project,
     source: creation::Source,
     branch: String,
-    /// Where it goes; none leaves the place to the store.
+    /// Where it goes, if that was typed.
     path: Option<PathBuf>,
     /// The ref it starts from; none is the project's base.
     base: Option<String>,
@@ -1079,6 +1079,7 @@ struct Desktop {
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
     saving_projects: Vec<settings::project::Saving>,
+    running_fork_syncs: settings::fork_sync::Running,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1402,6 +1403,7 @@ impl Desktop {
             settings_project: None,
             unsaved_projects: vec![],
             saving_projects: vec![],
+            running_fork_syncs: Default::default(),
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -3131,10 +3133,9 @@ impl Desktop {
                                 if let Some(choice) = setup {
                                     creation::setup_rows(ui, choice, source.review_head, agent.is_some());
                                 }
-                                let presets: BTreeMap<String, Vec<String>> = Some(&*form_project)
-                                    .and_then(|p| self.store.repo_settings(&p.path).ok())
-                                    .map(|s| s.sparse_presets)
-                                    .unwrap_or_default();
+                                let saved = self.store.repo_settings(&form_project.path).unwrap_or_default();
+                                let usual = settings::worktree_location::usual(&self.settings, saved.worktree_folder.as_deref());
+                                let presets = saved.sparse_presets;
                                 if more.0 {
                                     // The project's worktrees, field by field: the form is borrowed.
                                     let (listed, listed_metadata) = match self
@@ -3217,7 +3218,7 @@ impl Desktop {
                                         ui.add(
                                             egui::TextEdit::singleline(path)
                                                 .id_salt(("new-worktree-destination", &form_project.path))
-                                                .hint_text("Ruca's data directory")
+                                                .hint_text(usual)
                                                 .font(theme::sans(12.5))
                                                 .desired_width(f32::INFINITY),
                                         )
@@ -3482,14 +3483,7 @@ impl Desktop {
                                                 source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
-                                                path: provision::typed_destination(project, path)
-                                                    .or_else(|| {
-                                                        workspace_destination(
-                                                            &self.settings,
-                                                            project,
-                                                            branch,
-                                                        )
-                                                    }),
+                                                path: provision::typed_destination(project, path),
                                                 base: (!base.trim().is_empty())
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
@@ -6352,6 +6346,9 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                check: Default::default(),
+                location: String::new(),
+                fork: Default::default(),
                 saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,
@@ -6412,8 +6409,15 @@ mod tests {
             said.starts_with("Saved notes without formatting: "),
             "{said}"
         );
-        let chosen = harness.state().store.formatter(&project.path)?.unwrap();
-        assert!(sidebar::FormatterFields::of(chosen).changed);
+        let page = harness.state().project_page(project.clone());
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_project = Some(page);
+        wait_for(
+            &mut harness,
+            "The program is not the one that was chosen. Saving chooses it as it is now.",
+        );
+        harness.state_mut().page = Page::Workbench;
+        harness.run_steps(2);
 
         // One saved just before the window closes is formatted still.
         std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
@@ -8779,6 +8783,9 @@ mod tests {
                 presets: vec![],
                 shared: vec![],
                 adding: String::new(),
+                check: Default::default(),
+                location: String::new(),
+                fork: Default::default(),
                 saved: None,
                 #[cfg(unix)]
                 agents_ask_trust: false,

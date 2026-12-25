@@ -464,12 +464,30 @@ fn a_workspace_goes_into_a_directory_that_is_not_there_yet() -> io::Result<()> {
     let mut app = fixture(temp.path())?;
     app.settings.workspace_directory = temp.path().join("workspaces").display().to_string();
     let ctx = egui::Context::default();
-    let mut request = asked(&app, "topic");
-    request.path = crate::workspace_destination(&app.settings, &request.project, "topic");
+    let request = asked(&app, "topic");
     app.start_creation(&ctx, request);
     finish(&mut app, &ctx);
     assert_eq!(app.creation_error, None);
     assert!(temp.path().join("workspaces/repo/topic/notes").exists());
+
+    // The project's own folder comes before it, and a typed destination before both.
+    let project = app.project.clone().unwrap();
+    let own = temp.path().join("own");
+    app.store.set_worktree_folder(&project.path, Some(&own))?;
+    // Nothing opens what was made, which the next one waits for.
+    app.next = None;
+    let request = asked(&app, "second");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(own.join("repo/second/notes").exists());
+    app.next = None;
+    let mut request = asked(&app, "third");
+    request.path = Some(temp.path().join("typed"));
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert_eq!(app.creation_error, None);
+    assert!(temp.path().join("typed/notes").exists());
     Ok(())
 }
 
