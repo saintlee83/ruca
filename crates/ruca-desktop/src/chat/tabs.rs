@@ -120,6 +120,22 @@ impl Desktop {
             chat.pictures.release_hidden(frame);
             chat.documents.release_hidden(frame);
         }
+        for (id, chat) in &mut self.conversations {
+            let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
+            if !tabs.any(|tab| matches!(tab, Tab::Conversation(open, _) if open == id)) {
+                chat.release_closed(frame);
+            }
+        }
+        for (workspace, chat) in &mut self.chat_panes {
+            let mut tabs = self
+                .benches
+                .get(workspace)
+                .into_iter()
+                .flat_map(|t| &t.list);
+            if !tabs.any(|tab| matches!(tab, Tab::Chat)) {
+                chat.release_closed(frame);
+            }
+        }
         for room in self.bot_list.rooms.values_mut() {
             room.release_hidden(frame);
         }
