@@ -47,6 +47,7 @@ impl Desktop {
                     .selectable(false)
                     .sense(Sense::click()),
             );
+            controls::name_button(&title, "Bots", "");
             if title.clicked() {
                 self.settings.bots_folded = !folded;
             }
@@ -314,6 +315,7 @@ impl Desktop {
                 {
                     let field =
                         ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    controls::name(&field, "Bot name");
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.renaming_bot = None;
                     } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {

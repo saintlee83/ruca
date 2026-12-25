@@ -42,7 +42,7 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     assert!(!text.contains("owner-only"));
     drop(session);
     let reopened = Store::at(&home)?;
-    let entries = reopened.list_for_desktop()?;
+    let entries = reopened.list_for_desktop(|_| true)?;
     assert_eq!(entries.len(), 1);
     let (desktop, owner) = &entries[0];
     assert_eq!(desktop.id, info.id);
@@ -52,5 +52,13 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     );
     assert_eq!(desktop.cwd, folder.canonicalize()?);
     assert_eq!(reopened.list()?[0].cwd, desktop.cwd);
+    // A placement that cannot be read costs only the placement.
+    let file = home.join(format!("sessions/{}/session.sqlite3", info.id));
+    rusqlite::Connection::open(file)
+        .and_then(|db| db.execute("UPDATE session SET desktop_workspace=x'7b'", []))
+        .unwrap();
+    let store = Store::at(&home)?;
+    assert_eq!(store.list()?[0].cwd, desktop.cwd);
+    assert!(store.list_for_desktop(|_| true)?[0].1.is_none());
     Ok(())
 }
