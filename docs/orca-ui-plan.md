@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 24, 2026, **420 of 465 planned desktop UI tasks were complete (90.3%)**. Another 40 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 25, 2026, **421 of 465 planned desktop UI tasks were complete (90.5%)**. Another 39 were partially implemented and 5 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -93,7 +93,7 @@ Default-visible navigation surfaces that only read data the desktop already hold
 - ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
 - ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
-- ✓ [M] Complete Go to file: recents first, more-matches note, key hints, absolute paths — `search.rs QuickOpen`
+- ✓ [M] Complete Go to file: recents first, more-matches note, loading and 50,000-file notes, key hints, absolute paths — `search.rs QuickOpen`
 - ✓ [M] Show a Switch Tab overlay on Ctrl+Tab with a Tab order setting — `tabs.rs recent, shortcuts.rs, settings.rs`
 - ✓ [M] Open the workspace board as a sidebar drawer with status lanes and counts — `board.rs, sidebar.rs`
 - ✓ [M] Add board search, New workspace in status, pin drop and box selection — `board.rs`
@@ -233,7 +233,7 @@ Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
 - ✓ [M] Reload clean files on disk change and show a banner for edited ones — `workbench/disk_change.rs` — Compare, reload with a short undo window, or keep the draft after reviewing an external edit.
-- ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported.
+- ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported. A file opened anyway is read-only and follows the disk.
 - ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
 - ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting.
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
@@ -604,7 +604,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 A follow-up review identified these app-wide behaviors outside the original feature areas. They can be scheduled between earlier phases.
 
-- ◐ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo entries, reload and extra update channels are pending.
+- ✓ [M] Add native application, Edit, View, Window and Help menus — `app_menu.rs, mac_menu.rs` — macOS has them in the menu bar. On Linux and Windows an Application menu button in the title row opens the same entries, with the user's own shortcuts. Undo and Redo act on the field, editor, explorer, drawing or web page that has the keyboard. Orca's Reload is left out, since it reloads a web interface Ruca does not have. Extra update channels wait for the updater.
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.

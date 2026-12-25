@@ -442,11 +442,14 @@ impl Explorer {
         self.scope.invalidate();
         self.marks_due = true;
         for doc in &mut self.documents {
+            if doc.untouched(&self.root) {
+                continue;
+            }
             if !doc.dirty() {
                 // A watcher echo must not invalidate a pending Undo on a
                 // freshly reloaded document that has not actually changed.
-                if let Ok(fresh) = Document::open(&self.root, doc.path.clone())
-                    && (doc.read_only || doc.stale || !doc.same_disk(&fresh))
+                if let Ok(fresh) = Document::open_as(&self.root, doc.path.clone(), doc.read_only)
+                    && (doc.read_only != fresh.read_only || doc.stale || !doc.same_disk(&fresh))
                 {
                     *doc = fresh;
                 }
@@ -654,11 +657,7 @@ impl Explorer {
                 "Close an editor tab before opening another file.",
             ));
         }
-        let doc = if read_only {
-            Document::open_anyway(&self.root, path)?
-        } else {
-            Document::open(&self.root, path)?
-        };
+        let doc = Document::open_as(&self.root, path, read_only)?;
         if let Some(index) = slot {
             self.documents[index] = doc;
             self.active = index;
@@ -708,7 +707,7 @@ impl Explorer {
             if doc.dirty() {
                 doc.stale = doc.changed_on_disk(&self.root);
             } else {
-                *doc = Document::open(&self.root, doc.path.clone())?;
+                *doc = Document::open_as(&self.root, doc.path.clone(), doc.read_only)?;
             }
         }
         Ok(())
