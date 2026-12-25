@@ -14,6 +14,8 @@ pub struct Blame {
     /// The line the answer or the read in flight is for.
     asked: Option<Line>,
     job: Option<Job<LineBlame>>,
+    /// The workspace changed since the read began, so the same line may answer differently.
+    stale: bool,
     pub answer: Option<LineBlame>,
 }
 
@@ -147,6 +149,11 @@ pub fn card(ui: &mut Ui, blame: &LineBlame) {
 }
 
 impl Blame {
+    /// Reads the line again: a commit, a checkout or a save can change who wrote it last.
+    pub fn again(&mut self) {
+        self.stale = true;
+    }
+
     /// Reads the blame of `line` when it is not the one already read. One read runs at a
     /// time, so a cursor that moves fast only asks for where it rests.
     pub fn follow(&mut self, ctx: &egui::Context, line: Option<Line>) {
@@ -155,11 +162,15 @@ impl Blame {
             // A file Git does not know, or a line past its end, simply has no blame.
             self.answer = result.ok();
         }
-        if self.job.is_some() || self.asked == line {
+        // The same line read again keeps its answer until the new one is there.
+        if self.asked != line {
+            self.answer = None;
+        }
+        if self.job.is_some() || (self.asked == line && !self.stale) {
             return;
         }
+        self.stale = false;
         self.asked.clone_from(&line);
-        self.answer = None;
         if let Some((workspace, path, line)) = line {
             self.job = Some(Job::start(ctx, move || {
                 let view = GitInspect::BlameLine { path: &path, line };
@@ -179,6 +190,47 @@ impl Blame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_read_again_once_the_workspace_changed() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let git = |args: &[&str]| -> std::io::Result<()> {
+            let out = std::process::Command::new("git")
+                .current_dir(root.path())
+                .args([
+                    "-c",
+                    "user.name=Tester",
+                    "-c",
+                    "user.email=t@example.invalid",
+                ])
+                .args(["-c", "commit.gpgSign=false"])
+                .args(args)
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+            Ok(())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        std::fs::write(root.path().join("file"), "one\n")?;
+        git(&["add", "."])?;
+        git(&["commit", "-qm", "first"])?;
+        std::fs::write(root.path().join("file"), "two\n")?;
+        let ctx = egui::Context::default();
+        let mut blame = Blame::default();
+        let line = || Some((root.path().to_owned(), "file".into(), 1));
+        let read = |blame: &mut Blame| {
+            blame.follow(&ctx, line());
+            while blame.job.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                blame.follow(&ctx, line());
+            }
+            blame.answer.clone().unwrap()
+        };
+        assert!(read(&mut blame).uncommitted());
+        git(&["commit", "-qam", "second"])?;
+        blame.again();
+        assert_eq!(read(&mut blame).summary, "second");
+        Ok(())
+    }
 
     #[test]
     fn a_line_s_blame_is_told_as_orca_tells_it() {

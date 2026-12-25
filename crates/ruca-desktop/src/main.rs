@@ -3496,6 +3496,7 @@ impl Desktop {
         }
         if workspace_changed {
             self.review.invalidate();
+            self.blame.again();
             self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
