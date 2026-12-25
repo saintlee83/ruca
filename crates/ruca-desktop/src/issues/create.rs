@@ -581,6 +581,11 @@ mod tests {
     }
 
     #[test]
+    fn every_control_has_a_name() {
+        assert_eq!(crate::focus::tests::nameless(&window()), [""; 0]);
+    }
+
+    #[test]
     fn title_and_description_preview_and_picker_changes_do_not_submit() {
         let mut h = window();
         h.get_by_label("New GitHub issue");

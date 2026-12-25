@@ -2722,7 +2722,7 @@ impl Desktop {
                             }
                         }
                         let git = |p: &&Project| p.kind == ruca_workspace::ProjectKind::Git;
-                        egui::ComboBox::from_id_salt("new-worktree-project")
+                        let combo = egui::ComboBox::from_id_salt("new-worktree-project")
                             .width(ui.available_width())
                             .selected_text(form_project.name.clone())
                             .show_ui(ui, |ui| {
@@ -2750,8 +2750,8 @@ impl Desktop {
                                     add_project_form = true;
                                 }
                             })
-                            .response
-                            .labelled_by(label.id);
+                            .response;
+                        controls::label_combo(&combo, label.id);
                         ui.add_space(8.0);
                         // Orca's Workspace name, optional: the branch is made from it.
                         let label = field_label(ui, "Workspace name");
@@ -2881,7 +2881,7 @@ impl Desktop {
                             }
                         };
                         ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("first-terminal")
+                            let combo = egui::ComboBox::from_id_salt("first-terminal")
                                 .width(ui.available_width() - 30.0)
                                 .selected_text(agent_name(*agent))
                                 .show_ui(ui, |ui| {
@@ -2910,8 +2910,8 @@ impl Desktop {
                                         }
                                     }
                                 })
-                                .response
-                                .labelled_by(label.id);
+                                .response;
+                            controls::label_combo(&combo, label.id);
                             if controls::small_icon_button(
                                 ui,
                                 icons::Icon::Settings,
@@ -3045,7 +3045,7 @@ impl Desktop {
                                     };
                                     property_row(ui, "Nest under", |ui, key| {
                                         let shown = parent.as_deref().map_or("None".to_owned(), named);
-                                        egui::ComboBox::from_id_salt("new-worktree-parent")
+                                        let combo = egui::ComboBox::from_id_salt("new-worktree-parent")
                                             .width(ui.available_width())
                                             .icon(updown(ink(parent.is_some())))
                                             .selected_text(
@@ -3077,8 +3077,8 @@ impl Desktop {
                                                 }
                                                 ui.data_mut(|d| d.insert_temp(id, search));
                                             })
-                                            .response
-                                            .labelled_by(key)
+                                            .response;
+                                        controls::label_combo(&combo, key);
                                     });
                                     note_field = Some(property_row(ui, "Note", |ui, key| {
                                         ui.add(
@@ -3104,7 +3104,7 @@ impl Desktop {
                                     // presets, with a new one or a change to one made right here.
                                     property_row(ui, "Checkout", |ui, key| {
                                         let shown = sparse.clone().unwrap_or_else(|| "Full".to_owned());
-                                        egui::ComboBox::from_id_salt("new-worktree-sparse")
+                                        let combo = egui::ComboBox::from_id_salt("new-worktree-sparse")
                                             .width(ui.available_width() - 30.0)
                                             .icon(updown(ink(sparse.is_some())))
                                             .selected_text(
@@ -3147,8 +3147,8 @@ impl Desktop {
                                                 }
                                                 ui.data_mut(|d| d.insert_temp(id, search));
                                             })
-                                            .response
-                                            .labelled_by(key);
+                                            .response;
+                                        controls::label_combo(&combo, key);
                                         let chosen = sparse.as_ref().and_then(|n| presets.get(n));
                                         if let (Some(name), Some(dirs)) = (sparse.as_ref(), chosen)
                                             && controls::small_icon_button(

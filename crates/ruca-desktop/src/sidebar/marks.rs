@@ -187,11 +187,11 @@ impl Editor {
                     let [r, g, b, _] = default.1.to_array();
                     [r, g, b]
                 });
-                if ui
+                let color = ui
                     .color_edit_button_srgb(&mut rgb)
-                    .on_hover_text("Project color")
-                    .changed()
-                {
+                    .on_hover_text("Project color");
+                controls::name(&color, "Project color");
+                if color.changed() {
                     self.mark.color = Some(rgb);
                 }
             } else if ui.button("Use initials").clicked() {
