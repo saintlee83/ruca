@@ -205,21 +205,45 @@ pub(crate) fn reveal(ctx: &egui::Context, path: &Path) {
     launch(ctx, command, path, cfg!(windows));
 }
 
-/// Runs `command` off the UI thread, reaps it and says when it could not open `path`.
-fn launch(ctx: &egui::Context, mut command: std::process::Command, path: &Path, spawned: bool) {
+/// Runs `command` off the UI thread, reaps it and says why when it could not open `path`.
+pub(crate) fn launch(
+    ctx: &egui::Context,
+    mut command: std::process::Command,
+    path: &Path,
+    spawned: bool,
+) {
     let ctx = ctx.clone();
     let name = path.file_name().unwrap_or(path.as_os_str());
     let failed = format!("Could not open {}", name.to_string_lossy());
     std::thread::spawn(move || {
+        // A file, not a pipe: an app that stays attached must outlive Ruca.
+        let mut said = tempfile::tempfile().ok();
+        if let Some(copy) = said.as_ref().and_then(|file| file.try_clone().ok()) {
+            command.stderr(copy);
+        }
         let started = std::time::Instant::now();
         let why = match command.status() {
             // An app that ran for a while did open, however it ended.
             Ok(status) if status.success() || spawned || started.elapsed().as_secs() >= 5 => return,
-            Ok(status) => format!("The command ended with {status}."),
+            Ok(status) => said
+                .as_mut()
+                .and_then(first_line)
+                .unwrap_or_else(|| format!("The command ended with {status}.")),
             Err(error) => error.to_string(),
         };
         crate::toast::info(&ctx, format!("{failed}. {why}"));
     });
+}
+
+/// The start of the first line a command wrote to `file`, if it wrote one.
+fn first_line(file: &mut std::fs::File) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut bytes = vec![];
+    file.rewind().ok()?;
+    file.take(4096).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
 }
 
 /// The editors a location can be opened in, each by the name of its command-line launcher.

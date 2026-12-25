@@ -305,7 +305,7 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
 }
 
 /// Opens `path` in the system's default app for it.
-pub(crate) fn open_with_default_app(path: &Path) {
+pub(crate) fn open_with_default_app(ctx: &egui::Context, path: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -314,14 +314,9 @@ pub(crate) fn open_with_default_app(path: &Path) {
         "xdg-open"
     };
     let mut command = std::process::Command::new(program);
-    command
-        .arg(path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Waited for off the UI thread, so the tool leaves no zombie behind.
-    if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || drop(child.wait()));
-    }
+    command.arg(path).stdout(std::process::Stdio::null());
+    // Explorer reports a failure even when it opened the file.
+    sidebar::launch(ctx, command, path, cfg!(windows));
 }
 
 #[cfg(test)]
@@ -1982,7 +1977,7 @@ impl Desktop {
                 }
                 ctx.request_repaint();
             }
-            "Open with default app" => open_with_default_app(&workspace.join(&path)),
+            "Open with default app" => open_with_default_app(ctx, &workspace.join(&path)),
             _ => {}
         }
     }

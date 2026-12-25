@@ -604,14 +604,22 @@ fn a_removed_project_leaves_no_filter_and_shows_when_it_is_added_again() -> io::
 fn an_app_that_cannot_open_a_location_says_so() {
     let mut h = Harness::new(|ctx| crate::toast::show(ctx, &mut None, false));
     configure_style(&h.ctx);
-    launch_command(&h.ctx, "exit 3; echo", Path::new("/nowhere/notes"));
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while h
-        .query_by_label_contains("Could not open notes. The command ended with")
-        .is_none()
-    {
-        assert!(Instant::now() < deadline, "the failure was not shown");
-        std::thread::sleep(Duration::from_millis(10));
-        h.step();
+    for (command, said) in [
+        (
+            "exit 3; echo",
+            "Could not open notes. The command ended with",
+        ),
+        (
+            "echo 'Unable to find the app' >&2; exit 1; echo",
+            "Could not open notes. Unable to find the app",
+        ),
+    ] {
+        launch_command(&h.ctx, command, Path::new("/nowhere/notes"));
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while h.query_by_label_contains(said).is_none() {
+            assert!(Instant::now() < deadline, "the failure was not shown");
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
     }
 }
