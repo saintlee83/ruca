@@ -7,6 +7,7 @@ mod file_rows;
 mod pull_policy;
 mod recovery;
 pub(crate) mod sections;
+mod shared_commit;
 mod submodules;
 mod totals;
 use crate::controls::{self, RowFill};
@@ -1101,6 +1102,8 @@ pub struct Review {
     submodules: submodules::Modules,
     commit_scope: commit_scope::CommitScope,
     totals: totals::Counting,
+    /// The commits all repositories of a folder workspace share, by the folder's ID.
+    shared: HashMap<String, shared_commit::Shared>,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
     picked_anchor: Option<(String, ChangeView)>,
@@ -1269,6 +1272,7 @@ impl Default for Review {
             submodules: Default::default(),
             commit_scope: Default::default(),
             totals: Default::default(),
+            shared: HashMap::new(),
             picked_anchor: None,
             commits_job: None,
             commits_for: None,
@@ -1399,6 +1403,7 @@ impl Review {
             }
             self.outdate();
         }
+        self.settle_shared();
         self.poll_pull(ctx, worktree);
         switched
     }
@@ -1406,7 +1411,10 @@ impl Review {
     /// The right sidebar panel: branch, pull requests and the changed files.
     /// Starts a change to the repository on a worker thread.
     fn start(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store, op: Op) {
-        if self.actions.busy() || self.worktree.as_deref() != Some(target.path()) {
+        if self.actions.busy()
+            || self.shares_commit(target.path())
+            || self.worktree.as_deref() != Some(target.path())
+        {
             return;
         }
         let context = recovery::Context::capture(
@@ -1468,6 +1476,7 @@ impl Review {
 
     /// Lets a conflict that is being settled in any repository end when the window closes.
     pub(crate) fn finish_resolving(&self) {
+        self.shared.values().for_each(shared_commit::Shared::stop);
         self.actions.finish_resolving();
         self.parked
             .values()
@@ -1606,7 +1615,8 @@ impl Review {
         let mut committed_all = false;
         let mut open_view = None;
         let switched = self.settle(ui.ctx(), worktree);
-        let working = self.actions.busy() || self.submitting_pull(worktree);
+        let working =
+            self.actions.busy() || self.submitting_pull(worktree) || self.shares_commit(worktree);
         let mut ask_pull = None;
         let mut request = None;
         let mut draft = false;

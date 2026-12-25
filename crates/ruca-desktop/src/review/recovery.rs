@@ -5,7 +5,13 @@ use crate::{Desktop, Page, right_sidebar::Activity};
 use regex::Regex;
 use std::{path::Path, sync::LazyLock};
 
-type Files = Vec<(String, String)>;
+pub(super) type Files = Vec<(String, String)>;
+
+pub(super) fn files(list: &[Entry]) -> Files {
+    list.iter()
+        .map(|e| (e.path.clone(), e.code.to_string()))
+        .collect()
+}
 
 enum Attempt {
     Commit(String, Files),
@@ -21,11 +27,6 @@ pub(super) struct Context {
 
 impl Context {
     pub fn capture(op: &Op, message: &str, status: Option<&Status>) -> Self {
-        let files = |list: &[Entry]| -> Files {
-            list.iter()
-                .map(|e| (e.path.clone(), e.code.to_string()))
-                .collect()
-        };
         let branch = match op {
             Op::Switch(target) => Some(target.name().to_owned()),
             _ => None,
@@ -101,6 +102,20 @@ impl Actions {
 
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Clears the last attempt, as another one begins in its place.
+    pub fn forget_failure(&mut self) {
+        self.latest = None;
+        self.committed_before_error = false;
+        self.failure = None;
+        self.details = false;
+    }
+
+    /// A commit with `message` failed that was not started from here.
+    pub fn commit_failed(&mut self, message: String, staged: Files, error: &str) {
+        self.forget_failure();
+        self.failure = Some(Failure::new(Attempt::Commit(message, staged), error, false));
     }
 
     pub fn finish_resolving(&self) {

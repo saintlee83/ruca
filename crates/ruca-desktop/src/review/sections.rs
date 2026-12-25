@@ -11,8 +11,15 @@ pub(crate) fn title(item: &AttachedWorktree) -> String {
     format!("{} · {}", item.project.name, item.name)
 }
 
-/// A section's first line. The caller gets the clicks on the row and on its open button.
-pub(crate) fn header(ui: &mut Ui, title: &str, state: &str, open: Option<bool>) -> (bool, bool) {
+/// A section's first line. The caller gets the clicks on the row, and on the button that opens
+/// its workspace where it `has_workspace`.
+pub(crate) fn header(
+    ui: &mut Ui,
+    title: &str,
+    state: &str,
+    open: Option<bool>,
+    has_workspace: bool,
+) -> (bool, bool) {
     let p = theme::palette(ui.ctx());
     let fill = RowFill {
         hover: p.hover(p.sidebar),
@@ -38,7 +45,7 @@ pub(crate) fn header(ui: &mut Ui, title: &str, state: &str, open: Option<bool>) 
             .max_rect(rect.shrink2(vec2(6.0, 0.0)))
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if open.is_some() {
+    if has_workspace {
         opened = controls::small_icon_button(
             &mut right,
             Icon::ExternalLink,
@@ -92,6 +99,7 @@ impl Review {
         next.notes = std::mem::take(&mut self.notes);
         next.noted = std::mem::take(&mut self.noted);
         next.comparisons = std::mem::take(&mut self.comparisons);
+        next.shared = std::mem::take(&mut self.shared);
         next.file_generation = self.file_generation;
         next.upstream = self.upstream;
         next.staged_first = self.staged_first;
@@ -189,7 +197,7 @@ impl Review {
             self.unfolded = Some(!status.staged.is_empty() || !status.unstaged.is_empty());
         }
         let unfolded = self.unfolded.unwrap_or(true);
-        let (toggled, open) = header(ui, &title(item), &self.state(), Some(unfolded));
+        let (toggled, open) = header(ui, &title(item), &self.state(), Some(unfolded), true);
         if toggled {
             self.unfolded = Some(!unfolded);
         }
