@@ -219,16 +219,16 @@ fn holds_other_files(dir: &Dir, path: &Path, discarded: &[&Path]) -> io::Result<
     Ok(false)
 }
 
-/// The files of `tracked` that only `git add --intent-to-add` put in the index: it has no
-/// content of theirs to go back to.
+/// The files of `tracked` that only `git add --intent-to-add` put in the index, which has no
+/// content of theirs to go back to. Refuses one in conflict, which Git would not restore.
 fn intended(worktree: &Path, tracked: &[&Path]) -> io::Result<Vec<PathBuf>> {
     let mut cmd = git::git(worktree);
     cmd.args([
         "--literal-pathspecs",
         "diff",
-        "--name-only",
+        "--name-status",
         "--no-renames",
-        "--diff-filter=A",
+        "--diff-filter=AU",
         "-z",
         "--",
     ])
@@ -237,8 +237,17 @@ fn intended(worktree: &Path, tracked: &[&Path]) -> io::Result<Vec<PathBuf>> {
     if listed.truncated || listed.text.contains('\u{fffd}') {
         return Err(invalid("Select fewer UTF-8 tracked paths to discard"));
     }
-    let names = listed.text.split_terminator('\0');
-    Ok(names.map(PathBuf::from).collect())
+    let mut fields = listed.text.split_terminator('\0');
+    let mut names = Vec::new();
+    while let (Some(kind), Some(name)) = (fields.next(), fields.next()) {
+        if kind == "U" {
+            return Err(invalid(format!(
+                "Nothing was discarded. {name} is in conflict. Resolve it, then try again."
+            )));
+        }
+        names.push(PathBuf::from(name));
+    }
+    Ok(names)
 }
 
 pub fn discard(store: &Store, worktree: &Path, paths: &[PathBuf]) -> io::Result<()> {

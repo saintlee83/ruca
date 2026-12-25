@@ -427,7 +427,8 @@ impl Entry {
 enum Op {
     Stage(Vec<PathBuf>),
     Unstage(Vec<PathBuf>),
-    StageAll,
+    /// Everything, or these files, without the links the project shares between worktrees.
+    StageAll(Option<Vec<PathBuf>>),
     /// Settles the conflict of one path by what is kept of it.
     Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
@@ -799,7 +800,11 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
     };
     let commit = |name: &str| git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
     let name = pinned
-        .or_else(|| git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]))
+        .or_else(|| {
+            // Left behind when the default branch was renamed on the remote, it names nothing.
+            git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+                .filter(|name| commit(name).is_some())
+        })
         .or_else(|| {
             [
                 "refs/remotes/origin/main",
@@ -821,9 +826,13 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
     if let Some(remote) = remote {
         transfer(path, Operation::Fetch, Some(remote), None)?;
     }
-    let commit =
-        commit(&name).ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
-    Ok((base_ref::short(&name).to_owned(), commit))
+    let short = base_ref::short(&name).to_owned();
+    let commit = commit(&name).ok_or_else(|| {
+        io::Error::other(format!(
+            "The base branch {short} no longer exists. Choose another with Change Base Ref."
+        ))
+    })?;
+    Ok((short, commit))
 }
 
 /// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
@@ -1289,8 +1298,9 @@ impl Review {
             let result = match op {
                 Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
                 Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
-                Op::StageAll => {
-                    ruca_workspace::index::stage_worktree(&store, &path).map(|()| String::new())
+                Op::StageAll(only) => {
+                    ruca_workspace::index::stage_worktree(&store, &path, only.as_deref())
+                        .map(|()| String::new())
                 }
                 Op::Resolve(file, resolution) => {
                     ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
@@ -1847,7 +1857,7 @@ impl Review {
                                         .weak(),
                                     );
                                     if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
-                                        request = Some(Op::StageAll);
+                                        request = Some(Op::StageAll(None));
                                     }
                                 }
                                 status
@@ -2222,19 +2232,17 @@ impl Review {
                                     .clicked()
                                 {
                                     // A filter hides files, and what is hidden stays as it is.
-                                    request = Some(if wanted.is_empty() {
-                                        Op::StageAll
-                                    } else {
-                                        Op::Stage(entries.iter().flat_map(Entry::paths).collect())
-                                    });
+                                    request = Some(Op::StageAll((!wanted.is_empty()).then(|| {
+                                        entries.iter().flat_map(Entry::paths).collect()
+                                    })));
                                 }
                                 // Orca's Discard all, asked first.
-                                let paths = self.submodules.discardable(entries.iter());
-                                if !paths.is_empty()
+                                let discards = || entries.iter().filter(|e| self.submodules.discardable(e));
+                                if discards().next().is_some()
                                     && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
                                         .clicked()
                                 {
-                                    self.discarding = Some(paths);
+                                    self.discarding = Some(discards().flat_map(Entry::paths).collect());
                                 }
                             }
                             if folded {
@@ -2265,13 +2273,13 @@ impl Review {
                                             }
                                         } else if title != "Conflicts" {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
-                                                request = Some(Op::Stage(inside));
+                                                request = Some(Op::StageAll(Some(inside)));
                                             }
-                                            let paths = self.submodules.discardable(rows());
-                                            if !paths.is_empty()
+                                            let discards = || rows().filter(|e| self.submodules.discardable(e));
+                                            if discards().next().is_some()
                                                 && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
                                             {
-                                                self.discarding = Some(paths);
+                                                self.discarding = Some(discards().flat_map(Entry::paths).collect());
                                             }
                                         }
                                     }
