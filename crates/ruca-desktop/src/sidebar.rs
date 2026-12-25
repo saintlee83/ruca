@@ -219,48 +219,60 @@ pub(crate) fn launch(
     let name = path.file_name().unwrap_or(path.as_os_str());
     let failed = format!("Could not open {}", name.to_string_lossy());
     std::thread::spawn(move || {
-        use std::{io::Seek, thread::sleep, time::Duration};
-        // A file, not a pipe: an app that stays attached must outlive Ruca.
-        let mut said = tempfile::tempfile().ok();
-        if let Some(copy) = said.as_ref().and_then(|file| file.try_clone().ok()) {
-            command.stderr(copy);
-        }
-        let ended = command.spawn().and_then(|mut child| {
-            let started = std::time::Instant::now();
-            while started.elapsed() < OPENS {
-                if let Some(status) = child.try_wait()? {
-                    return Ok(Some(status));
-                }
-                sleep(Duration::from_millis(20));
-            }
-            // What it still writes is not kept, or it could fill the disk. Both write at one place.
-            while child.try_wait()?.is_none() {
-                if let Some(file) = &mut said {
-                    let _ = file.rewind().and_then(|()| file.set_len(0));
-                }
-                sleep(Duration::from_secs(1));
-            }
-            Ok(None)
+        let mut drain = drain();
+        command.stderr(match drain.as_mut().and_then(|drain| drain.stdin.take()) {
+            Some(input) => input.into(),
+            None => std::process::Stdio::null(),
         });
+        let started = std::time::Instant::now();
+        let ended = command.status();
+        // With this end of the pipe open, the drain would not end.
+        drop(command);
+        let said = drain.as_mut().and_then(|drain| drain.stdout.take());
         let why = match ended {
-            Ok(Some(status)) if !status.success() && !spawned => said
-                .as_mut()
-                .and_then(first_line)
-                .unwrap_or_else(|| format!("The command ended with {status}.")),
-            Ok(_) => return,
-            Err(error) => error.to_string(),
+            Ok(status) if status.success() || spawned || started.elapsed() >= OPENS => None,
+            Ok(status) => Some(
+                said.and_then(first_line)
+                    .unwrap_or_else(|| format!("The command ended with {status}.")),
+            ),
+            Err(error) => Some(error.to_string()),
         };
-        crate::toast::info(&ctx, format!("{failed}. {why}"));
+        if let Some(why) = why {
+            crate::toast::info(&ctx, format!("{failed}. {why}"));
+        }
+        if let Some(mut drain) = drain {
+            let _ = drain.wait();
+        }
     });
 }
 
-/// The start of the first line a command wrote to `file`, if it wrote one that can be read:
-/// `cmd` on Windows writes in the system's own encoding.
-fn first_line(file: &mut std::fs::File) -> Option<String> {
-    use std::io::{Read, Seek};
-    let mut bytes = vec![];
-    file.rewind().ok()?;
-    file.take(4096).read_to_end(&mut bytes).ok()?;
+/// Takes what a command and the apps it starts write to standard error, and hands on its start.
+/// A process of its own: an app can outlive Ruca, and must then neither fill the disk nor end
+/// by a closed pipe. None on Windows, where the exit status is all that is shown.
+fn drain() -> Option<std::process::Child> {
+    use std::process::{Command, Stdio};
+    if cfg!(windows) {
+        return None;
+    }
+    Command::new("/bin/sh")
+        .args(["-c", "head -c 4096; exec cat >/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// The first line of `said`, if there is one that can be read.
+fn first_line(mut said: std::process::ChildStdout) -> Option<String> {
+    let (send, bytes) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = std::io::Read::read_to_end(&mut said, &mut bytes);
+        let _ = send.send(bytes);
+    });
+    // Something the failed command left behind can keep it open.
+    let bytes = bytes.recv_timeout(2 * OPENS).ok()?;
     let text = crate::review::clean(&String::from_utf8_lossy(&bytes));
     let line: String = text.lines().next()?.chars().take(200).collect();
     (!line.contains(char::REPLACEMENT_CHARACTER)).then_some(line)

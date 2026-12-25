@@ -630,16 +630,16 @@ fn an_app_that_cannot_open_a_location_says_so() {
 
 #[cfg(unix)]
 #[test]
-fn an_app_that_stays_attached_does_not_fill_the_disk() -> io::Result<()> {
+fn an_app_that_outlives_its_launcher_writes_on_but_not_to_the_disk() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
-    let emptied = temp.path().join("emptied");
-    // Its own output, looked at from inside, as the file has no name.
-    let command = "head -c 9999 /dev/zero >&2; n=0; while perl -e 'exit !-s STDERR'; do \
-                   n=$((n+1)); [ $n -lt 60 ] || exit; sleep 1; done; echo >";
-    launch_command(&egui::Context::default(), command, &emptied);
+    let wrote = temp.path().join("wrote");
+    // More than a pipe holds, after the launcher has ended.
+    let command = "{ perl -e 'exit !-p STDERR' && sleep 1 && head -c 999999 /dev/zero >&2 && \
+                   : > \"$1\"; } & exit 0; echo";
+    launch_command(&egui::Context::default(), command, &wrote);
     let deadline = Instant::now() + Duration::from_secs(90);
-    while !emptied.exists() {
-        assert!(Instant::now() < deadline, "the output was kept");
+    while !wrote.exists() {
+        assert!(Instant::now() < deadline, "the app could not write");
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
