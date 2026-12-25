@@ -51,6 +51,10 @@ fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
+            // Azure gives every machine there its settings at this one.
+            if ip == Ipv4Addr::new(168, 63, 129, 16) {
+                return false;
+            }
             !matches!(
                 (a, b, c),
                 (0 | 10 | 127 | 224..=255, ..)

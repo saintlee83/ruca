@@ -16,6 +16,7 @@ The local patch is in `src/lib.rs` and `src/parsers/pulldown.rs`:
   the pictures in its columns, and the size a picture asks for.
 - A picture in a link is told where the link leads.
 - Quotes draw the lists, tables and quotes inside them as such.
+- A paragraph, a quote, a table and a code block in a list start a line of their own.
 
 For an update, verify the new registry archive against Cargo.lock, replace the
 upstream files, reapply these changes and update the source revision and digest

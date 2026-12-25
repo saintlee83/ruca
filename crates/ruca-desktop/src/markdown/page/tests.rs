@@ -94,6 +94,26 @@ fn sections_stand_in_lists_and_quotes_and_leave_the_rest_in_place() {
 }
 
 #[test]
+fn every_block_in_a_list_starts_a_line() {
+    for text in [
+        "1. one\n\n   two\n\n   > three\n\n   four\n2. five",
+        "- one\n  > two\n- [ ] three\n\n  four\n- five",
+        "- one\n\n  | two |\n  |-|\n  | three |\n\n  four\n- five",
+        // HTML can have more than items in a list,
+        "<ul>\n\none\n\ntwo\n\n### three\n\nfour\n<li>five</li></ul>",
+        "<ul><b>one</b><li>two</li><li>three</li></ul>four\n\nfive",
+        // and can leave it open.
+        "<table><tr><td><ul><li>one</td></tr></table>\n\n## two\n\nthree\n\n## four\n\nfive",
+    ] {
+        let words = words(&page(text));
+        let at = |text: &str| words.iter().find(|(word, _)| word == text).unwrap().1.y;
+        for pair in ["one", "two", "three", "four", "five"].windows(2) {
+            assert!(at(pair[0]) + 8.0 < at(pair[1]), "{pair:?} in {words:?}");
+        }
+    }
+}
+
+#[test]
 fn raised_and_lowered_text_is_small_and_off_the_line() {
     let h = page("x<sup>up</sup> y<sub>down</sub> z");
     let glyph = |text: &str| {
@@ -135,6 +155,25 @@ fn a_form_that_is_being_sent_still_shows_what_stands_for_a_picture() {
     });
     h.run_steps(2);
     assert_eq!(said(&h), ["shot", "a.example", "Load image", "Details"]);
+}
+
+#[test]
+fn a_link_says_where_it_leads_whatever_its_text_names() {
+    let mut h = page(
+        "[https://bank.example](https://xn--bnk-qla.example/a) then [two](https://bänk.example)",
+    );
+    for (text, url) in [
+        ("https://bank.example", "https://xn--bnk-qla.example/a"),
+        ("two", "https://xn--bnk-qla.example/"),
+    ] {
+        assert!(!said(&h).iter().any(|said| said == url));
+        h.get_by_role_and_label(Role::Link, text).hover();
+        h.run_steps(8);
+        assert!(said(&h).iter().any(|said| said == url), "{:?}", said(&h));
+        let away = egui::Event::PointerMoved(egui::pos2(300.0, 600.0));
+        h.input_mut().events.push(away);
+        h.run_steps(4);
+    }
 }
 
 #[test]

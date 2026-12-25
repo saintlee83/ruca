@@ -5,7 +5,7 @@
 //! from. A loaded one stays in memory while Ruca runs, for every document that shows the same
 //! address, until newer ones need its room. It is never written to the disk.
 
-use super::page::{Page, Site};
+use super::page::{Page, Site, tell_address};
 use crate::{chat, controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{
     self, Frame, Id, Margin, Response, RichText, Sense, Ui, Vec2, WidgetInfo, WidgetType,
@@ -109,6 +109,11 @@ impl Kept {
         let Some(picture) = self.pictures.get_mut(url) else {
             return Known::Nothing;
         };
+        if matches!(picture.state, State::Waiting) && picture.seen + 1 < pass {
+            // Its page went away before its turn came. To see the picture again is no click.
+            self.pictures.remove(url);
+            return Known::Nothing;
+        }
         picture.seen = pass;
         match &picture.state {
             State::Waiting => {
@@ -317,9 +322,11 @@ fn draw(
             follow(ui, link);
         }
     }
-    if !alt.is_empty() {
-        shown.on_hover_text(alt);
-    }
+    match link {
+        Some(link) => tell_address(shown, link),
+        None if alt.is_empty() => shown,
+        None => shown.on_hover_text(alt),
+    };
     Ok(())
 }
 
@@ -418,7 +425,7 @@ fn line(
                         } else {
                             words
                         };
-                        let link = ui.link(words).on_hover_text(href);
+                        let link = tell_address(ui.link(words), href);
                         if link.clicked() || link.middle_clicked() {
                             follow(ui, href);
                         }
@@ -466,7 +473,8 @@ fn line(
 fn explain(button: Response, action: &str, url: Option<&Url>) -> Response {
     match url {
         Some(url) if action == LOAD => button.on_hover_text(format!(
-            "Asks {} for this picture. It sees your IP address and when you asked.",
+            "Asks {} for this picture. It sees your IP address and when you asked, and so does \
+             any host it forwards to.",
             host(url)
         )),
         Some(url) if action == BROWSER => button.on_hover_text(url.as_str()),

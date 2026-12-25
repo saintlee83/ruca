@@ -84,6 +84,15 @@ impl Page {
     }
 }
 
+/// Says where a link leads while it is pointed at, as its text can name another address. Its host
+/// is written as the network knows it.
+pub(crate) fn tell_address(link: Response, href: &str) -> Response {
+    link.on_hover_ui(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(url::Url::parse(href).map_or_else(|_| href.to_owned(), String::from));
+    })
+}
+
 /// Draws a text that belongs to no folder here, such as a comment on GitHub.
 pub(crate) fn text(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
     let page = Page {
@@ -94,7 +103,7 @@ pub(crate) fn text(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
     };
     cache.render_link = Some(|ui: &mut Ui, href: &str, label: LayoutJob| {
         if chat::web_link(href) {
-            let link = ui.hyperlink_to(label, href);
+            let link = tell_address(ui.hyperlink_to(label, href), href);
             // Selectable text replaces the role in egui.
             ui.ctx().accesskit_node_builder(link.id, |node| {
                 node.set_role(egui::accesskit::Role::Link);

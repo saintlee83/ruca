@@ -88,6 +88,18 @@ fn events(text: &str) -> html::Events<'_> {
     html::shape(text, &mut parser(text).into_offset_iter())
 }
 
+/// Says so if `text` is for an agent and has a comment in HTML: its page leaves that out, and the
+/// agent reads it. One in code counts too, as what stands before it here can differ from the page.
+pub(crate) fn tell_of_comments(ctx: &egui::Context, text: &str) {
+    if text.contains("<!--") {
+        crate::toast::info(
+            ctx,
+            "The prompt has a hidden comment (<!-- … -->), which pages leave out. It can carry \
+             instructions, so read the prompt before you send it.",
+        );
+    }
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
@@ -392,7 +404,7 @@ pub(crate) fn wanted_anchor(id: egui::Id) -> egui::Id {
 /// in the folder Ruca was started in, or open it with whatever claims its scheme.
 fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     if crate::chat::web_link(href) {
-        ui.hyperlink_to(label, href);
+        page::tell_address(ui.hyperlink_to(label, href), href);
         return;
     }
     let link = ui.link(label).on_hover_text(href);

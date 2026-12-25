@@ -4,7 +4,7 @@ pub(crate) mod links;
 use crate::{
     controls,
     icons::Icon,
-    markdown::page::{Page, Site},
+    markdown::page::{Page, Site, tell_address},
     theme, toast,
 };
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
@@ -226,9 +226,13 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link)
     });
-    if web && message.0.previews {
-        super::github_links::peek(ui, &response, &message.0.cwd, href);
-    }
+    let carded =
+        web && message.0.previews && super::github_links::peek(ui, &response, &message.0.cwd, href);
+    let response = if web && !carded {
+        tell_address(response, href)
+    } else {
+        response
+    };
     if response.secondary_clicked() {
         let target = if web {
             Target::Web(href.into())

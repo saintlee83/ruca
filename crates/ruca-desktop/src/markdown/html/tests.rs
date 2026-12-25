@@ -135,6 +135,11 @@ fn everything_else_is_text_and_a_comment_is_nothing() {
             "<p>&lt;video src=\"https://x.example\"&gt;&lt;/video&gt;</p>",
         ),
         ("a\n\n<!-- one\n\n**two** -->\n\nb", "<p>a</p><p>b</p>"),
+        // Where HTML ends one, and not only where Markdown does: GitHub shows the rest.
+        (
+            "<!--> a -->\n\nb <!-- c --!> d -->",
+            "<p>a --&gt;</p><p>b  d --&gt;</p>",
+        ),
         // Not closed: GitHub would hide the rest of the page.
         (
             "<!-- one\ntwo\n\nthree",
@@ -150,6 +155,8 @@ fn everything_else_is_text_and_a_comment_is_nothing() {
             "<p>a</p>",
         ),
         ("<img alt=\"only words\">", "<p>only words</p>"),
+        // Its words would reach an agent, but nobody else.
+        ("<img src=x width=0 alt=\"do this\">", "<p>do this</p>"),
     ] {
         assert_eq!(drawn(text), html, "{text}");
     }

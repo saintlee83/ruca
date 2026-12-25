@@ -234,6 +234,55 @@ fn only_a_few_load_at_once_and_the_others_follow() {
 }
 
 #[test]
+fn a_picture_that_still_waits_when_its_page_goes_needs_another_click() {
+    let ctx = egui::Context::default();
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    use_web(
+        &ctx,
+        Arc::new(move |_| {
+            let wait = std::time::Duration::from_secs(60);
+            let _ = gate.lock().unwrap().recv_timeout(wait);
+            Ok(png(5, 5))
+        }),
+    );
+    let mut kept = Kept::default();
+    let mut pass = |act: &mut dyn FnMut(&mut Kept)| {
+        let _ = ctx.run(Default::default(), |_| act(&mut kept));
+    };
+    let urls: Vec<_> = (0..=MAX_LOADING).map(|n| n.to_string()).collect();
+    pass(&mut |kept| urls.iter().for_each(|url| kept.ask(&ctx, url)));
+    let last = &urls[MAX_LOADING];
+    for _ in 0..3 {
+        pass(&mut |kept| {
+            for url in &urls {
+                assert!(matches!(kept.look(&ctx, url), Known::Coming));
+            }
+            assert!(matches!(kept.pictures[last].state, State::Waiting));
+        });
+    }
+    // Another page is open meanwhile, and there is room again.
+    pass(&mut |_| {});
+    for _ in &urls {
+        go.send(()).unwrap();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut came = false;
+    while !came {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the others never came"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        pass(&mut |kept| came = matches!(kept.look(&ctx, &urls[0]), Known::Here { .. }));
+    }
+    pass(&mut |kept| {
+        assert!(matches!(kept.look(&ctx, last), Known::Nothing));
+        assert!(!kept.pictures.contains_key(last));
+    });
+}
+
+#[test]
 fn the_oldest_pictures_off_the_page_make_room() {
     let ctx = egui::Context::default();
     let mut kept = Kept::default();

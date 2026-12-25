@@ -248,15 +248,15 @@ fn card_age(found: &Found) -> Duration {
 }
 
 /// Shows the card of a GitHub link that is hovered or has the keyboard. A link that cannot be
-/// read has none.
-pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) {
+/// read has none. Tells whether it shows one.
+pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) -> bool {
     let ctx = ui.ctx();
     let Some(link) = Link::parse(href) else {
-        return;
+        return false;
     };
     // Find lays a reply out a second time, disabled.
     if !ui.is_enabled() || !(response.has_focus() || egui::Tooltip::should_show_tooltip(response)) {
-        return;
+        return false;
     }
     let previews = Previews::shared(ctx);
     let found = previews
@@ -264,7 +264,7 @@ pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) {
         .unwrap()
         .find(ctx, cwd, &link, |found| Some(card_age(found)));
     let Some(preview) = found.and_then(|found| found.preview) else {
-        return;
+        return false;
     };
     let p = theme::palette(ctx);
     let said = checks(&preview, &p).map_or("", |(words, _)| words);
@@ -274,6 +274,7 @@ pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) {
     egui::Tooltip::for_widget(response)
         .width(360.0)
         .show(|ui| card(ui, &link, &preview));
+    true
 }
 
 /// The pull requests of a turn's steps, its subagents' among them.

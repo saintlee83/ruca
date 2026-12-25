@@ -175,6 +175,10 @@ fn rejected_local_targets_never_escape_to_browser_and_web_links_still_open() -> 
         temp.path(),
         "[outside](../no) [missing](src/missing.rs:7) [remote](file://other/hidden) [scheme](javascript:malicious) [web](https://example.invalid/docs)",
     )?;
+    // The text of a link can name another address than it opens.
+    h.get_by_role_and_label(Role::Link, "web").hover();
+    h.run_steps(8);
+    h.get_by_label("https://example.invalid/docs");
     for name in ["outside", "missing", "remote", "scheme"] {
         h.get_by_role_and_label(Role::Link, name).click();
         h.run_steps(1);

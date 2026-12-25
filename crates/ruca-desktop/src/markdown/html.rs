@@ -35,6 +35,9 @@ static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?"#)
         .expect("a fixed pattern")
 });
+/// The end of a comment, looked for behind its `<!--`. HTML takes two that end at once.
+static COMMENT_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A-?>|--!?>").expect("a fixed pattern"));
 static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
         .expect("a fixed pattern")
@@ -419,12 +422,12 @@ impl<'a> Shaper<'a> {
             let rest = &html[at..];
             next = at + 1;
             let (name, length) = if let Some(comment) = rest.strip_prefix("<!--") {
-                let end = comments_end.then(|| comment.find("-->")).flatten();
+                let end = comments_end.then(|| COMMENT_END.find(comment)).flatten();
                 let Some(end) = end else {
                     comments_end = false;
                     continue;
                 };
-                (None, "<!---->".len() + end)
+                (None, "<!--".len() + end.end())
             } else if let Some(tag) = TAG.captures(rest)
                 && let Some(name) = TAGS.split(' ').find(|t| t.eq_ignore_ascii_case(&tag[1]))
             {
@@ -644,18 +647,16 @@ impl<'a> Shaper<'a> {
     fn picture(&mut self, tag: &str, at: Range<usize>) {
         let [width, height] =
             ["width", "height"].map(|name| length(attribute(tag, name).as_deref().unwrap_or("")));
-        // One point is there to be asked for, not to be seen.
-        if [&width, &height]
+        // One point is there to be asked for, not to be seen. Its words are: an agent reads them.
+        let unseen = [&width, &height]
             .iter()
-            .any(|length| matches!(length.as_str(), "0" | "1"))
-        {
-            return;
-        }
+            .any(|length| matches!(length.as_str(), "0" | "1"));
         let words = |name| {
             let text = attribute(tag, name).unwrap_or("".into());
             CowStr::from(text.split_whitespace().collect::<Vec<_>>().join(" "))
         };
-        let (dest_url, text) = (attribute(tag, "src").unwrap_or("".into()), words("alt"));
+        let address = attribute(tag, "src").filter(|_| !unseen);
+        let (dest_url, text) = (address.unwrap_or("".into()), words("alt"));
         if dest_url.is_empty() && text.is_empty() {
             return;
         }

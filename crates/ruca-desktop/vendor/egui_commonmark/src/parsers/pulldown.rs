@@ -710,6 +710,26 @@ impl CommonMarkViewerInternal {
     }
 
     fn start_tag(&mut self, ui: &mut Ui, tag: pulldown_cmark::Tag, options: &CommonMarkOptions) {
+        use pulldown_cmark::Tag;
+        if self.list.is_inside_a_list()
+            && matches!(
+                tag,
+                Tag::Paragraph
+                    | Tag::CodeBlock(_)
+                    | Tag::BlockQuote(_)
+                    | Tag::Table(_)
+                    | Tag::Heading { .. }
+            )
+        {
+            // No block ends its line in a list. A heading starts one itself.
+            if !matches!(tag, Tag::Heading { .. })
+                && ui.cursor().left() > ui.max_rect().left() + 0.5
+            {
+                newline(ui);
+            }
+            // HTML can have more than items in one, and an item then has a line to end.
+            self.list.has_list_begun = true;
+        }
         match tag {
             pulldown_cmark::Tag::Paragraph => {
                 self.line.try_insert_start(ui);
