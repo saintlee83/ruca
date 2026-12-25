@@ -19,11 +19,13 @@ fn window(path: &Path, patch: &str) -> Window {
         .with_size(vec2(900.0, 700.0))
         .build_state(
             |ctx, (view, shown): &mut (DiffView, bool)| {
+                crate::focus::begin(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if *shown {
                         view.show(ui);
                     }
                 });
+                crate::focus::finish(ctx, false);
             },
             (view, true),
         );
@@ -49,6 +51,141 @@ fn repo() -> tempfile::TempDir {
         .status();
     assert!(git.unwrap().success());
     tmp
+}
+
+impl DiffView {
+    /// The files whose pictures are being read or held.
+    pub(crate) fn pictures_held(&self) -> Vec<&str> {
+        let held = |pane: &Pane| pane.reading.is_some() || pane.loaded.is_some();
+        let pictures = self.pictures.list.values();
+        pictures
+            .filter(|picture| picture.panes.iter().any(held))
+            .map(|picture| picture.path.as_str())
+            .collect()
+    }
+
+    /// Lets `job` answer for the new version of the first picture.
+    pub(crate) fn answer_picture(&mut self, job: Job<Arc<[u8]>>) {
+        let picture = self.pictures.list.values_mut().next().unwrap();
+        (picture.panes[1].reading, picture.panes[1].loaded) = (Some(job), None);
+    }
+}
+
+/// `a.png`, 4 pixels wide before and 90 after, in objects no commit names.
+fn changed() -> (tempfile::TempDir, Window) {
+    let tmp = repo();
+    let ids = [4, 90].map(|side| {
+        let file = tmp.path().join("object");
+        fs::write(&file, raster(image::ImageFormat::Png, side, side)).unwrap();
+        let out = std::process::Command::new("git")
+            .args(["hash-object", "-w", "object"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    });
+    let patch = format!(
+        "diff --git a/a.png b/a.png\nindex {}..{} 100644\nBinary files a/a.png and b/a.png differ\n",
+        ids[0], ids[1]
+    );
+    let mut h = window(tmp.path(), &patch);
+    let source = Source::Commit("0".repeat(40));
+    h.state_mut().0.compare_pictures(tmp.path(), &source);
+    (tmp, h)
+}
+
+const OLD: &str = "Image preview: Original a.png, 4 × 4";
+const NEW: &str = "Image preview: Modified a.png, 90 × 90";
+
+fn press(h: &mut Window, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn the_button_on_a_side_shows_that_side_large_until_it_is_closed() {
+    let (_tmp, mut h) = changed();
+    for split in [false, true] {
+        h.state_mut().0.split = split;
+        for (side, shown, other) in [("Original", OLD, NEW), ("Modified", NEW, OLD)] {
+            wait(&mut h, "Original a.png: 4 × 4");
+            wait(&mut h, "Modified a.png: 90 × 90");
+            h.run_steps(3);
+            press(&mut h, &format!("Expand image: a.png, {side}"));
+            h.get_by_label(shown);
+            assert!(h.query_by_label(other).is_none());
+            press(&mut h, "Close preview");
+            assert!(h.query_by_label_contains("Image preview").is_none());
+        }
+    }
+}
+
+#[test]
+fn the_large_view_opens_zooms_and_closes_with_the_keyboard() {
+    let (_tmp, mut h) = changed();
+    wait(&mut h, "Modified a.png: 90 × 90");
+    let button = "Expand image: a.png, Modified";
+    for _ in 0..30 {
+        if h.query_by_label(button)
+            .is_some_and(|node| node.is_focused())
+        {
+            break;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_label(button).is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    h.get_by_label(NEW);
+    let zoom = |h: &mut Window| pane(h).large.unwrap().rect(Rect::ZERO, 1.0).width();
+    assert_eq!(zoom(&mut h), 90.0);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(3);
+    assert_eq!(zoom(&mut h), 90.0 * 1.25);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+    h.run_steps(3);
+    assert_eq!(zoom(&mut h), 90.0);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert!(h.query_by_label_contains("Image preview").is_none());
+    assert!(h.get_by_label(button).is_focused());
+}
+
+#[test]
+fn a_large_picture_stays_with_its_file_when_the_patch_changes() {
+    let (tmp, mut h) = changed();
+    wait(&mut h, "Modified a.png: 90 × 90");
+    h.run_steps(3);
+    press(&mut h, "Expand image: a.png, Modified");
+    h.get_by_label(NEW);
+    for (name, size) in [("a.png", 7), ("b.png", 8)] {
+        let png = raster(image::ImageFormat::Png, size, size);
+        fs::write(tmp.path().join(name), png).unwrap();
+        // The file has moved far out of view.
+        let patch = "a line\n".repeat(200) + &PATCH.replace("a.png", name);
+        let mut next = DiffView::new(patch);
+        next.compare_pictures(tmp.path(), &Source::Untracked);
+        next.keep_pictures(&mut h.state_mut().0);
+        h.state_mut().0 = next;
+        if name == "a.png" {
+            wait(&mut h, "Image preview: Modified a.png, 7 × 7");
+        } else {
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("Image preview").is_none());
+        }
+    }
 }
 
 fn textures(ctx: &Context) -> usize {
