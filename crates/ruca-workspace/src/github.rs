@@ -135,8 +135,9 @@ fn api_request(
     }
 }
 
+/// The status, and what GitHub said about it: one line to show, empty if it said nothing.
 #[derive(Debug)]
-pub(crate) struct HttpFailure(pub u16);
+pub(crate) struct HttpFailure(pub u16, pub String);
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let hint = match self.0 {
@@ -149,6 +150,21 @@ impl std::fmt::Display for HttpFailure {
     }
 }
 impl std::error::Error for HttpFailure {}
+
+/// The words of a refusal, made safe to show.
+fn said(reply: reqwest::blocking::Response) -> String {
+    let mut body = Vec::new();
+    let _ = reply.take(64 * 1024).read_to_end(&mut body);
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let errors = body["errors"].as_array().into_iter().flatten();
+    let errors = errors.filter_map(|error| error["message"].as_str().or(error.as_str()));
+    let said = body["message"].as_str().into_iter().chain(errors);
+    let said: Vec<_> = said.map(|part| part.trim_end_matches('.')).collect();
+    let said = checks::details::excerpt::clean(&said.join(". "));
+    let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(300).collect()
+}
+
 fn request(
     method: Method,
     base: &str,
@@ -191,10 +207,8 @@ fn request(
         } else {
             io::ErrorKind::Other
         };
-        return Err(io::Error::new(
-            kind,
-            HttpFailure(response.status().as_u16()),
-        ));
+        let status = response.status().as_u16();
+        return Err(io::Error::new(kind, HttpFailure(status, said(response))));
     }
     Ok(response)
 }

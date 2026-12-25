@@ -85,10 +85,10 @@ struct GitHub {
     /// Every request to create, and the pull requests that are open.
     sent: Vec<Value>,
     open: Vec<Value>,
-    /// Every request to stack, the numbers in the stack, and whether the next one is refused.
+    /// Every request to stack, the numbers in the stack, and the refusal of the next one.
     stacking: Vec<Value>,
     stack: Vec<u64>,
-    refuse_stack: bool,
+    refuse_stack: Option<(u16, Value)>,
 }
 
 /// The commit of a branch of the bare repository, empty without one.
@@ -149,8 +149,8 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
             let (status, reply) = if first.starts_with("POST") && target.contains("/stacks") {
                 let asked: Value = serde_json::from_slice(&body).unwrap();
                 github.stacking.push(asked.clone());
-                if std::mem::take(&mut github.refuse_stack) {
-                    (500, json!({}))
+                if let Some(refusal) = github.refuse_stack.take() {
+                    refusal
                 } else {
                     let added = asked["pull_requests"].as_array().unwrap().iter();
                     github.stack.extend(added.filter_map(Value::as_u64));

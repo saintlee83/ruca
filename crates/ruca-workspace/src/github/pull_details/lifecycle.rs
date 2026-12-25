@@ -135,7 +135,7 @@ pub(super) fn send_graph(
 /// GitHub's definite no, in words. None when the change may have happened anyway.
 pub(super) fn refusal(error: &io::Error) -> Option<String> {
     let cause = error.get_ref()?;
-    if let Some(HttpFailure(status)) = cause.downcast_ref()
+    if let Some(HttpFailure(status, _)) = cause.downcast_ref()
         && (400..500).contains(status)
         && *status != 408
     {

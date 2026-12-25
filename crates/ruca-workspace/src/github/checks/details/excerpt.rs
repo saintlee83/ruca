@@ -20,7 +20,8 @@ static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
 fn tail_bytes(s: &str, n: usize) -> &str {
     &s[s.ceil_char_boundary(s.len().saturating_sub(n))..]
 }
-fn clean(s: &str) -> String {
+/// Without escape sequences and characters that hide or reorder text.
+pub(crate) fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut end = 0;
     for m in CONTROL.find_iter(s.as_bytes()) {

@@ -1,5 +1,5 @@
 //! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
-mod excerpt;
+pub(crate) mod excerpt;
 mod items;
 mod writes;
 pub use items::ItemRead;
