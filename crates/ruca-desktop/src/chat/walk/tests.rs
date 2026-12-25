@@ -132,7 +132,12 @@ fn the_messages_are_one_stop_of_tab_and_the_actions_follow_the_marked_one() -> i
         assert!(round.len() < 10, "{round:?}");
     }
     assert!(round[0].starts_with("Worked"), "{round:?}");
-    let actions = ["Reply to Codex", "Copy message", "Scroll to top"];
+    let actions = [
+        "Reply to Codex",
+        "Copy message",
+        "Fork from this response",
+        "Scroll to top",
+    ];
     assert_eq!(round[1..round.len() - 1], actions);
 
     // One stop: the next one back is no message, and either way round the window comes back.

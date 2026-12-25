@@ -8,9 +8,10 @@ use crate::{
 use ruca_terminal::agents::Agent;
 use std::path::PathBuf;
 
-pub(super) enum Open {
+pub(crate) enum Open {
     New,
     Conversation(Uuid, String),
+    Fork(Uuid, String),
 }
 
 impl Chat {
@@ -43,11 +44,8 @@ impl Chat {
         })
     }
 
-    pub(crate) fn take_open_tab(&mut self) -> Option<Tab> {
-        self.open_tab.take().map(|request| match request {
-            Open::New => Tab::new_chat(),
-            Open::Conversation(id, title) => Tab::Conversation(id, title),
-        })
+    pub(crate) fn take_open_tab(&mut self) -> Option<Open> {
+        self.open_tab.take()
     }
 }
 
@@ -88,6 +86,21 @@ impl Tabs {
 }
 
 impl Desktop {
+    /// Opens what the chat in tab `index` asked for. A fork goes beside it and gets the keyboard.
+    pub(crate) fn open_from_chat(&mut self, workspace: PathBuf, index: usize, open: Open) {
+        let tabs = self.benches.entry(workspace).or_default();
+        match open {
+            Open::New => tabs.reveal(Tab::new_chat()),
+            Open::Conversation(id, title) => tabs.reveal(Tab::Conversation(id, title)),
+            Open::Fork(id, title) => {
+                let second = tabs.in_group(index);
+                tabs.insert_in_group(Tab::Conversation(id, title), second, Some(index));
+                let chat = self.conversations.entry(id);
+                chat.or_insert_with(|| Chat::of(id)).focus_composer = true;
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn open_chat_draft(&mut self, workspace: PathBuf) -> &mut Chat {
         let second = self

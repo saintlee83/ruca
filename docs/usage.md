@@ -206,7 +206,7 @@ With the keyboard, Shift+Tab from the message box reaches the messages; in a lis
 
 Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the text size and width. The font, contrast and line height are in **Settings → Appearance**. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. New chats start with **Full access**, where the agent does not ask for permission. Choose another default in **Settings → Chat → Permissions for new chats**. OpenCode chats have none of these modes: a message sent from the desktop to OpenCode 1.4 or a later 1.x waits for you to choose **Allow** or **Deny** when OpenCode’s own settings ask, or to answer its questions. You can write what it should do instead and choose **Deny and send**. OpenCode ends its turn when you dismiss a question, or deny one of several requests that wait. It reads what you wrote with your next message. Other versions do not ask in Ruca. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
 
-Type `/` in an empty message box to see the commands for this chat, such as `/new`, `/model`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it.
+Type `/` in an empty message box to see the commands for this chat, such as `/new`, `/model`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude or Codex chat, `/fork` forks it from its latest reply. In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
@@ -273,6 +273,12 @@ Ruca takes a snapshot of the chat's folder before each message of a Claude or Co
 - **Codex** — This needs Codex 0.180.0 or later. Your next message goes to a fork of the conversation, so Codex's own list shows both. If the fork fails, nothing is sent and you can send the message again. For a turn that ran in an earlier Ruca, the command works if Ruca can tell for certain which of Codex's turns it was.
 
 In a Claude or Codex chat, `/mcp` shows how the MCP servers of the latest message are doing, as the agent reported them. Codex reports connections in **Ask for approval** and **Accept edits**; in other modes it names only the servers it used.
+
+To try something else without losing where you are, choose **Fork from this response** under a reply of a Claude or Codex chat. A new chat opens beside this one. It shows the conversation up to the end of that reply's turn, and its agent knows just as much. The chat you forked stays as it is, with its draft, its queue and a turn that is running. The line **Forked from …** in the new chat opens the original.
+
+The new chat has the same model, effort, permission mode, account and Plan mode, but no goal. If the context was cleared before that reply, the new chat starts after that. It has its own copies of the pictures and files in its messages, so they stay when you rewind the original, and forking needs room for them on the disk. There are no file snapshots for the turns that came along, so rewinding one of those takes back only the chat. Files in the workspace are not copied: both chats work in the same folder.
+
+Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
 
 ### Project settings
 

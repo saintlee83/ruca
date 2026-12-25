@@ -39,6 +39,7 @@ pub(crate) mod drafts;
 mod edit_cards;
 mod files;
 mod find;
+mod fork;
 mod github_links;
 pub(crate) mod hidden;
 mod looks;
@@ -212,6 +213,7 @@ pub(super) struct Chat {
     pinned: bool,
     /// The conversation asked to open in a tab of its own, with its title.
     open_tab: Option<tabs::Open>,
+    fork: fork::State,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
     /// A tab handoff is valid only for this paint. A pending send can
@@ -580,6 +582,7 @@ impl Default for Chat {
             documents: Default::default(),
             pinned: false,
             open_tab: None,
+            fork: Default::default(),
             focus_composer: false,
             activation_pass: None,
             composer_scope: egui::Id::new(Uuid::new_v4()),
@@ -761,6 +764,7 @@ impl Chat {
             self.thread = chats.thread(id)?;
             self.rewind.offered = chats.rewinds(id)?;
             self.rewind.fork = chats.pending_fork(id)?.is_some();
+            self.fork.from = chats.forked_from(id)?;
             self.context = chats.context_usage(id)?;
             self.limit.shown = chats.usage_limit(id)?;
             if self.mcp.open {
@@ -1030,6 +1034,7 @@ impl Chat {
         }
         self.poll_clear(ui.ctx());
         self.show_rewind(ui.ctx(), sessions);
+        self.poll_fork(ui.ctx());
         let continuing = self.continuation.waiting()
             || self.limit.waiting()
             || self.commands.clearing()
@@ -1326,6 +1331,7 @@ impl Chat {
         let mut open_find = false;
         let mut reply_to = None;
         let mut rewind_to = None;
+        let (mut fork_from, mut open_original) = (None, false);
         let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
         let mut scroll_target = self.scroll_target;
@@ -2577,7 +2583,7 @@ impl Chat {
                                     // Orca's hover actions on a reply.
                                     let area = answer.rect.union(egui::Rect::from_min_size(
                                         answer.rect.left_bottom(),
-                                        egui::vec2(84.0, 36.0),
+                                        egui::vec2(112.0, 36.0),
                                     ));
                                     if ui.rect_contains_pointer(area)
                                         || last == Some(t.number)
@@ -2607,6 +2613,12 @@ impl Chat {
                                                     rest.to_owned(),
                                                     "message",
                                                 );
+                                            }
+                                            if self.rewind.offered
+                                                && !running
+                                                && self.fork.button(ui)
+                                            {
+                                                fork_from = Some(t.number);
                                             }
                                             if controls::small_icon_button(
                                                 ui,
@@ -2710,6 +2722,7 @@ impl Chat {
                                     previews: self.behavior.link_previews,
                                 };
                                 self.asks.after(ui, t.number, &mut text);
+                                open_original |= self.fork.after(ui, t.number);
                                 if t.context_cleared {
                                     transcript::divider(ui, "Context cleared");
                                 }
@@ -2820,6 +2833,12 @@ impl Chat {
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
             ui.ctx().request_repaint();
+        }
+        if let Some(turn) = fork_from {
+            self.fork_from(ui.ctx(), sessions, turn);
+        }
+        if open_original {
+            self.open_original();
         }
         if let Some(turn) = rewind_to {
             self.ask_rewind(ui.ctx(), sessions, turn);
