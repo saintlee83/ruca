@@ -295,6 +295,7 @@ impl Desktop {
                 let area = ui.available_rect_before_wrap();
                 let background =
                     ui.interact(area, ui.id().with("board-area"), Sense::click_and_drag());
+                let read_aloud = controls::read_aloud(ui.ctx());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let height = ui.available_height() - 12.0;
@@ -376,8 +377,9 @@ impl Desktop {
                                         );
                                         let card = card.interact(Sense::click_and_drag());
                                         card_rects.push((at, rect));
-                                        // The keyboard and a screen reader also reach a card that is out of sight.
-                                        let reached = card.has_focus() || card.clicked();
+                                        // The keyboard goes on from a card to its buttons.
+                                        let reached =
+                                            card.has_focus() || card.clicked() || read_aloud;
                                         if !reached && !ui.is_rect_visible(rect) {
                                             continue;
                                         }
@@ -600,8 +602,16 @@ mod tests {
             });
             h.state_mut().workspaces.extend(made);
             h.run_steps(4);
-            h.get_by_label("card-1, project");
-            frames.push(h.ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+            // A screen reader reaches the buttons of every card.
+            assert_eq!(h.get_all_by_label("Project icon · project").count(), cards);
+            let ctx = h.ctx.clone();
+            ctx.disable_accesskit();
+            for _ in 0..3 {
+                let input = h.input().clone();
+                let _ = ctx.run(input, |ctx| h.state_mut().show(ctx));
+            }
+            frames.push(ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+            ctx.enable_accesskit();
         }
         assert!(frames[1] < frames[0] + 10, "{frames:?}");
         Ok(())

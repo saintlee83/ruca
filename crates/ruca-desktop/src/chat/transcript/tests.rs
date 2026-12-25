@@ -443,39 +443,85 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
     Ok(())
 }
 
-/// What the last frame laid out: egui forgets a text the frame after nobody asked for it.
-fn laid_out(h: &WindowHarness) -> usize {
-    h.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
-}
-
-fn long(fixture: &Fixture) {
-    let answer = "One paragraph of the answer.\n\n".repeat(40);
-    let sql = "UPDATE turns SET answer=answer||char(10)||char(10)||?";
-    fixture.db.execute(sql, [answer]).unwrap();
-}
-
+/// The harness always stands in for a screen reader, for which every turn is drawn.
 #[test]
 fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()> {
     let mut frames = vec![];
     for turns in [5, 25] {
         let root = tempfile::tempdir()?;
         let fixture = Fixture::new(root.path(), turns)?;
-        long(&fixture);
-        let mut h = fixture.window(root.path());
-        h.run_steps(4);
-        frames.push(laid_out(&h));
-        // Their text is still there to be read, and their room to be scrolled through.
-        h.get_by_label_contains("question 1\n\nanswer 1\n");
-        detach(&mut h);
-        move_to(&mut h, 0.);
-        h.run_steps(3);
-        let first = h.get_by_label("question 1").rect();
-        assert!(first.top() > 0. && first.bottom() < 200., "{first:?}");
-        move_to(&mut h, 100_000.);
-        h.run_steps(3);
-        assert!(h.query_by_label("Jump to latest").is_none());
+        let answer = "One paragraph of the answer.\n\n".repeat(40);
+        let sql = "UPDATE turns SET answer=answer||char(10)||char(10)||?";
+        fixture.db.execute(sql, [answer]).unwrap();
+        let mut chat = Chat::of(fixture.id);
+        chat.providers = Some(vec![Provider::Codex]);
+        let mut width = "comfortable".to_owned();
+        let ctx = egui::Context::default();
+        crate::configure_style(&ctx);
+        let mut time = 0.;
+        // The texts painted and where, after some frames.
+        let mut run = |chat: &mut Chat, mut events: Vec<Event>| {
+            let mut texts = vec![];
+            for _ in 0..20 {
+                time += 0.25;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(820., 650.),
+                    )),
+                    time: Some(time),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        chat.show(ui, &fixture.sessions, root.path(), &mut width, None);
+                    });
+                });
+                texts = output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            // egui forgets a text the frame after nobody asked for it.
+            (texts, ctx.fonts(|fonts| fonts.num_galleys_in_cache()))
+        };
+        let offset = |chat: &Chat, to: Option<f32>| {
+            let (id, _) = chat.transcript.view.scroll.unwrap();
+            let mut state = egui::scroll_area::State::load(&ctx, id).unwrap();
+            if let Some(y) = to {
+                state.offset.y = y;
+                state.store(&ctx, id);
+            }
+            state.offset.y
+        };
+        frames.push(run(&mut chat, vec![]).1);
+        assert_eq!(chat.turns.len() as u64, turns);
+        let end = offset(&chat, None);
+        let up = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 170.),
+            modifiers: Modifiers::NONE,
+        };
+        run(
+            &mut chat,
+            vec![Event::PointerMoved(egui::pos2(350., 180.)), up],
+        );
+        offset(&chat, Some(0.));
+        let (texts, count) = run(&mut chat, vec![]);
+        frames.push(count);
+        let first = texts.iter().find(|(text, _)| text == "question 1").unwrap();
+        assert!((0. ..200.).contains(&first.1), "{first:?}");
+        offset(&chat, Some(100_000.));
+        run(&mut chat, vec![]);
+        assert!((offset(&chat, None) - end).abs() < 2.);
     }
     // Five times as many turns, and no more than a few words of the others.
-    assert!(frames[1] < frames[0] + 10, "{frames:?}");
+    assert!(frames[2] < frames[0] + 10, "{frames:?}");
+    assert!(frames[3] < frames[1] + 10, "{frames:?}");
     Ok(())
 }

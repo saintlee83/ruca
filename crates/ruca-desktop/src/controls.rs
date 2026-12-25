@@ -605,6 +605,13 @@ pub struct RowFill {
     pub current: Color32,
 }
 
+/// Whether a screen reader is connected. It reads and presses what is out of sight too, so
+/// everything has to be drawn for it.
+pub fn read_aloud(ctx: &egui::Context) -> bool {
+    ctx.accesskit_node_builder(egui::accesskit_root_id(), |_| ())
+        .is_some()
+}
+
 /// A full-width list row: transparent when idle, tinted on hover, filled while current.
 /// The caller paints the content into the returned rect.
 pub fn row(

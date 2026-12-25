@@ -96,15 +96,10 @@ impl Geometry {
         let near = ui.clip_rect().y_range().expand(NEAR);
         let away = top > near.max || top + old.size.y < near.min;
         let size = old.size;
-        if !same || !away || is_active(t) {
+        if !same || !away || is_active(t) || controls::read_aloud(ui.ctx()) {
             return false;
         }
-        let (_, room) = ui.allocate_exact_size(size, egui::Sense::hover());
-        // For a screen reader, which also reads what is out of sight.
-        room.widget_info(|| {
-            let text = format!("{}\n\n{}", t.prompt, t.answer);
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text)
-        });
+        ui.allocate_exact_size(size, egui::Sense::hover());
         // A turn that is drawn takes two automatic IDs.
         ui.skip_ahead_auto_ids(1);
         self.measure(ui, t, edge, size);
