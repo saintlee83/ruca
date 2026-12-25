@@ -37,6 +37,11 @@ fn a_failure_is_one_notice_whose_details_and_retry_stand_under_its_first_line() 
     h.run_steps(4);
     assert!(h.state().error.is_none() && h.query_by_label(whole).is_none());
 
+    // Details that were left open have nothing to add to one short line.
+    h.state_mut().error = Some("Too many turns.".into());
+    h.run_steps(4);
+    assert_eq!(h.get_all_by_label("Too many turns.").count(), 1);
+
     // One endless line does not push the message box away. What was cut is under Details.
     let long = "x".repeat(20_000);
     h.state_mut().error = Some(long.clone());

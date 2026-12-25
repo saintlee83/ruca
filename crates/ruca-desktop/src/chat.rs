@@ -1363,10 +1363,11 @@ impl Chat {
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
                         let first: String = e.lines().next().unwrap_or("").chars().take(300).collect();
+                        let more = first != e.trim_end();
                         let icon = Icon::named("AlertCircle");
                         let dismissed = notices::show(ui, icon, true, &first, |ui| {
                             ui.horizontal(|ui| {
-                                if first != e.trim_end() && ui.small_button("Details").clicked() {
+                                if more && ui.small_button("Details").clicked() {
                                     self.error_details = !self.error_details;
                                 }
                                 if ui.small_button("Copy error").clicked() {
@@ -1376,7 +1377,7 @@ impl Chat {
                                     retry = true;
                                 }
                             });
-                            if self.error_details {
+                            if more && self.error_details {
                                 egui::ScrollArea::vertical()
                                     .id_salt("composer-error")
                                     .max_height(112.0)
