@@ -1,21 +1,36 @@
 //! Who last changed the line the editor's cursor is on, as Orca tells it: in the status bar,
 //! at the end of the line, and in a card on hover.
 
-use crate::job::Job;
+use crate::{explorer::sparse, job::Job};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::index::{GitInspect, inspect_git};
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 /// A workspace, a file in it and a line counted from one.
 type Line = (PathBuf, PathBuf, u32);
+
+/// What an answer was read from: the commit checked out, and the time and size of the file.
+type Source = (Vec<u8>, Option<(SystemTime, u64)>);
+
+fn source(workspace: &Path, path: &Path) -> io::Result<Source> {
+    let (_, head) = sparse::git(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let file = std::fs::metadata(workspace.join(path)).ok();
+    let file = file.and_then(|file| Some((file.modified().ok()?, file.len())));
+    Ok((head, file))
+}
 
 #[derive(Default)]
 pub struct Blame {
     /// The line the answer or the read in flight is for.
     asked: Option<Line>,
-    job: Option<Job<LineBlame>>,
+    job: Option<Job<(Source, LineBlame)>>,
     /// The workspace changed since the read began, so the same line may answer differently.
     stale: bool,
+    source: Option<Source>,
     pub answer: Option<LineBlame>,
 }
 
@@ -160,11 +175,11 @@ impl Blame {
         if let Some(result) = self.job.as_ref().and_then(|job| job.poll()) {
             self.job = None;
             // A file Git does not know, or a line past its end, simply has no blame.
-            self.answer = result.ok();
+            (self.source, self.answer) = result.ok().unzip();
         }
         // The same line read again keeps its answer until the new one is there.
         if self.asked != line {
-            self.answer = None;
+            (self.source, self.answer) = (None, None);
         }
         if self.job.is_some() || (self.asked == line && !self.stale) {
             return;
@@ -172,10 +187,17 @@ impl Blame {
         self.stale = false;
         self.asked.clone_from(&line);
         if let Some((workspace, path, line)) = line {
+            let before = self.source.clone().zip(self.answer.clone());
             self.job = Some(Job::start(ctx, move || {
+                // An agent changes other files all the time, and blame can take seconds.
+                let now = source(&workspace, &path)?;
+                if let Some(before) = before.filter(|(source, _)| *source == now) {
+                    return Ok(before);
+                }
                 let view = GitInspect::BlameLine { path: &path, line };
-                let out = inspect_git(Path::new(&workspace), view)?;
-                parse(&out.text).ok_or_else(|| std::io::Error::other("no blame"))
+                let out = inspect_git(&workspace, view)?;
+                let blame = parse(&out.text).ok_or_else(|| io::Error::other("no blame"))?;
+                Ok((now, blame))
             }));
         }
     }
@@ -229,6 +251,14 @@ mod tests {
         git(&["commit", "-qam", "second"])?;
         blame.again();
         assert_eq!(read(&mut blame).summary, "second");
+        // What changes elsewhere does not blame the line again.
+        blame.answer.as_mut().unwrap().summary = "kept".into();
+        std::fs::write(root.path().join("other"), "agent\n")?;
+        blame.again();
+        assert_eq!(read(&mut blame).summary, "kept");
+        std::fs::write(root.path().join("file"), "three\n")?;
+        blame.again();
+        assert!(read(&mut blame).uncommitted());
         Ok(())
     }
 
