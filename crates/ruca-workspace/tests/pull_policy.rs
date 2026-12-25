@@ -1,5 +1,12 @@
-use ruca_workspace::index::remote::{Operation, PULL_DIVERGED, transfer};
-use std::{fs, io, path::Path, process::Command};
+use ruca_workspace::index::remote::{
+    Online, Operation, PULL_DIVERGED, Target, transfer, transfer_online,
+};
+use std::{
+    fs, io,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -45,6 +52,12 @@ fn repository() -> io::Result<tempfile::TempDir> {
 
 const PULL: Operation = Operation::Pull { ff_only: true };
 
+/// The pull of the command line, and the one of the window that can be stopped.
+const PULLS: [fn(&Path) -> io::Result<Target>; 2] = [
+    |path| transfer(path, PULL, None, None),
+    |path| transfer_online(path, PULL, None, None, Some(&Online::default())),
+];
+
 #[test]
 fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -> io::Result<()> {
     let repo = repository()?;
@@ -66,8 +79,10 @@ fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -
             git(path, &["config", "pull.rebase", value]);
         }
         let before = snapshot();
-        let error = transfer(path, PULL, None, None).err().unwrap();
-        assert_eq!(error.to_string(), PULL_DIVERGED);
+        for pull in PULLS {
+            let error = pull(path).err().unwrap();
+            assert_eq!(error.to_string(), PULL_DIVERGED);
+        }
         assert_eq!(snapshot(), before);
         assert_eq!(fs::read(path.join("file"))?, checked_out);
         assert!(!path.join(".git/MERGE_HEAD").exists());
@@ -80,19 +95,68 @@ fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -
 fn a_dirty_fast_forward_reports_a_regular_failure_and_a_clean_one_advances() -> io::Result<()> {
     let repo = repository()?;
     let path = repo.path();
-    fs::write(path.join("file"), "editing\n")?;
-    let error = transfer(path, PULL, None, None).err().unwrap().to_string();
-    assert_ne!(error, PULL_DIVERGED);
-    assert!(!error.contains("file\n") && !error.contains("editing"));
-    assert_eq!(fs::read_to_string(path.join("file"))?, "editing\n");
-    // Restore the exact checkout and index stat data, including Git's
-    // configured line-ending conversion, before testing the clean pull.
-    git(path, &["restore", "--worktree", "--", "file"]);
-    assert_eq!(git(path, &["status", "--porcelain"]), "");
-    transfer(path, PULL, None, None)?;
-    assert_eq!(
-        git(path, &["rev-parse", "HEAD"]),
-        git(path, &["rev-parse", "upstream"])
-    );
+    for pull in PULLS {
+        fs::write(path.join("file"), "editing\n")?;
+        let error = pull(path).err().unwrap().to_string();
+        assert_ne!(error, PULL_DIVERGED);
+        assert!(!error.contains("file\n") && !error.contains("editing"));
+        assert_eq!(fs::read_to_string(path.join("file"))?, "editing\n");
+        // Restore the exact checkout and index stat data, including Git's
+        // configured line-ending conversion, before testing the clean pull.
+        git(path, &["restore", "--worktree", "--", "file"]);
+        assert_eq!(git(path, &["status", "--porcelain"]), "");
+        pull(path)?;
+        assert_eq!(
+            git(path, &["rev-parse", "HEAD"]),
+            git(path, &["rev-parse", "upstream"])
+        );
+        assert_eq!(git(path, &["status", "--porcelain"]), "");
+        git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_server_that_never_answers_can_be_left_and_nothing_has_changed() -> io::Result<()> {
+    let repo = repository()?;
+    let path = repo.path();
+    let address = "git@example.invalid:owner/repo.git";
+    git(path, &["remote", "add", "origin", address]);
+    git(path, &["config", "ssh.variant", "simple"]);
+    // SSH is played by a shell that is known, as a new program is looked at for long on macOS.
+    let ssh = "sh -c 'sleep 300' ssh";
+    git(path, &["config", "core.sshCommand", ssh]);
+    let refs = || git(path, &["for-each-ref"]);
+    let before = refs();
+    let push = Operation::Push {
+        force_with_lease: false,
+    };
+    for (operation, told) in [
+        (Operation::Fetch, "The fetch was stopped."),
+        (PULL, "The pull was stopped while it was fetching."),
+        (push, "The push was stopped. main on origin is as it was"),
+    ] {
+        let online = Online::default();
+        let asked = Instant::now();
+        let error = std::thread::scope(|scope| {
+            let run = || transfer_online(path, operation, Some("origin"), None, Some(&online));
+            let run = scope.spawn(run);
+            while !online.waiting() {
+                assert!(asked.elapsed() < Duration::from_secs(90));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            online.stop();
+            run.join().unwrap().err().unwrap()
+        });
+        assert!(asked.elapsed() < Duration::from_secs(120));
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(error.to_string().starts_with(told), "{error}");
+        assert!(!online.waiting());
+        assert_eq!(refs(), before);
+        assert_eq!(git(path, &["status", "--porcelain"]), "");
+        // What comes after it does not begin.
+        let next = transfer_online(path, push, Some("origin"), None, Some(&online));
+        assert_eq!(next.err().unwrap().kind(), io::ErrorKind::Interrupted);
+    }
     Ok(())
 }

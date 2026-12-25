@@ -26,7 +26,7 @@ use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope, history, numstat::Against};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
-use ruca_workspace::index::remote::{Operation, transfer};
+use ruca_workspace::index::remote::{Online, Operation, transfer_online};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
@@ -881,7 +881,12 @@ impl Review {
 }
 
 /// Runs remote operations in turn and says what each did; the first that fails stops the rest.
-fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> recovery::Outcome {
+fn remote(
+    path: &Path,
+    operations: &[Operation],
+    committed: Option<String>,
+    online: &Online,
+) -> recovery::Outcome {
     let mut said = committed.into_iter().collect::<Vec<_>>();
     for operation in operations {
         let verb = match operation {
@@ -889,9 +894,12 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
             Operation::Pull { .. } => "Pulled",
             Operation::Push { .. } => "Pushed",
         };
-        let target = transfer(path, *operation, None, None);
+        let target = transfer_online(path, *operation, None, None, Some(online));
         let target = match target {
             Ok(target) => target,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                return recovery::Outcome::Stopped(error.to_string());
+            }
             Err(error) => return recovery::Outcome::RemoteError(*operation, error.to_string()),
         };
         said.push(match target.branch {
@@ -903,7 +911,11 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
 }
 
 /// The branch to rebase onto, by name, and the commit it points at once its remote was fetched.
-fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, String)> {
+fn base_commit(
+    path: &Path,
+    pinned: Option<String>,
+    online: &Online,
+) -> io::Result<(String, String)> {
     let git = |args: &[&str]| -> Option<String> {
         let out = ruca_workspace::git_program(path)
             .arg("-C")
@@ -942,7 +954,7 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
         remotes.lines().filter(owns).max_by_key(|r| r.len())
     });
     if let Some(remote) = remote {
-        transfer(path, Operation::Fetch, Some(remote), None)?;
+        transfer_online(path, Operation::Fetch, Some(remote), None, Some(online))?;
         // The fetch drops a default branch that was renamed since the last one.
         if !chosen {
             name = automatic()?;
@@ -1461,6 +1473,7 @@ impl Review {
         );
         let resolve = target.for_action();
         let store = store.clone();
+        let online = context.online.clone();
         let message = self.actions.message.clone();
         let job = Job::start(ctx, move || {
             let path = resolve(&store)?;
@@ -1482,14 +1495,19 @@ impl Review {
                 Op::Commit => commit_staged(&path, &message),
                 Op::CommitThen(then) => {
                     let committed = commit_staged(&path, &message)?;
-                    return Ok(remote(&path, &then, Some(committed)));
+                    return Ok(remote(&path, &then, Some(committed), &online));
                 }
-                Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
+                Op::Remote(operations) => return Ok(remote(&path, &operations, None, &online)),
                 Op::ForcePush(plan, staged) => {
                     return force_push::run(&path, &plan, staged.as_deref(), &message);
                 }
                 Op::RebaseFromBase(pinned) => {
-                    let base = base_commit(&path, pinned)?;
+                    let base = match base_commit(&path, pinned, &online) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                            return Ok(recovery::Outcome::Stopped(e.to_string()));
+                        }
+                        base => base?,
+                    };
                     change_branch(&path, BranchAction::Rebase { base: &base.1 })
                         .map(|_| format!("Rebased onto {}.", base.0))
                 }
@@ -1983,6 +2001,7 @@ impl Review {
                         }
                     });
                 });
+                self.actions.stop_offer(ui);
                 ask_pull = self.pull_offer(ui, worktree, !working);
                 if let Some((name, kind)) = self.stopped {
                     // Orca's operation row: what is under way, its conflicts, and the way on.
