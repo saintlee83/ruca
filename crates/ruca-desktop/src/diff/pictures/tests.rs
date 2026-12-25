@@ -215,11 +215,14 @@ fn an_answer_for_an_older_diff_never_shows() {
         let (answer, late) = mpsc::channel();
         let (ended, end) = mpsc::channel();
         let ctx = h.ctx.clone();
-        pane(&mut h).reading = Some(Job::start(&ctx, move || {
+        let read = Job::start(&ctx, move || {
             let bytes: Vec<u8> = late.recv().unwrap();
             let _ = ended.send(());
             Ok(Arc::from(bytes))
-        }));
+        });
+        // The first read can have ended with the first frames.
+        let pane_now = pane(&mut h);
+        (pane_now.reading, pane_now.loaded) = (Some(read), None);
         h.step();
         h.get_by_label("Modified a.png: Loading preview…");
         if replaced {
