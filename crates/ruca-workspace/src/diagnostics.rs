@@ -28,6 +28,12 @@ pub struct DiskSpace {
     pub total: u64,
 }
 
+/// The space of the volume with the folder at `path`.
+pub fn disk_space_at(path: &Path) -> Option<DiskSpace> {
+    let dir = Dir::open_ambient_dir(path, cap_std::ambient_authority()).ok()?;
+    disk_space(&dir, path)
+}
+
 pub fn disk_space(dir: &Dir, path: &Path) -> Option<DiskSpace> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {

@@ -31,5 +31,14 @@ fn a_chat_left_with_an_edit_or_a_refused_message_keeps_its_queue() -> io::Result
     chat.stalled = false;
     chat.hold_queue();
     assert_eq!(waits(&app), [id]);
+
+    // The pane went on to another chat before the answer came.
+    let other = chats.create(root.path(), Provider::Codex)?;
+    let chat = app.conversations.get_mut(&id).unwrap();
+    chat.open(other);
+    assert!(waits(&app).is_empty());
+    let chat = app.conversations.get_mut(&id).unwrap();
+    chat.send_failed(&ctx, Some(id), "refused".into());
+    assert_eq!(waits(&app), [id]);
     Ok(())
 }

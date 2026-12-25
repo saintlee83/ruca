@@ -56,6 +56,7 @@ mod queue;
 mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
+mod sending;
 pub(crate) mod shell_variables;
 mod steers;
 pub(crate) mod stopped;
@@ -138,6 +139,7 @@ pub(super) struct Chat {
     prompt: String,
     pending: Option<Pending>,
     made: creation::Made,
+    stopping: Option<(Uuid, Job<()>)>,
     /// The conversation whose message was just sent, for the window to name.
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
@@ -164,6 +166,8 @@ pub(super) struct Chat {
     transcript: transcript::Transcript,
     appearance: Option<appearance::Resolved>,
     error: Option<String>,
+    /// Why a send failed, until its conversation is on screen.
+    failed: std::collections::HashMap<Option<Uuid>, String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
     automation_runs: automation_runs::AutomationRuns,
@@ -518,6 +522,7 @@ impl Default for Chat {
             prompt: String::new(),
             pending: None,
             made: Default::default(),
+            stopping: None,
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
@@ -537,6 +542,7 @@ impl Default for Chat {
             transcript: Default::default(),
             appearance: None,
             error: None,
+            failed: Default::default(),
             markdown: Default::default(),
             file_action: None,
             automation_runs: Default::default(),
@@ -878,7 +884,7 @@ impl Chat {
         }
     }
 
-    fn poll_send(&mut self) {
+    fn poll_send(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
             self.settle_workspace_queue(result.is_ok());
@@ -932,10 +938,14 @@ impl Chat {
                 }
                 Err(e) => {
                     // A rejected send keeps its draft and its current reply selection.
-                    self.stalled = sent.conversation == self.current;
-                    self.error = Some(e.to_string());
+                    self.send_failed(ctx, sent.conversation, e.to_string());
                 }
             }
+        }
+        // Also of a send that failed while another chat was on screen.
+        if let Some(error) = self.failed.remove(&self.current) {
+            self.stalled = true;
+            self.error = Some(error);
         }
     }
 
@@ -985,7 +995,8 @@ impl Chat {
             self.appearance = Some(style.clone());
         }
         self.behavior = workspace.behavior;
-        self.poll_send();
+        self.poll_send(ui.ctx());
+        self.poll_stop(ui.ctx());
         if self.current.is_none() && self.default_permission {
             self.permission = Some(self.behavior.permission.mode().to_owned());
         }
@@ -2691,11 +2702,8 @@ impl Chat {
         if exit_goal {
             self.exit_goal(sessions);
         }
-        if stop
-            && let Some(id) = self.current
-            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
-        {
-            self.error = Some(e.to_string());
+        if stop {
+            self.stop_turn(ui.ctx(), sessions);
         }
         if let Some(id) = self.current {
             self.subagents.stop_workers(ui.ctx(), sessions, id);
@@ -2869,33 +2877,40 @@ impl Chat {
                     if current.is_none() {
                         provider.executable()?;
                     }
-                    let id = match current {
-                        Some(id) => id,
-                        None => made.chat(
+                    let sent = (|| -> io::Result<_> {
+                        let id = match current {
+                            Some(id) => id,
+                            None => made.chat(
+                                &chats,
+                                &cwd,
+                                provider,
+                                model,
+                                reasoning.as_ref(),
+                                permission.as_deref(),
+                            )?,
+                        };
+                        // As the composer shows it: another window may have changed it since.
+                        if let Some(plan) = plan {
+                            chats.set_plan_mode(id, plan)?;
+                        }
+                        // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                        if let Some(goal) = goal {
+                            chats.options(id, None, Some(Some(goal)))?;
+                        }
+                        let queued = pictures::deliver(
                             &chats,
-                            &cwd,
-                            provider,
-                            model,
-                            reasoning.as_ref(),
-                            permission.as_deref(),
-                        )?,
-                    };
-                    // As the composer shows it: another window may have changed it since.
-                    if let Some(plan) = plan {
-                        chats.set_plan_mode(id, plan)?;
+                            id,
+                            prompt,
+                            images,
+                            queues,
+                            &std::env::current_exe()?,
+                        )?;
+                        Ok((id, queued))
+                    })();
+                    if sent.is_err() && current.is_none() {
+                        made.discard_unsent(&chats);
                     }
-                    // Orca's Sent as goal: the message is kept as the conversation's goal too.
-                    if let Some(goal) = goal {
-                        chats.options(id, None, Some(Some(goal)))?;
-                    }
-                    let queued = pictures::deliver(
-                        &chats,
-                        id,
-                        prompt,
-                        images,
-                        queues,
-                        &std::env::current_exe()?,
-                    )?;
+                    let (id, queued) = sent?;
                     if let (Some(queued), Some(turn)) = (queued, steer) {
                         // It stays queued if the turn cannot take it any more.
                         let _ = chats.steer(id, queued.id, queued.revision, turn);
