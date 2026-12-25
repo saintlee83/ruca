@@ -65,7 +65,7 @@ fn starting() -> io::Error {
 pub(super) fn unstarted(created: u64, failed: bool, start_wait: u64) -> &'static str {
     if failed {
         "failed"
-    } else if now().saturating_sub(created) > start_wait {
+    } else if now().abs_diff(created) > start_wait {
         "interrupted"
     } else {
         "queued"

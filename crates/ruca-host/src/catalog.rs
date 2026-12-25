@@ -10,6 +10,10 @@ use std::{
 type Fault = (&'static str, &'static str);
 const INVALID: Fault = ("invalid_params", "Invalid parameters for this method");
 const IO: Fault = ("internal_error", "Could not read the local project catalog");
+const UNSCANNED: Fault = (
+    "workspace_unavailable",
+    "Could not scan the local worktrees",
+);
 
 fn digest(input: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(&sha256::hash(input)[..24])
@@ -143,12 +147,7 @@ pub(super) fn detected(store: &Store, project: &Project) -> Result<Value, Fault>
     let in_flight = busy()?;
     let observed = store
         .listed_workspace_metadata(project, true)
-        .map_err(|_| {
-            (
-                "workspace_unavailable",
-                "Could not scan the local worktrees",
-            )
-        })?;
+        .map_err(|_| UNSCANNED)?;
     let archived: BTreeSet<_> = observed
         .iter()
         .filter(|(_, _, hidden)| *hidden)
@@ -220,11 +219,17 @@ fn reference_workspace(
     cwd: Option<&str>,
 ) -> Result<(Project, Workspace, bool), Fault> {
     let mut matches = Vec::new();
+    let mut unscanned = false;
     for p in store.list().map_err(|_| IO)? {
-        if !p.path.try_exists().map_err(|_| IO)? {
+        let rows = match p.path.try_exists() {
+            Ok(false) => continue,
+            Ok(true) => store.partition_workspaces(&p),
+            Err(e) => Err(e),
+        };
+        let Ok((active, archived)) = rows else {
+            unscanned = true;
             continue;
-        }
-        let (active, archived) = store.partition_workspaces(&p).map_err(|_| IO)?;
+        };
         for (w, hidden) in active
             .into_iter()
             .map(|w| (w, false))
@@ -246,6 +251,7 @@ fn reference_workspace(
         }
     }
     match matches.len() {
+        0 if unscanned => Err(UNSCANNED),
         0 => Err(("selector_not_found", "No matching workspace")),
         1 => Ok(matches.pop().unwrap()),
         _ => Err(("selector_ambiguous", "Multiple matching workspaces")),
@@ -452,7 +458,7 @@ pub(super) fn query(
             if repo.is_some() && worktree.is_some() {
                 return Err(INVALID);
             }
-            let project = if let Some(selector) = repo {
+            let mut project = if let Some(selector) = repo {
                 let rows = store.list().map_err(|_| IO)?;
                 let mut m = rows.into_iter().filter(|p| repo_matches(p, selector));
                 let project = m
@@ -467,8 +473,12 @@ pub(super) fn query(
             };
             let ws = worktree
                 .map(|s| {
-                    reference_workspace(store, s, p.get("cwd").and_then(Value::as_str))
-                        .map(|(_, w, _)| w.path)
+                    reference_workspace(store, s, p.get("cwd").and_then(Value::as_str)).map(
+                        |(owner, w, _)| {
+                            project = Some(owner.path);
+                            w.path
+                        },
+                    )
                 })
                 .transpose()?;
             let archived = p
@@ -485,6 +495,7 @@ pub(super) fn query(
                 })
                 .transpose()?
                 .unwrap_or(50);
+            let mut left_out = Vec::new();
             let (hits, truncated) = store
                 .find_references(
                     query,
@@ -492,7 +503,10 @@ pub(super) fn query(
                     ws.as_deref(),
                     archived,
                     limit,
-                    |_, error| error.map_or(Ok(()), Err),
+                    |broken, _| {
+                        left_out.push(json!({"repo":repo_id(broken),"name":broken.name}));
+                        Ok(())
+                    },
                 )
                 .map_err(|e| match e.kind() {
                     std::io::ErrorKind::InvalidInput => INVALID,
@@ -502,6 +516,9 @@ pub(super) fn query(
                     ),
                     _ => IO,
                 })?;
+            if project.is_some() && !left_out.is_empty() {
+                return Err(UNSCANNED);
+            }
             let mut matches = Vec::with_capacity(hits.len());
             let mut bytes = 0;
             let workers = (include_origins && hits.iter().any(|h| !h.reference.origins.is_empty()))
@@ -558,9 +575,11 @@ pub(super) fn query(
             if let Some(s) = repo {
                 scope["repo"] = json!(s);
             }
-            Ok(
-                json!({"kind":"reference_matches","query":query,"scope":scope,"truncated":truncated,"matches":matches}),
-            )
+            let mut result = json!({"kind":"reference_matches","query":query,"scope":scope,"truncated":truncated,"matches":matches});
+            if !left_out.is_empty() {
+                result["leftOut"] = json!(left_out);
+            }
+            Ok(result)
         }
         "repo.show" => {
             let selector = p

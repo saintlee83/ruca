@@ -238,7 +238,9 @@ impl Chats {
         match detail.gate.status.as_str() {
             "timeout" => {
                 tx.commit().map_err(db_err)?;
-                return Err(invalid("This gate has expired"));
+                return Err(invalid(
+                    "This gate has expired. Create a new gate to decide again",
+                ));
             }
             "pending" => {}
             _ if choice == detail.gate.resolution.as_deref() => {
@@ -275,7 +277,9 @@ impl Chats {
             params![label, chat.to_string(), turn, id.to_string(),now()],
         ).map_err(db_err)?;
         if changed != 1 {
-            return Err(invalid("This gate has expired"));
+            return Err(invalid(
+                "This gate has expired. Create a new gate to decide again",
+            ));
         }
         tx.commit().map_err(db_err)?;
         self.start_provider_turn(sid, &target.cwd, target.provider, worker)?;

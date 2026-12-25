@@ -58,7 +58,7 @@ fn name(worktree: &Path) -> io::Result<String> {
     Ok(hashed(&canonical_path(worktree)?))
 }
 
-fn hashed(path: &Path) -> String {
+pub(crate) fn hashed(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 

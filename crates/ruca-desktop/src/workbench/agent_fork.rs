@@ -212,13 +212,14 @@ impl AgentFork {
 
     fn fields(&mut self, ui: &mut egui::Ui, app: &Desktop) {
         ui.horizontal(|ui| {
-            ui.label("New branch");
+            let label = ui.label("New branch");
             ui.add(
                 egui::TextEdit::singleline(&mut self.branch)
                     .hint_text("Branch name")
                     .char_limit(128)
                     .desired_width(f32::INFINITY),
-            );
+            )
+            .labelled_by(label.id);
         });
         let target = self.destination(app).display().to_string();
         ui.add(egui::Label::new(egui::RichText::new(&target).weak()).truncate())
@@ -230,13 +231,14 @@ impl AgentFork {
             .auto_shrink([false, false])
             .max_height((ui.ctx().screen_rect().height() - footer).clamp(44., 196.))
             .show(ui, |ui| {
-                ui.add(
+                let context = ui.add(
                     egui::TextEdit::multiline(&mut self.draft)
                         .id(egui::Id::new(("fork-draft", self.origin.pane)))
                         .char_limit(128 * 1024)
                         .desired_width(f32::INFINITY)
                         .desired_rows(5),
                 );
+                controls::name(&context, "Context for the agent");
             });
     }
 
