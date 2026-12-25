@@ -545,7 +545,11 @@ impl Chats {
         if self.scheduler_status()?.is_none() {
             events.extend(self.dispatch_pending_events(worker)?);
         }
-        closed?;
+        match closed {
+            // The caller goes on with what this pass began, such as a precheck.
+            Err(e) if !events.is_empty() => eprintln!("ruca-session scheduler: {e}"),
+            closed => closed?,
+        }
         Ok(events)
     }
 

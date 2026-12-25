@@ -520,11 +520,15 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
         .unwrap()
     };
     assert_eq!(pending(), 1);
-    // The one that cannot be read is told once, and holds nothing else back.
-    let error = close().unwrap_err().to_string();
-    assert!(error.contains("not a database"), "{error}");
+    // The one that cannot be read holds nothing else back, nor hides what this pass began.
+    assert_eq!(f.chats.dispatch_due(&f.root)?.len(), 1);
     assert_eq!(pending(), 0);
     wait("the older one closes", || f.state(closed) == State::Stopped);
+    // Where nothing began it is told, once.
+    let again = "UPDATE schedule_terminal_runs SET closed=0 WHERE session=?";
+    f.db.execute(again, [gone.to_string()]).unwrap();
+    let error = close().unwrap_err().to_string();
+    assert!(error.contains("not a database"), "{error}");
     close()?;
     // Time for one that was stopped by mistake to end.
     std::thread::sleep(Duration::from_secs(1));
