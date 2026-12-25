@@ -918,7 +918,8 @@ struct Desktop {
     app_menu: app_menu::AppMenu,
     activity: right_sidebar::Activity,
     review: review::Review,
-    pull_writing: pulls::Writing,
+    /// What the Source Control agent of this window has at work.
+    agent_runs: std::sync::Arc<review::Runs>,
     /// The task lists for the workspace last shown in Tasks.
     tasks: issues::Tasks,
     project_tasks: issues::scope::Scope,
@@ -1294,7 +1295,7 @@ impl Desktop {
                 review.comparisons = comparisons;
                 review
             },
-            pull_writing: Default::default(),
+            agent_runs: Default::default(),
             find: None,
             quick_open: None,
             search: search::Search::default(),
@@ -3819,7 +3820,7 @@ impl Desktop {
         self.review.staged_first = self.settings.staged_first;
         self.review.commit_agent = self.commit_agent();
         let agent = self.review.commit_agent.clone();
-        self.pull_writing.begin_frame(ctx, agent, &self.settings);
+        pulls::Writing::begin_frame(ctx, agent, &self.settings);
         let s = &self.settings;
         let [r, g, b] = s.sidebar_tint;
         theme::set_sidebar_tint(
@@ -3989,7 +3990,7 @@ impl eframe::App for Desktop {
         self.poll_formatting(format::LIMIT);
         self.finish_automation_starts();
         self.finish_tidy_ups();
-        self.pull_writing.finish();
+        self.agent_runs.finish();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();

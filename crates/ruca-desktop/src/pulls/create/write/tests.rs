@@ -6,7 +6,12 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const GENERATE: &str = "Generate title and description";
 const TEMPLATE: &str = "## What\n\n- [ ] Tested\n";
@@ -63,6 +68,7 @@ fn stand_in(dir: &Path) -> CommitAgent {
         program,
         model: None,
         command: None,
+        runs: Default::default(),
     }
 }
 
@@ -73,7 +79,7 @@ struct Forms {
 
 struct Window {
     ui: Harness<'static, Forms>,
-    writing: Writing,
+    runs: Arc<review::Runs>,
     root: tempfile::TempDir,
 }
 
@@ -81,10 +87,8 @@ impl Window {
     /// The form over a repository with these files on `main`, and one more repository's.
     fn new(files: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let writing = Writing {
-            agent: Some(stand_in(root.path())),
-            ..Default::default()
-        };
+        let agent = stand_in(root.path());
+        let runs = agent.runs.clone();
         let list = ["one", "two"].map(|name| {
             let repo = root.path().join(name);
             repository(&repo, files);
@@ -101,8 +105,12 @@ impl Window {
                     shown: 0,
                 },
             );
+        let writing = Writing {
+            agent: Some(agent),
+            ..Default::default()
+        };
         writing.lend(&ui.ctx);
-        let mut window = Self { ui, writing, root };
+        let mut window = Self { ui, runs, root };
         for shown in [1, 0] {
             window.ui.state_mut().shown = shown;
             window.ui.run_steps(2);
@@ -264,12 +272,12 @@ fn a_run_ends_with_its_processes_when_stopped_closed_or_at_exit() {
     assert_eq!(before, ("Count to two".into(), String::new()));
     let ways: [fn(&mut Window); 4] = [
         |w| w.press("Stop writing"),
-        |w| w.writing.finish(),
         |w| w.press("Cancel"),
-        |w| w.ui.state_mut().list.clear(),
+        |w| w.ui.state_mut().list[0] = Pulls::unloaded_tasks(&w.file("one")),
+        |w| w.runs.finish(),
     ];
     for (at, end) in ways.into_iter().enumerate() {
-        if at == 3 {
+        if at > 1 {
             w.press("New pull request");
             w.wait("Open as a draft");
         }
@@ -282,11 +290,17 @@ fn a_run_ends_with_its_processes_when_stopped_closed_or_at_exit() {
             assert!(Instant::now() < deadline, "way {at} left {pids:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
-        if at < 2 {
+        if at % 3 == 0 {
             w.until(|w| w.ui.query_by_label("Stop writing").is_none());
             assert_eq!(w.text(), before);
         }
+        w.ui.run_steps(2);
     }
+    // The app is about to exit, so no other agent starts.
+    fs::remove_file(w.file("pids")).unwrap();
+    w.press(GENERATE);
+    w.until(|w| w.ui.query_by_label("Stop writing").is_none());
+    assert!(!w.file("pids").exists());
     let prompt = fs::read_to_string(w.file("prompt")).unwrap();
     assert!(prompt.contains("start with `## Problem`"));
     assert!(prompt.contains("Current description: (empty)"));
@@ -419,12 +433,13 @@ fn the_window_lends_its_agent_and_defaults_and_ends_the_runs_at_exit() -> io::Re
     (app.settings.pull_as_draft, app.settings.open_created_pull) = (true, true);
     h.run_steps(2);
     let writing = Writing::of(&h.ctx);
-    assert_eq!(writing.agent.clone().unwrap().program, agent.program);
+    let lent = writing.agent.unwrap();
+    assert_eq!(lent.program, agent.program);
     assert!(writing.as_draft && writing.open);
     let repo = root.path().join("offered");
     repository(&repo, &[]);
     let request = Request {
-        agent,
+        agent: lent,
         path: repo,
         base: "main".into(),
         head: "feature".into(),
@@ -432,7 +447,7 @@ fn the_window_lends_its_agent_and_defaults_and_ends_the_runs_at_exit() -> io::Re
         title: String::new(),
         body: String::new(),
     };
-    let _run = writing.run(&h.ctx, request);
+    let _run = Run::start(&h.ctx, request);
     let pids = root.path().join("pids");
     let deadline = Instant::now() + Duration::from_secs(90);
     while !pids.exists() {

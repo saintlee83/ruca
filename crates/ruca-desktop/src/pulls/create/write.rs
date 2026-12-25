@@ -20,10 +20,9 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError, Weak,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 /// What the window lends every form for a new pull request, wherever it is shown.
@@ -33,60 +32,29 @@ pub(crate) struct Writing {
     pub(in crate::pulls) as_draft: bool,
     /// Orca's Open hosted review after creation.
     pub(super) open: bool,
-    /// One for each agent that has not ended, held by its worker. Set, it ends the agent.
-    pub(super) runs: Arc<Mutex<Vec<Weak<AtomicBool>>>>,
 }
 
 impl Writing {
     pub(crate) fn begin_frame(
-        &mut self,
         ctx: &egui::Context,
         agent: Option<CommitAgent>,
         settings: &Settings,
     ) {
-        self.agent = agent;
-        self.as_draft = settings.pull_as_draft;
-        self.open = settings.open_created_pull;
-        self.lend(ctx);
+        let writing = Self {
+            agent,
+            as_draft: settings.pull_as_draft,
+            open: settings.open_created_pull,
+        };
+        writing.lend(ctx);
     }
 
-    pub(super) fn lend(&self, ctx: &egui::Context) {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("pull-writing"), self.clone()));
+    pub(super) fn lend(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("pull-writing"), self));
     }
 
     pub(in crate::pulls) fn of(ctx: &egui::Context) -> Self {
         ctx.data(|data| data.get_temp(egui::Id::new("pull-writing")))
             .unwrap_or_default()
-    }
-
-    fn run(&self, ctx: &egui::Context, request: Request) -> Run {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::downgrade(&stop);
-        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        runs.retain(|run| run.strong_count() > 0);
-        runs.push(stopped.clone());
-        Run {
-            agent: request.agent.id,
-            job: Job::start(ctx, move || request.write(&stop)),
-            stop: stopped,
-        }
-    }
-
-    /// Ends the agents still at work, as the app is about to exit.
-    pub(crate) fn finish(&self) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-            let live: Vec<_> = runs.iter().filter_map(Weak::upgrade).collect();
-            drop(runs);
-            if live.is_empty() || Instant::now() >= deadline {
-                return;
-            }
-            for stop in live {
-                stop.store(true, Ordering::Relaxed);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -94,14 +62,24 @@ impl Writing {
 struct Run {
     agent: &'static str,
     job: Job<Written>,
-    stop: Weak<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Run {
+    fn start(ctx: &egui::Context, request: Request) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        Self {
+            agent: request.agent.id,
+            job: Job::start(ctx, move || request.write(&stopped)),
+            stop,
+        }
+    }
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.upgrade() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -378,7 +356,7 @@ impl Draft {
                     title: self.title.clone(),
                     body: self.body.clone(),
                 };
-                self.writer.run = Some(writing.run(ui.ctx(), request));
+                self.writer.run = Some(Run::start(ui.ctx(), request));
                 ui.ctx().request_repaint();
             }
             if running {

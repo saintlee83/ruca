@@ -107,7 +107,7 @@ impl Desktop {
             row(
                 ui,
                 "Source Control agent",
-                "Writes commit messages, pull request titles and descriptions, and chat names. Claude and Codex can, or a command of your own.",
+                "Writes commit messages, pull request titles and descriptions, and chat names, and tidies bot memory. Claude and Codex can, or a command of your own.",
                 |ui| {
                     let chosen = &mut self.settings.source_control_agent;
                     let shown = match chosen.as_str() {
@@ -138,7 +138,7 @@ impl Desktop {
             row(
                 ui,
                 "Custom command",
-                "Runs when the Source Control agent is Custom command: in the workspace folder, without a shell. Use {prompt} to pass input as an argument or omit it to use stdin.",
+                "Runs when the Source Control agent is Custom command: in the workspace folder, without a shell, and only after something you do. The nightly memory upkeep never runs it. Use {prompt} to pass input as an argument or omit it to use stdin.",
                 |ui| {
                     named(
                         ui.add(

@@ -67,7 +67,7 @@ pub(super) fn plan(line: &str, prompt: String) -> io::Result<(Command, String)> 
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("The custom command’s program {name} was not found. Use the name of a program on your PATH, or its full path."),
+                format!("The custom command’s program {name} was not found or can’t be run. Use the name of a program on your PATH, or its full path."),
             )
         })?;
     let mut command = super::program(&program);
@@ -182,6 +182,22 @@ mod tests {
             failed,
             "custom command could not write a message: exit status: 1"
         );
+        // Claude is given no tools for one either.
+        let claude = root.path().join("claude");
+        fs::write(&claude, "#!/bin/sh\ncat >/dev/null\necho \"$*\"\n")?;
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755))?;
+        let agent = super::super::CommitAgent {
+            id: "claude",
+            program: claude,
+            model: None,
+            command: None,
+            runs: Default::default(),
+        };
+        let said = super::super::write_message(&repo, &agent)?;
+        assert!(
+            said.ends_with("--tools  --permission-mode dontAsk"),
+            "{said}"
+        );
         // More than any system takes as arguments. On standard input it is no problem.
         let (long, stop) = (
             "x".repeat(8 << 20),
@@ -195,6 +211,66 @@ mod tests {
         let error = run("echo {prompt}").unwrap_err().to_string();
         assert!(error.contains("Leave {prompt} out"), "{error}");
         assert_eq!(run("wc -c")?.trim(), (8 << 20).to_string());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ends_with_what_it_started_at_too_much_output_and_with_the_app() -> io::Result<()> {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir()?;
+        let agent = |line: &str| super::super::CommitAgent {
+            id: NAME,
+            program: Default::default(),
+            model: None,
+            command: Some(line.to_owned()),
+            runs: Default::default(),
+        };
+        let run = |agent: &super::super::CommitAgent| {
+            super::super::run_headless(dir.path(), agent, &[], "P".into(), "a message")
+        };
+        let alive = |pid: &str| {
+            // SAFETY: signal 0 only asks whether the process exists.
+            unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 }
+        };
+        // Its child would keep the output open for minutes.
+        let begun = Instant::now();
+        let said = run(&agent("sh -c 'sleep 300 & echo $!'"))?;
+        while alive(&said) {
+            assert!(begun.elapsed() < Duration::from_secs(90));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // One that left the group is not found, but nobody waits for it either.
+        if cfg!(target_os = "linux") {
+            let said = run(&agent("sh -c 'setsid sleep 300 & echo $!; sleep 1'"))?;
+            assert!(begun.elapsed() < Duration::from_secs(90) && alive(&said));
+            // SAFETY: the process was started above.
+            unsafe { libc::kill(said.trim().parse().unwrap(), libc::SIGKILL) };
+        }
+        let error = run(&agent("yes")).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "custom command wrote far more than a message, so it was stopped."
+        );
+
+        let agent = agent("sh -c 'echo $$ >new; mv new pid; sleep 300'");
+        let pid = dir.path().join("pid");
+        std::thread::scope(|scope| {
+            let ended = scope.spawn(|| run(&agent));
+            while !pid.exists() {
+                assert!(begun.elapsed() < Duration::from_secs(90));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            agent.runs.finish();
+            assert!(!alive(&fs::read_to_string(&pid).unwrap()));
+            let error = ended.join().unwrap().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        });
+        fs::remove_file(&pid)?;
+        assert!(run(&agent).is_err() && !pid.exists());
         Ok(())
     }
 }

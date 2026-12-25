@@ -612,7 +612,12 @@ impl Pulls {
         split: bool,
         links: Option<&mut crate::issues::workspaces::Links>,
     ) -> Option<String> {
-        self.shown = ui.ctx().cumulative_pass_nr();
+        let pass = ui.ctx().cumulative_pass_nr();
+        // Its page stays closed if the pull request was created while something else was shown.
+        if pass.saturating_sub(self.shown) > 1 {
+            self.browse = None;
+        }
+        self.shown = pass;
         let page = self.contents(ui, split, links);
         self.browse.take().or(page)
     }

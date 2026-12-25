@@ -154,6 +154,7 @@ fn codex_tidies_up_outside_the_bot_s_repository() -> io::Result<()> {
         program,
         model: None,
         command: None,
+        runs: Default::default(),
     };
     let store = &h.state().sessions;
     // It answered nothing, so there is nothing to propose.
@@ -223,6 +224,9 @@ fn a_run_ends_with_its_processes_when_canceled_left_or_at_exit() -> io::Result<(
             h.state_mut().page = Page::Settings;
             h.run_steps(3);
         }
+        // No agent starts once the app has said that it exits.
+        h.state_mut().agent_runs = Default::default();
+        h.run_steps(1);
         click(&mut h, "Tidy up");
         until(&mut h, |_| pids.exists());
         let started = fs::read_to_string(&pids)?;

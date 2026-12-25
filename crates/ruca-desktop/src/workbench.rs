@@ -3880,6 +3880,7 @@ impl Desktop {
                 program: PathBuf::new(),
                 model: None,
                 command: Some(self.settings.source_control_command.clone()),
+                runs: self.agent_runs.clone(),
             });
         }
         let able = |id: &str| crate::review::headless_args(id, None).is_some();
@@ -3906,6 +3907,7 @@ impl Desktop {
             program,
             model: (!model.is_empty()).then(|| model.to_owned()),
             command: None,
+            runs: self.agent_runs.clone(),
         })
     }
 

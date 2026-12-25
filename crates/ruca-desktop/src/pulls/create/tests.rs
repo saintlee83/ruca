@@ -687,3 +687,32 @@ fn the_reason_nothing_can_be_created_is_not_replaced_by_the_list() {
     h.get_by_label_contains("Commit a change first.");
     assert!(h.state().pending.is_none());
 }
+
+#[test]
+fn a_page_made_for_a_form_that_just_left_the_view_never_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut window = Harness::new_ui_state(
+        |ui, (pulls, shown, page): &mut (Pulls, bool, Option<String>)| {
+            if *shown {
+                *page = pulls.show(ui, false, None).or(page.take());
+            }
+        },
+        (Pulls::unloaded_tasks(dir.path()), true, None),
+    );
+    let open = write::Writing {
+        open: true,
+        ..Default::default()
+    };
+    open.lend(&window.ctx);
+    let ctx = window.ctx.clone();
+    for left in [true, false] {
+        window.state_mut().1 = true;
+        window.run_steps(2);
+        window.state_mut().0.created("acme/app", 7, &ctx);
+        window.state_mut().1 = !left;
+        window.run_steps(1);
+        window.state_mut().1 = true;
+        window.run_steps(2);
+        assert_eq!(window.state().2.is_none(), left);
+    }
+}

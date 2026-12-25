@@ -83,8 +83,10 @@ impl Desktop {
         if self.bot_list.nightly.run.is_some() {
             return;
         }
-        // Without an agent the night stays owed.
-        let Some(agent) = self.commit_agent() else {
+        // Without an agent the night stays owed. Nobody watches at night, and Ruca can't limit
+        // what a custom command does.
+        let agent = self.commit_agent();
+        let Some(agent) = agent.filter(|agent| agent.command.is_none()) else {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -179,11 +181,10 @@ impl Upkeep {
         }
         ui.weak("Merges, rewords or forgets facts and saves that without asking. You can undo a whole run here.");
         ui.weak(match agent {
+            Some(agent) if agent.command.is_some() => "It does not run while the Source Control agent is a custom command, because Ruca can’t limit what that does. Choose Claude or Codex in Settings → Git & Source Control.".to_owned(),
             Some(agent) => format!(
-                "Each night after 3 AM when there are new facts, or once Ruca and this computer are on again. Starts {}, the Source Control agent,{} sends it these facts and spends its tokens.",
-                agent.id,
-                // What a command of the user's own can do is not known here.
-                if agent.command.is_some() { "" } else { " without tools," }
+                "Each night after 3 AM when there are new facts, or once Ruca and this computer are on again. Starts {}, the Source Control agent, without tools, sends it these facts and spends its tokens.",
+                agent.id
             ),
             None => "It needs an agent: install Claude or Codex, or choose the Source Control agent in Settings.".to_owned(),
         });

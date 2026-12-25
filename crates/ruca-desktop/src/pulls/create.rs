@@ -81,10 +81,9 @@ impl Pulls {
     }
 
     /// Goes on to a pull request just created, and to its page in the browser too if that is
-    /// wanted and the form is still in view.
+    /// wanted.
     pub(super) fn created(&mut self, repo: &str, number: u64, ctx: &egui::Context) {
-        let in_view = ctx.cumulative_pass_nr().saturating_sub(self.shown) <= 1;
-        if in_view && !repo.is_empty() && number != 0 && Writing::of(ctx).open {
+        if !repo.is_empty() && number != 0 && Writing::of(ctx).open {
             self.browse = Some(format!("https://github.com/{repo}/pull/{number}"));
         }
         self.draft = None;
