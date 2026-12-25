@@ -5,7 +5,7 @@
 //! of its state is written here by the session's own worker, see [`crate::agent_run`], so no
 //! window has to be open. Whoever reads a run also settles one whose terminal has ended.
 use super::*;
-use crate::{agent_report, agent_run::Offer};
+use crate::{agent_report, agent_run::Offer, capacity};
 use std::collections::HashSet;
 
 /// Orca's limits: for an agent to start on its prompt, and for word that it is done.
@@ -32,6 +32,8 @@ const BUSY: &str =
 const NOT_STARTED: &str = "The agent has not started on the prompt. It may wait for you to sign in or to trust the folder.";
 const NEVER_HEARD: &str = "Ruca heard nothing from the agent within 6 hours, and nobody opened its terminal, so Ruca closed it.";
 
+const CLOSED: &str =
+    "Ruca closed while this run waited for room under the terminal limit. Run it again.";
 const UNSENT: &str = "Ruca ended before the prompt reached the terminal.";
 
 /// An earlier Ruca ignores the choice and runs these automations in a chat, as it always did.
@@ -410,8 +412,13 @@ impl Chats {
                 Ok(())
             }
             Err(e) => {
-                self.record_terminal(&run.to_string(), "failed", Some(&e.to_string()))?;
-                Err(io::Error::other(e))
+                let (state, why) = if self.store.is_closing() && capacity::full(&e) {
+                    ("interrupted", CLOSED.to_owned())
+                } else {
+                    ("failed", e.to_string())
+                };
+                self.record_terminal(&run.to_string(), state, Some(&why))?;
+                Err(io::Error::other(why))
             }
         }
     }
@@ -660,7 +667,20 @@ impl crate::Store {
             }
         }
         // One that takes longer leaves no room, and the start says so.
-        Ok(stopped.iter().all(|s| s.wait_stopped(deadline).is_ok()))
+        Ok(stopped.iter().all(|s| self.stops_by(s, deadline)))
+    }
+
+    /// Waits until the session has ended, but no longer than until Ruca closes.
+    fn stops_by(&self, session: &crate::Session, deadline: std::time::Instant) -> bool {
+        while !self.is_closing() {
+            let look = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let look = look.min(deadline);
+            match session.wait_stopped(look) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && look < deadline => {}
+                ended => return ended.is_ok(),
+            }
+        }
+        false
     }
 }
 

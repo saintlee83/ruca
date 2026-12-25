@@ -27,6 +27,7 @@ const PROMPT: &str = "- Audit \"it\" $(touch made) `touch made`; it's fine\n두 
 /// something that takes no paste. What is typed lands in `typed-SESSION`.
 const CLAUDE: &str = r#"#!/bin/sh
 echo started >>"$TEST_ROOT/starts"
+echo "$PPID" >"$TEST_ROOT/worker-$RUCA_TERMINAL_HANDLE"
 for arg in "$@"; do printf '%s\0' "$arg"; done >"$TEST_ROOT/args"
 say=$TEST_ROOT/say-$RUCA_TERMINAL_HANDLE
 stty raw -echo
@@ -683,6 +684,56 @@ fn a_full_terminal_limit_closes_only_the_finished_terminals_it_needs() -> io::Re
     // The user's own start is refused like a run's.
     assert!(f.store.start(&f.project, &argv, worker).is_err());
     Ok(())
+}
+
+/// The worker of a session, which does nothing until this is dropped.
+struct Stuck(i32);
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        // SAFETY: the test's own worker, which has not been waited for.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+#[test]
+fn a_run_that_waits_for_room_gives_up_when_its_scheduler_is_closed() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, terminal())?;
+    let left = f.finished(&job);
+    f.store.capacity(Some(Some(1)))?;
+    let worker = fs::read_to_string(f.root.join(format!("worker-{left}")))?;
+    let stuck = Stuck(worker.trim().parse().unwrap());
+    assert!(stuck.0 > 1);
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(stuck.0, libc::SIGSTOP) }, 0);
+    f.make_due(&job);
+    let mut scheduler = f.scheduler().spawn()?;
+    let stop = || {
+        let session = f
+            .root
+            .join(format!("profile/sessions/{left}/session.sqlite3"));
+        let db = rusqlite::Connection::open(session).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.query_row("SELECT stop FROM session", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    };
+    wait("the finished terminal is asked to end", stop);
+    let closed = Instant::now();
+    // SAFETY: the test's own child, which has not been waited for.
+    unsafe { libc::kill(scheduler.id() as i32, libc::SIGTERM) };
+    scheduler.wait()?;
+    // Without the signal it would have waited for 10 seconds.
+    assert!(closed.elapsed() < Duration::from_secs(8));
+    let run = f.latest(&job);
+    assert_eq!(run.state, "interrupted");
+    assert!(run.error.unwrap().contains("waited for room"));
+    // Nor does it look like a crash.
+    assert_eq!(f.chats.scheduler_status()?, None);
+    drop(stuck);
+    f.store
+        .open(left)?
+        .wait_stopped(Instant::now() + Duration::from_secs(20))
 }
 
 #[test]

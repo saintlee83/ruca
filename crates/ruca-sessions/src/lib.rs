@@ -30,7 +30,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -232,6 +235,7 @@ pub struct Store {
     root: PathBuf,
     /// Sessions that exited or were stopped, as listed: nothing in that record changes any more.
     ended: Arc<Mutex<HashMap<Uuid, Placed>>>,
+    closing: Arc<AtomicBool>,
 }
 struct WorkerProcess {
     pid: u32,
@@ -371,7 +375,17 @@ impl Store {
         Ok(Self {
             root,
             ended: Default::default(),
+            closing: Default::default(),
         })
+    }
+    /// To set when this process is about to end, for this store and its copies: no further
+    /// automation starts, and one that waits for room under the terminal limit gives up. Ending
+    /// it there would look like a crash and pause every automation.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
+    }
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
     }
     pub fn open(&self, id: Uuid) -> io::Result<Session> {
         let directory = self.root.join(id.to_string());
@@ -542,9 +556,7 @@ impl Store {
     ) -> io::Result<Session> {
         loop {
             match self.start_once(id, cwd, argv, worker_exe, purpose, launch) {
-                Err(e)
-                    if e.get_ref().is_some_and(|e| e.is::<capacity::Full>())
-                        && self.make_room().unwrap_or(false) => {}
+                Err(e) if capacity::full(&e) && self.make_room().unwrap_or(false) => {}
                 done => return done,
             }
         }
