@@ -1,6 +1,6 @@
 //! What the source editor's keys do beyond a plain text field, as in Orca: Enter keeps the
-//! indentation, Tab moves whole lines in and out, Cmd+/ comments them, and brackets and quotes
-//! close themselves.
+//! indentation, brackets and quotes close themselves, and the lines of a selection are moved,
+//! indented, commented, duplicated and deleted.
 //!
 //! They are taken from the input before egui's field is drawn, and each is one step of the
 //! field's own undo. Everything else is left to egui: pasted text, and all that an input
@@ -26,6 +26,11 @@ enum Aid {
     /// A bracket or a quote.
     Type(char),
     Backspace,
+    /// The lines go up, or down.
+    Move(bool),
+    /// The caret stays in the upper copy, or goes to the lower one.
+    Duplicate(bool),
+    Delete,
 }
 
 /// What has become of a key.
@@ -62,6 +67,15 @@ impl Aid {
             Key::Backspace if modifiers.is_none() => Self::Backspace,
             // Shift is part of typing `/` on many keyboards.
             Key::Slash if modifiers.command && !modifiers.alt => Self::Comment,
+            Key::ArrowUp | Key::ArrowDown if modifiers.alt && !command => {
+                let up = *key == Key::ArrowUp;
+                if modifiers.shift {
+                    Self::Duplicate(up)
+                } else {
+                    Self::Move(up)
+                }
+            }
+            Key::K if modifiers.command && modifiers.shift && !modifiers.alt => Self::Delete,
             _ => return None,
         })
     }
@@ -260,6 +274,9 @@ impl Aid {
             Self::Indent => indent(text, select, Step::of(text, &language)),
             Self::Outdent => outdent(text, select, Step::of(text, &language)),
             Self::Comment => comment(text, select, &language),
+            Self::Move(up) => move_lines(text, select, up),
+            Self::Duplicate(up) => duplicate_lines(text, select, up),
+            Self::Delete => delete_lines(text, select, head),
             Self::Type(c) if select.is_empty() => {
                 let (at, caret) = (select.start, before.primary.index);
                 let behind = text[at..].chars().count();
@@ -309,9 +326,8 @@ impl Aid {
                 }
             }
         };
-        if text[edit.range.clone()] == edit.with {
-            return Done::Nothing;
-        }
+        // Two equal lines change places, too, and the caret goes along.
+        let same = text[edit.range.clone()] == edit.with;
         let old = (before, text.clone());
         text.replace_range(edit.range, &edit.with);
         let [start, end] =
@@ -324,17 +340,21 @@ impl Aid {
         if self == Self::Enter {
             state.blank = Some(end.index);
         }
-        let new = (after, text.clone());
         let mut field = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let mut undo = field.undoer();
-        undo.add_undo(&old);
-        // Fed first, it forgets what could be done again.
-        undo.feed_state(ui.input(|i| i.time), &new);
-        undo.add_undo(&new);
-        field.set_undoer(undo);
         field.cursor.set_char_range(Some(after));
+        if !same {
+            let new = (after, text.clone());
+            // shortcut: copies up to a hundred texts, 6 ms at 1 MB and 40 ms at 4 MB. Keep the
+            // changes only once larger files can be edited.
+            let mut undo = field.undoer();
+            undo.add_undo(&old);
+            // Fed first, it forgets what could be done again.
+            undo.feed_state(ui.input(|i| i.time), &new);
+            undo.add_undo(&new);
+            field.set_undoer(undo);
+        }
         field.store(ui.ctx(), id);
-        Done::Edited
+        if same { Done::Nothing } else { Done::Edited }
     }
 }
 
@@ -728,4 +748,86 @@ fn surround(text: &str, select: Range<usize>, c: char, language: &Language) -> O
         (select.end..select.end, close.into()),
     ]);
     Some(changes.select(text, select.start + 1..select.end + 1))
+}
+
+/// Where the line after the one that ends at `end` begins.
+fn next_line(text: &str, end: usize) -> Option<usize> {
+    text[end..].find('\n').map(|newline| end + newline + 1)
+}
+
+fn line_at(text: &str, at: usize) -> Range<usize> {
+    lines(text, &(at..at)).remove(0)
+}
+
+fn move_lines(text: &str, select: Range<usize>, up: bool) -> Edit {
+    let lines = lines(text, &select);
+    let (start, end) = (lines[0].start, lines[lines.len() - 1].end);
+    // The line break in between stays there, so that the last line of a file still has none.
+    let (upper, lower) = if up && start > 0 {
+        (line_at(text, start - 1), start..end)
+    } else if let Some(next) = next_line(text, end).filter(|_| !up) {
+        (start..end, line_at(text, next))
+    } else {
+        return Changes(vec![]).select(text, select);
+    };
+    let between = upper.end..lower.start;
+    let range = upper.start..lower.end;
+    let (to, after) = if up {
+        (range.start, between.len())
+    } else {
+        let below = next_line(text, lower.end).map_or(0, |next| next - lower.end);
+        (range.end - (end - start), below)
+    };
+    let with = [lower, between, upper].map(|part| &text[part]).concat();
+    // A selection up to the beginning of the next line still ends there.
+    let moved = |at: usize| (to + at - start).min(to + end - start + after);
+    Edit {
+        select: moved(select.start)..moved(select.end),
+        range,
+        with,
+    }
+}
+
+fn duplicate_lines(text: &str, select: Range<usize>, up: bool) -> Edit {
+    let lines = lines(text, &select);
+    let (start, end) = (lines[0].start, lines[lines.len() - 1].end);
+    let with = match next_line(text, end) {
+        Some(next) => text[start..next].to_owned(),
+        None => text[start..end].to_owned() + newline(text, start),
+    };
+    let by = if up { 0 } else { with.len() };
+    Edit {
+        range: start..start,
+        with,
+        select: select.start + by..select.end + by,
+    }
+}
+
+fn delete_lines(text: &str, select: Range<usize>, head: usize) -> Edit {
+    let lines = lines(text, &select);
+    let (start, end) = (lines[0].start, lines[lines.len() - 1].end);
+    let column = text[line_start(text, head)..head].chars().count();
+    let (range, line) = match next_line(text, end) {
+        Some(next) => (start..next, line_at(text, next)),
+        // The line break before the last line goes with it.
+        None if start > 0 => {
+            let above = line_at(text, start - 1);
+            (above.end..end, above)
+        }
+        None => (start..end, end..end),
+    };
+    let mut chars = text[line.clone()].char_indices();
+    let at = chars
+        .nth(column)
+        .map_or(line.end, |(at, _)| line.start + at);
+    let at = if at >= range.end {
+        at - range.len()
+    } else {
+        at
+    };
+    Edit {
+        range,
+        with: String::new(),
+        select: at..at,
+    }
 }

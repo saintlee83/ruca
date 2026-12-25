@@ -12,6 +12,11 @@ const ENTER: Press = (NONE, Key::Enter);
 const TAB: Press = (NONE, Key::Tab);
 const OUTDENT: Press = (SHIFT, Key::Tab);
 const COMMENT: Press = (COMMAND, Key::Slash);
+const UP: Press = (Modifiers::ALT, Key::ArrowUp);
+const DOWN: Press = (Modifiers::ALT, Key::ArrowDown);
+const DUPLICATE_UP: Press = (Modifiers::ALT.plus(SHIFT), Key::ArrowUp);
+const DUPLICATE_DOWN: Press = (Modifiers::ALT.plus(SHIFT), Key::ArrowDown);
+const DELETE: Press = (COMMAND.plus(SHIFT), Key::K);
 const UNDO: Press = (COMMAND, Key::Z);
 const REDO: Press = (COMMAND.plus(SHIFT), Key::Z);
 
@@ -294,6 +299,41 @@ fn the_comment_key_uses_what_the_language_has() -> io::Result<()> {
     table("note.txt", &[(COMMENT, "^a|", "^a|")])
 }
 
+#[test]
+fn lines_are_moved_duplicated_and_deleted() -> io::Result<()> {
+    table(
+        "code.rs",
+        &[
+            (UP, "a\n  b|\nc", "  b|\na\nc"),
+            (UP, "a|\nb", "a|\nb"),
+            (DOWN, "a|\nb", "b\na|"),
+            (DOWN, "a\nb|", "a\nb|"),
+            (DOWN, "a|\n", "\na|"),
+            (DOWN, "a|\na\n", "a\na|\n"),
+            (DOWN, "^a\nb\n|c\nd", "c\n^a\nb\n|d"),
+            (DOWN, "^a\n|b", "b\n^a|"),
+            (UP, "a\n|한\n글\n^c", "|한\n글\n^a\nc"),
+            (UP, "a\r\nb|", "b|\r\na"),
+            (DOWN, "a|\r\nb\nc", "b\r\na|\nc"),
+            (DUPLICATE_DOWN, "a\nb|c\nd", "a\nbc\nb|c\nd"),
+            (DUPLICATE_UP, "a\nb|c\nd", "a\nb|c\nbc\nd"),
+            (DUPLICATE_DOWN, "b|", "b\nb|"),
+            (DUPLICATE_DOWN, "x\r\ny|", "x\r\ny\r\ny|"),
+            (DUPLICATE_DOWN, "^a\n|b", "a\n^a\n|b"),
+            (DUPLICATE_UP, "^a\n|b", "^a\n|a\nb"),
+            (DUPLICATE_DOWN, "|", "\n|"),
+            (DELETE, "a\nb|c\nde\n", "a\nd|e\n"),
+            (DELETE, "a\nb|", "a|"),
+            (DELETE, "a\r\nb|", "a|"),
+            (DELETE, "a\n|", "|a"),
+            (DELETE, "^a\nb\n|c", "|c"),
+            (DELETE, "a\n한^글\nb|c\nx한\nd", "a\nx|한\nd"),
+            (DELETE, "a|", "|"),
+            (DELETE, "|", "|"),
+        ],
+    )
+}
+
 /// Types into a file of that name. `<` is Backspace.
 #[track_caller]
 fn typed(name: &str, cases: &[(&str, &str, &str)]) -> io::Result<()> {
@@ -528,7 +568,8 @@ fn only_an_editable_file_with_the_keyboard_takes_the_keys() -> io::Result<()> {
         explorer.documents[1].read_only = read_only;
     };
     document(&mut h, true);
-    for keys in [ENTER, TAB, OUTDENT, COMMENT] {
+    let lines = [UP, DOWN, DUPLICATE_UP, DUPLICATE_DOWN, DELETE];
+    for keys in [ENTER, TAB, OUTDENT, COMMENT].into_iter().chain(lines) {
         press(&mut h, keys);
         assert_eq!(texts(&h)[1], "a {\nb");
     }
@@ -599,6 +640,27 @@ fn an_edit_of_many_lines_is_shown_saved_and_moves_the_folds() -> io::Result<()> 
     Ok(())
 }
 
+#[test]
+fn find_and_autosave_learn_of_the_edit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut h = open(dir.path(), "code.rs", "one\ntwo")?;
+    command(&mut h, Key::F);
+    type_text(&mut h, "one");
+    h.get_by_label("1 found");
+    click_source(&mut h, "code.rs");
+    select(&mut h, "code.rs", 0, 0);
+    h.state_mut().edited_at = None;
+    press(&mut h, DELETE);
+    assert_eq!(shown(&h, "code.rs"), "|two");
+    h.get_by_label("No results");
+    assert!(h.state().edited_at.is_some() && h.state().has_edits());
+    // Nothing was changed by this one.
+    h.state_mut().edited_at = None;
+    press(&mut h, UP);
+    assert!(h.state().edited_at.is_none());
+    Ok(())
+}
+
 /// Numbers that are the same in each run.
 struct Dice(u64);
 
@@ -640,7 +702,17 @@ fn any_row_of_keys_is_undone_to_the_first_text() -> io::Result<()> {
             let selected = dice.below(2) == 0;
             select(&mut h, name, if selected { anchor } else { head }, head);
             let (before, at) = (ink(&h), shown(&h, name));
-            let keys = [ENTER, TAB, OUTDENT, COMMENT, TAB];
+            let keys = [
+                ENTER,
+                TAB,
+                OUTDENT,
+                COMMENT,
+                UP,
+                DOWN,
+                DUPLICATE_UP,
+                DUPLICATE_DOWN,
+                DELETE,
+            ];
             let Some(keys) = keys.get(dice.below(keys.len() + 3)) else {
                 let text = ["글", "(", ")", "{", "\"", "'", "\u{8}"][dice.below(7)];
                 if text == "\u{8}" {
@@ -651,7 +723,8 @@ fn any_row_of_keys_is_undone_to_the_first_text() -> io::Result<()> {
                 continue;
             };
             press(&mut h, *keys);
-            if *keys != COMMENT && !(*keys == ENTER && selected) {
+            let same = [TAB, OUTDENT, UP, DOWN].contains(keys);
+            if same || *keys == ENTER && !selected {
                 assert_eq!(ink(&h), before, "{keys:?} in {name}: {at:?}");
             }
         }

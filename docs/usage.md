@@ -192,8 +192,9 @@ The editor also helps while you type, as Orca’s does:
 - **Tab** moves the selected lines one step in, and **Shift+Tab** one step out. No selected text is lost. A step is what the file already uses, a tab or some spaces. In Go files and Makefiles it is always a tab.
 - **Command+/** on macOS, or **Ctrl+/** elsewhere, turns the selected lines into comments and back. Nothing happens in a file whose language has no comments.
 - **Brackets and quotes** close themselves. Type the closing one, and the cursor steps over it. Backspace between the two removes both, as long as you have not left them. With text selected, an opening one goes around it. A quote does not close itself inside a word, a string or a comment.
+- **Option+Up** and **Option+Down** move the selected lines, and with Shift they duplicate them. Elsewhere the key is Alt. **Command+Shift+K**, or **Ctrl+Shift+K**, deletes the lines.
 
-Each of these is one step for **Undo**. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
+Each of these is one step for **Undo**. A command that already has one of these keys under **Settings → Shortcuts** keeps it. Text that you paste, or compose with an input method, is taken as it is. To reach other controls with the keyboard, press Escape first, then Tab.
 
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 
