@@ -142,6 +142,9 @@ impl Chats {
             planned.as_ref().map(|p| p.branch.as_str()),
             scheduled,
         )?;
+        if job.options.terminal {
+            self.reserve_terminal(chat)?;
+        }
         Ok((chat, planned))
     }
 
@@ -154,6 +157,10 @@ impl Chats {
         reservation: bots::resend::Reservation,
         worktree: Option<Planned>,
     ) -> io::Result<u64> {
+        if let Err(e) = self.check_terminal(chat) {
+            self.record_task_failure(chat, &e, None)?;
+            return Err(e);
+        }
         if let Some(planned) = worktree
             && let Err(e) = self
                 .info(chat)

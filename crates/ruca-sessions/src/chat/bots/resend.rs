@@ -72,6 +72,8 @@ impl Chats {
             || job.options.precheck.is_some()
             // It goes to this run's own chat, not to the conversation the automation continues.
             || job.options.reuse_session
+            // A terminal has no turn to send again.
+            || job.options.terminal
             || job.last_chat != Some(chat)
             || job.prompt.trim().is_empty()
             || job.prompt.len() > PROMPT_LIMIT
