@@ -302,3 +302,53 @@ fn a_drag_past_the_edge_scrolls_and_goes_on_selecting() -> io::Result<()> {
     assert!(all.starts_with("line 0\nline 1\n") && all.ends_with("line 39\nfirst"));
     Ok(())
 }
+
+#[test]
+fn only_a_line_for_the_agent_s_prompt_becomes_the_title() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let agent = root.path().join("codex");
+    std::os::unix::fs::symlink("/bin/sh", &agent)?;
+    let setup = "printf ' answer'; read -r _
+        stty -echo; printf ' passphrase'; read -r _
+        stty -icanon; printf ' menu'; read -r _
+        stty sane";
+    // Signs in, then runs a program that has the terminal for itself.
+    let runs = "printf ' code'; read -r _
+        stty -echo; printf ' password'; read -r _
+        set -m
+        /bin/sh -c 'stty -icanon; printf \" program\"; read -r _'
+        stty -icanon -echo; printf ' prompt'; read -r _
+        read -r _";
+    let argv = [agent.as_os_str(), "-c".as_ref(), runs.as_ref()].map(Into::into);
+    let argv = crate::after_setup(setup, argv.into());
+    let session = Stop(store.start(root.path(), &argv, &std::env::current_exe()?)?);
+    let mut pane = Terminal::attach(store.open(session.0.id())?)?;
+    pane.started_with(&argv);
+    pane.title = "codex".into();
+    let kept = |pane: &Terminal| (pane.label().to_owned(), pane.typed.line.clone());
+    let nothing = ("codex".to_owned(), String::new());
+    for asked in [
+        "answer",
+        "passphrase",
+        "menu",
+        "code",
+        "password",
+        "program",
+    ] {
+        wait(|| shows(&session.0, asked));
+        for key in "correct horse battery".bytes() {
+            pane.send_input(&[key])?;
+            assert_eq!(kept(&pane), nothing, "{asked}");
+        }
+        pane.send_input(b"\r")?;
+        assert_eq!(kept(&pane), nothing, "{asked}");
+    }
+    wait(|| shows(&session.0, " prompt"));
+    // Fewer keys than the 32 inputs that can wait for a session.
+    for key in "Fix the login. Then test\r".bytes() {
+        pane.send_input(&[key])?;
+    }
+    assert_eq!(kept(&pane), ("Fix the login".into(), String::new()));
+    Ok(())
+}

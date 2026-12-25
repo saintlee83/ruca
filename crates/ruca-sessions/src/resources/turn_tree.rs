@@ -176,7 +176,7 @@ fn all() -> io::Result<Vec<u32>> {
 
 /// The program as it was called and its first argument, empty where there is none.
 #[cfg(target_os = "linux")]
-fn start_of_argv(pid: u32) -> io::Result<[Vec<u8>; 2]> {
+pub(super) fn start_of_argv(pid: u32) -> io::Result<[Vec<u8>; 2]> {
     let argv = std::fs::read(format!("/proc/{pid}/cmdline"))?;
     // For a moment while a process turns into another program, and once it has ended.
     if argv.is_empty() {
@@ -206,7 +206,7 @@ fn all() -> io::Result<Vec<u32>> {
 
 /// The program as it was called and its first argument, empty where there is none.
 #[cfg(target_os = "macos")]
-fn start_of_argv(pid: u32) -> io::Result<[Vec<u8>; 2]> {
+pub(super) fn start_of_argv(pid: u32) -> io::Result<[Vec<u8>; 2]> {
     // The most the kernel keeps. A smaller buffer gets the end of it.
     let mut bytes = vec![0u8; 1024 * 1024];
     let mut len = bytes.len();

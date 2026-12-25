@@ -18,6 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(root: &Path) -> io::Result<Self> {
+        crate::terminal::session_title::TEST_PROMPT.set(true);
         let store = Store::new(root.join("profile"));
         let folder = root.join("project");
         fs::create_dir(&folder)?;
@@ -565,6 +566,32 @@ fn a_first_prompt_counts_only_where_an_agent_that_was_started_here_reads_it() ->
         f.app.name_workspaces(&ctx, &[]);
     }
     assert_eq!(next(&mut f, "working"), None);
+    Ok(())
+}
+
+#[test]
+fn an_answer_to_the_agent_s_question_is_not_its_title() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut f = Fixture::new(&temp.path().canonicalize()?)?;
+    let types = |f: &mut Fixture, line: &[u8]| {
+        f.pane().poll();
+        f.pane().note_input(line);
+        f.pane().label().to_owned()
+    };
+    for (agent, answer, prompt) in [("gemini", "waiting", "idle"), ("claude", "working", "done")] {
+        f.pane().started_with(&[agent.into()]);
+        f.pane().title = agent.into();
+        f.agent_says(agent, answer);
+        assert_eq!(types(&mut f, b"correct horse battery\r"), agent);
+        std::thread::sleep(Duration::from_millis(20));
+        f.agent_says(agent, prompt);
+        assert_eq!(types(&mut f, b"Fix the login page\r"), "Fix the login page");
+    }
+    // One that never says a word.
+    fs::remove_file(&f.report)?;
+    f.pane().reported = Default::default();
+    f.pane().started_with(&["goose".into()]);
+    assert_eq!(types(&mut f, b"Write the docs\r"), "Write the docs");
     Ok(())
 }
 
