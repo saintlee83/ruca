@@ -120,7 +120,11 @@ fn what_git_says_is_shown_and_what_was_listed_stays() {
     // An act fails with the reason too, and the next look can go well again.
     h.get_by_label("Accept Current").click();
     h.run_steps(2);
-    wait(&mut h, "Accept Current");
+    // An act that still ran would go well once the index is back.
+    while h.state().review.acting {
+        std::thread::sleep(Duration::from_millis(5));
+        h.run_steps(1);
+    }
     assert_eq!(fs::read(repo.join("file")).unwrap(), MARKERS);
     fs::write(repo.join(".git/index"), index).unwrap();
     fresh.get_by_label("Refresh").click();
