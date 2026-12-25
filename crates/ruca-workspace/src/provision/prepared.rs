@@ -1,5 +1,5 @@
 //! Prepare only the new project's bytes privately before the destination's exclusive rename.
-use super::initialize_git;
+use super::{INTERRUPTED, initialize_git};
 use crate::{ProjectKind, Store, file_import::publish_prepared_directory};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
@@ -50,7 +50,7 @@ impl PreparedProject {
         let path = scratch.path().join("project");
         fs::create_dir(&path)?;
         if kind == ProjectKind::Git {
-            initialize_git(&path, true)?;
+            initialize_git(&path, true, &INTERRUPTED)?;
         }
         Ok(Self { scratch })
     }

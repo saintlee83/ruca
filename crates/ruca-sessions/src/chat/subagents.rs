@@ -627,13 +627,19 @@ pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> b
             let Some((step, _)) = find(steps, &id, 0) else {
                 return false;
             };
-            match &mut step.agent {
-                Some(agent) if agent.state == State::Working && now.state != State::Working => {
-                    agent.end(now.state, now.answer, None);
-                    true
-                }
-                _ => false,
+            let Some(agent) = &mut step.agent else {
+                return false;
+            };
+            // Its session may be named only after the call was first told.
+            let named = agent.thread.is_none() && now.thread.is_some();
+            if named {
+                agent.thread = now.thread;
             }
+            let ended = agent.state == State::Working && now.state != State::Working;
+            if ended {
+                agent.end(now.state, now.answer, None);
+            }
+            named || ended
         }
         _ => false,
     }
