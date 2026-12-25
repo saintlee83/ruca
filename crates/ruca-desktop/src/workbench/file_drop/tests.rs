@@ -888,6 +888,7 @@ fn explorer_files_dropped_on_the_waiting_message_are_added_as_references() -> io
     let (_held, wait) = std::sync::mpsc::channel::<()>();
     let project = h.state().project.clone().unwrap();
     h.state_mut().creation = Some(crate::Creation {
+        gone: vec![],
         project,
         branch: "next".into(),
         progress: Progress::default(),

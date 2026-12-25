@@ -171,7 +171,10 @@ pub enum RunCommand {
 }
 pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
     use ruca_sessions::chat::runs::coordinator::{Progress, Ticket};
-    let runs = chats.runs(cwd)?;
+    let runs = match cmd {
+        RunCommand::Stop { .. } | RunCommand::WorkerStop { .. } => chats.runs_to_stop(cwd)?,
+        _ => chats.runs(cwd)?,
+    };
     match cmd {
         RunCommand::Review {
             run,

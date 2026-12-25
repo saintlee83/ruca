@@ -1,5 +1,5 @@
 //! Use the VT grid to align pointer targets and search highlights with the printed text.
-use super::{CellPos, Screen};
+use super::{Place, Screen};
 use std::ops::Range;
 
 /// Each grid column points at the original UTF-8 bytes. A wide cell has two
@@ -117,15 +117,18 @@ impl Line {
 }
 
 /// Include both halves when a drag touches a wide glyph, in either direction.
-pub(super) fn drag(screen: &Screen, a: CellPos, b: CellPos) -> (CellPos, CellPos) {
+pub(super) fn drag(screen: &Screen, a: Place, b: Place) -> (Place, Place) {
     let (mut first, mut last) = (a.min(b), a.max(b));
     if screen
-        .cell(first.0, first.1)
+        .line_cell(first.0, first.1)
         .is_some_and(|c| c.is_wide_continuation())
     {
         first.1 = first.1.saturating_sub(1);
     }
-    if screen.cell(last.0, last.1).is_some_and(|c| c.is_wide()) {
+    if screen
+        .line_cell(last.0, last.1)
+        .is_some_and(|c| c.is_wide())
+    {
         last.1 = last.1.saturating_add(1).min(screen.size().1.get() - 1);
     }
     (first, last)
