@@ -44,6 +44,13 @@ impl Chats {
             .collect::<rusqlite::Result<Vec<String>>>()
             .map_err(db_err)?;
         for run in old {
+            // Its request, asked again, still finds that it ran.
+            self.db
+                .execute(
+                    "UPDATE manual_schedule_runs SET chat='-'||chat WHERE chat=?",
+                    [&run],
+                )
+                .map_err(db_err)?;
             self.db
                 .execute(
                     "UPDATE scheduled_work SET chat='-'||chat WHERE chat=?",

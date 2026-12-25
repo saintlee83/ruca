@@ -20,15 +20,13 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     .map_err(db_err)
 }
 
-/// The next run planned as `next` in the zone `old`, now that the rule is read in another. A fixed
+/// The next run planned as `next` by the rule in its `old` zone, now that it is read in another. A fixed
 /// time of day stays the next one: further west, the runs made before it are not repeated when
 /// their times come once more, and further east, where it may be over, the run is due at once.
 /// Without one, as every hour, the runs go on from the earlier of the two times.
-fn replan(rule: &Calendar, old: &str, next: u64) -> io::Result<u64> {
+fn replan(rule: &Calendar, old: &Calendar, next: u64) -> io::Result<u64> {
     let planned = Timestamp::from_millisecond(next as i64).map_err(io::Error::other)?;
-    let time = TimeZone::get(old)
-        .map_err(io::Error::other)?
-        .to_datetime(planned);
+    let time = old.wall_time(planned);
     let zone = TimeZone::get(rule.timezone()).map_err(io::Error::other)?;
     let here = zone
         .to_ambiguous_timestamp(time)
@@ -84,9 +82,8 @@ impl Chats {
             .map_err(db_err)?;
         for (id, next, expression, old) in elsewhere {
             // One that cannot be read must not hold back the others.
-            let Ok(next) =
-                Calendar::parse(&expression, Some(zone)).and_then(|rule| replan(&rule, &old, next))
-            else {
+            let read = |zone: &str| Calendar::parse(&expression, Some(zone));
+            let Ok(next) = read(zone).and_then(|rule| replan(&rule, &read(&old)?, next)) else {
                 continue;
             };
             self.db

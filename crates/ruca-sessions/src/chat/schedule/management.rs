@@ -322,9 +322,10 @@ impl Chats {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let current = self.checked_schedule(saved)?;
-        let old: Option<(String, String,String)> = tx
+        // A run that is no longer in the history has no bot any more.
+        let old: Option<(String, String, Option<String>)> = tx
             .query_row(
-                "SELECT m.schedule,m.chat,w.bot FROM manual_schedule_runs m JOIN bot_work w ON w.chat=m.chat WHERE m.request=?",
+                "SELECT m.schedule,ltrim(m.chat,'-'),w.bot FROM manual_schedule_runs m LEFT JOIN bot_work w ON w.chat=m.chat WHERE m.request=?",
                 [request.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
             )
@@ -332,7 +333,7 @@ impl Chats {
             .map_err(db_err)?;
         let id = saved.id.to_string();
         if let Some((schedule, chat, owner)) = old {
-            if schedule != id || owner != current.bot.to_string() {
+            if schedule != id || owner.is_some_and(|owner| owner != current.bot.to_string()) {
                 return Err(invalid("Request ID belongs to a different schedule"));
             }
             return chat.parse().map_err(io::Error::other);

@@ -349,15 +349,15 @@ impl Chats {
         if removed == 0 {
             return Err(invalid("no such schedule"));
         }
-        self.db
-            .execute(
-                &format!(
-                    "DELETE FROM scheduled_work WHERE schedule=? AND {}",
-                    keep_runs::REMOVED
-                ),
-                [id.to_string()],
-            )
-            .map_err(db_err)?;
+        for table in ["scheduled_work", "manual_schedule_runs"] {
+            let removed = keep_runs::REMOVED;
+            self.db
+                .execute(
+                    &format!("DELETE FROM {table} WHERE schedule=? AND {removed}"),
+                    [id.to_string()],
+                )
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::chat::schedule::local::{Save, Target, Timing};
+use std::path::Path;
 
 const MINUTE: u64 = 60_000;
 
@@ -41,6 +42,16 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
         "INSERT INTO schedule_terminal_runs(run) VALUES(?)",
         &[&unopened.to_string()],
     );
+    // It was run by hand.
+    let request = Uuid::new_v4();
+    sql(
+        "INSERT INTO manual_schedule_runs VALUES(?,?,?)",
+        &[
+            &request.to_string(),
+            &job.id.to_string(),
+            &unopened.to_string(),
+        ],
+    );
     // A skipped run of long ago.
     chats.record_missed_run(&job, slot(4) - 8 * 24 * 60 * MINUTE)?;
     for n in 5..140 {
@@ -67,6 +78,11 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
     assert_eq!((history.len(), history[0].slot_ms), (100, slot(139)));
     assert!(chats.schedule_runs(job.id, Some(slot(40)), 5)?["runs"][0].is_null());
 
+    // The same request does not run it again.
+    let saved = chats.schedule_by_id(job.id)?;
+    let again = chats.run_schedule_once(&saved, request, Path::new("unused"))?;
+    assert_eq!(again, unopened);
+
     // A clock that is set back comes to the slot of a removed run again.
     let slots = || {
         delete::count(
@@ -82,5 +98,7 @@ fn an_automation_keeps_its_last_runs_and_everything_that_is_the_users() -> io::R
 
     chats.delete_schedule(job.id)?;
     assert_eq!(slots()?, 103);
+    let requests = "SELECT count(*) FROM manual_schedule_runs WHERE schedule=?";
+    assert_eq!(delete::count(&chats.db, requests, &job.id.to_string())?, 0);
     Ok(())
 }

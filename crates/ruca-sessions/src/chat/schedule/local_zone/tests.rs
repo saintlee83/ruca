@@ -112,6 +112,34 @@ fn a_daily_run_keeps_its_time_of_day_and_comes_once_a_day_across_zones() -> io::
 }
 
 #[test]
+fn a_time_the_clock_change_skips_is_not_carried_over_as_the_later_one() -> io::Result<()> {
+    let new_york = "America/New_York";
+    for (expression, slot) in [
+        ("30 2 * * *", "2025-03-09T09:30:00Z"),
+        ("FREQ=DAILY;BYHOUR=2;BYMINUTE=30", "2025-03-09T09:30:00Z"),
+        // Both come at 3:30 that day, and the first of them is still to run.
+        ("30 2,3 * * *", "2025-03-09T09:30:00Z"),
+        ("30 3 * * *", "2025-03-09T10:30:00Z"),
+    ] {
+        let f = Fixture::new()?;
+        let job = f.planned(expression, new_york, "2025-03-08T08:30:00Z")?;
+        assert_eq!(f.next(job), ms("2025-03-09T07:30:00Z"), "{expression}");
+        assert_eq!(f.pass("America/Phoenix", "2025-03-09T05:00:00Z")?, None);
+        assert_eq!(f.next(job), ms(slot), "{expression}");
+    }
+    // Skipped over midnight, it comes on the next day, but is a run of the day before.
+    let f = Fixture::new()?;
+    let job = f.planned("30 23 * * *", "America/Nuuk", "2025-03-29T01:30:00Z")?;
+    let before = f.next(job);
+    assert_eq!(f.pass("UTC", "2025-03-29T12:00:00Z")?, None);
+    assert_eq!(
+        (before, f.next(job)),
+        (ms("2025-03-30T01:30:00Z"), ms("2025-03-29T23:30:00Z"))
+    );
+    Ok(())
+}
+
+#[test]
 fn an_hourly_run_goes_on_every_hour_across_zones() -> io::Result<()> {
     for (from, to) in [(SEOUL, PARIS), (PARIS, SEOUL)] {
         let f = Fixture::new()?;
