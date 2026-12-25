@@ -183,7 +183,7 @@ fn a_new_picture_in_a_submodule_shows() {
     let source = Source::Submodule {
         root: "lib".into(),
         staged: false,
-        view: file::SubmoduleView::Untracked,
+        view: comparison::file::SubmoduleView::Untracked,
     };
     let mut h = window(&path, |state| {
         state.file = Some(View::new(target("lib/new.png", source), false));
