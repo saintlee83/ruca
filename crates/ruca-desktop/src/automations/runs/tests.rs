@@ -639,8 +639,8 @@ fn a_skipped_run_shows_why_and_offers_no_chat() -> io::Result<()> {
         .unwrap();
         Ok(chat)
     };
-    let precheck = skipped(80_000, "skipped_precheck")?;
     skipped(90_000, "skipped_missed")?;
+    let precheck = skipped(80_000, "skipped_precheck")?;
     let mut h = view(app, 1060.);
     h.get_by_label("Precheck skipped · 1m");
     click(&mut h, "Runs");

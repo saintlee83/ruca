@@ -494,19 +494,34 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
 
     let claude = register(&chats, root.path(), Provider::Claude, "Writer")?;
     let effort = Settings {
+        model: Some("gpt-5.6-terra".into()),
         effort: Some("high".into()),
         ..Default::default()
     };
     assert!(chats.set_bot_settings(claude, &effort).is_err());
+    // A new bot comes with its settings or not at all.
+    let make = |provider| {
+        let role = chats.bot(bot)?.role;
+        chats.register_bot_with(root.path(), provider, role, &effort)
+    };
+    let bots = chats.bots()?.len();
+    assert!(make(Provider::Claude).is_err());
+    assert_eq!(chats.bots()?.len(), bots);
+    let made = make(Provider::Codex)?;
+    assert_eq!(chats.bot(made)?.settings, effort);
     // An unused bot can still be removed, and takes its settings along.
     let unused = chats.register_bot(root.path(), Provider::Codex, chats.bot(bot)?.role)?;
     chats.pause_bot(unused, true)?;
+    chats.set_tidy_up(unused, true)?;
+    chats.set_look_focus(unused, "open questions")?;
     let review = chats.review_bot_removal(unused)?;
     assert!(review.empty && chats.remove_empty_bot(unused, &review.revision)?);
     let left: u64 = chats
         .db
         .query_row(
-            "SELECT count(*) FROM bot_settings WHERE bot=?",
+            "SELECT (SELECT count(*) FROM bot_settings WHERE bot=?1)
+                +(SELECT count(*) FROM bot_tidy_ups WHERE bot=?1)
+                +(SELECT count(*) FROM bot_look_focus WHERE bot=?1)",
             [unused.to_string()],
             |r| r.get(0),
         )

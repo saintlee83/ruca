@@ -145,6 +145,7 @@ impl Chats {
         if job.options.terminal {
             self.reserve_terminal(chat)?;
         }
+        self.forget_old_runs(&job.id.to_string())?;
         Ok((chat, planned))
     }
 

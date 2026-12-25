@@ -98,7 +98,8 @@ struct Rule {
     months: u64,
     weekdays: u64,
     either_day: bool,
-    // Day-based RRULEs use Date.setHours semantics for gaps and folds.
+    // A fixed time of day, which a clock change neither skips nor repeats: in a gap it comes as
+    // much later, in a fold it is the first of the two.
     wall_time: bool,
 }
 
@@ -119,7 +120,7 @@ impl Rule {
             months: Field::Month.parse(month)?,
             weekdays: Field::Weekday.parse(weekday)?,
             either_day: restricted(day) && restricted(weekday),
-            wall_time: false,
+            wall_time: restricted(minute) && restricted(hour),
         })
     }
 
@@ -262,6 +263,11 @@ impl Calendar {
         self.zone.iana_name().expect("validated IANA zone")
     }
 
+    /// Whether it comes at fixed times of day, rather than every hour or few minutes.
+    pub(super) fn fixed_time(&self) -> bool {
+        self.rule.wall_time
+    }
+
     pub(super) fn next(&self, after: u64) -> io::Result<u64> {
         self.occurrence(after, true)
     }
@@ -346,16 +352,23 @@ mod tests {
         let spring = ms("2025-03-09T05:00:00Z");
         let daily = Calendar::parse("FREQ=DAILY;BYHOUR=2;BYMINUTE=30", zone).unwrap();
         let cron = Calendar::parse("30 2 * * *", zone).unwrap();
+        let open = Calendar::parse("30 * * * *", zone).unwrap();
         assert_eq!(daily.next(spring).unwrap(), ms("2025-03-09T07:30:00Z"));
-        assert_eq!(cron.next(spring).unwrap(), ms("2025-03-10T06:30:00Z"));
+        assert_eq!(cron.next(spring).unwrap(), ms("2025-03-09T07:30:00Z"));
+        assert_eq!(
+            open.next(ms("2025-03-09T06:30:00Z")).unwrap(),
+            ms("2025-03-09T07:30:00Z")
+        );
 
         let first = ms("2025-11-02T05:30:00Z");
         let second = ms("2025-11-02T06:30:00Z");
-        let daily = Calendar::parse("FREQ=DAILY;BYHOUR=1;BYMINUTE=30", zone).unwrap();
-        assert_eq!(daily.next(first - 1).unwrap(), first);
-        assert_eq!(daily.latest(second).unwrap(), first);
-        assert_eq!(daily.next(first).unwrap(), ms("2025-11-03T06:30:00Z"));
-        for expression in ["FREQ=HOURLY;BYMINUTE=30", "30 1 * * SUN"] {
+        for expression in ["FREQ=DAILY;BYHOUR=1;BYMINUTE=30", "30 1 * * *"] {
+            let daily = Calendar::parse(expression, zone).unwrap();
+            assert_eq!(daily.next(first - 1).unwrap(), first);
+            assert_eq!(daily.latest(second).unwrap(), first);
+            assert_eq!(daily.next(first).unwrap(), ms("2025-11-03T06:30:00Z"));
+        }
+        for expression in ["FREQ=HOURLY;BYMINUTE=30", "30 * * * SUN"] {
             let rule = Calendar::parse(expression, zone).unwrap();
             assert_eq!(rule.next(first - 1).unwrap(), first);
             assert_eq!(rule.next(first).unwrap(), second);
