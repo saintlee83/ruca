@@ -313,6 +313,14 @@ impl DiffView {
                 }
             }
         };
+        let untracked = matches!(
+            source,
+            Source::Untracked
+                | Source::Submodule {
+                    view: SubmoduleView::Untracked,
+                    ..
+                }
+        );
         let mut list = BTreeMap::new();
         let mut files = self.files.iter().peekable();
         let (mut path, mut ids, mut same) = ("", "", false);
@@ -353,7 +361,7 @@ impl DiffView {
                         }),
                     ),
                     // Ruca's own patch of an untracked file.
-                    None if *source == Source::Untracked => (None, Some(Side::Working)),
+                    None if untracked => (None, Some(Side::Working)),
                     None => continue,
                 };
                 vec![Pane::new("Original", old), Pane::new("Modified", new)]
