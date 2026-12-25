@@ -240,31 +240,35 @@ fn install(
     if let Some(selected) = candidate {
         selected.verify(&tx, &path, &id, &snapshot)?;
     }
-    if let Some((expected, approval)) = refresh {
-        if expected != id {
-            return Err(invalid(
-                "The source directory now identifies a different worker",
-            ));
-        }
-        let current: Option<(String, String)> = tx
-            .query_row(
-                "SELECT manifest,source FROM workers WHERE id=?1 AND origin=?2",
-                params![id, origin],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(io::Error::other)?;
-        let (previous, source) =
-            current.ok_or_else(|| invalid("Worker was removed or its source changed"))?;
-        let old_manifest = Manifest::parse(&serde_json::from_str(&previous)?)?;
-        let (_, _, old_digest) = bundle(&tx, &id, &previous, &old_manifest, source)?;
-        if old_digest != snapshot
-            && !lifecycle::disabled(&tx, &id)?
-            && approval != Some(snapshot.as_str())
-        {
-            return Err(invalid(
-                "Refreshing changed active worker code needs --approve with the source directory's approvalFingerprint",
-            ));
+    if refresh.is_some_and(|(expected, _)| expected != id) {
+        return Err(invalid(
+            "The source directory now identifies a different worker",
+        ));
+    }
+    let current: Option<(String, String)> = tx
+        .query_row(
+            "SELECT manifest,source FROM workers WHERE id=?1 AND origin=?2",
+            params![id, origin],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    if refresh.is_some() && current.is_none() {
+        return Err(invalid("Worker was removed or its source changed"));
+    }
+    if let Some((previous, source)) = current
+        && !off
+        && !lifecycle::disabled(&tx, &id)?
+        && refresh.and_then(|(_, approval)| approval) != Some(snapshot.as_str())
+    {
+        // A damaged snapshot counts as changed, so that an approved one can replace it.
+        let unchanged = Manifest::parse(&serde_json::from_str(&previous)?)
+            .and_then(|old| bundle(&tx, &id, &previous, &old, source))
+            .is_ok_and(|(_, _, old)| old == snapshot);
+        if !unchanged {
+            return Err(invalid(&format!(
+                "This plugin is on and its code changed, so it was not updated. Review the changes in its folder, then run ruca plugin refresh {id} --approve with the approvalFingerprint that ruca plugin inspect shows for that folder"
+            )));
         }
     }
     if off {
