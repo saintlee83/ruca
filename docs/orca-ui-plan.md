@@ -134,7 +134,7 @@ Completes the workbench layout model before other surfaces open into it — 13 t
 - ✓ [S] Show the Terminal exited overlay with Restart and Close — `terminal.rs show`
 - ✓ [M] Restore ended sessions in the layout with restored / started-fresh lines — `main.rs restore_sessions`
 - ✓ [M] Store quick commands with label, action, scope and Append Enter, with Add/Edit dialog — `settings.rs, state.rs`
-- ✓ [M] Add the strip Command button and the terminal menu Quick Commands submenu — `workbench.rs, split.rs`
+- ✓ [M] Add the strip Command button and the terminal menu Quick Commands submenu — `workbench.rs, split.rs, workbench/quick.rs` — The strip's menu and Settings search the commands by name and text.
 
 ### 7. Terminal input, links and appearance
 
@@ -167,6 +167,7 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 - ✓ [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
 - ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — Errors appear in a toast with Reopen draft.
 - ✓ [L] Show a chat composer while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`. Queued prompts wait for the checkout and any required setup. Unsent text remains a draft.
+- ✓ [M] Name an unnamed workspace and its branch after the first prompt — `creation/naming.rs`, `terminal/work.rs`, `auto_name/made_up.rs` in ruca-workspace — A setting, off by default. The folder keeps its name. In a terminal, a typed prompt counts only where the agent's own reports say that it took it.
 
 ### 9. Adding projects, groups and folders
 
@@ -186,7 +187,7 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/layout.rs, settings/panes.rs` — Every section and the project page use bordered groups with titles, descriptions and switch rows. Search results can open Workspace folder settings directly.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
-- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened.
+- ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, settings/project.rs, settings/worktree_location.rs, settings/fork_sync.rs, sidebar.rs` — A project's page saves with Save or when it is left. Refused edits come back when it is reopened. It has a folder of its own for new worktrees and, for a fork on GitHub, Sync now. Open: Orca's automatic sync and environment variables.
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
@@ -345,7 +346,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 - ◐ [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, mac_menu.rs` — The macOS View menu toggles the status bar. The in-app visibility menu and Settings are available on every desktop.
 - ✓ [S] Give the blame segment an icon, details tooltip and click-to-commit — `status_bar.rs, blame.rs`
 - ✓ [S] Add the Ports segment with a cross-workspace popover — `ports/popover.rs` — The popover groups workspace listeners from the local Ports snapshot. Windows limits the snapshot to the selected workspace.
-- ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs` — It also works while the status bar is hidden, and Agent mode counts chats.
+- ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row, with Keep the screen on — `status_bar.rs, settings.rs` — It also works while the status bar is hidden, and Agent mode counts chats.
 - ✓ [L] Add the Resource Manager popover tree with per-session end — `status_bar/resources.rs` — The status bar counts attached terminals. Open Resource Manager for live CPU and memory, grouped sessions, a jump to each pane and a confirmation before stopping.
 - ✓ [M] Add the bottom-right card stack and disk-almost-full notice — `toast.rs, storage_notice.rs` — Local volumes trigger a dismissible, rate-limited warning with a storage review. Cleanup is manual.
 - ✓ [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
@@ -572,6 +573,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
 - ✓ [M] Show link previews for GitHub links in chat — `chat/github_links.rs` — Hover or focus an issue or PR link to see its card.
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
+- ◐ [L] Show and create GitHub pull request stacks — `pulls/stack.rs`, `pulls/create/stack.rs` — The page and Checks list a registered stack with state and checks. The form offers the open pull request a branch builds on as the base and adds the new one above it. Merging a stack, rebasing it, and adding an existing pull request to one remain on GitHub.
 
 ### 34. GitHub Projects and GitLab
 
