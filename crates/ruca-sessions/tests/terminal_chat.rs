@@ -351,5 +351,13 @@ done"#
     line_is(shell, TypedLine::Refused)?;
     let all = text(shell)?;
     assert!(!all.contains("in''truder") && !all.contains("intruder") && !all.contains("<yes>"));
+
+    // The terminal ends before the Enter: the chat gets the message back.
+    shell.send(b"claude\r")?;
+    let agent = says(shell, Agent::Idle);
+    tell(shell, &agent, b"unsent")?;
+    shell.stop()?;
+    shell.wait_stopped(Instant::now() + Duration::from_secs(10))?;
+    assert_eq!(shell.typed_line()?, Some(TypedLine::Refused));
     Ok(())
 }

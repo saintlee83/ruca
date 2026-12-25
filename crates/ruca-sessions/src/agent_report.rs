@@ -288,13 +288,14 @@ fn parse(text: &str) -> Option<Report> {
     })
 }
 
-/// Whether the last word of an agent in the session kept in this folder is a question.
+/// Whether the last word of an agent in the session kept in this folder is a question, or is just
+/// being written.
 pub(crate) fn asks(directory: &Path) -> bool {
     let mut text = String::new();
     private::ownership_file(&directory.join(REPORT), false)
         .and_then(|file| file.take(LIMIT).read_to_string(&mut text))
-        .is_ok()
-        && parse(&text).is_some_and(|report| report.state == State::Waiting)
+        .is_err()
+        || parse(&text).is_none_or(|report| report.state == State::Waiting)
 }
 
 /// The conversation the agent with this process has open.

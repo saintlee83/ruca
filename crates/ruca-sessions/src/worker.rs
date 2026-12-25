@@ -362,6 +362,14 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
+    if tracked {
+        // The chat still has the message whose Enter was not sent.
+        tx.execute(
+            "UPDATE typed_line SET refused=1 WHERE EXISTS(SELECT 1 FROM input WHERE reader IS NOT NULL)",
+            [],
+        )
+        .map_err(db_err)?;
+    }
     tx.execute("DELETE FROM input", []).map_err(db_err)?;
     tx.execute(
         "UPDATE session SET state=?,code=?,error=coalesce(?,error)",

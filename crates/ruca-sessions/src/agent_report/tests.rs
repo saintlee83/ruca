@@ -351,6 +351,11 @@ fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
     assert_eq!(Reports::default().poll(&session), None);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
     assert_eq!(Reports::default().poll(&session), Some(false));
+    assert!(!asks(&session.directory));
+    // Emptied by a hook that is about to write: that can be a question.
+    fs::write(&file, "")?;
+    assert!(asks(&session.directory));
+    fs::write(&file, &good)?;
     let elsewhere = session.directory.join("elsewhere");
     fs::rename(&file, &elsewhere)?;
     std::os::unix::fs::symlink(&elsewhere, &file)?;

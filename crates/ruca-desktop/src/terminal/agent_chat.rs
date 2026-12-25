@@ -260,9 +260,9 @@ impl Terminal {
             .linked_chat
             .get_or_insert_with(|| LinkedChat::of(None, provider, thread));
         if (view.provider, view.thread) != (provider, thread) {
-            let draft = std::mem::take(&mut view.draft);
+            let (draft, sent) = (std::mem::take(&mut view.draft), view.sent.take());
             *view = LinkedChat::of(None, provider, thread);
-            view.draft = draft;
+            (view.draft, view.sent) = (draft, sent);
         }
         view.error = None;
         view.revision = None;
@@ -282,6 +282,10 @@ impl Terminal {
         view.history
             .follow(ctx, view.provider, view.thread, &mut view.turns);
         view.terminal_input = line == Some(TypedLine::Typed);
+        if matches!(line, Some(TypedLine::Empty | TypedLine::Typed)) {
+            // The agent has it. What is held back later is another window's.
+            view.sent = None;
+        }
         if line == Some(TypedLine::Refused)
             && let Some(sent) = view.sent.take()
         {
