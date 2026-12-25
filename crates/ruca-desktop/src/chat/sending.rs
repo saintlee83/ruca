@@ -21,18 +21,23 @@ impl Chat {
         error: String,
     ) {
         if conversation != self.current {
-            let row = self.list.iter().find(|c| Some(c.id) == conversation);
-            let name = match row.and_then(|c| c.title.as_deref()) {
-                Some(title) => format!("“{title}”"),
-                None if conversation.is_none() => "the new chat".to_owned(),
-                None => "another chat".to_owned(),
-            };
+            let name = self.named(conversation);
             crate::toast::info(
                 ctx,
                 format!("Your message in {name} was not sent. Open that chat to see why."),
             );
         }
         self.failed.insert(conversation, error);
+    }
+
+    /// A chat that is not on screen, as a notice names it.
+    fn named(&self, conversation: Option<Uuid>) -> String {
+        let row = self.list.iter().find(|c| Some(c.id) == conversation);
+        match row.and_then(|c| c.title.as_deref()) {
+            Some(title) => format!("“{title}”"),
+            None if conversation.is_none() => "the new chat".to_owned(),
+            None => "another chat".to_owned(),
+        }
     }
 
     /// A turn that just started may take a moment until it can be told to stop.
@@ -44,14 +49,20 @@ impl Chat {
         }
     }
 
-    pub(super) fn poll_stop(&mut self) {
+    pub(super) fn poll_stop(&mut self, ctx: &egui::Context) {
         if let Some((id, job)) = &self.stopping
             && let Some(result) = job.poll()
         {
-            if let Err(e) = result
-                && self.current == Some(*id)
-            {
-                self.error = Some(e.to_string());
+            match result {
+                Err(e) if self.current == Some(*id) => self.error = Some(e.to_string()),
+                Err(_) => crate::toast::info(
+                    ctx,
+                    format!(
+                        "The agent in {} was not stopped. Open that chat to try again.",
+                        self.named(Some(*id))
+                    ),
+                ),
+                Ok(()) => {}
             }
             self.stopping = None;
             self.updated = None;

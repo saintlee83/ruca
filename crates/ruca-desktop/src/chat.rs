@@ -996,7 +996,7 @@ impl Chat {
         }
         self.behavior = workspace.behavior;
         self.poll_send(ui.ctx());
-        self.poll_stop();
+        self.poll_stop(ui.ctx());
         if self.current.is_none() && self.default_permission {
             self.permission = Some(self.behavior.permission.mode().to_owned());
         }

@@ -28,7 +28,10 @@ fn window(sessions: &Store, root: &Path, mut chat: Chat) -> Window {
     let mut h = Harness::builder()
         .with_size(egui::vec2(900., 700.))
         .build_ui_state(
-            move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+            move |ui, chat: &mut Chat| {
+                chat.show(ui, &sessions, &cwd, &mut width, None);
+                crate::toast::show(ui.ctx(), &mut None, false);
+            },
             chat,
         );
     h.run_steps(3);
@@ -156,6 +159,7 @@ fn a_send_that_failed_says_so_in_its_own_chat() -> io::Result<()> {
     until(&mut h, "the answer", |h| h.state().pending.is_none());
     assert_eq!(h.state().error, None);
     assert!(h.state().stalled);
+    h.get_by_label_contains("in another chat was not sent");
     h.state_mut().open(first);
     h.run_steps(3);
     assert_eq!(h.state().error.as_deref(), Some("refused"));
@@ -171,7 +175,9 @@ fn a_send_that_failed_says_so_in_its_own_chat() -> io::Result<()> {
 fn stopping_a_turn_that_is_still_starting_does_not_hold_the_window() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (sessions, db) = open(root.path())?;
-    let id = sessions.chats()?.create(root.path(), Provider::Codex)?;
+    let chats = sessions.chats()?;
+    let id = chats.create(root.path(), Provider::Codex)?;
+    let other = chats.create(root.path(), Provider::Codex)?;
     db.execute(
         "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'running','Do it',?)",
         rusqlite::params![id.to_string(), Uuid::new_v4().to_string(), FAR],
@@ -185,5 +191,12 @@ fn stopping_a_turn_that_is_still_starting_does_not_hold_the_window() -> io::Resu
     assert!(clicked.elapsed() < Duration::from_secs(2));
     assert_eq!(h.state().error, None);
     until(&mut h, "the refusal", |h| h.state().error.is_some());
+    // The same refusal once the user looks at something else.
+    h.get_by_label("Stop the agent").click();
+    h.run_steps(2);
+    h.state_mut().open(other);
+    until(&mut h, "the notice", |h| h.state().stopping.is_none());
+    h.get_by_label_contains("in “Do it” was not stopped");
+    assert_eq!(h.state().error, None);
     Ok(())
 }
