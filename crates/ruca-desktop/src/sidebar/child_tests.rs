@@ -705,3 +705,45 @@ fn a_worktree_whose_path_cannot_be_decoded_is_named_at_its_project() -> io::Resu
     h.get_by_label_contains("odd-\u{fffd}: its path is not valid UTF-8");
     Ok(())
 }
+
+#[test]
+fn the_command_folds_the_children_of_the_open_workspace_or_else_its_parent_s() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut app, root) = tree(temp.path())?;
+    app.workspace = Some(root.join("other"));
+    let mut h = paint(app);
+    let toggle = |h: &mut Window, workspace: &str| {
+        h.state_mut().workspace = Some(root.join(workspace));
+        h.run_steps(2);
+        h.state_mut().toggle_children();
+        h.run_steps(2);
+    };
+    // Neither it nor a parent has any.
+    assert!(h.state().child_fold().is_none());
+    toggle(&mut h, "other");
+    assert!(h.state().collapsed.is_empty());
+    // Its own children.
+    let own = |h: &Window, path: &str| {
+        h.state()
+            .collapsed
+            .contains(&children_key(&root.join(path)))
+    };
+    toggle(&mut h, "work");
+    assert!(own(&h, "work") && h.query_by_label("Nested").is_none());
+    toggle(&mut h, "work");
+    assert!(!own(&h, "work") && h.query_by_label("Nested").is_some());
+    // One without children folds its parent, and unfolds it while it is out of sight itself.
+    h.state_mut().sidebar_open = false;
+    toggle(&mut h, "deep");
+    assert!(own(&h, "work") && h.query_by_label("Nested").is_none());
+    assert!(!h.state().sidebar_open);
+    toggle(&mut h, "deep");
+    assert!(!own(&h, "work") && h.query_by_label("Nested").is_some());
+    assert!(h.state().sidebar_open);
+    // The card with the list's keyboard comes first.
+    let row = h.state().card_order[0].clone();
+    assert_eq!(row.1, root);
+    h.state_mut().list_cursor = Some(row);
+    assert_eq!(h.state().child_fold(), Some(children_key(&root)));
+    Ok(())
+}

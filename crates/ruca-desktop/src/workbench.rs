@@ -5,6 +5,7 @@ mod agent_fork;
 pub(crate) use agent_fork::AgentFork;
 mod brackets;
 pub(crate) mod changes_mode;
+mod commands;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -3803,7 +3804,7 @@ impl Desktop {
         let terminal_first =
             self.page == Page::Workbench && self.settings.terminal_first && terminal;
         let chords = &self.settings.shortcuts;
-        let mut away = vec![];
+        let mut away = self.away(ctx);
         if !chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
             || !self.changes_shortcut_available(ctx)
         {
@@ -3858,6 +3859,9 @@ impl Desktop {
                 },
                 20.0,
             );
+        }
+        if self.taps.tapped.is_some() {
+            crate::focus::by_keys(ctx);
         }
         self.run_command(ctx, command);
     }
@@ -4031,6 +4035,10 @@ impl Desktop {
             self.open_settings(ctx, None);
             return;
         }
+        if command == Command::OpenPlugins {
+            self.open_settings(ctx, Some(crate::settings::Pane::Plugins));
+            return;
+        }
         if self.page == Page::Settings && command != Command::ToggleSidebar {
             if command == Command::Find && !egui::Popup::is_any_open(ctx) {
                 self.find_settings();
@@ -4055,6 +4063,10 @@ impl Desktop {
         }
         if command == Command::ToggleChangesView {
             self.toggle_changes(ctx);
+            return;
+        }
+        if shortcuts::conditional().any(|c| c == command) {
+            self.act(ctx, command);
             return;
         }
         let git = self.is_git();

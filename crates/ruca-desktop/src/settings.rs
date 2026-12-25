@@ -1328,6 +1328,16 @@ impl Desktop {
                 )
             } else if command == Command::GoToLine {
                 ("Editor only", "Runs in a text editor.")
+            } else if command == Command::DeleteWorkspace {
+                (
+                    "Workspace list only",
+                    "Runs while the workspace list has keyboard focus.",
+                )
+            } else if command == Command::ToggleDotfiles {
+                (
+                    "Explorer only",
+                    "Runs while the file tree has keyboard focus.",
+                )
             } else if command == Command::SwitchInputSource {
                 ("Terminal", "Runs from terminal panes.")
             } else if command.in_terminal() {

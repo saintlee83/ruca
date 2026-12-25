@@ -140,7 +140,7 @@ impl<T> Split<T> {
 
     /// `terminal.equalizePaneSizes`: forgets where the dividers were dragged to. They fall
     /// back to their defaults, which give the panes of a row or a column the same size.
-    fn equalize(&mut self) {
+    pub fn equalize(&mut self) {
         if let Self::Branch {
             first,
             second,
@@ -305,6 +305,12 @@ impl Split<Terminal> {
 
     pub fn focused(&self) -> &Terminal {
         self.leaves()[self.active_index()]
+    }
+
+    /// Whether there are sizes to equalize: a pane that fills the tab hides them.
+    pub fn can_equalize(&self) -> bool {
+        let panes = self.leaves();
+        panes.len() > 1 && panes.iter().all(|pane| !pane.expanded)
     }
 
     /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
@@ -731,18 +737,25 @@ fn context_items(
     }
 }
 
+fn command_row(ui: &mut Ui, icon: Icon, label: &str, command: Command, enabled: bool) -> bool {
+    let row = menu_row(ui, icon, label);
+    shortcuts::menu_row(ui, row, label, command, enabled).clicked()
+}
+
 /// Shared by a pane's header and its terminal's context menu.
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
     let ctx = ui.ctx().clone();
     let keys = |command| shortcuts::shared_keys(&ctx, command);
     if let Some((icon, label)) = terminal.switch_action()
-        && controls::menu_item(ui, icon, label).clicked()
+        && command_row(ui, icon, label, Command::SwitchChat, true)
     {
         *action = Some(Action::SwitchChat);
         ui.close();
     }
     if split {
-        if controls::menu_item(ui, Icon::named("PanelsTopLeft"), "Equalize Pane Sizes").clicked() {
+        let icon = Icon::named("PanelsTopLeft");
+        let equalize = Command::EqualizePanes;
+        if command_row(ui, icon, "Equalize Pane Sizes", equalize, true) {
             *action = Some(Action::Equalize);
             ui.close();
         }
@@ -759,18 +772,21 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         }
         ui.separator();
     }
-    if controls::menu_item(ui, Icon::Pencil, "Set Title…").clicked() {
-        terminal.naming = Some(terminal.header().0);
+    if command_row(ui, Icon::Pencil, "Set Title…", Command::SetPaneTitle, true) {
+        terminal.edit_title();
         ui.close();
     }
-    if terminal.name.is_some() && controls::menu_item(ui, Icon::Close, "Clear Pane Title").clicked()
+    let clear_title = Command::ClearPaneTitle;
+    if terminal.name.is_some()
+        && command_row(ui, Icon::Close, "Clear Pane Title", clear_title, true)
     {
         terminal.name = None;
         terminal.grab_focus();
         ui.close();
     }
+    let copy_id = Command::CopySessionId;
     if let Some(id) = terminal.provider_session
-        && controls::menu_item(ui, Icon::Copy, "Copy Session ID").clicked()
+        && command_row(ui, Icon::Copy, "Copy Session ID", copy_id, true)
     {
         ctx.copy_text(id.to_string());
         crate::toast::info(&ctx, "Session ID copied");
@@ -803,8 +819,8 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         return;
     }
     ui.separator();
-    let clear = menu_row(ui, Icon::named("Eraser"), "Clear Screen");
-    if ui.add_enabled(!terminal.ended, clear).clicked() {
+    let (icon, able) = (Icon::named("Eraser"), terminal.can_clear());
+    if command_row(ui, icon, "Clear Screen", Command::ClearTerminal, able) {
         terminal.clear();
         terminal.grab_focus();
         ui.close();
@@ -853,9 +869,15 @@ fn header(
                     .desired_width(200.0),
             );
             if field.lost_focus() {
+                // The terminal below gets the keyboard back in this frame, but not the key that
+                // ended the edit: Enter would run what stands at its prompt.
+                let [_, escape] = ui.input_mut(|i| {
+                    [egui::Key::Enter, egui::Key::Escape]
+                        .map(|key| i.consume_key(egui::Modifiers::NONE, key))
+                });
                 // Escape leaves the name as it was; an empty one drops the title.
                 let name = terminal.naming.take().unwrap_or_default();
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if !escape {
                     let name = name.trim();
                     terminal.name = (!name.is_empty()).then(|| name.to_owned());
                 }
@@ -990,7 +1012,8 @@ fn pane_buttons(
         *action = Some(Action::Split { down: false });
     }
     if let Some((icon, label)) = terminal.switch_action()
-        && controls::small_icon_button(ui, icon, label).clicked()
+        && let tip = shortcuts::shared_tip(ui.ctx(), label, Command::SwitchChat)
+        && controls::small_icon_button_tip(ui, icon, label, &tip).clicked()
     {
         *action = Some(Action::SwitchChat);
     }
@@ -1056,7 +1079,9 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 step = Some(ui.input(|i| i.modifiers.shift));
                 field.request_focus();
-            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                // Not for the terminal, which gets the keyboard back in this frame: an agent
+                // would stop its work on it.
                 close = true;
             }
         }

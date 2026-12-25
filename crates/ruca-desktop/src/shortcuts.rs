@@ -8,7 +8,7 @@ pub(crate) use file::Keybindings;
 pub(crate) use fixed::{FIXED, fixed};
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 /// Keys the user chose for a command, as the settings file keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -246,6 +246,36 @@ pub enum Command {
     /// `terminal.switchInputSource`: keys macOS switches the input source on, kept from a
     /// terminal
     SwitchInputSource,
+    /// `terminal.clear`
+    ClearTerminal,
+    /// `terminal.equalizePaneSizes`
+    EqualizePanes,
+    /// `terminal.setTitle` and `terminal.clearPaneTitle`
+    SetPaneTitle,
+    ClearPaneTitle,
+    /// `terminal.copySessionId`
+    CopySessionId,
+    /// `terminal.toggleNativeChat`
+    SwitchChat,
+    /// `tab.openQuickCommandsMenu`
+    QuickCommands,
+    /// `tab.moveLeft` and `tab.moveRight`
+    MoveTabLeft,
+    MoveTabRight,
+    /// `sidebar.checks.toggle`
+    Checks,
+    /// `sidebar.childWorkspaces.toggle`
+    ToggleChildren,
+    /// `workspace.delete`: the workspace the list's keyboard is on
+    DeleteWorkspace,
+    /// `view.plugins`
+    OpenPlugins,
+    /// `fileExplorer.toggleDotfiles`
+    ToggleDotfiles,
+    /// `botItem.back`: from an item on a bot's Home to the list
+    BotItemBack,
+    /// `tab.newAgent.<id>`: this agent of the catalog in a new tab
+    NewAgentTab(&'static str),
 }
 
 /// Orca's commands with no keys until the user gives them some.
@@ -262,7 +292,67 @@ const UNBOUND: &[Command] = &[
     // Leave Ctrl+R to the shell. Users can assign another chord in Settings.
     #[cfg(not(target_os = "macos"))]
     Command::RenameTab,
+    Command::ClearTerminal,
+    Command::EqualizePanes,
+    Command::SetPaneTitle,
+    Command::ClearPaneTitle,
+    Command::CopySessionId,
+    Command::QuickCommands,
+    Command::MoveTabLeft,
+    Command::MoveTabRight,
+    Command::Checks,
+    Command::ToggleChildren,
+    // Orca's Command+[ is Previous pane's here, and its Alt+Left a shell's word to the left.
+    Command::BotItemBack,
+    // Orca's Option+Command+X arrives here as Cut.
+    #[cfg(target_os = "macos")]
+    Command::OpenPlugins,
 ];
+
+/// Orca's `implicitDefaultYields`: usual keys that came after users had chosen theirs. Each
+/// gives way to the same keys on another command in the user's file.
+const YIELDS: &[Command] = &[
+    Command::SwitchChat,
+    Command::DeleteWorkspace,
+    Command::ToggleDotfiles,
+    Command::OpenPlugins,
+];
+
+/// The ID and the title of each agent's [`Command::NewAgentTab`].
+static AGENT_TABS: LazyLock<BTreeMap<&'static str, (String, String)>> = LazyLock::new(|| {
+    ruca_terminal::agents::ids()
+        .map(|id| (id, (format!("tab.newAgent.{id}"), format!("New {id} tab"))))
+        .collect()
+});
+
+fn unbound() -> impl Iterator<Item = Command> {
+    let agents = AGENT_TABS.keys().map(|id| Command::NewAgentTab(id));
+    UNBOUND.iter().copied().chain(agents)
+}
+
+/// The commands that act on something that is not always there: a pane's title, a neighbouring
+/// tab, an installed agent. [`crate::Desktop::acts`] tells for each.
+pub(crate) fn conditional() -> impl Iterator<Item = Command> {
+    let agents = AGENT_TABS.keys().map(|id| Command::NewAgentTab(id));
+    [
+        Command::ClearTerminal,
+        Command::EqualizePanes,
+        Command::SetPaneTitle,
+        Command::ClearPaneTitle,
+        Command::CopySessionId,
+        Command::SwitchChat,
+        Command::QuickCommands,
+        Command::MoveTabLeft,
+        Command::MoveTabRight,
+        Command::Checks,
+        Command::ToggleChildren,
+        Command::DeleteWorkspace,
+        Command::ToggleDotfiles,
+        Command::BotItemBack,
+    ]
+    .into_iter()
+    .chain(agents)
+}
 
 impl Command {
     /// What the command does, as the settings page lists it.
@@ -278,7 +368,9 @@ impl Command {
             | Self::CloseTab
             | Self::CloseAllTabs
             | Self::ReopenClosedTab
-            | Self::RenameTab => "Tabs",
+            | Self::RenameTab
+            | Self::MoveTabLeft
+            | Self::MoveTabRight => "Tabs",
             Self::NextSameType
             | Self::PreviousSameType
             | Self::NextTerminal
@@ -293,15 +385,25 @@ impl Command {
             | Self::PreviousPane
             | Self::ExpandPane
             | Self::Find
-            | Self::SwitchInputSource => "Terminal Panes",
+            | Self::SwitchInputSource
+            | Self::ClearTerminal
+            | Self::EqualizePanes
+            | Self::SetPaneTitle
+            | Self::ClearPaneTitle
+            | Self::CopySessionId => "Terminal Panes",
+            Self::SwitchChat => "Chat",
+            Self::QuickCommands => "Quick Commands",
             Self::ToggleChangesView | Self::GoToLine => "Editors",
+            Self::ToggleDotfiles => "File Explorer",
+            Self::BotItemBack => "Bots",
+            Self::NewAgentTab(_) => "Agents",
             _ => "Global",
         }
     }
 
     /// Whether the command still runs while a terminal has the keyboard, as Orca keeps pane
-    /// and terminal-tab navigation and the board's toggle there; the others yield to the
-    /// terminal under Terminal first.
+    /// and terminal-tab navigation, what acts on a pane and the board's toggle there; the
+    /// others yield to the terminal under Terminal first.
     pub fn in_terminal(self) -> bool {
         matches!(
             self,
@@ -312,6 +414,11 @@ impl Command {
                 | Self::PreviousPane
                 | Self::ExpandPane
                 | Self::ToggleBoard
+                | Self::EqualizePanes
+                | Self::SetPaneTitle
+                | Self::ClearPaneTitle
+                | Self::CopySessionId
+                | Self::SwitchChat
         )
     }
 
@@ -366,6 +473,22 @@ impl Command {
             Self::OpenTasks => "Open tasks",
             Self::SendReviewNotes => "Send review notes to agent",
             Self::SwitchInputSource => "Switch input source / language (native)",
+            Self::ClearTerminal => "Clear active pane",
+            Self::EqualizePanes => "Equalize pane sizes",
+            Self::SetPaneTitle => "Set title…",
+            Self::ClearPaneTitle => "Clear pane title",
+            Self::CopySessionId => "Copy Session ID",
+            Self::SwitchChat => "Switch between Chat UI and terminal",
+            Self::QuickCommands => "Toggle Quick Commands menu",
+            Self::MoveTabLeft => "Move active tab left",
+            Self::MoveTabRight => "Move active tab right",
+            Self::Checks => "Show checks",
+            Self::ToggleChildren => "Toggle child workspaces",
+            Self::DeleteWorkspace => "Delete workspace",
+            Self::OpenPlugins => "Open plugins",
+            Self::ToggleDotfiles => "Toggle dotfiles",
+            Self::BotItemBack => "Back to items",
+            Self::NewAgentTab(id) => &AGENT_TABS[id].1,
         }
     }
 }
@@ -416,6 +539,26 @@ pub fn shared_tip(ctx: &egui::Context, label: &str, command: Command) -> String 
     }
 }
 
+/// Adds a menu row with the keys of its command, which are no part of its name.
+pub fn menu_row(
+    ui: &mut egui::Ui,
+    row: egui::Button<'_>,
+    label: &str,
+    command: Command,
+    enabled: bool,
+) -> egui::Response {
+    let keys = shared_keys(ui.ctx(), command);
+    if keys.is_empty() {
+        return ui.add_enabled(enabled, row);
+    }
+    let row = ui.add_enabled(enabled, row.shortcut_text(keys.clone()));
+    ui.ctx().accesskit_node_builder(row.id, |node| {
+        node.set_label(label);
+        node.set_keyboard_shortcut(keys);
+    });
+    row
+}
+
 /// `label` with the keys of `command` after it, as Orca's tooltips show them.
 pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) -> String {
     match keys(ctx, chords, command) {
@@ -429,11 +572,7 @@ pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) 
 pub fn listed(chords: &Chords) -> Vec<(Command, Vec<Chord>)> {
     let all = bindings(chords);
     let mut listed: Vec<(Command, Vec<Chord>)> = vec![];
-    for command in defaults()
-        .into_iter()
-        .map(|(c, ..)| c)
-        .chain(UNBOUND.iter().copied())
-    {
+    for command in defaults().into_iter().map(|(c, ..)| c).chain(unbound()) {
         let shared = matches!(
             command,
             Command::SelectTab(number) | Command::SelectWorkspace(number) if number > 1
@@ -486,7 +625,9 @@ pub const MISSION_CONTROL: &str =
 /// The nine tab or workspace numbers count for their one row.
 pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -> bool {
     bindings(chords).into_iter().any(|(c, modifiers, key)| {
-        std::mem::discriminant(&c) == std::mem::discriminant(&command)
+        let numbered = !matches!(command, Command::NewAgentTab(_))
+            && std::mem::discriminant(&c) == std::mem::discriminant(&command);
+        (c == command || numbered)
             && system
                 .iter()
                 .any(|(m, k)| Some(*k) == key && held(*m) == held(modifiers))
@@ -497,21 +638,36 @@ pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -
 /// ones; no key is a double-tap of the modifier. Some also run with Shift added, so the ones
 /// that ask for the most modifiers come first.
 fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Option<Key>)> {
-    let mut bindings = vec![];
+    let mut bindings: Vec<(Command, Modifiers, Option<Key>)> = vec![];
+    // The commands with keys of the user's, and those keys.
+    let (mut changed, mut given) = (vec![], vec![]);
     let usual = defaults().into_iter().map(|(c, m, k)| (c, Some((m, k))));
     // A name this build does not know, or a key it cannot read, changes nothing.
-    for (command, usual) in usual.chain(UNBOUND.iter().map(|&c| (c, None))) {
+    for (command, usual) in usual.chain(unbound().map(|c| (c, None))) {
         let usual = usual.map(|(modifiers, key)| (command, modifiers, Some(key)));
-        let Some(bound) = chords.get(&name(command)) else {
+        // The user's keys stand for every usual key of a command with several.
+        if changed.contains(&command) {
+            continue;
+        }
+        let bound = (!chords.is_empty()).then(|| chords.get(&name(command)));
+        let Some(bound) = bound.flatten() else {
             bindings.extend(usual);
             continue;
         };
         let chosen: Vec<_> = bound.chords().iter().filter_map(Chord::keys).collect();
         if chosen.is_empty() && matches!(bound, Bound::One(_)) {
             bindings.extend(usual);
+            continue;
         }
+        changed.push(command);
+        given.extend(chosen.iter().map(|(m, k)| (held(*m), *k)));
         bindings.extend(chosen.into_iter().map(|(m, k)| (command, m, k)));
     }
+    bindings.retain(|(command, modifiers, key)| {
+        !YIELDS.contains(command)
+            || changed.contains(command)
+            || !given.contains(&(held(*modifiers), *key))
+    });
     bindings.sort_by_key(|(_, modifiers, _)| {
         std::cmp::Reverse(held(*modifiers).iter().filter(|on| **on).count())
     });
@@ -582,6 +738,9 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         (Command::NewMarkdown, command | shift, Key::M),
         (Command::OpenMarkdown, command | shift, Key::O),
         (Command::FocusWorkspaces, command | shift, Key::Num0),
+        (Command::DeleteWorkspace, command | shift, Key::Backspace),
+        (Command::ToggleDotfiles, command | shift, Key::Period),
+        (Command::SwitchChat, command | shift, Key::J),
     ]);
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
@@ -593,6 +752,10 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         bindings.push((Command::RenameWorkspace, command | alt, Key::R));
         bindings.push((Command::RenameTab, command, Key::R));
         bindings.push((Command::Ports, command | shift, Key::I));
+    } else {
+        // Orca's first keys for it there; J is what it has besides.
+        bindings.push((Command::SwitchChat, command | shift, Key::F11));
+        bindings.push((Command::OpenPlugins, command | shift, Key::Y));
     }
     for (index, key) in digits.into_iter().enumerate() {
         let modifiers = if mac { Modifiers::CTRL } else { alt };
@@ -661,25 +824,28 @@ pub fn pressed_at(
         bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
-                let key = key?;
-                // A held shortcut must not keep starting shells or closing tabs.
-                let once = matches!(
-                    command,
-                    Command::NewTerminal
-                        | Command::NewAgent
-                        | Command::NewBrowser
-                        | Command::NewBrowserSplitRight
-                        | Command::NewMarkdown
-                        | Command::OpenMarkdown
-                        | Command::CloseTab
-                        | Command::CloseAllTabs
-                        | Command::ReopenClosedTab
-                        | Command::ToggleChangesView
-                );
-                consume_press(&mut input.events, command, modifiers, key, once)
+                consume_press(&mut input.events, command, modifiers, key?)
             })
             .flatten()
     })
+}
+
+/// A held shortcut must not keep starting shells, closing tabs or moving one.
+fn runs_once(command: Command) -> bool {
+    matches!(
+        command,
+        Command::NewTerminal
+            | Command::NewAgent
+            | Command::NewBrowser
+            | Command::NewBrowserSplitRight
+            | Command::NewMarkdown
+            | Command::OpenMarkdown
+            | Command::CloseTab
+            | Command::CloseAllTabs
+            | Command::ReopenClosedTab
+            | Command::ToggleChangesView
+            | Command::OpenPlugins
+    ) || conditional().any(|c| c == command)
 }
 
 /// Keep the position of the first matching press. The caller uses it to
@@ -689,7 +855,6 @@ fn consume_press(
     command: Command,
     modifiers: Modifiers,
     key: Key,
-    once: bool,
 ) -> Option<Option<(Command, usize)>> {
     // Shift reverses the recent tabs, and Orca's Create worktree also has it.
     let shifts = matches!(command, Command::RecentTab | Command::NewWorkspace);
@@ -700,7 +865,7 @@ fn consume_press(
     let at = events.iter().position(
         |e| matches!(e, Event::Key{key:k,pressed:true,modifiers:m,..} if matches_key(*k,*m)),
     )?;
-    let mut first = !once;
+    let mut first = !runs_once(command);
     let mut paired = false;
     events.retain(|event| {
         // egui-winit emits Alt+digit as Key, Text on Windows and Linux.
@@ -1156,7 +1321,7 @@ mod tests {
             .filter(|(_, keys)| keys.is_empty())
             .map(|(command, _)| command)
             .collect();
-        assert_eq!(unbound, UNBOUND);
+        assert_eq!(unbound, super::unbound().collect::<Vec<_>>());
         let titles: Vec<_> = UNBOUND.iter().map(|c| c.title()).collect();
         assert_eq!(
             titles,
@@ -1171,6 +1336,19 @@ mod tests {
                 "New browser tab in right split",
                 #[cfg(not(target_os = "macos"))]
                 "Rename active tab",
+                "Clear active pane",
+                "Equalize pane sizes",
+                "Set title…",
+                "Clear pane title",
+                "Copy Session ID",
+                "Toggle Quick Commands menu",
+                "Move active tab left",
+                "Move active tab right",
+                "Show checks",
+                "Toggle child workspaces",
+                "Back to items",
+                #[cfg(target_os = "macos")]
+                "Open plugins",
             ]
         );
         assert_eq!(Command::ToggleChangesView.group(), "Editors");
@@ -1207,6 +1385,64 @@ mod tests {
             Some((Modifiers::COMMAND | Modifiers::ALT, Some(Key::G)))
         );
         each_reaches_its_own(&old);
+    }
+
+    #[test]
+    fn what_acts_on_a_pane_runs_with_a_terminal_first_but_clear_yields_to_it() {
+        let modifiers = Modifiers::COMMAND | Modifiers::ALT;
+        // One agent's stands for them all.
+        for command in conditional().take(15) {
+            let chord = Chord::of(command, modifiers, Key::Y).unwrap();
+            let tap = Chord::of_binding(Modifiers::SHIFT, None);
+            let chords = Chords::from([(name(command), Bound::Many(vec![chord, tap]))]);
+            let input = frame(modifiers, Some(Key::Y));
+            assert_eq!(press(&chords, input.clone(), false, None), Some(command));
+            let none = frame(Modifiers::NONE, None);
+            let tapped = press(&chords, none, true, Some(Modifiers::SHIFT));
+            assert_eq!(tapped, Some(command));
+            let kept = matches!(
+                command,
+                Command::EqualizePanes
+                    | Command::SetPaneTitle
+                    | Command::ClearPaneTitle
+                    | Command::CopySessionId
+                    | Command::SwitchChat
+            );
+            assert_eq!(press(&chords, input, true, None).is_some(), kept);
+        }
+        assert_eq!(Command::NewAgentTab("claude").group(), "Agents");
+        assert_eq!(Command::NewAgentTab("claude").title(), "New claude tab");
+        assert_eq!(Command::SwitchChat.group(), "Chat");
+        assert_eq!(Command::QuickCommands.group(), "Quick Commands");
+        assert_eq!(Command::ToggleDotfiles.group(), "File Explorer");
+    }
+
+    #[test]
+    fn a_later_usual_key_gives_way_to_the_user_s_and_only_that_one() {
+        let (switch, tasks) = (Command::SwitchChat, Command::OpenTasks);
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        let usual = current(&Chords::new(), switch);
+        let others = if cfg!(target_os = "macos") { 0 } else { 1 };
+        assert_eq!(usual.len(), 1 + others);
+        let taken = Chord::of(tasks, both, Key::J).unwrap();
+        let chords = Chords::from([(name(tasks), taken.clone().into())]);
+        each_reaches_its_own(&chords);
+        assert_eq!(current(&chords, tasks), std::slice::from_ref(&taken));
+        assert_eq!(current(&chords, switch).len(), others);
+        assert!(!conflicts(&chords, tasks) && !conflicts(&chords, switch));
+        // Keys the user gave it stand for all its usual ones, and give way to none.
+        let chosen = Chord::of(switch, Modifiers::NONE, Key::F9).unwrap();
+        let chords = Chords::from([(name(switch), chosen.clone().into())]);
+        assert_eq!(current(&chords, switch), [chosen]);
+        let same = Chords::from([
+            (name(switch), taken.clone().into()),
+            (name(tasks), taken.into()),
+        ]);
+        assert!(conflicts(&same, tasks) && conflicts(&same, switch));
+        // Older usual keys do not give way.
+        let find = Chord::of(tasks, Modifiers::COMMAND, Key::F).unwrap();
+        let chords = Chords::from([(name(tasks), find.into())]);
+        assert!(conflicts(&chords, Command::Find));
     }
 
     #[test]

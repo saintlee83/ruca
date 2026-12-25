@@ -26,6 +26,46 @@ fn keys_ruca_uses_for_something_else_are_taken_with_a_warning() {
     assert!(doc.warnings[0].contains("Save file"), "{:?}", doc.warnings);
 }
 #[test]
+fn keys_a_file_had_before_a_command_came_stay_and_names_of_a_newer_ruca_survive() {
+    // Every usual key of the commands that came later, each on another command.
+    let file = serde_json::json!({"version": 1, "keybindings": {
+        "view.tasks": "Mod+Shift+J",
+        "workspace.openBoard": ["Mod+Shift+F11", "Mod+Shift+Y"],
+        "sidebar.sleepingWorkspaces.toggle": "Mod+Shift+Period",
+        "sourceControl.sendReviewNotes": "Mod+Shift+Backspace",
+        "terminal.clear": "F6",
+        "tab.newAgent.claude": "F2",
+        // Of a newer Ruca, one on a key that is taken here.
+        "terminal.futureThing": "Mod+B",
+        "tab.newAgent.future": {"keys": 1}
+    }});
+    let doc = Document::parse(file.to_string().as_bytes()).unwrap();
+    assert_eq!(doc.warnings.len(), 2, "{:?}", doc.warnings);
+    assert_eq!(current(&doc.chords, Command::OpenTasks)[0].key, "J");
+    assert_eq!(current(&doc.chords, Command::ToggleBoard).len(), 2);
+    assert_eq!(current(&doc.chords, Command::ClearTerminal)[0].key, "F6");
+    let claude = Command::NewAgentTab("claude");
+    assert_eq!(current(&doc.chords, claude)[0].key, "F2");
+    for command in [
+        Command::SwitchChat,
+        Command::DeleteWorkspace,
+        Command::ToggleDotfiles,
+        Command::OpenPlugins,
+    ] {
+        assert!(current(&doc.chords, command).is_empty(), "{command:?}");
+    }
+    // A change made here leaves the names it does not know where they are.
+    let keys = [Chord::of(claude, Modifiers::NONE, Key::F8).unwrap()];
+    let edited = doc.edited(Some((claude, Some(&keys)))).unwrap();
+    let tree: serde_json::Value = serde_json::from_slice(&edited).unwrap();
+    assert_eq!(tree["keybindings"], file["keybindings"]);
+    let here = &tree["platforms"][document::PLATFORM];
+    assert_eq!(here["tab.newAgent.claude"], serde_json::json!(["F8"]));
+    // The same keys chosen for both are still an error.
+    let both = br#"{"view.tasks":"Mod+Shift+J","terminal.toggleNativeChat":"Mod+Shift+J"}"#;
+    assert!(Document::parse(both).is_err());
+}
+#[test]
 fn initial_writes_restore_on_startup() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let cmd = Command::OpenTasks;

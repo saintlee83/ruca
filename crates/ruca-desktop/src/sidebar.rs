@@ -2529,6 +2529,7 @@ impl Desktop {
         let mut pick = None;
         let mut delete_picked = false;
         let mut ordered_paths = std::collections::BTreeSet::new();
+        let mut with_children = std::collections::BTreeSet::new();
         let mut review_conflicts = None;
         let mut open_link = None;
         // The toast's Back, unless the sort was changed again since.
@@ -2583,8 +2584,9 @@ impl Desktop {
                     ]
                     .map(|key| i.consume_key(none, key))
                 });
+                // With Shift they are Delete workspace's usual keys, which can be changed.
                 let delete = ctx.input_mut(|i| {
-                    i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
+                    !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
                         || i.consume_key(none, Key::Delete)
                 });
                 if up {
@@ -2601,12 +2603,8 @@ impl Desktop {
                 }
                 let (project, path) = self.card_order[at].clone();
                 self.list_cursor = Some((project.clone(), path.clone()));
-                if delete && self.project.as_ref() == Some(&project) {
-                    request = Some(Request::Delete(path.clone()));
-                } else if delete {
-                    let first =
-                        format!("Open a workspace of {} before deleting one.", project.name);
-                    crate::toast::info(&ctx, first);
+                if delete {
+                    self.delete_listed(&ctx);
                 }
                 if enter {
                     self.list_cursor = None;
@@ -2915,6 +2913,9 @@ impl Desktop {
                 let first = ordered_paths.insert((index, w.path.as_path()));
                 if first {
                     order.push((project.clone(), w.path.clone()));
+                }
+                if card.children.count > 0 {
+                    with_children.insert(w.path.clone());
                 }
                 let repeated = card.repeated;
                 shown.push(picked::Shown {
@@ -3264,7 +3265,9 @@ impl Desktop {
                         ui.close();
                     }
                     if !w.is_main && project.kind == ProjectKind::Git {
-                        if ui.button(RichText::new("Delete").color(p.destructive)).clicked() {
+                        let row = egui::Button::new(RichText::new("Delete").color(p.destructive));
+                        let command = Command::DeleteWorkspace;
+                        if shortcuts::menu_row(ui, row, "Delete", command, true).clicked() {
                             request = Some(Request::Delete(w.path.clone()));
                             ui.close();
                         }
@@ -3729,6 +3732,7 @@ impl Desktop {
             }
         }
         self.card_order = order;
+        self.card_parents = with_children;
     }
 
     /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
@@ -3876,6 +3880,13 @@ impl Desktop {
             self.bot_list.refresh(ctx, &self.sessions);
         }
         let changes_available = self.palette.is_some() && self.changes_file().is_some();
+        // The commands with nothing to act on now.
+        let idle: Vec<Command> = match self.palette {
+            Some(_) => shortcuts::conditional()
+                .filter(|c| !self.acts(*c))
+                .collect(),
+            None => vec![],
+        };
         let line_available = self.page == crate::Page::Workbench
             && matches!(self.front_tab(), Some(crate::tabs::Tab::File(_)));
         let Some(query) = &mut self.palette else {
@@ -4097,7 +4108,7 @@ impl Desktop {
                             Command::ToggleChangesView => changes_available,
                             Command::GoToLine => line_available,
                             Command::ToggleBoard => self.settings.workspace_board,
-                            _ => true,
+                            _ => !idle.contains(&command),
                         };
                         if runs && rank(&wanted, command.title(), &[]).is_some() {
                             let keys = keys

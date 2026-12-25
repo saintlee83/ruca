@@ -1,7 +1,7 @@
 //! Version 1 of keybindings.json. A common section is overlaid by the current
 //! platform. Keep the original object so editing one binding preserves the rest.
 use super::super::{
-    Bound, Chord, Chords, Command, Key, UNBOUND, bindings, defaults, fixed, held, name,
+    Bound, Chord, Chords, Command, Key, bindings, defaults, fixed, held, name, unbound,
 };
 use super::chord::{bindings_for, format_binding};
 use serde::{Deserialize, Deserializer, de};
@@ -63,7 +63,7 @@ fn commands() -> impl Iterator<Item = Command> {
     defaults()
         .into_iter()
         .map(|(command, ..)| command)
-        .chain(UNBOUND.iter().copied())
+        .chain(unbound())
 }
 
 fn action(id: &str) -> Option<Command> {

@@ -438,14 +438,50 @@ impl Terminal {
             .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
     }
 
-    /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
+    /// Whether there is output of this pane to clear. The other screen of a full-screen
+    /// program keeps none, and what it shows is the program's.
+    pub fn can_clear(&self) -> bool {
+        !self.ended && !self.chat_visible() && !self.session.with_screen(Screen::alternate_screen)
+    }
+
+    /// `terminal.clear`: drops the output kept in the pane, but for the line of the cursor.
     pub fn clear(&mut self) {
+        if !self.can_clear() {
+            return;
+        }
         self.selection = None;
         self.found = None;
         self.find_at = None;
-        if let Err(err) = self.session.clear() {
+        let redraw = self.redraws();
+        if let Err(err) = self.session.clear(redraw) {
             self.error = Some(err.to_string());
         }
+    }
+
+    /// Whether what reads the keys is known to answer Control+L by drawing its line again, as
+    /// line editors and agents do. Anything else, such as `cat`, a password prompt or a shell
+    /// without a line editor, would take it for a part of the text.
+    fn redraws(&self) -> bool {
+        // They have pastes framed. Bash 3.2, which macOS has, and PowerShell do not ask for it.
+        self.session.with_screen(Screen::bracketed_paste)
+            || self.title == "Shell"
+                && ["bash", "powershell.exe"]
+                    .iter()
+                    .any(|shell| ruca_terminal::default_shell().ends_with(shell))
+                && !self.runs_command()
+    }
+
+    /// Orca's Set Title: the title in a field, unless it is being edited already.
+    pub fn edit_title(&mut self) {
+        if self.naming.is_none() {
+            self.naming = Some(self.header().0);
+        }
+    }
+
+    /// Whether a text field is a part of this pane: the message of its chat or its search.
+    pub(crate) fn owns_field(&self, field: egui::Id) -> bool {
+        let input = self.input_id();
+        field == input || field == input.with("find")
     }
 
     pub(super) fn reset_input_modes(&mut self) {
