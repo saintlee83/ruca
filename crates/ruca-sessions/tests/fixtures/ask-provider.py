@@ -371,7 +371,7 @@ elif mode == "words-stop":
     ask(1, "Bash", command)
     reply()
 elif mode == "odd-lines":
-    print("A hook prints a line", flush=True)
+    print("A hook prints a line\n{ hook: 'an object' }\n" + '{"level":30,"msg":"a log"}', flush=True)
     text = b'{"type":"assistant","session_id":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n'
     sys.stdout.buffer.write(text % (thread.encode(), b"half \\ud83d"))
     sys.stdout.buffer.write(text % (thread.encode(), b"byte \xff"))

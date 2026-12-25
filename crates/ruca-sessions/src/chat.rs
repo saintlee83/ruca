@@ -1513,8 +1513,7 @@ impl Chats {
                     let most = most / (1024 * 1024);
                     return Err(invalid(&format!("provider event exceeds {most} MiB")));
                 }
-                // What the agent loads or starts can print to its output too, as OpenCode's plugins.
-                if !line.trim_ascii_start().starts_with(b"{") {
+                if !wire::event(&line) {
                     continue;
                 }
                 let e = wire::parse(&line)?;
@@ -1523,6 +1522,8 @@ impl Chats {
                         Some(e) => e,
                         None => continue,
                     },
+                    // A log can be JSON too.
+                    None if !e["type"].is_string() => continue,
                     None => e,
                 };
                 if let Some(asker) = &asker

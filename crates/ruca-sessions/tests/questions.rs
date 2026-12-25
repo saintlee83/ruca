@@ -208,7 +208,7 @@ fn continuous_provider_progress_cannot_postpone_a_selected_answer() -> io::Resul
     assert!(!receipt.replayed);
     let turn = f.settled()?;
     assert_eq!(turn.state, "completed", "{turn:?}");
-    assert_eq!(turn.answer, "provider reply");
+    assert_eq!(turn.answer, "One question.\n\nprovider reply");
     assert_eq!(f.choices().len(), 1);
     Ok(())
 }
@@ -321,7 +321,10 @@ fn a_first_turn_keeps_its_session_however_it_ends_after_a_response() -> io::Resu
             }
             fs::write(f.work.join("saved"), "")?;
         }
-        assert_eq!(f.settled()?.state, state, "{mode}");
+        let turn = f.settled()?;
+        assert_eq!(turn.state, state, "{mode}");
+        let said = ["So far", "no response"][usize::from(mode == "silent")];
+        assert_eq!(turn.answer, said, "{mode}");
         assert!(f.chats.thread(f.chat)?.is_some(), "{mode}");
         let found = Store::at(&f.profile)?.stopped_chats(&Default::default())?;
         assert_eq!(found.len(), offered, "{mode}");
