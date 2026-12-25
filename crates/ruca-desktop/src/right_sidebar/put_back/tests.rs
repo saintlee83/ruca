@@ -501,6 +501,14 @@ fn a_change_is_not_undone_in_another_folder_that_took_the_workspace_s_place() ->
         assert!(!h.state().tree_can_undo());
         undo(&mut h);
         assert!(!dir.join("notes").exists());
+        // It waits for the folder it was made in.
+        visit(&mut h, &other);
+        fs::remove_dir(&dir)?;
+        fs::rename(root.path().join("before"), &dir)?;
+        visit(&mut h, &dir);
+        undo(&mut h);
+        assert_eq!(h.state().error, None);
+        assert!(dir.join("notes").is_file());
     }
     // Nor is it kept for a workspace that Ruca removed.
     fs::write(dir.join("notes"), "new")?;

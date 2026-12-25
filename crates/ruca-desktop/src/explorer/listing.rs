@@ -1,14 +1,17 @@
 //! Lists the open folders of a tree on a worker, all that are due in one go.
-use super::{Entry, Folder, MAX_ENTRIES, copy};
+use super::{Entry, Folder, MAX_ENTRIES, copy, sparse};
 use cap_std::fs::Dir;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// How long the tree waits for Git. A pipe called `.gitignore`, for one, never answers.
+const LIMIT: Duration = Duration::from_secs(10);
 
 pub(super) type Listed = Vec<(PathBuf, io::Result<Folder>)>;
 
@@ -104,11 +107,12 @@ fn leave_out_ignored(workspace: &Path, listed: &mut Listed) {
         .filter_map(|(path, folder)| Some((&**path, &mut folder.as_mut().ok()?.entries)))
         .filter(|(_, entries)| !entries.is_empty())
         .collect();
+    let until = Instant::now() + LIMIT;
     let mut next = 0;
     while next < folders.len() {
         let rest = folders[next..].iter();
         let paths = rest.flat_map(|(path, entries)| entries.iter().map(|e| path.join(&e.name)));
-        let Some(answers) = git_ignored(workspace, paths) else {
+        let Some(answers) = git_ignored(workspace, paths, until) else {
             return;
         };
         let mut answers = answers.into_iter();
@@ -124,25 +128,13 @@ fn leave_out_ignored(workspace: &Path, listed: &mut Listed) {
 }
 
 /// Whether Git ignores each of `paths`, relative to the workspace, up to the first one that it
-/// cannot tell of. Best effort: `None` outside a repository or without Git.
-fn git_ignored(workspace: &Path, paths: impl Iterator<Item = PathBuf>) -> Option<Vec<bool>> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        // An answer for every path, also for one that no pattern matches.
-        .args([
-            "check-ignore",
-            "--stdin",
-            "-z",
-            "--verbose",
-            "--non-matching",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+/// cannot tell of. Best effort: `None` outside a repository, without Git, or when it has not
+/// ended by `until`.
+fn git_ignored(
+    workspace: &Path,
+    paths: impl Iterator<Item = PathBuf>,
+    until: Instant,
+) -> Option<Vec<bool>> {
     // A name that Git can always tell of in a repository comes first. The `./` keeps a name
     // that starts with a colon from being read as a pattern.
     let mut input = b"./a\0".to_vec();
@@ -151,16 +143,34 @@ fn git_ignored(workspace: &Path, paths: impl Iterator<Item = PathBuf>) -> Option
         input.extend_from_slice(path.as_os_str().as_encoded_bytes());
         input.push(0);
     }
-    // Written from a thread: Git answers while it reads, and both pipes have a limit.
-    let stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || {
-        if let Some(mut stdin) = stdin {
-            let _ = stdin.write_all(&input);
+    // Files, not pipes: Git can then be waited for, and ended, without reading along.
+    let (mut asked, mut said) = (tempfile::tempfile().ok()?, tempfile::tempfile().ok()?);
+    asked.write_all(&input).ok()?;
+    asked.rewind().ok()?;
+    let mut child = sparse::command(workspace)
+        // An answer for every path, also for one that no pattern matches.
+        .args([
+            "check-ignore",
+            "--stdin",
+            "-z",
+            "--verbose",
+            "--non-matching",
+        ])
+        .stdin(asked)
+        .stdout(said.try_clone().ok()?)
+        .spawn()
+        .ok()?;
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
         }
-    });
-    let out = child.wait_with_output();
-    let _ = writer.join();
-    let out = out.ok()?.stdout;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut out = Vec::new();
+    said.rewind().ok()?;
+    said.read_to_end(&mut out).ok()?;
     let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
     // Each answer is the pattern's file, its line, the pattern and the path.
     let mut answers = fields.chunks_exact(4).map(|answer| {

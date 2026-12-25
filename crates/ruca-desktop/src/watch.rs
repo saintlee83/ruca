@@ -126,7 +126,7 @@ impl Watch {
     /// is woken shortly after a change, not at once: a build writes thousands of files in a
     /// row.
     pub fn start(ctx: &egui::Context, root: &Path) -> Self {
-        // The tree was read shortly before.
+        // The workspace was opened shortly before.
         let since = SystemTime::now() - Duration::from_secs(1);
         let changed = Arc::new(AtomicBool::new(false));
         Self {

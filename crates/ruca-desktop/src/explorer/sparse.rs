@@ -76,16 +76,14 @@ impl Scope {
     }
 }
 
-/// Git exposes presets for future worktrees separately from the actual sparse
-/// list of this checkout. Only read the latter. The installed Git can lack -z
-/// for sparse-checkout list, so omit quoted paths instead of guessing escapes.
-pub(crate) fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
+/// Git for reading at `path`: the repository there cannot name a program for it to start as its
+/// file monitor.
+pub(super) fn command(path: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(path)
         .args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false"])
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -109,7 +107,14 @@ pub(crate) fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn()?;
+    command
+}
+
+/// Git exposes presets for future worktrees separately from the actual sparse
+/// list of this checkout. Only read the latter. The installed Git can lack -z
+/// for sparse-checkout list, so omit quoted paths instead of guessing escapes.
+pub(crate) fn git(path: &Path, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
+    let mut child = command(path).args(args).spawn()?;
     let mut bytes = Vec::new();
     let read = child
         .stdout

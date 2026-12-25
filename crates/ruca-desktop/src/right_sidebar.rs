@@ -692,10 +692,12 @@ impl Desktop {
         self.tree_shown() && self.tree_takes_keys(ctx)
     }
 
-    /// Whether Command-Z has a change of this workspace's explorer to undo.
+    /// Whether Command-Z has a change of this workspace's explorer to undo. One that was made in
+    /// another folder at the same path is none of it.
     pub(crate) fn tree_can_undo(&self) -> bool {
-        let here = self.workspace.as_ref();
-        here.is_some_and(|here| self.tree_undo.contains_key(here))
+        let made = (self.workspace.as_ref()).and_then(|here| self.tree_undo.get(here));
+        let shown = self.explorer.as_ref().map(|tree| tree.id);
+        made.is_some_and(|(folder, _)| Some(*folder) == shown)
     }
 
     /// Orca's keys in the tree once a row was clicked, while nothing else has the keyboard:
@@ -753,7 +755,7 @@ impl Desktop {
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
             // Only a change made in this workspace's explorer is undone here. The others wait
             // for theirs.
-            let here = self.workspace.as_ref();
+            let here = self.workspace.as_ref().filter(|_| self.tree_can_undo());
             let undo = here.and_then(|here| self.tree_undo.remove_entry(here));
             if let Some((here, (root, Undo::Trashed(items)))) = undo {
                 self.put_back(ui.ctx(), here, root, items);
@@ -881,13 +883,12 @@ impl Desktop {
                 explorer.refresh_by_hand();
             }
         }
-        let deleting = cfg!(windows) && self.deleting_worktree();
-        if let Some(explorer) = &mut self.explorer {
-            if deleting {
-                explorer.end_read();
-            } else if let Err(e) = explorer.poll(ui.ctx()) {
-                self.error = Some(e.to_string());
-            }
+        // No read begins in a worktree that is being deleted: Windows would keep the folder.
+        if !(cfg!(windows) && self.deleting_worktree())
+            && let Some(explorer) = &mut self.explorer
+            && let Err(e) = explorer.poll(ui.ctx())
+        {
+            self.error = Some(e.to_string());
         }
         self.sparse_explorer_toolbar(ui);
         // Orca's one search field: while it holds a query, file names and text cover the tree.
@@ -964,18 +965,20 @@ impl Desktop {
                             let name = entry.name.to_string_lossy();
                             order.push((row.path.clone(), entry.is_dir, row.expanded));
                             let picked = selection.contains(&row.path);
-                            let (rect, response) = ui
-                                .push_id((&workspace, &row.path), |ui| {
-                                    controls::row(
-                                        ui,
-                                        24.0,
-                                        current == Some(row.path.as_path()) || picked,
-                                        entry.can_open,
-                                        fill,
-                                        &name,
-                                    )
-                                })
-                                .inner;
+                            let size = vec2(ui.available_width(), 24.0);
+                            let (_, rect) = ui.allocate_space(size);
+                            // By its path: its menu stays open when a row comes in above.
+                            let response = controls::row_at(
+                                ui,
+                                ui.id().with((&workspace, &row.path)),
+                                rect,
+                                [
+                                    current == Some(row.path.as_path()) || picked,
+                                    entry.can_open,
+                                ],
+                                fill,
+                                &name,
+                            );
                             let response = if entry.can_open {
                                 file_drop::row(response, &workspace, &row.path, Some(selection))
                             } else {

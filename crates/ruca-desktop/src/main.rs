@@ -1667,9 +1667,6 @@ impl Desktop {
                 if let Some(shown) = shown {
                     explorer.go_on(shown);
                 }
-                // A change made in another folder that was at this path is not undone in this one.
-                self.tree_undo
-                    .retain(|made, (folder, _)| *made != path || *folder == explorer.id);
                 self.error = None;
                 Some(explorer)
             }

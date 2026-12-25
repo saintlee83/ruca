@@ -186,20 +186,14 @@ pub fn import(workspace: &Path, source: &Path, folder: &Path) -> io::Result<Path
 /// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
 /// a repository, or without Git, there are none.
 fn git_marks(workspace: &Path) -> BTreeMap<PathBuf, char> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace)
+    let out = sparse::command(workspace)
         .args([
-            "-c",
-            "core.quotePath=false",
             "status",
             "--porcelain=v1",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
         ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(std::process::Stdio::null())
         .output();
     let Some(out) = out.ok().filter(|out| out.status.success()) else {
         return BTreeMap::new();
@@ -407,6 +401,9 @@ impl Explorer {
                     // The workspace's own folder keeps the entries it had.
                     if !directory.as_os_str().is_empty() {
                         self.folders.remove(&directory);
+                        // Nor does the tree show what could not be read further down in it.
+                        self.failed
+                            .retain(|path, _| *path == directory || !path.starts_with(&directory));
                         if directory == self.scope.root {
                             self.scope.missing_root();
                         }

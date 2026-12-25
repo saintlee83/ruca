@@ -8,11 +8,7 @@ use crate::{
 };
 use eframe::egui;
 use egui_kittest::{Harness, kittest::Queryable};
-use std::{
-    fs,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::{fs, process::Command, sync::mpsc};
 
 type Window = Harness<'static, Desktop>;
 
@@ -158,10 +154,21 @@ fn a_folder_that_is_gone_closes_and_one_that_cannot_be_read_says_so() -> io::Res
     tree.toggle(Path::new("gone"));
     assert!(tree.settle().is_err());
     assert!(tree.failed.contains_key(Path::new("gone")));
-    // With the folder its message goes.
+    // With the folder its message goes, also when that was in one that is gone.
     tree.refresh();
     tree.settle()?;
     assert!(tree.failed.is_empty());
+    fs::create_dir_all(root.join("lib/deep/lost"))?;
+    tree.toggle(Path::new("lib"));
+    tree.toggle(Path::new("lib/deep"));
+    tree.settle()?;
+    fs::remove_dir(root.join("lib/deep/lost"))?;
+    tree.toggle(Path::new("lib/deep/lost"));
+    assert!(tree.settle().is_err() && !tree.failed.is_empty());
+    fs::remove_dir_all(root.join("lib"))?;
+    tree.refresh();
+    tree.settle()?;
+    assert!(tree.failed.is_empty(), "{:?}", tree.failed);
     // A worker that died does not leave a folder waiting forever.
     tree.toggle(Path::new("src"));
     tree.toggle(Path::new("src"));
@@ -246,6 +253,19 @@ fn git_is_asked_for_all_folders_and_one_it_cannot_tell_of_spoils_no_other() -> i
         std::os::unix::fs::symlink("src", root.join("linked"))?;
         // Git would take the start of this name for a pattern's options.
         fs::write(root.join(":(odd)a"), "")?;
+        let odd = [
+            "-n.log",
+            " a b .log",
+            "\"q\".log",
+            "two\nlines.log",
+            "*.log",
+        ];
+        for name in odd {
+            fs::write(root.join(name), "")?;
+        }
+        // macOS has no such names.
+        use std::os::unix::ffi::OsStrExt;
+        let _ = fs::write(root.join(OsStr::from_bytes(b"\xff.log")), "");
     }
     let mut tree = Explorer::open(root)?;
     tree.set_options(true, true, false);
@@ -273,6 +293,11 @@ fn git_is_asked_for_all_folders_and_one_it_cannot_tell_of_spoils_no_other() -> i
             "{path}: {shown:?}"
         );
     }
+    assert!(
+        !shown
+            .iter()
+            .any(|name| !name.contains('/') && name.ends_with(".log"))
+    );
     // Outside a repository nothing is left out.
     let plain = tempfile::tempdir()?;
     fs::write(plain.path().join(".gitignore"), "*.log\n")?;
@@ -281,6 +306,37 @@ fn git_is_asked_for_all_folders_and_one_it_cannot_tell_of_spoils_no_other() -> i
     tree.set_options(true, true, false);
     tree.settle()?;
     assert_eq!(names(&tree), [".gitignore", "run.log"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn git_starts_no_program_of_the_repository_and_is_not_waited_for_without_end() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    git(root, &["init", "-q"]);
+    fs::write(root.join(".gitignore"), "*.log\n")?;
+    git(root, &["add", ".gitignore"]);
+    let ran = root.join("ran");
+    let monitor = format!("echo >'{}'; printf 'token\\0'", ran.display());
+    git(root, &["config", "core.fsmonitor", &monitor]);
+    git(root, &["update-index", "--fsmonitor"]);
+    git(root, &["status"]);
+    assert!(ran.exists(), "Git took no file monitor from the settings");
+    fs::remove_file(&ran)?;
+    let ask = |path: &str, limit| {
+        let until = Instant::now() + limit;
+        git_ignored(root, [path.into(), "notes".into()].into_iter(), until)
+    };
+    let long = Duration::from_secs(90);
+    assert_eq!(ask("run.log", long), Some(vec![true, false]));
+    crate::explorer::git_marks(root);
+    assert!(!ran.exists());
+    // Git waits for whoever writes into this one.
+    fs::create_dir(root.join("stuck"))?;
+    let pipe = root.join("stuck/.gitignore");
+    assert!(Command::new("mkfifo").arg(&pipe).status()?.success());
+    assert_eq!(ask("stuck/run", Duration::from_millis(500)), None);
     Ok(())
 }
 
@@ -513,13 +569,31 @@ fn a_list_that_comes_in_leaves_an_open_menu_and_a_rename_alone() -> io::Result<(
         found.any(|rect| rect.left() > 700.)
     };
     assert!(menu(&h));
-    fs::write(dir.join("above"), "")?;
-    explorer(&mut h).refresh();
-    crate::tests::tree_read(&mut h);
-    assert!(row(&h, "above").is_some() && menu(&h));
+    for name in ["above", "above that"] {
+        fs::write(dir.join(name), "")?;
+        explorer(&mut h).refresh();
+        crate::tests::tree_read(&mut h);
+        assert!(row(&h, name).is_some() && menu(&h), "{name}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!menu(&h));
+        // Then the menu of a row further down.
+        let at = row(&h, "notes").unwrap().center();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerMoved(at));
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(menu(&h), "{name}");
+    }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(!menu(&h));
 
     h.state_mut().renaming_entry = Some(("notes".into(), "notes".into()));
     h.run_steps(3);
