@@ -343,7 +343,8 @@ fn clone_source(source: &str, kind: ProjectKind) -> io::Result<OsString> {
         || source.starts_with("ssh://")
         || !source.contains("://")
             && source.split_once(':').is_some_and(|(host, path)| {
-                !host.is_empty()
+                // On Windows one letter is a drive, for Git too.
+                host.len() > usize::from(cfg!(windows))
                     && host
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b".@-_".contains(&b))
