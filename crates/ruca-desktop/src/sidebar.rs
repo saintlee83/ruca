@@ -3057,6 +3057,7 @@ impl Desktop {
                     let edit = ui.put(
                         at,
                         egui::TextEdit::singleline(text)
+                            .id_salt(("workspace-name", &w.path))
                             .font(theme::sans(13.5))
                             .desired_width(at.width()),
                     );
@@ -4258,7 +4259,19 @@ impl Desktop {
         let mut confirmed = false;
         // Orca's choice for a worktree with children: delete them too, or keep them detached.
         let mut lineage = None::<bool>;
-        let modal = egui::Modal::new("sidebar-prompt".into())
+        // Undo must not bring back the name of another entry.
+        let about = match &*prompt {
+            Prompt::Rename {
+                workspace, path, ..
+            }
+            | Prompt::Move {
+                workspace, path, ..
+            } => workspace.join(path),
+            Prompt::RenameGroup { id, .. } => id.into(),
+            _ => PathBuf::new(),
+        };
+        let about = (std::mem::discriminant(&*prompt), about);
+        let modal = egui::Modal::new(egui::Id::new(("sidebar-prompt", about)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(420.0);

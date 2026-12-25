@@ -481,6 +481,7 @@ impl Editor {
         let field = ui
             .add(
                 egui::TextEdit::singleline(text)
+                    .id_salt(("duplicate-of", item.number()))
                     .hint_text("#123")
                     .desired_width(f32::INFINITY),
             )

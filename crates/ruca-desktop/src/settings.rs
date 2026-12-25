@@ -663,8 +663,10 @@ impl Desktop {
                                     if matches!(self.settings_target, Some((_, None))) {
                                         ui.set_clip_rect(Rect::EVERYTHING);
                                     }
-                                    if self.settings_project.is_some() {
-                                        self.project_settings(ui);
+                                    if let Some(page) = &self.settings_project {
+                                        // Undo stays with the fields of this project.
+                                        let project = egui::Id::new(&page.project.path);
+                                        ui.push_id(project, |ui| self.project_settings(ui));
                                     } else {
                                         self.settings_pane_body(ui);
                                     }
@@ -1965,7 +1967,10 @@ impl Desktop {
             .map(|p| (p.path.to_string_lossy().into_owned(), p.name.clone()))
             .collect();
         let mut done = None;
-        let modal = egui::Modal::new("quick-command".into())
+        // Undo stays with the command that is edited.
+        let edited = place.and_then(|at| self.settings.quick_commands.get(at));
+        let edited = edited.map(|c| (&c.label, &c.text, &c.project));
+        let modal = egui::Modal::new(egui::Id::new(("quick-command", edited)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(460.0);

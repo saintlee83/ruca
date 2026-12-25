@@ -197,6 +197,8 @@ impl Details {
         let display = ui
             .add(
                 egui::TextEdit::singleline(&mut self.name)
+                    // Undo must not bring back the name of another workspace.
+                    .id_salt(("workspace-name", &self.workspace.path))
                     .hint_text(self.workspace.branch.as_deref().unwrap_or_default())
                     .desired_width(f32::INFINITY),
             )
@@ -245,6 +247,7 @@ impl Details {
         });
         ui.add(
             egui::TextEdit::multiline(&mut self.comment)
+                .id_salt(("workspace-notes", &self.workspace.path))
                 .hint_text("Add notes")
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
