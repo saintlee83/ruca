@@ -14,6 +14,7 @@ mod editor_view;
 mod file_diff;
 pub(crate) mod file_drop;
 mod folding;
+pub(crate) mod go_to_line;
 mod markdown_notes;
 mod preview_find;
 mod quick;
@@ -2674,6 +2675,7 @@ impl Desktop {
             ui.make_persistent_id("find-query"),
             ui.make_persistent_id("find-replacement"),
         ];
+        go_to_line::share_fields(ui.ctx(), id, fields);
         // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
         let mut toggle = focused
             && markdown
@@ -3799,14 +3801,21 @@ impl Desktop {
         let terminal_first =
             self.page == Page::Workbench && self.settings.terminal_first && terminal;
         let chords = &self.settings.shortcuts;
-        let changes_available = chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
-            && self.changes_shortcut_available(ctx);
+        let mut away = vec![];
+        if !chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
+            || !self.changes_shortcut_available(ctx)
+        {
+            away.push(Command::ToggleChangesView);
+        }
+        if !self.line_shortcut_available(ctx) {
+            away.push(Command::GoToLine);
+        }
         let Some((command, at)) = shortcuts::pressed_at(
             ctx,
             chords,
             terminal_first,
             self.taps.tapped,
-            changes_available,
+            &away,
             self.composer_has_keyboard(ctx),
         ) else {
             return;
@@ -4140,7 +4149,10 @@ impl Desktop {
         if command == Command::Find && self.find_in_browser(ctx) {
             return;
         }
-        if command == Command::QuickOpen {
+        if command == Command::GoToLine && !matches!(self.front_tab(), Some(Tab::File(_))) {
+            return;
+        }
+        if matches!(command, Command::QuickOpen | Command::GoToLine) {
             // The front file, the other open ones, then those closed lately.
             let mut recent: Vec<PathBuf> = vec![];
             if let Some(tabs) = self.benches.get(&workspace) {
@@ -4154,7 +4166,11 @@ impl Desktop {
                     }
                 }
             }
-            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
+            let mut palette = crate::search::QuickOpen::start(ctx, workspace, recent);
+            if command == Command::GoToLine {
+                palette.query.push(':');
+            }
+            self.quick_open = Some(palette);
             return;
         }
         let switch_from = matches!(

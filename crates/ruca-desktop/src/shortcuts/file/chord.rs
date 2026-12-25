@@ -32,6 +32,7 @@ impl Command {
             Self::ExpandPane => "terminal.expandPane",
             Self::RenameTab => "tab.rename",
             Self::ToggleChangesView => "editor.toggleChangesView",
+            Self::GoToLine => "editor.action.gotoLine",
             Self::Find => "terminal.search",
             Self::ToggleSidebar => "sidebar.left.toggle",
             Self::ToggleRightSidebar => "sidebar.right.toggle",

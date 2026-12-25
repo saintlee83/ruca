@@ -266,5 +266,6 @@ mod folding;
 mod front_matter;
 
 mod brackets;
+mod go_to_line;
 mod large;
 mod menu_undo;

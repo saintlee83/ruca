@@ -1035,6 +1035,14 @@ pub fn palette(
                     }
                 });
             }
+            if opening {
+                // The cursor behind a query to begin with, not where the last one left it.
+                let mut state = egui::text_edit::TextEditState::default();
+                let end = egui::text::CCursor::new(query.chars().count());
+                let end = egui::text::CCursorRange::one(end);
+                state.cursor.set_char_range(Some(end));
+                state.store(ui.ctx(), field_id);
+            }
             let field = ui.add(
                 egui::TextEdit::singleline(query)
                     .id(field_id)

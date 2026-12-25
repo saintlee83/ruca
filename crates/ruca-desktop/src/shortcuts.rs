@@ -199,6 +199,8 @@ pub enum Command {
     RenameTab,
     /// `editor.toggleChangesView`
     ToggleChangesView,
+    /// Monaco's `editor.action.gotoLine`, which Orca's editor has
+    GoToLine,
     /// `terminal.search`
     Find,
     /// `sidebar.left.toggle`
@@ -292,7 +294,7 @@ impl Command {
             | Self::ExpandPane
             | Self::Find
             | Self::SwitchInputSource => "Terminal Panes",
-            Self::ToggleChangesView => "Editors",
+            Self::ToggleChangesView | Self::GoToLine => "Editors",
             _ => "Global",
         }
     }
@@ -341,6 +343,7 @@ impl Command {
             Self::ExpandPane => "Expand or restore pane",
             Self::RenameTab => "Rename active tab",
             Self::ToggleChangesView => "Toggle changes view",
+            Self::GoToLine => "Go to line/column",
             Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
@@ -597,6 +600,8 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         // Orca's Mod+1–9: Command on macOS, Ctrl elsewhere.
         bindings.push((Command::SelectWorkspace(index + 1), command, key));
     }
+    // Control on macOS, too. Last, so that it takes no keys the user gave another command.
+    bindings.push((Command::GoToLine, Modifiers::CTRL, Key::G));
     bindings
 }
 
@@ -606,30 +611,22 @@ pub fn pressed(
     chords: &Chords,
     terminal_first: bool,
     tapped: Option<Modifiers>,
-    changes_available: bool,
 ) -> Option<Command> {
-    pressed_at(
-        ctx,
-        chords,
-        terminal_first,
-        tapped,
-        changes_available,
-        false,
-    )
-    .map(|(command, _)| command)
+    pressed_at(ctx, chords, terminal_first, tapped, &[], false).map(|(command, _)| command)
 }
 
 /// The command whose keys were pressed this frame, or whose modifier was `tapped` twice. The
 /// key press is consumed, so the widget in focus, a terminal included, does not see it.
 /// With Orca's Terminal first and a terminal in focus, only the commands that still run
-/// there are taken; the terminal gets the other keys. `composing` says the chat composer has
-/// the keyboard.
+/// there are taken; the terminal gets the other keys. The keys of a command in `away`, one
+/// for an editor while none has the keyboard, stay where they are. `composing` says the chat
+/// composer has the keyboard.
 pub fn pressed_at(
     ctx: &egui::Context,
     chords: &Chords,
     terminal_first: bool,
     tapped: Option<Modifiers>,
-    changes_available: bool,
+    away: &[Command],
     composing: bool,
 ) -> Option<(Command, usize)> {
     // Terminal Find and other editable fields keep their keys while typing.
@@ -641,7 +638,7 @@ pub fn pressed_at(
         .into_iter()
         .filter(|(command, ..)| *command != Command::SwitchInputSource)
         // A shortcut assigned to an editor must not steal input from another surface.
-        .filter(|(command, ..)| changes_available || *command != Command::ToggleChangesView)
+        .filter(|(command, ..)| !away.contains(command))
         .filter(|(command, ..)| {
             !editing || !matches!(command, Command::NextPane | Command::PreviousPane)
         })
@@ -853,7 +850,7 @@ mod tests {
     ) -> Option<Command> {
         let mut found = None;
         let _ = egui::Context::default().run(input, |ctx| {
-            found = pressed(ctx, chords, terminal_first, tapped, true)
+            found = pressed(ctx, chords, terminal_first, tapped)
         });
         found
     }
@@ -917,7 +914,7 @@ mod tests {
             (command | alt, Key::F),
         ] {
             let _ = egui::Context::default().run(frame(modifiers, Some(key)), |ctx| {
-                assert_eq!(pressed(ctx, &off, false, None, true), None, "{key:?}");
+                assert_eq!(pressed(ctx, &off, false, None), None, "{key:?}");
                 assert!(ctx.input(|i| i.key_pressed(key)));
             });
         }
@@ -950,7 +947,7 @@ mod tests {
             };
             let _ = ctx.run(frame(Modifiers::NONE, None), &mut draw);
             let _ = ctx.run(frame(modifiers, Some(Key::ArrowDown)), |ctx| {
-                let found = pressed_at(ctx, chords, false, None, true, composing);
+                let found = pressed_at(ctx, chords, false, None, &[], composing);
                 assert_eq!(found.map(|(command, _)| command), expected);
                 draw(ctx);
             });
@@ -958,20 +955,26 @@ mod tests {
     }
 
     #[test]
-    fn changes_mode_takes_only_its_exact_binding_in_an_eligible_editor() {
+    fn an_editor_s_command_takes_only_its_exact_binding_and_only_there() {
         let action = Command::ToggleChangesView;
         let chord = Chord::of(action, Modifiers::COMMAND, Key::Z).unwrap();
         let keys = Chords::from([(name(action), chord.into())]);
-        for (available, modifiers) in [
-            (false, Modifiers::COMMAND),
-            (true, Modifiers::COMMAND | Modifiers::SHIFT),
-            (true, Modifiers::COMMAND | Modifiers::ALT),
+        let line = Command::GoToLine;
+        let none: &[Command] = &[];
+        for (away, modifiers, key) in [
+            (&[action][..], Modifiers::COMMAND, Key::Z),
+            (none, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+            (none, Modifiers::COMMAND | Modifiers::ALT, Key::Z),
+            // A shell rings its bell or aborts on these.
+            (&[line][..], Modifiers::CTRL, Key::G),
         ] {
-            let _ = egui::Context::default().run(frame(modifiers, Some(Key::Z)), |ctx| {
-                assert_eq!(pressed(ctx, &keys, false, None, available), None);
-                assert!(ctx.input(|i| i.key_pressed(Key::Z)));
+            let _ = egui::Context::default().run(frame(modifiers, Some(key)), |ctx| {
+                assert_eq!(pressed_at(ctx, &keys, false, None, away, false), None);
+                assert!(ctx.input(|i| i.key_pressed(key)));
             });
         }
+        let ran = press(&keys, frame(Modifiers::CTRL, Some(Key::G)), false, None);
+        assert_eq!(ran, Some(line));
     }
 
     #[test]
@@ -1011,7 +1014,7 @@ mod tests {
         let ctx = egui::Context::default();
         for expected in [cfg!(target_os = "macos").then_some(action), None] {
             let _ = ctx.run(key(), |ctx| {
-                assert_eq!(pressed(ctx, &chords, false, None, true), expected)
+                assert_eq!(pressed(ctx, &chords, false, None), expected)
             });
         }
         let disabled = Chords::from([(name(action), Bound::Many(vec![]))]);
@@ -1134,7 +1137,7 @@ mod tests {
             ..Default::default()
         };
         let _ = egui::Context::default().run(frame(ctrl, Some(Key::R)), |ctx| {
-            assert_eq!(pressed(ctx, &chords, false, None, true), None);
+            assert_eq!(pressed(ctx, &chords, false, None), None);
             assert!(ctx.input(|input| input.key_pressed(Key::R)));
         });
 
@@ -1247,7 +1250,7 @@ mod tests {
         // Ruca runs nothing on them, and nothing after sees the press, its repeat or its space.
         let mut left = vec![];
         let _ = egui::Context::default().run(input(events.clone()), |ctx| {
-            assert_eq!(pressed(ctx, &chords, false, None, true), None);
+            assert_eq!(pressed(ctx, &chords, false, None), None);
             leave_to_system(ctx, &chords);
             left = ctx.input(|i| i.events.clone());
         });
