@@ -371,11 +371,11 @@ fn measure_with(
             Ok(())
         },
     )?;
-    result.missing_terminals += unreadable;
+    result.missing_terminals += unreadable.len();
     if roots.is_empty() {
         return Ok(result);
     }
-    if unreadable > 0 {
+    if !unreadable.is_empty() {
         // The worker of a session that cannot be read is still not its parent terminal's.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         for tree in collect(&roots, &boundaries)?.into_values() {

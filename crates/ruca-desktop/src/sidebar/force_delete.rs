@@ -52,12 +52,9 @@ pub(super) fn check_runs(
     shown: &[Uuid],
 ) -> io::Result<()> {
     let rows = sessions.list()?;
-    if let Some(s) = (rows.iter()).find(|s| s.unplaced() && !shown.contains(&s.id)) {
-        return Err(io::Error::other(format!(
-            "session {} may still run, and it cannot be told where. {}",
-            s.id,
-            s.error.as_deref().unwrap_or_default()
-        )));
+    let mut hidden = rows.iter().filter(|s| !shown.contains(&s.id));
+    if let Some(why) = hidden.find_map(ruca_sessions::Info::unplaced_reason) {
+        return Err(io::Error::other(why));
     }
     let busy = rows.iter().any(|s| {
         live(s)
