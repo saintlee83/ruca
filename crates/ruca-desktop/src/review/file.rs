@@ -292,17 +292,23 @@ impl View {
                     .is_some_and(|(view, data)| {
                         !self.truncated && !data.truncated && view.matches_patch(&data.text)
                     });
-                if !same {
-                    let old = self.patch.take().and_then(Result::ok);
+                if same {
+                    if let Some(Ok(view)) = &mut self.patch {
+                        view.reread_pictures();
+                    }
+                } else {
+                    let mut old = self.patch.take().and_then(Result::ok);
                     self.patch = Some(result.map(|data| {
                         self.truncated = data.truncated;
                         let mut view = DiffView::for_file(data.text, &self.target.path);
                         view.notes = true;
+                        view.compare_pictures(workspace, &self.target.source);
                         if matches!(self.target.source, Source::Unstaged | Source::Untracked) {
                             view.previews = Some(workspace.to_owned());
                         }
-                        if let Some(old) = &old {
+                        if let Some(old) = &mut old {
                             view.carry_note(old);
+                            view.keep_pictures(old);
                         }
                         view
                     }));

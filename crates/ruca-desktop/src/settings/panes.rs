@@ -529,7 +529,7 @@ impl Desktop {
                 ui,
                 "Wrap long lines in file editors instead of requiring horizontal scrolling.",
             );
-            controls::switch_row(ui, &mut self.settings.inline_blame, "Inline git blame");
+            controls::switch_row(ui, &mut self.settings.inline_blame, "Inline Git blame");
             quiet(
                 ui,
                 "Show who last changed the cursor line, and when, at the end of the line.",

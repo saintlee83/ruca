@@ -6,7 +6,9 @@
 
 use crate::theme;
 use eframe::egui::{
-    self, Context, Id, Key, LayerId, Modifiers, Popup, Rect, Response, Sense, TextEdit, accesskit,
+    self, Context, Id, Key, LayerId, Modifiers, Popup, Rect, Response, Sense, TextEdit, Ui,
+    WidgetRect, accesskit,
+    containers::menu::{MenuState, SubMenu},
 };
 
 /// Frames without a focus before one is given. Views and dialogs that place their own do so
@@ -54,6 +56,10 @@ struct State {
     last: Option<Held>,
     keys: bool,
     reveal: Option<Id>,
+    /// Which way the focus was last sent, true for backwards, and the frames that is good for.
+    step: Option<(bool, u8)>,
+    /// The menu whose row Right was pressed on, until it is known to have a submenu or not.
+    asked: Option<LayerId>,
 }
 
 fn state_id() -> Id {
@@ -82,6 +88,24 @@ pub fn menu_key(response: &Response, popup: Id) {
     }
 }
 
+/// Whether the pointer or, with the keys in use, the focus is in `rect`: for the buttons a row
+/// shows only then. The focus is the one of the last frame, so that Tab finds them drawn.
+pub fn within(ui: &Ui, rect: Rect) -> bool {
+    ui.rect_contains_pointer(rect)
+        || ui.data_mut(|d| {
+            let state = d.get_temp_mut_or_default::<State>(state_id());
+            let held = state.last.filter(|_| state.keys);
+            held.is_some_and(|h| h.layer == ui.layer_id() && rect.contains(h.rect.center()))
+        })
+}
+
+/// Marks a handle that is only dragged by the pointer but has keys of its own, so that Tab
+/// stops at it.
+pub fn takes_keys(handle: &Response) {
+    let id = handle.id.with("takes-keys");
+    handle.ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
 fn open_at(ctx: &Context, popup: Id, rect: Rect) {
     // `Popup` has no call that opens a context menu away from the pointer.
     #[expect(deprecated)]
@@ -95,8 +119,7 @@ fn top(ctx: &Context) -> (Option<LayerId>, bool) {
         let layers: Vec<_> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect());
         if let Some(menu) = layers.iter().find(|l| Popup::is_id_open(ctx, l.id)) {
             let mut layer = *menu;
-            while let Some(sub) =
-                egui::containers::menu::MenuState::from_id(ctx, layer.id, |s| s.open_item)
+            while let Some(sub) = MenuState::from_id(ctx, layer.id, |s| s.open_item)
                 && let Some(open) = layers.iter().find(|l| l.id == sub)
             {
                 layer = *open;
@@ -125,18 +148,52 @@ fn find(ctx: &Context, id: Id) -> Option<Held> {
     })
 }
 
+/// A stop that no key does anything at: a scroll area, its bars, the edge of a panel that is
+/// only dragged, or the surface of a menu.
+fn idle(ctx: &Context, w: &WidgetRect) -> bool {
+    // Every other widget that is both clicked and dragged is wider than a scroll bar.
+    let bar = ctx.style().spacing.scroll.bar_width + 0.5;
+    let thin = w.rect.width().min(w.rect.height()) <= bar;
+    let dragged = w.sense.senses_drag() && (thin || !w.sense.senses_click());
+    let surface = w.id == w.layer_id.id || w.id == w.layer_id.id.with("move");
+    surface || dragged && !ctx.data(|d| d.get_temp(w.id.with("takes-keys")).unwrap_or(false))
+}
+
 /// What can be pressed in `layer`, in the order of Tab.
 fn stops(ctx: &Context, layer: LayerId) -> Vec<(Id, Rect)> {
-    ctx.viewport(|v| {
-        v.this_pass
-            .widgets
-            .get_layer(layer)
+    let mut all: Vec<WidgetRect> = ctx.viewport(|v| {
+        let drawn = v.this_pass.widgets.get_layer(layer);
+        drawn
             .filter(|w| w.enabled && w.sense.is_focusable() && w.sense.senses_click())
-            // The menu's own surface.
-            .filter(|w| w.id != layer.id && w.id != layer.id.with("move"))
-            .map(|w| (w.id, w.rect))
+            .copied()
             .collect()
-    })
+    });
+    all.retain(|w| !idle(ctx, w));
+    all.into_iter().map(|w| (w.id, w.rect)).collect()
+}
+
+/// The stop after `from`, or before it, when nothing can be done at `from`.
+fn past_idle(ctx: &Context, from: Id, back: bool) -> Option<Id> {
+    let mut all: Vec<WidgetRect> = ctx.viewport(|v| {
+        let drawn = &v.this_pass.widgets;
+        let layers = drawn.layer_ids().flat_map(|l| drawn.get_layer(l));
+        layers
+            .filter(|w| w.enabled && w.sense.is_focusable())
+            .copied()
+            .collect()
+    });
+    let at = all.iter().position(|w| w.id == from)?;
+    if !idle(ctx, &all[at]) {
+        return None;
+    }
+    all.rotate_left(at);
+    if back {
+        all[1..].reverse();
+    }
+    all[1..]
+        .iter()
+        .find(|w| !idle(ctx, w) && ctx.memory(|m| m.allows_interaction(w.layer_id)))
+        .map(|w| w.id)
 }
 
 /// What is now where `old` was, such as the row after a deleted one.
@@ -197,8 +254,26 @@ fn dialog(ctx: &Context, layer: LayerId) -> Id {
 /// arrow keys of its own.
 pub fn finish(ctx: &Context, walked: bool) {
     let mut state = ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(state_id()).clone());
+    state.step = state
+        .step
+        .and_then(|(back, left)| Some((back, left.checked_sub(1)?)));
     ctx.input(|i| {
         for event in &i.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                // Shift+Tab moves the focus a frame later.
+                match key {
+                    Key::Tab => state.step = Some((modifiers.shift, 1)),
+                    Key::ArrowUp | Key::ArrowLeft => state.step = Some((true, 1)),
+                    Key::ArrowDown | Key::ArrowRight => state.step = Some((false, 1)),
+                    _ => (),
+                }
+            }
             match event {
                 egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => {
                     state.keys = true
@@ -212,6 +287,10 @@ pub fn finish(ctx: &Context, walked: bool) {
     });
     let (layer, menu) = top(ctx);
     let modal = layer.filter(|_| !menu);
+    // Its row opened nothing.
+    if let Some(asked) = state.asked.take().filter(|asked| layer == Some(*asked)) {
+        MenuState::from_id(ctx, asked.id, |s| s.open_item = None);
+    }
     let focused = ctx.memory(|m| m.focused());
     if let Some(layer) = modal
         && focused == Some(layer.id.with("dialog-focus"))
@@ -270,6 +349,15 @@ pub fn finish(ctx: &Context, walked: bool) {
     let moved = held.filter(|h| state.last.map(|last| last.id) != Some(h.id));
     state.last = held;
     let mut next = None;
+    if state.keys
+        && let Some(held) = moved
+    {
+        // For what [`within`] shows.
+        ctx.request_repaint();
+        next = state
+            .step
+            .and_then(|(back, _)| past_idle(ctx, held.id, back));
+    }
     if !state.keys {
         state.want = Want::Nothing;
     } else if state.want != Want::Nothing && !coming {
@@ -294,9 +382,13 @@ pub fn finish(ctx: &Context, walked: bool) {
     if let Some(held) = held.filter(|h| menu && !walked && !typing && Some(h.layer) == layer) {
         let stops = stops(ctx, held.layer);
         if let Some(at) = stops.iter().position(|(id, _)| *id == held.id) {
+            let beside = stops
+                .iter()
+                .any(|(id, rect)| *id != held.id && rect.y_range().contains(held.rect.center().y));
             // Else egui moves to the nearest widget, which may lie behind the menu.
             let filter = egui::EventFilter {
                 vertical_arrows: true,
+                horizontal_arrows: !beside,
                 ..Default::default()
             };
             ctx.memory_mut(|m| m.set_focus_lock_filter(held.id, filter));
@@ -312,6 +404,20 @@ pub fn finish(ctx: &Context, walked: bool) {
                 .find_map(|(key, to)| i.consume_key(Modifiers::NONE, key).then_some(to))
             });
             next = to.map(|to| stops[to].0).or(next);
+            let pressed = |key| !beside && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            let under = state.levels.iter().rev().nth(1).and_then(|l| l.layer);
+            if let Some(under) = under
+                && MenuState::from_id(ctx, under.id, |s| s.open_item) == Some(held.layer.id)
+                && pressed(Key::ArrowLeft)
+            {
+                MenuState::from_id(ctx, under.id, |s| s.open_item = None);
+                ctx.request_repaint();
+            } else if pressed(Key::ArrowRight) {
+                let sub = SubMenu::id_from_widget_id(held.id);
+                MenuState::from_id(ctx, held.layer.id, |s| s.open_item = Some(sub));
+                state.asked = Some(held.layer);
+                ctx.request_repaint();
+            }
         }
     }
     if let Some(id) = next {
@@ -356,4 +462,4 @@ fn ring(ctx: &Context, held: Held) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

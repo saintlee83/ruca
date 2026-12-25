@@ -141,7 +141,7 @@ pub struct Settings {
     pub diff_word_wrap: bool,
     /// Orca's Collapse unchanged lines, for the diff of one file.
     pub diff_collapse_unchanged: bool,
-    /// Orca's Inline git blame: who last changed the cursor line, at its end.
+    /// Orca's Inline Git blame: who last changed the cursor line, at its end.
     pub inline_blame: bool,
     /// Orca's left sidebar appearance: tinted or not, the tint and how strongly it is mixed in.
     pub sidebar_tinted: bool,
@@ -644,7 +644,9 @@ pub struct SavedTabs {
     /// Unix milliseconds, preserving the order of unopened workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<u64>,
+    #[serde(default)]
     pub tabs: Vec<SavedTab>,
+    #[serde(default)]
     pub front: usize,
     /// One session per split terminal tab, mapped to whether its pane was expanded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

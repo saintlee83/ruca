@@ -197,11 +197,20 @@ fn autosave_keeps_the_note_and_allows_a_later_move_inside_the_workspace() -> io:
     assert_eq!(fs::read_to_string(workspace.join(old))?, "autosaved");
     assert!(app.benches[&workspace].untitled[old].pristine.is_none());
     assert!(
-        app.name_markdown(&workspace, old, "../outside", "no")
+        app.name_markdown(&Default::default(), &workspace, old, "../outside", "no")
             .is_err()
     );
-    assert!(app.name_markdown(&workspace, old, ".", "../no").is_err());
-    app.name_markdown(&workspace, old, "folder/nested", "note.md")?;
+    assert!(
+        app.name_markdown(&Default::default(), &workspace, old, ".", "../no")
+            .is_err()
+    );
+    app.name_markdown(
+        &Default::default(),
+        &workspace,
+        old,
+        "folder/nested",
+        "note.md",
+    )?;
     close(app, &workspace);
     assert_eq!(
         fs::read_to_string(workspace.join("folder/nested/note.md"))?,
@@ -301,7 +310,7 @@ fn no_links_are_followed_for_templates_save_folders_or_close() -> io::Result<()>
     let old = Path::new("untitled.md");
     let app = h.state_mut();
     assert!(
-        app.name_markdown(&workspace, old, "linked", "renamed")
+        app.name_markdown(&Default::default(), &workspace, old, "linked", "renamed")
             .is_err()
     );
     assert!(!outside.join("renamed.md").exists());

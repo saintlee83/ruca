@@ -11,7 +11,7 @@ use std::collections::HashSet;
 const PREVIEW: usize = 200;
 
 /// What a row leads to, for the window to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Item {
         bot: Uuid,
@@ -57,7 +57,7 @@ fn clean(text: &str) -> String {
     hidden::strip(text, None, None).0
 }
 
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
     let text = clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
     match text.char_indices().nth(PREVIEW) {
         Some((end, _)) => format!("{}…", &text[..end]),

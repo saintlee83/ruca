@@ -92,7 +92,7 @@ mod window {
         let cwd = h.state().workspace.clone().unwrap();
         h.state_mut().open_chat_draft(cwd).pending = Some(Pending {
             conversation: None,
-            typed: true,
+            typed: Some(String::new()),
             reply: None,
             request: Job::start(&ctx, move || Ok(id)),
         });

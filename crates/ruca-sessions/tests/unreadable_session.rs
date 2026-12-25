@@ -31,7 +31,8 @@ fn one_unreadable_session_is_listed_with_the_others() -> io::Result<()> {
     assert_eq!(std::fs::read(&file)?, damaged);
     // Its program can still run.
     let owner = std::fs::File::open(folder.join("owner.lock"))?;
-    owner.try_lock().map_err(io::Error::other)?;
+    // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+    owner.lock()?;
     let rows = store.list()?;
     let row = rows.iter().find(|row| row.id == bad).unwrap();
     assert_eq!(row.state, State::Running);
@@ -97,7 +98,8 @@ fn a_session_that_can_never_be_read_holds_only_the_checkout_it_may_run_in() -> i
     .unwrap();
     drop(db);
     assert!(!activity::checkout_busy(&profile, &own)?);
-    owner.try_lock().map_err(io::Error::other)?;
+    // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+    owner.lock()?;
     let row = &store.placed()?[0];
     assert_eq!((&row.cwd, row.state), (&own, State::Running));
     assert!(activity::checkout_busy(&profile, &own)?);
@@ -118,7 +120,8 @@ fn a_session_that_can_never_be_read_holds_only_the_checkout_it_may_run_in() -> i
     assert!(why.contains(&id.to_string()), "{why}");
     assert!(why.contains("Quit the program"), "{why}");
     assert_eq!(unsure(&profile, &other)?, 1);
-    drop(owner);
+    // Closing it would not be enough, for the same reason.
+    owner.unlock()?;
     assert!(!activity::checkout_busy(&profile, &own)?);
     assert_eq!(unsure(&profile, &other)?, 0);
     Ok(())

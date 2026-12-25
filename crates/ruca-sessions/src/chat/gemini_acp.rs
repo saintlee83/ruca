@@ -1,7 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
 use super::{
-    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker, context_usage,
-    db_err, invalid,
+    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker,
+    codex_server::FRAME_LIMIT, context_usage, db_err, invalid, wire,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -19,9 +19,6 @@ use std::{
 };
 
 mod tools;
-
-// A reloaded user-message notification can carry a previous 8 MiB image in base64.
-const FRAME_LIMIT: usize = 12 * 1024 * 1024;
 
 const POLL: Duration = Duration::from_millis(50);
 const MAX_PENDING: usize = 8;
@@ -57,19 +54,22 @@ fn priority(frame: &Value) -> bool {
 
 fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
-    output
-        .by_ref()
-        .take((FRAME_LIMIT + 1) as u64)
-        .read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Err(invalid(
-            "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
-        ));
+    while !wire::event(&line) {
+        line.clear();
+        output
+            .by_ref()
+            .take((FRAME_LIMIT + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            return Err(invalid(
+                "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
+            ));
+        }
     }
     if line.len() > FRAME_LIMIT {
-        return Err(invalid("Gemini ACP frame exceeds 12 MiB"));
+        return Err(invalid("Gemini ACP frame exceeds 32 MiB"));
     }
-    let frame: Value = serde_json::from_slice(&line)?;
+    let frame = wire::parse(&line)?;
     if frame["jsonrpc"] != "2.0" {
         return Err(invalid("Invalid Gemini ACP frame"));
     }
@@ -384,7 +384,7 @@ impl Chats {
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
             if calls.observe(&mut taken, update, crate::now()) {
-                self.store_steps(sid, &taken)?;
+                self.store_steps(sid, &mut taken)?;
             }
             if update["sessionUpdate"] == "agent_message_chunk"
                 && update["content"]["type"] == "text"
@@ -419,4 +419,12 @@ fn check_session(update: &Value, thread: &str) -> io::Result<()> {
         return Err(invalid("Gemini ACP event has a different session ID"));
     }
     Ok(())
+}
+
+#[test]
+fn a_line_that_is_no_frame_is_passed_over() {
+    let mut output =
+        &b"Loaded cached credentials.\n\n{ a: 1 }\n{\"jsonrpc\":\"2.0\",\"id\":1}\n"[..];
+    assert_eq!(read_frame(&mut output).unwrap()["id"], 1);
+    assert!(read_frame(&mut output).is_err());
 }

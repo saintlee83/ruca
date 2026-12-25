@@ -597,7 +597,7 @@ fn a_running_session_that_cannot_be_read_is_named_with_what_to_do() -> io::Resul
         "not a database, and long enough to say so",
     )?;
     let owner = fs::File::open(folder.join("owner.lock"))?;
-    owner.try_lock().map_err(io::Error::other)?;
+    owner.lock()?;
     review(&mut h);
     h.run_steps(2);
     assert!(says(
@@ -606,7 +606,8 @@ fn a_running_session_that_cannot_be_read_is_named_with_what_to_do() -> io::Resul
     ));
     assert!(says(&h, "Quit the program in it or restart the computer"));
     assert!(!row(&h, "topic").swept());
-    drop(owner);
+    // Not only closed: a program that another test starts may hold a copy of it for a moment.
+    owner.unlock()?;
     review(&mut h);
     h.run_steps(2);
     assert!(!says(&h, "No workspace can be deleted now"));

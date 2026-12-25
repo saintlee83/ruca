@@ -10,7 +10,7 @@ use egui::{Context, Id, TextureHandle, Ui};
 use local::Kind;
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Turn, attachments::Attachment},
+    chat::{Turn, attachments::Attachment, steps::Step},
 };
 use std::{
     collections::HashMap,
@@ -65,6 +65,9 @@ fn mentioned(
     };
     if message.1 {
         named(&turn.answer)
+            || super::viewed(super::every(&turn.steps))
+                .iter()
+                .any(|name| local::relative(files.path, name).as_deref() == Some(path))
     } else {
         crate::chat::steers::said(turn).any(named)
     }
@@ -153,9 +156,15 @@ impl Media {
         reset
     }
 
-    pub fn remember(&mut self, turn: Uuid, id: Uuid, existing: usize, response: &egui::Response) {
+    pub fn remember(
+        &mut self,
+        message: (Uuid, bool),
+        id: Uuid,
+        existing: usize,
+        response: &egui::Response,
+    ) {
         self.visible.push(Slide {
-            message: (turn, false),
+            message,
             opener: response.id,
             asset: Asset::Stored { id, existing },
         });
@@ -466,6 +475,35 @@ impl Pictures {
             }
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The pictures the agent opened in these steps, as they are in the workspace now. One
+    /// elsewhere is only named by its step.
+    pub fn viewed(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        // The turn, and the place of the first step in it.
+        (turn, at): (Uuid, usize),
+        steps: &[Step],
+    ) {
+        let Some((scope, files)) = scope.and_then(|scope| Some((scope, scope.files?))) else {
+            return;
+        };
+        let paths: Vec<_> = super::viewed(steps)
+            .into_iter()
+            .filter_map(|name| local::relative(files.path, name))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        ui.push_id(("viewed", turn, at), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for path in paths {
+                    self.media.local_image(ui, scope, (turn, true), path);
+                }
+            })
+        });
     }
 
     pub fn references(
