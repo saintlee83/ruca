@@ -1,13 +1,19 @@
 //! A force push asks each time, in a dialog of its own that names the branch, the remote and the
 //! commits there that it replaces.
 use super::*;
-use ruca_workspace::index::remote::force::{self, NAMED, Plan};
+use ruca_workspace::index::{
+    remote::force::{self, NAMED, Plan},
+    staged_changes,
+};
+
+/// The plan, and what is staged where that is committed first.
+type Planned = (Plan, Option<Vec<u8>>);
 
 /// The force push asked for, with a commit before it or on its own.
 struct Asked {
     commits: bool,
-    reading: Option<Job<Plan>>,
-    plan: Option<Result<Plan, String>>,
+    reading: Option<Job<Planned>>,
+    plan: Option<Result<Planned, String>>,
     /// Cancel takes the focus as the dialog opens, so that Enter does not confirm by accident.
     focus: bool,
 }
@@ -21,6 +27,10 @@ pub(super) struct ForcePush {
 }
 
 impl ForcePush {
+    pub(super) fn asks(&self) -> bool {
+        self.asked.is_some()
+    }
+
     /// Whether the branch is one whose remote counterpart may be replaced. Found on a worker
     /// while the menu is open, so not at once.
     pub(super) fn offered(
@@ -49,15 +59,21 @@ impl ForcePush {
     }
 }
 
-/// Commits what is staged with `message`, if there is one, and then pushes as planned.
+/// Commits what is still `staged` with `message`, if it was to be, and then pushes as planned.
 pub(super) fn run(
     path: &Path,
     plan: &Plan,
-    message: Option<&str>,
+    staged: Option<&[u8]>,
+    message: &str,
 ) -> io::Result<recovery::Outcome> {
     plan.check(path)?;
-    let committed = message.map(|message| commit_staged(path, message));
-    let committed = committed.transpose()?;
+    let commit = |staged| {
+        if staged_changes(path)? != staged {
+            return Err(shared_commit::changed());
+        }
+        commit_staged(path, message)
+    };
+    let committed = staged.map(commit).transpose()?;
     let force = Operation::Push {
         force_with_lease: true,
     };
@@ -83,7 +99,9 @@ impl Review {
         let resolve = target.for_action();
         let store = store.clone();
         let job = Job::start(ctx, move || {
-            let plan = force::plan(&resolve(&store)?)?;
+            let path = resolve(&store)?;
+            let staged = commits.then(|| staged_changes(&path)).transpose()?;
+            let plan = force::plan(&path)?;
             // The menu knows the default branch only as it was last fetched.
             if commits && plan.default {
                 return Err(io::Error::other(format!(
@@ -91,7 +109,7 @@ impl Review {
                     plan.target, plan.remote
                 )));
             }
-            Ok(plan)
+            Ok((plan, staged))
         });
         self.force_push.asked = Some(Asked {
             commits,
@@ -140,7 +158,7 @@ impl Review {
                     Some(Err(error)) => {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
-                    Some(Ok(plan)) => describe(ui, plan, asked.commits),
+                    Some(Ok((plan, _))) => describe(ui, plan, asked.commits),
                 }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
@@ -163,12 +181,11 @@ impl Review {
             });
         if confirmed
             && let Some(Asked {
-                commits,
-                plan: Some(Ok(plan)),
+                plan: Some(Ok((plan, staged))),
                 ..
             }) = self.force_push.asked.take()
         {
-            let op = Op::ForcePush(Box::new(plan), commits);
+            let op = Op::ForcePush(Box::new(plan), staged);
             self.start(ctx, target, store, op);
         } else if modal.should_close() {
             self.force_push.asked = None;

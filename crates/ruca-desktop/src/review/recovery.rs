@@ -31,7 +31,10 @@ impl Context {
             Op::Switch(target) => Some(target.name().to_owned()),
             _ => None,
         };
-        let commits = matches!(op, Op::Commit | Op::CommitThen(_) | Op::ForcePush(_, true));
+        let commits = matches!(
+            op,
+            Op::Commit | Op::CommitThen(_) | Op::ForcePush(_, Some(_))
+        );
         let commit = commits.then(|| {
             Attempt::Commit(
                 message.to_owned(),

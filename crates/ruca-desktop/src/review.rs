@@ -531,8 +531,11 @@ enum Op {
     CommitThen(Vec<Operation>),
     /// Orca's one remote action, which may take two operations, as Sync does.
     Remote(Vec<Operation>),
-    /// A force push as it was shown and agreed to, and whether to commit first.
-    ForcePush(Box<ruca_workspace::index::remote::force::Plan>, bool),
+    /// A force push as it was shown and agreed to, and what is staged to be committed first.
+    ForcePush(
+        Box<ruca_workspace::index::remote::force::Plan>,
+        Option<Vec<u8>>,
+    ),
     /// Orca's Rebase from Base: onto the base chosen for the workspace, or without one the
     /// remote's default branch.
     RebaseFromBase(Option<String>),
@@ -955,6 +958,11 @@ fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
         count("ahead "),
         count("behind "),
     )
+}
+
+/// The records of a status. A capped read may end partway through a pathname.
+fn complete(text: &str) -> &str {
+    text.rsplit_once('\0').map_or("", |(complete, _)| complete)
 }
 
 /// Reads `git status --short --branch`.
@@ -1400,7 +1408,10 @@ impl Review {
     /// Takes in what finished for this worktree, and the branch it was moved to.
     fn settle(&mut self, ctx: &egui::Context, worktree: &Path) -> Option<Activation> {
         let mut switched = None;
-        self.actions.poll_draft();
+        // The message to commit with stays the one on screen while a force push is asked about.
+        if !self.force_push.asks() {
+            self.actions.poll_draft();
+        }
         if let Some(done) = self.actions.poll() {
             if let Some(branch) = done.branch {
                 self.new_branch.clear();
@@ -1453,8 +1464,8 @@ impl Review {
                     return Ok(remote(&path, &then, Some(committed)));
                 }
                 Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
-                Op::ForcePush(plan, commits) => {
-                    return force_push::run(&path, &plan, commits.then_some(&*message));
+                Op::ForcePush(plan, staged) => {
+                    return force_push::run(&path, &plan, staged.as_deref(), &message);
                 }
                 Op::RebaseFromBase(pinned) => {
                     let base = base_commit(&path, pinned)?;
@@ -1570,12 +1581,7 @@ impl Review {
         };
         let generation = self.status.generation;
         if self.parsed.as_ref().map(|(at, _)| *at) != Some(generation) {
-            // A capped read may end partway through a pathname.
-            let text = data
-                .text
-                .rsplit_once('\0')
-                .map_or("", |(complete, _)| complete);
-            self.parsed = Some((generation, parse_status(text)));
+            self.parsed = Some((generation, parse_status(complete(&data.text))));
             // A status that changed may mean a merge or a rebase stopped, or went on.
             let path = worktree.to_owned();
             self.sequence = Some(Job::start(ctx, move || {

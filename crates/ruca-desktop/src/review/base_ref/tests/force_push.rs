@@ -31,15 +31,12 @@ fn open(h: &mut Window, menu: &str, item: &str) {
     press(h, item);
 }
 
-#[test]
-fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let (mut h, path, _) = fixture(root.path())?;
-    let remote = root.path().join("remote.git");
-    git(
-        root.path(),
-        &["init", "-q", "--bare", "-b", "main", "remote.git"],
-    );
+/// The window on `topic`, whose pushed commit was taken back and is staged to be made anew, and
+/// the remote.
+fn taken_back(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
+    let (mut h, path, _) = fixture(root)?;
+    let remote = root.join("remote.git");
+    git(root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
     let url = remote.to_str().unwrap();
     git(&path, &["remote", "add", "origin", url]);
     git(&path, &["push", "-q", "-u", "origin", "main", "topic"]);
@@ -50,14 +47,20 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     ] {
         git(&path, &["config", key, value]);
     }
-    let there = || git(&remote, &["rev-parse", "topic"]);
-    let pushed = there();
-    // The pushed commit is taken back, and its change made anew.
     git(&path, &["reset", "-q", "--soft", "main"]);
     h.state_mut().review.invalidate();
     label(&mut h, "Staged changes, 1 files");
     h.state_mut().review.actions.message = "again".into();
     finish_reads(&mut h);
+    Ok((h, path, remote))
+}
+
+#[test]
+fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, remote) = taken_back(root.path())?;
+    let there = || git(&remote, &["rev-parse", "topic"]);
+    let pushed = there();
     let more = "More commit and remote actions";
     for answer in ["Cancel", "Commit & Force Push"] {
         open(&mut h, more, "Commit & Force Push…");
@@ -90,6 +93,34 @@ fn a_force_push_names_what_it_replaces_and_waits_for_its_own_answer() -> io::Res
     press(&mut h, "Force Push");
     wait(&mut h, "the push", |h| !h.state().review.actions.busy());
     assert_eq!(there(), git(&path, &["rev-parse", "HEAD"]));
+    finish_reads(&mut h);
+    Ok(())
+}
+
+#[test]
+fn a_message_or_a_file_that_comes_while_it_asks_is_not_taken_along() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, remote) = taken_back(root.path())?;
+    let ids = |path: &Path| git(path, &["rev-parse", "topic"]);
+    let (own, pushed) = (ids(&path), ids(&remote));
+    open(
+        &mut h,
+        "More commit and remote actions",
+        "Commit & Force Push…",
+    );
+    label(&mut h, "It replaces 1 commit on origin/topic:");
+    let written = Job::start(&h.ctx, || Ok("written meanwhile".to_owned()));
+    h.state_mut().review.actions.drafting = Some(("again".into(), written));
+    std::thread::sleep(Duration::from_millis(200));
+    h.run_steps(5);
+    assert_eq!(h.state().review.actions.message, "again");
+    fs::write(path.join("private"), "of an agent")?;
+    git(&path, &["add", "private"]);
+    press(&mut h, "Commit & Force Push");
+    label(&mut h, "Commit blocked");
+    h.get_by_label_contains("What is staged changed since it was shown");
+    assert_eq!((ids(&path), ids(&remote)), (own, pushed));
+    assert_eq!(h.state().review.actions.message, "again");
     finish_reads(&mut h);
     Ok(())
 }

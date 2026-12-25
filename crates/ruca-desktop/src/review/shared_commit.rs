@@ -1,6 +1,7 @@
 //! One message for one commit in each repository of a folder workspace that has something
 //! staged. A worker makes them one after the other, each like the Commit of its own section.
 use super::{recovery::Files, *};
+use ruca_workspace::index::staged_changes;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Where one repository's commit stands.
@@ -15,7 +16,7 @@ enum State {
 struct Step {
     title: String,
     path: PathBuf,
-    /// What was staged as it began, for the repair of a failed commit.
+    /// What was shown as staged when it began.
     staged: Files,
 }
 
@@ -184,7 +185,7 @@ impl Review {
         for item in items {
             let path = &item.workspace.path;
             let part = match self.sections.get(path) {
-                // Another folder can hold the same checkout.
+                // It can have been moved here from another folder meanwhile.
                 _ if self.shares_commit(path) => Part::Out("it is being committed".into()),
                 Some(section) => section.part(),
                 None => Part::Reading,
@@ -323,8 +324,13 @@ impl Review {
         let stop = Arc::new(AtomicBool::new(false));
         let (told, stopped, said) = (states.clone(), stop.clone(), message.clone());
         let (store, folder, shown) = (store.clone(), folder.clone(), ctx.clone());
+        let files: Vec<_> = steps.iter().map(|step| step.staged.clone()).collect();
         let job = Job::start(ctx, move || {
-            for (index, item) in items.iter().enumerate() {
+            // All of them before the first commit, which can take long: an agent may stage
+            // something meanwhile.
+            let look = |(item, files)| still_shown(&store, &folder, item, files);
+            let looks: Vec<_> = items.iter().zip(&files).map(look).collect();
+            for (index, (item, seen)) in items.iter().zip(looks).enumerate() {
                 if stopped.load(Relaxed) {
                     break;
                 }
@@ -333,7 +339,8 @@ impl Review {
                     shown.request_repaint();
                 };
                 tell(State::Running);
-                tell(match commit(&store, &folder, item, &said) {
+                let done = seen.and_then(|seen| commit(&store, &folder, item, &seen, &said));
+                tell(match done {
                     Ok(()) => State::Done,
                     Err(error) => State::Failed(error.to_string()),
                 });
@@ -351,10 +358,34 @@ impl Review {
     }
 }
 
+pub(super) fn changed() -> io::Error {
+    io::Error::other(
+        "What is staged changed since it was shown, so it was not committed. Look at it and commit again.",
+    )
+}
+
+/// What is staged, while these are still its files.
+fn still_shown(
+    store: &Store,
+    folder: &FolderRegistration,
+    item: &AttachedWorktree,
+    files: &Files,
+) -> io::Result<Vec<u8>> {
+    store.verify_attachment(folder, item)?;
+    let path = &item.workspace.path;
+    let staged = staged_changes(path)?;
+    let status = parse_status(complete(&comparison::file::status(path)?.text));
+    if recovery::files(&status.staged) != *files {
+        return Err(changed());
+    }
+    Ok(staged)
+}
+
 fn commit(
     store: &Store,
     folder: &FolderRegistration,
     item: &AttachedWorktree,
+    seen: &[u8],
     message: &str,
 ) -> io::Result<()> {
     store.verify_attachment(folder, item)?;
@@ -365,6 +396,9 @@ fn commit(
         return Err(io::Error::other(format!(
             "Finish or abort the {under_way} before committing."
         )));
+    }
+    if staged_changes(path)? != seen {
+        return Err(changed());
     }
     commit_staged(path, message).map(drop)
 }

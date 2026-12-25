@@ -124,19 +124,122 @@ fn a_repository_in_the_middle_of_a_merge_is_left_out_and_said_so() -> io::Result
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
-fn stopped_in_between_the_next_repository_is_not_started() -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn what_was_staged_after_it_was_shown_is_not_committed() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let (mut h, api, web) = staged(tmp.path())?;
-    let hook = api.join(".git/hooks/pre-commit");
+    h.get_by_label("web · main · 2 files");
+    fs::write(web.join("later.txt"), "later")?;
+    git(&web, &["add", "."])?;
+    click_nth(&mut h, "Commit in 2 repositories", 0);
+    wait(&mut h, "api · main: committed");
+    wait(
+        &mut h,
+        "web · main: not committed. What is staged changed since it was shown",
+    );
+    assert_eq!(
+        (commits(&api)?, commits(&web)?),
+        ("2\n".into(), "1\n".into())
+    );
+    // Now it is shown.
+    wait(&mut h, "web · main · 3 files");
+    click_nth(&mut h, "Commit in 1 repository", 0);
+    wait(&mut h, "web · main: committed");
+    assert_eq!(subject(&web)?, "Shared words\n");
+    Ok(())
+}
+
+/// Makes a commit in `repo` wait for `.git/go-on`.
+#[cfg(unix)]
+fn hold(repo: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap())?;
     fs::write(
         &hook,
         "#!/bin/sh\ntouch .git/begun\nwhile [ ! -f .git/go-on ]; do sleep 0.05; done\n",
     )?;
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(unix)]
+fn wait_until_held(h: &mut Window, repo: &Path) {
+    // macOS looks at a new script for a while before its first run.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !repo.join(".git/begun").exists() {
+        h.run_steps(2);
+        assert!(Instant::now() < deadline, "the hook never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_staged_anew_while_another_repository_commits_is_looked_at_first() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, api, web) = staged(tmp.path())?;
+    hold(&api)?;
+    click_nth(&mut h, "Commit in 2 repositories", 0);
+    wait_until_held(&mut h, &api);
+    // The list of files is the same as before.
+    fs::write(web.join("both.txt"), "by an agent")?;
+    git(&web, &["add", "."])?;
+    fs::write(api.join(".git/go-on"), "")?;
+    wait(&mut h, "api · main: committed");
+    wait(&mut h, "web · main: not committed. What is staged changed");
+    assert_eq!(commits(&web)?, "1\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn what_moves_to_another_folder_while_it_is_committed_is_left_out_there() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, api, web) = staged(tmp.path())?;
+    hold(&api)?;
+    let store = h.state().store.clone();
+    let first = h.state().workspace.clone().unwrap();
+    let first = store.folder_registration(&first)?;
+    let second = api.with_file_name("second");
+    fs::create_dir(&second)?;
+    let group = store.groups()?.remove(0).id;
+    store.create_folder(Create::local(group, Some(second.clone()), None))?;
+    click_nth(&mut h, "Commit in 2 repositories", 0);
+    wait_until_held(&mut h, &api);
+    // A checkout is attached to one folder at a time.
+    for row in store.folder_worktrees(&first)?.attached {
+        store.set_folder_attachment(&first, &row, false)?;
+    }
+    let registration = store.folder_registration(&second)?;
+    for row in store.folder_worktrees(&registration)?.available {
+        store.set_folder_attachment(&registration, &row, true)?;
+    }
+    h.state_mut().refresh(Some(&second));
+    h.run_steps(3);
+    wait(&mut h, &format!("{CARD}None staged"));
+    h.get_by_label_contains(CARD).click();
+    h.run_steps(3);
+    for name in ["api", "web"] {
+        h.get_by_label(&format!("Left out: {name} · main: it is being committed."));
+    }
+    fs::write(api.join(".git/go-on"), "")?;
+    wait(&mut h, "Nothing staged in api · main.");
+    // The first folder has it no more.
+    wait(&mut h, "web · main · 2 files");
+    assert_eq!(subject(&api)?, "Shared words\n");
+    assert_eq!(
+        (commits(&api)?, commits(&web)?),
+        ("2\n".into(), "1\n".into())
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn stopped_in_between_the_next_repository_is_not_started() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, api, web) = staged(tmp.path())?;
+    hold(&api)?;
     let ready = |h: &Window| {
         let commits = h.query_all_by_label("Commit");
         let ready = commits.filter(|commit| !commit.accesskit_node().is_disabled());
@@ -145,13 +248,7 @@ fn stopped_in_between_the_next_repository_is_not_started() -> io::Result<()> {
     type_message(&mut h, "Its own words", 1);
     assert_eq!(ready(&h), 1);
     click_nth(&mut h, "Commit in 2 repositories", 0);
-    // macOS looks at a new script for a while before its first run.
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while !api.join(".git/begun").exists() {
-        h.run_steps(2);
-        assert!(Instant::now() < deadline, "the hook never ran");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until_held(&mut h, &api);
     wait(&mut h, "api · main: committing…");
     h.get_by_label("web · main: waiting");
     // Its own section does not commit into the middle of it.
