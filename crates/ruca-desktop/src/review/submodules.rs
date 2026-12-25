@@ -53,8 +53,9 @@ pub(super) struct Modules {
     serial: u64,
 }
 
-fn candidate(e: &Entry) -> bool {
-    e.conflict.is_none() && !matches!(e.code, 'D' | 'U')
+fn candidate(e: &Entry, staged: bool) -> bool {
+    // Of a submodule, an unstaged `T` says that a file has taken its place.
+    e.conflict.is_none() && !matches!(e.code, 'D' | 'U') && (staged || e.code != 'T')
 }
 
 impl Modules {
@@ -83,19 +84,17 @@ impl Modules {
                         &status.unstaged
                     };
                     self.roots.contains(&key.path)
-                        && rows.iter().any(|e| candidate(e) && e.path == key.path)
+                        && rows
+                            .iter()
+                            .any(|e| candidate(e, key.staged) && e.path == key.path)
                 });
             }
             self.identifying = None;
         }
         if self.identified != Some(generation) && self.identifying.is_none() {
-            let names: Vec<_> = status
-                .staged
-                .iter()
-                .chain(&status.unstaged)
-                .filter(|e| candidate(e))
-                .map(|e| e.path.clone())
-                .collect();
+            let staged = status.staged.iter().filter(|e| candidate(e, true));
+            let unstaged = status.unstaged.iter().filter(|e| candidate(e, false));
+            let names: Vec<_> = staged.chain(unstaged).map(|e| e.path.clone()).collect();
             let rows = status.unstaged.iter().filter(|e| e.conflict.is_none());
             let files: Vec<_> = rows.map(|e| e.path.clone()).collect();
             self.roots.clear();
@@ -143,8 +142,9 @@ impl Modules {
     }
 
     pub(super) fn key(&self, entry: &Entry, view: ChangeView) -> Option<Key> {
-        (candidate(entry) && self.roots.contains(&entry.path))
-            .then(|| Key::new(&entry.path, view == ChangeView::Staged))
+        let staged = view == ChangeView::Staged;
+        (candidate(entry, staged) && self.roots.contains(&entry.path))
+            .then(|| Key::new(&entry.path, staged))
     }
 
     /// The repository of its own that holds this file, if one does.
