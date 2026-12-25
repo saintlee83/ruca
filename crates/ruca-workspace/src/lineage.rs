@@ -270,12 +270,17 @@ impl Store {
                     "Removal refused. Review the current plan and full HEAD with preview-removal.",
                 ));
             }
-            git::checked(
+            let removed = git::checked(
                 git::git(&p.path)
                     .args(["worktree", "remove", "--"])
                     .arg(path)
                     .output()?,
-            )?;
+            );
+            if let Err(e) = removed
+                && !(cfg!(windows) && only_folder_left(p, path)?)
+            {
+                return Err(e);
+            }
             Self::forget_removed(c, p, path);
             Ok(plan)
         })
@@ -326,6 +331,23 @@ impl Store {
             c.selected = None;
         }
     }
+}
+
+/// Whether Git removed all of the worktree but its folder. Windows keeps one that a program runs
+/// in, such as a Git that just read it. It gets a moment more, and may then stay, empty.
+fn only_folder_left(p: &Project, path: &Path) -> io::Result<bool> {
+    if !path.read_dir().is_ok_and(|mut rows| rows.next().is_none())
+        || workspaces(p)?.iter().any(|w| w.path == path)
+    {
+        return Ok(false);
+    }
+    for _ in 0..20 {
+        if std::fs::remove_dir(path).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(true)
 }
 
 /// A removal of `path` must not take along a worktree that no plan can name.

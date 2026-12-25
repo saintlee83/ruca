@@ -518,7 +518,7 @@ impl Git {
                 } else {
                     Default::default()
                 };
-                ws::index::scoped::stage(&workspace.path, all, &links)?;
+                ws::index::scoped::stage(&workspace.path, all, &links, None)?;
                 let label = if all { "all" } else { "tracked" };
                 super::print(json_output, "stagedScope", &label, [label])
             }

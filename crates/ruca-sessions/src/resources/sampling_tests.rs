@@ -419,7 +419,8 @@ fn a_nested_session_that_cannot_be_read_is_not_counted_for_its_parent() -> io::R
             ))
             .map_err(db_err)?;
         let owner = fs::File::open(dir.join("owner.lock"))?;
-        owner.try_lock().map_err(io::Error::other)?;
+        // Not `try_lock`: a program another test starts right now holds a copy of the worker's for a moment.
+        owner.lock()?;
         let broken = fixture.session(Uuid::new_v4(), "running")?;
         fs::write(broken.join("session.sqlite3"), b"not a database")?;
         let report = measure(fixture.profile(), &[(&fixture.cwd, &fixture.handle)], false)?;

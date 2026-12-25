@@ -348,3 +348,34 @@ fn opening_and_collapsing_one_parent_row_never_stages_its_children() -> io::Resu
     );
     Ok(())
 }
+
+#[test]
+fn discard_all_takes_the_files_and_leaves_a_submodule_beside_them() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, child) = repo(root.path())?;
+    fs::write(parent.join("scratch"), "text\n")?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    wait(&mut h, "Expand unstaged submodule");
+    h.get_by_label("Discard all").click();
+    h.run_steps(3);
+    h.get_by_label("Discard").click();
+    let until = Instant::now() + Duration::from_secs(20);
+    while parent.join("scratch").exists() {
+        h.run_steps(2);
+        assert!(Instant::now() < until, "scratch was not discarded");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    assert_eq!(
+        fs::read_to_string(child.join("file.txt"))?,
+        "working content\n"
+    );
+    Ok(())
+}
