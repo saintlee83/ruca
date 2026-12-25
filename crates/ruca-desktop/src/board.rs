@@ -172,6 +172,7 @@ impl Desktop {
                 }
                 let label = ui.add(
                     egui::TextEdit::singleline(&mut status.label)
+                        .id_salt(&status.id)
                         .char_limit(40)
                         .desired_width(150.0),
                 );

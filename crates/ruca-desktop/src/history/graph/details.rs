@@ -93,7 +93,13 @@ impl Graph {
                     }
                     let more = controls::small_icon_button(ui, Icon::Ellipsis, "Commit actions");
                     egui::Popup::menu(&more).show(|ui| {
-                        request = rows::menu(ui, id, &details.subject, self.mutation.is_some());
+                        request = rows::menu(
+                            ui,
+                            &self.path,
+                            id,
+                            &details.subject,
+                            self.mutation.is_some(),
+                        );
                     });
                 });
                 let body = details

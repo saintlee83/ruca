@@ -111,15 +111,32 @@ pub fn commit_url(path: &Path, sha: &str) -> io::Result<Option<String>> {
 /// Make a source link using an origin already checked by the caller.
 pub fn format_commit_url(origin: Option<&str>, sha: &str) -> io::Result<Option<String>> {
     check_oid(sha)?;
-    let Some((host, slug)) = origin.and_then(parse) else {
-        return Ok(None);
-    };
+    Ok(origin
+        .and_then(parse)
+        .map(|(host, slug)| commit_page(host, &slug, sha)))
+}
+
+fn commit_page(host: &str, slug: &str, sha: &str) -> String {
     let route = match host {
         "gitlab.com" => "-/commit",
         "bitbucket.org" => "commits",
         _ => "commit",
     };
-    Ok(Some(format!("https://{host}/{slug}/{route}/{sha}")))
+    format!("https://{host}/{slug}/{route}/{sha}")
+}
+
+/// The page of a commit on the forge of a remote that has it, as far as the fetched branches
+/// tell. The remote of the checked-out branch comes first and then `origin`, so a fork's own
+/// commit opens in the fork, and one that only its upstream has opens there.
+pub fn published_commit_url(path: &Path, sha: &str) -> io::Result<String> {
+    check_oid(sha)?;
+    checkout(path)?;
+    match file_target(path, Some(sha.to_owned()))? {
+        Some((remote, found)) if found == sha => Ok(commit_page(remote.host, &remote.slug, sha)),
+        _ => Err(invalid(
+            "No branch fetched from GitHub, GitLab or Bitbucket has this commit. Push it, or fetch first.",
+        )),
+    }
 }
 
 pub struct Remote {
@@ -193,7 +210,23 @@ pub fn source<'a>(remotes: &'a [Remote], target: &str) -> Option<(&'a Remote, St
     }
     owner
 }
-fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
+/// The folders of refs that `remotes` fetch branches to. An old commit can also be in thousands
+/// of tags, which name no remote.
+fn fetched(remotes: &[Remote]) -> BTreeSet<&str> {
+    remotes
+        .iter()
+        .flat_map(|r| &r.specs)
+        .filter_map(|spec| spec.trim_start_matches('+').split_once(':'))
+        .filter(|(src, dst)| src.starts_with("refs/heads/") && dst.starts_with("refs/"))
+        .filter_map(|(_, dst)| {
+            let fixed = dst.split('*').next()?;
+            Some(&fixed[..=fixed.rfind('/')?])
+        })
+        .collect()
+}
+/// A remote with a branch that holds the commit `head`, and that commit, or else what
+/// [`select_file_target`] falls back to.
+fn file_target(path: &Path, head: Option<String>) -> io::Result<Option<(Remote, String)>> {
     let names = lines(path, &["remote"])?;
     if names.lines().count() > 64 {
         return Err(invalid("Source link lookup supports up to 64 remotes"));
@@ -227,18 +260,18 @@ fn file_target(path: &Path) -> io::Result<Option<(Remote, String)>> {
         .as_deref()
         .and_then(|s| s.split_once(" \0"))
         .unwrap_or(("", ""));
-    let head = lines(path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
-    let containing = if let Some(ref sha) = head {
+    let fetched = fetched(&remotes);
+    let containing = if let Some(sha) = head.as_ref().filter(|_| !fetched.is_empty()) {
         check_oid(sha)?;
-        let rows = lines(
-            path,
-            &[
-                "for-each-ref",
-                "--count=5001",
-                &format!("--contains={sha}"),
-                "--format=%(refname)%00%(symref)",
-            ],
-        )?;
+        let holds = format!("--contains={sha}");
+        let mut args = vec![
+            "for-each-ref",
+            "--count=5001",
+            &holds,
+            "--format=%(refname)%00%(symref)",
+        ];
+        args.extend(fetched);
+        let rows = lines(path, &args)?;
         if rows.lines().count() > 5000 {
             return Err(invalid("Source link lookup exceeds 5,000 refs"));
         }
@@ -352,7 +385,10 @@ pub fn file_url(
     end: Option<u32>,
 ) -> io::Result<Option<String>> {
     checkout(path)?;
-    file_url_with_target(relative, line, end, || file_target(path))
+    file_url_with_target(relative, line, end, || {
+        let head = lines(path, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
+        file_target(path, head)
+    })
 }
 
 /// Validate the file selector and format the source link with the resolved destination.
@@ -411,4 +447,71 @@ pub fn file_url_with_target(
         }
     }
     Ok(Some(url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_opens_where_a_fetched_branch_holds_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = crate::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let out = crate::git::git(&path).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Tester"]);
+        git(&["config", "user.email", "tester@example.invalid"]);
+        git(&["remote", "add", "origin", "git@github.com:me/app.git"]);
+        git(&["remote", "add", "upstream", "https://gitlab.com/team/app"]);
+        git(&["remote", "add", "own", "https://git.example.invalid/me/app"]);
+        let commit = |name: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", name]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let fetched = |branch: &str, id: &str| {
+            git(&["update-ref", &format!("refs/remotes/{branch}"), id]);
+        };
+        let url = |id: &str| published_commit_url(&path, id);
+        let shared = commit("shared");
+        assert!(url(&shared).unwrap_err().to_string().contains("Push it"));
+        fetched("origin/main", &shared);
+        let theirs = commit("theirs");
+        fetched("upstream/main", &theirs);
+        git(&["switch", "-qc", "topic", &shared]);
+        let mine = commit("mine");
+        fetched("origin/topic", &mine);
+        let elsewhere = commit("elsewhere");
+        fetched("own/topic", &elsewhere);
+        git(&["tag", "fetched"]);
+        let fork = format!("https://github.com/me/app/commit/{shared}");
+        assert_eq!(url(&shared)?, fork);
+        assert_eq!(
+            url(&mine)?,
+            format!("https://github.com/me/app/commit/{mine}")
+        );
+        let page = |id: &str| format!("https://gitlab.com/team/app/-/commit/{id}");
+        assert_eq!(url(&theirs)?, page(&theirs));
+        // The branch that is checked out goes to the upstream, not to the fork.
+        git(&["branch", "-q", "--set-upstream-to=upstream/main"]);
+        assert_eq!(url(&shared)?, page(&shared));
+        let local = commit("local");
+        for unknown in [&elsewhere, &local] {
+            assert!(url(unknown).unwrap_err().to_string().contains("Push it"));
+        }
+        // A remote can keep its branches in a place of its own.
+        let mirror = "+refs/heads/*:refs/mirror/up-*";
+        git(&["config", "--add", "remote.upstream.fetch", mirror]);
+        git(&["update-ref", "refs/mirror/up-topic", &local]);
+        assert_eq!(url(&local)?, page(&local));
+        git(&["remote", "remove", "origin"]);
+        git(&["remote", "remove", "upstream"]);
+        git(&["remote", "remove", "own"]);
+        assert!(url(&shared).unwrap_err().to_string().contains("Push it"));
+        assert!(url("main").is_err());
+        Ok(())
+    }
 }

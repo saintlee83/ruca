@@ -737,6 +737,8 @@ impl Pulls {
                                 .color(p.muted_foreground),
                         );
                         draft.tools(ui, &self.path);
+                        // Undo must not bring back the text of another branch.
+                        let of = egui::Id::new((&self.path, &draft.head));
                         ui.add_enabled_ui(!draft.writer.running(), |ui| {
                             let field = |ui: &mut egui::Ui, name: &str, text: &mut String| {
                                 let label = ui.add(
@@ -744,7 +746,9 @@ impl Pulls {
                                         .selectable(false),
                                 );
                                 ui.add(
-                                    egui::TextEdit::singleline(text).desired_width(f32::INFINITY),
+                                    egui::TextEdit::singleline(text)
+                                        .id_salt((name, of))
+                                        .desired_width(f32::INFINITY),
                                 )
                                 .labelled_by(label.id);
                             };
@@ -758,6 +762,7 @@ impl Pulls {
                             );
                             ui.add(
                                 egui::TextEdit::multiline(&mut draft.body)
+                                    .id_salt(("Description", of))
                                     .desired_rows(8)
                                     .desired_width(f32::INFINITY),
                             )

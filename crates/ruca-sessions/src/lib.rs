@@ -30,7 +30,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -63,6 +66,16 @@ const WORKER: &str = "__orca_session_worker_v1";
 const INPUT_LIMIT: usize = 1024 * 1024;
 const JOURNAL_LIMIT: usize = 4 * 1024 * 1024;
 const START_WAIT: Duration = Duration::from_secs(12);
+const CLOSED: &str =
+    "Ruca closed while this waited for room under the terminal limit. Run it again.";
+/// The state of a run or chat turn whose session could not start.
+fn not_started(e: &io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::Interrupted {
+        "interrupted"
+    } else {
+        "failed"
+    }
+}
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
 }
@@ -232,6 +245,7 @@ pub struct Store {
     root: PathBuf,
     /// Sessions that exited or were stopped, as listed: nothing in that record changes any more.
     ended: Arc<Mutex<HashMap<Uuid, Placed>>>,
+    closing: Arc<AtomicBool>,
 }
 struct WorkerProcess {
     pid: u32,
@@ -371,7 +385,17 @@ impl Store {
         Ok(Self {
             root,
             ended: Default::default(),
+            closing: Default::default(),
         })
+    }
+    /// To set when this process is about to end, for this store and its copies: nothing further
+    /// starts by itself, and what waits for room under the terminal limit gives up. Ending it
+    /// there would look like a crash and pause every automation.
+    pub fn closing(&self) -> Arc<AtomicBool> {
+        self.closing.clone()
+    }
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
     }
     pub fn open(&self, id: Uuid) -> io::Result<Session> {
         let directory = self.root.join(id.to_string());
@@ -530,7 +554,8 @@ impl Store {
     }
 
     /// Where the terminal limit is reached, first ends what finished runs of automations left open.
-    /// Another start can take that room, so it goes on while there is more to make.
+    /// Another start can take that room, so it goes on while there is more to make. A start that
+    /// Ruca closing cuts short is `Interrupted`.
     fn start_as(
         &self,
         id: Uuid,
@@ -542,9 +567,10 @@ impl Store {
     ) -> io::Result<Session> {
         loop {
             match self.start_once(id, cwd, argv, worker_exe, purpose, launch) {
-                Err(e)
-                    if e.get_ref().is_some_and(|e| e.is::<capacity::Full>())
-                        && self.make_room().unwrap_or(false) => {}
+                Err(e) if capacity::full(&e) && self.make_room().unwrap_or(false) => {}
+                Err(e) if capacity::full(&e) && self.is_closing() => {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, CLOSED));
+                }
                 done => return done,
             }
         }

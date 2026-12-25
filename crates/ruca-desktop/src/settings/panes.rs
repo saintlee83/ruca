@@ -457,8 +457,27 @@ impl Desktop {
             if self.settings.quick_commands.is_empty() {
                 quiet(ui, "No quick commands saved.");
             }
+            // Orca's Search commands, by name and by text.
+            let id = egui::Id::new("quick-command-settings-search");
+            let mut query: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let commands = self.settings.quick_commands.iter().enumerate();
+            let mut found: Vec<_> = commands
+                .filter_map(|(index, command)| Some((command.rank(&query)?, index, command)))
+                .collect();
+            if !self.settings.quick_commands.is_empty() {
+                let field = egui::TextEdit::singleline(&mut query)
+                    .id(id)
+                    .hint_text("Search commands")
+                    .desired_width(f32::INFINITY);
+                named(ui.add(field), "Search commands");
+                ui.data_mut(|d| d.insert_temp(id, query));
+                if found.is_empty() {
+                    quiet(ui, "No commands match this search.");
+                }
+            }
+            found.sort_by_key(|(rank, ..)| *rank);
             let (mut edit, mut remove) = (None, None);
-            for (index, command) in self.settings.quick_commands.iter().enumerate() {
+            for (_, index, command) in found {
                 let action = if command.agent { "Agent" } else { "Terminal" };
                 let scope = command
                     .project
@@ -674,6 +693,15 @@ impl Desktop {
                     quiet(ui, about);
                 }
             });
+            #[cfg(target_os = "macos")]
+            {
+                let badge = &mut self.settings.dock_unread_badge;
+                controls::switch_row(ui, badge, crate::dock_badge::LABEL);
+                quiet(
+                    ui,
+                    "How many agents and chats are unread in Activity, also while notifications are off. Off by default.",
+                );
+            }
             controls::rule(ui);
             crate::notify::test_button(ui, &self.settings);
         });

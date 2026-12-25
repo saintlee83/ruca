@@ -202,7 +202,7 @@ impl Selected {
         let number = self.number;
         if let Some(edit) = &mut self.edit {
             let free = self.saving.is_none();
-            edit.ui(ui, free);
+            ui.push_id(("bot-item", bot, number), |ui| edit.ui(ui, free));
             if !free {
                 ui.spinner();
                 return;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     controls::RowFill,
-    history::{LANE, LANES, lanes},
+    history::{LANE, LANES, lanes, page},
 };
 use egui::{Key, Rect, pos2, vec2};
 use history::Row;
@@ -30,11 +30,18 @@ pub(super) fn top(rows: &[Row], id: &str, filter: &str) -> Option<f32> {
     None
 }
 
-pub(super) fn menu(ui: &mut Ui, id: &str, subject: &str, busy: bool) -> Option<Request> {
+pub(super) fn menu(
+    ui: &mut Ui,
+    path: &Path,
+    id: &str,
+    subject: &str,
+    busy: bool,
+) -> Option<Request> {
     let mut request = None;
     if ui.button("Open diff").clicked() {
         request = Some(Request::Open(Open::Commit(id.to_owned())));
     }
+    page::menu_item(ui, path, id);
     for (label, text, kind) in [
         ("Copy commit hash", id, "commit hash"),
         ("Copy summary", subject, "commit summary"),
@@ -294,8 +301,9 @@ impl Graph {
                         request = Some(Request::Select(row.id.clone()));
                     }
                     response.context_menu(|ui| {
-                        request = menu(ui, &row.id, &row.subject, self.mutation.is_some())
-                            .or(request.take());
+                        let busy = self.mutation.is_some();
+                        request =
+                            menu(ui, &self.path, &row.id, &row.subject, busy).or(request.take());
                     });
                 }
                 if self.page.more && self.limit < 1000 {

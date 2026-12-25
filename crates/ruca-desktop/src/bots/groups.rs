@@ -253,6 +253,7 @@ fn rename(
     let field = ui.add_enabled(
         !busy,
         egui::TextEdit::singleline(name)
+            .id_salt(("group-name", room))
             .char_limit(64)
             .desired_width(f32::INFINITY),
     );
@@ -680,7 +681,8 @@ impl Editor {
         let p = theme::palette(ctx);
         let mut save = false;
         let editing = self.edit.is_some();
-        let modal = egui::Modal::new(egui::Id::new("bot-group"))
+        // Undo stays with the name of this group.
+        let modal = egui::Modal::new(egui::Id::new(("bot-group", self.edit)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 420.));

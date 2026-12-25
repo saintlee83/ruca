@@ -226,6 +226,20 @@ fn enter_saves_a_number_that_sorts_again_and_escape_or_no_change_sends_nothing()
 }
 
 #[test]
+fn undo_does_not_bring_back_the_text_of_another_cell() {
+    let (mut ui, sent, _reply) = window();
+    click(&mut ui, "Estimate: 1");
+    key(&mut ui, Key::Escape);
+    click(&mut ui, "Estimate: 5");
+    for _ in 0..3 {
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        ui.run_steps(2);
+    }
+    assert_eq!(ui.state().cells.editor.as_ref().unwrap().draft, "5");
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn clicking_away_saves_text_and_an_empty_field_clears_it() {
     let (mut ui, sent, reply) = window();
     click(&mut ui, "Note: first");

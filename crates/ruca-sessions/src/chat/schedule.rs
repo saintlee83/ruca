@@ -648,6 +648,9 @@ impl Chats {
         let at = now();
         let mut events = vec![];
         for _ in 0..8 {
+            if self.store.is_closing() {
+                break;
+            }
             let Some(Claim {
                 mut dispatch,
                 prompt,

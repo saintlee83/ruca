@@ -201,6 +201,8 @@ impl Pane {
                 agent_docs::TITLE,
                 #[cfg(target_os = "macos")]
                 "Keep computer awake",
+                #[cfg(target_os = "macos")]
+                crate::status_bar::SCREEN,
                 "Cache timer",
                 "Timer duration",
                 "Search inside sessions",
@@ -359,6 +361,8 @@ impl Pane {
                 "Agent needs input",
                 "Terminal bell",
                 "Notify about hidden workspaces",
+                #[cfg(target_os = "macos")]
+                crate::dock_badge::LABEL,
                 "Suppress while focused",
                 "Notification sound",
                 "Notification sound volume",
@@ -662,8 +666,10 @@ impl Desktop {
                                     if matches!(self.settings_target, Some((_, None))) {
                                         ui.set_clip_rect(Rect::EVERYTHING);
                                     }
-                                    if self.settings_project.is_some() {
-                                        self.project_settings(ui);
+                                    if let Some(page) = &self.settings_project {
+                                        // Undo stays with the fields of this project.
+                                        let project = egui::Id::new(&page.project.path);
+                                        ui.push_id(project, |ui| self.project_settings(ui));
                                     } else {
                                         self.settings_pane_body(ui);
                                     }
@@ -1754,6 +1760,18 @@ impl Desktop {
                     ui,
                     "Choose On, Agent, or Off. Agent mode prevents idle sleep while agents work, so long runs finish with the lid open. Closing the lid still puts this Mac to sleep.",
                 );
+                let kept = self.settings.keeps_awake();
+                let mut screen = kept && self.settings.keep_screen_on;
+                let changed = ui.add_enabled_ui(kept, |ui| {
+                    controls::switch_row(ui, &mut screen, crate::status_bar::SCREEN).changed()
+                });
+                if changed.inner {
+                    self.settings.keep_screen_on = screen;
+                }
+                quiet(
+                    ui,
+                    "The screen stays on while Ruca keeps this computer awake. When this is off, the screen can turn off and lock.",
+                );
             });
         }
         // Orca's Prompt cache timer.
@@ -1968,7 +1986,10 @@ impl Desktop {
             .map(|p| (p.path.to_string_lossy().into_owned(), p.name.clone()))
             .collect();
         let mut done = None;
-        let modal = egui::Modal::new("quick-command".into())
+        // Undo stays with the command that is edited.
+        let edited = place.and_then(|at| self.settings.quick_commands.get(at));
+        let edited = edited.map(|c| (&c.label, &c.text, &c.project));
+        let modal = egui::Modal::new(egui::Id::new(("quick-command", edited)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(460.0);

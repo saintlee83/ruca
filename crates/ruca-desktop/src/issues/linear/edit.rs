@@ -338,7 +338,8 @@ impl Editor {
             return;
         };
         let input = egui::TextEdit::singleline(&mut draft.editor.text)
-            .id_salt("linear-title")
+            // Undo must not bring back the title of another issue.
+            .id_salt(("linear-title", &shown.id))
             .hint_text("Issue title")
             .desired_width(f32::INFINITY);
         let input = ui.add_enabled(!writing, input);

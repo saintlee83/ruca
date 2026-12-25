@@ -84,6 +84,43 @@ fn native_activity_ignores_history_and_empty_chats_and_opens_the_existing_tab() 
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_dock_counts_what_is_unread_in_activity_while_its_setting_is_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    let chats = [turn(app, &path, "One")?, turn(app, &path, "Two")?];
+    let mut tabs = vec![Tab::Browser];
+    tabs.extend(chats.map(|id| Tab::Conversation(id, "Chat".into())));
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    refresh(&mut h);
+    let mark = |h: &mut Harness<'_, Desktop>, read| {
+        h.state_mut().mark_items(&chats.map(ThreadKey::Chat), read);
+        h.run_steps(1);
+    };
+    mark(&mut h, false);
+    assert_eq!(
+        (h.state().unread_threads(), &*h.state().dock_badge),
+        (2, "")
+    );
+    h.state_mut().settings.dock_unread_badge = true;
+    h.run_steps(1);
+    assert_eq!(h.state().dock_badge, "2");
+    h.state_mut().visit_chat_thread(path, chats[0]);
+    h.run_steps(1);
+    assert_eq!(h.state().dock_badge, "1");
+    mark(&mut h, true);
+    assert_eq!(h.state().dock_badge, "");
+    mark(&mut h, false);
+    assert!(!h.state().dock_badge.is_empty());
+    h.state_mut().settings.dock_unread_badge = false;
+    h.run_steps(1);
+    assert_eq!(h.state().dock_badge, "");
+    Ok(())
+}
+
 #[test]
 fn a_chat_that_cannot_be_read_keeps_its_state_and_leaves_the_others_alone() -> io::Result<()> {
     let root = tempfile::tempdir()?;
