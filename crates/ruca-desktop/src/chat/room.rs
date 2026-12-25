@@ -991,7 +991,7 @@ impl Room {
                 }
             });
             if let Some(name) = picked {
-                take_mention(&mut self.draft, &name);
+                take_mention(&mut self.draft, &format!("@{name}"));
                 let mut state = egui::TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
                 let end = egui::text::CCursor::new(self.draft.chars().count());
                 state

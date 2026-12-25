@@ -138,13 +138,26 @@ impl Editor {
 
     pub(crate) fn changed(&self, settings: &crate::state::Settings, project: &Project) -> bool {
         let saved = settings.mark(&project.path);
-        self.pending.is_some() || self.mark != saved.cloned().unwrap_or_default()
+        self.pending.is_some() || self.typed() != saved.cloned().unwrap_or_default()
+    }
+
+    fn typed(&self) -> Mark {
+        let mut value = self.mark.clone();
+        value.glyph = value.glyph.trim().to_owned();
+        value
+    }
+
+    /// What a save takes along.
+    pub(crate) fn submit(&self) -> Self {
+        Self {
+            mark: self.typed(),
+            ..Self::default()
+        }
     }
 
     pub(crate) fn apply(&self, settings: &mut crate::state::Settings, project: &Project) {
         let key = project.path.to_string_lossy().into_owned();
-        let mut value = self.mark.clone();
-        value.glyph = value.glyph.trim().to_owned();
+        let value = self.typed();
         if value == Mark::default() {
             settings.project_marks.remove(&key);
         } else {
@@ -187,11 +200,11 @@ impl Editor {
                     let [r, g, b, _] = default.1.to_array();
                     [r, g, b]
                 });
-                if ui
+                let color = ui
                     .color_edit_button_srgb(&mut rgb)
-                    .on_hover_text("Project color")
-                    .changed()
-                {
+                    .on_hover_text("Project color");
+                controls::name(&color, "Project color");
+                if color.changed() {
                     self.mark.color = Some(rgb);
                 }
             } else if ui.button("Use initials").clicked() {
