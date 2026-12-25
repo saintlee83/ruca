@@ -7,7 +7,7 @@ use ruca_sessions::{
         Chats, Provider,
         bots::Role,
         schedule::{
-            Options, Run, Schedule,
+            Options, Precheck, Run, Schedule,
             local::{BotTarget, Save, Target, Timing},
         },
     },
@@ -23,16 +23,21 @@ use std::{
 
 const PROMPT: &str = "- Audit \"it\" $(touch made) `touch made`; it's fine\n두 번째";
 
-/// `say-SESSION` holds a word to report with the hooks' script, or `exit N`.
+/// `say-SESSION` holds a word to report with the hooks' script, or `exit N`, and `dialog` shows
+/// something that takes no paste. What is typed lands in `typed-SESSION`.
 const CLAUDE: &str = r#"#!/bin/sh
 echo started >>"$TEST_ROOT/starts"
 for arg in "$@"; do printf '%s\0' "$arg"; done >"$TEST_ROOT/args"
 say=$TEST_ROOT/say-$RUCA_TERMINAL_HANDLE
+stty raw -echo
+cat </dev/tty >"$TEST_ROOT/typed-$RUCA_TERMINAL_HANDLE" 2>/dev/null &
+printf '\033[?2004h'
 while :; do
   if [ -e "$say" ]; then
     word=$(cat "$say")
     rm "$say"
     case $word in
+      dialog) printf '\033[?2004l'; continue ;;
       exit*) exit "${word#exit }" ;;
       StopFailure) word=done; json='{"hook_event_name":"StopFailure"}' ;;
       *) json='{}' ;;
@@ -135,6 +140,18 @@ fn terminal() -> Options {
     }
 }
 
+fn reuse() -> Options {
+    Options {
+        reuse_session: true,
+        ..terminal()
+    }
+}
+
+/// The prompt as an agent gets it: one paste, then Enter.
+fn pasted() -> String {
+    format!("\x1b[200~{}\x1b[201~\r", PROMPT.replace('\n', "\r"))
+}
+
 impl Fixture {
     fn save(&self, provider: Provider, options: Options) -> io::Result<Schedule> {
         self.chats.save_schedule(
@@ -152,6 +169,11 @@ impl Fixture {
 
     /// One pass of the scheduler, with the automation due. Whether every run could start.
     fn dispatch(&self, job: &Schedule) -> bool {
+        self.make_due(job);
+        self.scheduler().output().unwrap().status.success()
+    }
+
+    fn make_due(&self, job: &Schedule) {
         self.db
             .execute("UPDATE scheduled_work SET slot=slot-7200000", [])
             .unwrap();
@@ -161,16 +183,17 @@ impl Fixture {
                 [job.id.to_string()],
             )
             .unwrap();
-        Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+    }
+
+    fn scheduler(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-session"));
+        command
             .args(["scheduler", "--once"])
             .env("RUCA_HOME", self.root.join("profile"))
             .env("PATH", &self.path)
             .env("TEST_ROOT", &self.root)
-            .env("RUCA_TEST_RUN_END_MS", self.hold)
-            .output()
-            .unwrap()
-            .status
-            .success()
+            .env("RUCA_TEST_RUN_END_MS", self.hold);
+        command
     }
 
     fn runs(&self, job: &Schedule) -> Vec<Run> {
@@ -186,6 +209,59 @@ impl Fixture {
         let next = self.root.join("next");
         fs::write(&next, word).unwrap();
         fs::rename(next, self.word(self.latest(job).session.unwrap())).unwrap();
+    }
+
+    /// One run that ends well. Returns its terminal.
+    fn complete(&self, job: &Schedule) -> Uuid {
+        assert!(self.dispatch(job));
+        self.finish(job)
+    }
+
+    fn finish(&self, job: &Schedule) -> Uuid {
+        let session = self.latest(job).session.unwrap();
+        wait("the prompt is sent", || self.followed(session).2);
+        self.say(job, "working");
+        self.until(job, "running");
+        self.say(job, "done");
+        self.until(job, "completed").session.unwrap()
+    }
+
+    /// Tells the agent of a terminal what to report, and waits until its worker heard it.
+    fn tell(&self, session: Uuid, word: &str, state: Option<&str>) {
+        fs::write(self.word(session), word).unwrap();
+        wait(word, || {
+            !self.word(session).exists() && self.followed(session).0.as_deref() == state
+        });
+    }
+
+    /// What the agent of the terminal said last, whether the user typed since, and whether the
+    /// prompt of its run was sent.
+    fn followed(&self, session: Uuid) -> (Option<String>, bool, bool) {
+        let file = self
+            .root
+            .join(format!("profile/sessions/{session}/session.sqlite3"));
+        let db = rusqlite::Connection::open(file).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.query_row(
+            "SELECT state,keys,entered IS NOT NULL FROM followed_agent",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    fn type_in(&self, session: Uuid, text: &str) {
+        let before = self.typed(session);
+        self.store
+            .open(session)
+            .unwrap()
+            .send(text.as_bytes())
+            .unwrap();
+        wait("typed", || self.typed(session) == format!("{before}{text}"));
+    }
+
+    fn typed(&self, session: Uuid) -> String {
+        fs::read_to_string(self.root.join(format!("typed-{session}"))).unwrap_or_default()
     }
 
     fn word(&self, session: Uuid) -> PathBuf {
@@ -541,11 +617,13 @@ fn older_finished_terminals_nobody_used_are_closed() -> io::Result<()> {
     }
     let runs = f.runs(&job);
     assert!(runs.iter().all(|run| run.state == "completed"));
-    // Done again, it is closed as well.
+    // Done again, it is closed as well, once its worker heard that too.
     fs::write(f.word(busy), "done")?;
     f.heard(busy, "done");
-    close()?;
-    wait("it closes", || f.state(busy) == State::Stopped);
+    wait("it closes", || {
+        close().unwrap();
+        f.state(busy) == State::Stopped
+    });
     // Nor does it hide what the same pass began.
     again();
     f.db.execute(
@@ -645,11 +723,6 @@ fn a_terminal_is_refused_where_nobody_would_hear_that_the_agent_is_done() -> io:
     for provider in [Provider::Gemini, Provider::Copilot] {
         assert!(refused(provider, terminal()).contains("only with"));
     }
-    let reuse = Options {
-        reuse_session: true,
-        ..terminal()
-    };
-    assert!(refused(Provider::Claude, reuse).contains("fresh session"));
     let role = Role {
         name: "Inspector".into(),
         purpose: "Inspect".into(),
@@ -682,6 +755,424 @@ fn a_terminal_is_refused_where_nobody_would_hear_that_the_agent_is_done() -> io:
     assert_eq!((run.state.as_str(), run.session), ("failed", None));
     assert!(run.error.unwrap().contains("Agent status hooks"));
     assert!(!f.root.join("starts").exists());
+    Ok(())
+}
+
+#[test]
+fn a_run_goes_on_in_the_idle_terminal_of_the_last_one() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    assert_eq!(f.typed(session), "");
+    // The window that shows it gets the focus and the pointer.
+    f.type_in(session, "\x1b[I\x1b[<35;4;5M");
+    assert!(f.dispatch(&job));
+    let sent = pasted();
+    wait("the prompt", || f.typed(session).ends_with(&sent));
+    // The end of the first run is not the end of this one.
+    std::thread::sleep(Duration::from_secs(1));
+    let runs = f.runs(&job);
+    assert_eq!((runs.len(), runs[0].session), (2, Some(session)));
+    assert_eq!(runs[0].state, "starting");
+    f.say(&job, "waiting");
+    f.until(&job, "waiting");
+    assert_eq!(f.chats.waiting_runs()?.len(), 1);
+    assert_eq!(f.runs(&job)[1].state, "completed");
+    // The user answers, and the agent goes on.
+    f.type_in(session, "1");
+    assert_eq!(f.finish(&job), session);
+
+    // The user's own turn is no run's, and the next run waits for no word about it.
+    f.type_in(session, "look\r");
+    f.tell(session, "working", Some("working"));
+    f.tell(session, "StopFailure", Some("done"));
+    assert!(f.runs(&job).iter().all(|run| run.state == "completed"));
+    assert!(f.dispatch(&job));
+    wait("the prompt", || {
+        f.typed(session).matches(&sent).count() == 2
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.latest(&job).state, "starting");
+    // A turn that is over before anybody looked.
+    f.say(&job, "done");
+    f.until(&job, "completed");
+    assert!(f.runs(&job).iter().all(|run| run.session == Some(session)));
+    assert_eq!(f.store.list()?.len(), 1);
+    assert_eq!(
+        fs::read_to_string(f.root.join("starts"))?.lines().count(),
+        1
+    );
+
+    // It is the newest run's terminal, however old the first run is.
+    for _ in 0..2 {
+        assert_eq!(f.complete(&job), session);
+    }
+    f.age("finished", 11 * 60 * 1000);
+    f.db.execute("UPDATE bot_schedules SET enabled=0", [])
+        .unwrap();
+    f.chats.dispatch_due(&f.root)?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.state(session), State::Running);
+    Ok(())
+}
+
+#[test]
+fn a_reused_terminal_counts_once_and_stays_unused() -> io::Result<()> {
+    let f = fixture()?;
+    let mut job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    for _ in 0..3 {
+        assert_eq!(f.complete(&job), session);
+    }
+    let close = || {
+        f.age("finished", 11 * 60 * 1000);
+        f.db.execute("UPDATE bot_schedules SET enabled=0", [])
+            .unwrap();
+        f.chats.dispatch_due(&f.root).unwrap();
+        f.db.execute("UPDATE bot_schedules SET enabled=1", [])
+            .unwrap();
+        // Time for one that was stopped by mistake to end.
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    job = f.chats.set_schedule_options(job.id, &terminal())?;
+    let newer = [f.complete(&job), f.complete(&job)];
+    close();
+    assert_eq!(f.state(session), State::Running);
+    let last = f.complete(&job);
+    // Codex says it only in the terminal.
+    let says = |state: &str| {
+        let file = format!("profile/sessions/{session}/session.sqlite3");
+        rusqlite::Connection::open(f.root.join(file))
+            .unwrap()
+            .execute("UPDATE followed_agent SET state=?", [state])
+            .unwrap();
+    };
+    says("working");
+    close();
+    assert_eq!(f.state(session), State::Running);
+    says("done");
+    close();
+    wait("it closes", || f.state(session) == State::Stopped);
+    for kept in [newer[0], newer[1], last] {
+        assert_eq!(f.state(kept), State::Running);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_full_terminal_limit_never_closes_a_reused_terminal_at_work() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let argv = ["/bin/sleep".into(), "600".into()];
+    let worker = env!("CARGO_BIN_EXE_ruca-session").as_ref();
+    let start = || f.store.start(&f.project, &argv, worker);
+    let own = start()?.id();
+    let session = f.complete(&job);
+    assert_eq!(f.complete(&job), session);
+    f.store.capacity(Some(Some(2)))?;
+    let refused = |why: &str| {
+        let error = start().err().expect(why).to_string();
+        assert!(error.contains("capacity"), "{why}: {error}");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(f.state(session), State::Running, "{why}");
+    };
+    assert!(f.dispatch(&job));
+    assert_eq!(f.latest(&job).state, "starting");
+    refused("starting");
+    wait("the prompt is sent", || f.followed(session).2);
+    f.say(&job, "working");
+    f.until(&job, "running");
+    refused("running");
+    f.say(&job, "waiting");
+    f.until(&job, "waiting");
+    refused("waiting");
+    f.say(&job, "done");
+    f.until(&job, "completed");
+    // Its three runs do not make the room of three terminals.
+    f.store.capacity(Some(Some(1)))?;
+    refused("one is not enough");
+    f.store.capacity(Some(Some(2)))?;
+    let next = start()?.id();
+    assert_eq!(f.state(session), State::Stopped);
+    for kept in [own, next] {
+        assert_eq!(f.state(kept), State::Running);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reused_terminal_that_stays_silent_is_closed() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    assert!(f.dispatch(&job));
+    wait("the prompt is sent", || f.followed(session).2);
+    f.age("started", 6 * 60 * 60 * 1000);
+    let runs = f.runs(&job);
+    assert_eq!(
+        (runs[0].session, runs[0].state.as_str()),
+        (Some(session), "interrupted")
+    );
+    assert!(runs[0].error.as_ref().unwrap().contains("Ruca closed it"));
+    assert_eq!(runs[1].state, "completed");
+    wait("it closes", || f.state(session) == State::Stopped);
+    Ok(())
+}
+
+#[test]
+fn a_busy_agent_gets_neither_the_prompt_nor_a_second_agent_beside_it() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    f.type_in(session, "look\r");
+    for (word, runs) in [("working", 2), ("waiting", 3)] {
+        f.tell(session, word, Some(word));
+        assert!(!f.dispatch(&job));
+        let run = f.latest(&job);
+        assert_eq!((run.state.as_str(), run.session), ("skipped_missed", None));
+        assert!(run.error.unwrap().starts_with("Session busy."));
+        assert_eq!(f.runs(&job).len(), runs);
+    }
+    assert_eq!(f.typed(session), "look\r");
+    assert_eq!(f.store.list()?.len(), 1);
+    // Idle again, it takes the next run.
+    f.tell(session, "working", Some("working"));
+    f.tell(session, "done", Some("done"));
+    assert!(f.dispatch(&job));
+    wait("the prompt", || f.typed(session).ends_with(&pasted()));
+    assert_eq!(f.latest(&job).session, Some(session));
+    Ok(())
+}
+
+#[test]
+fn a_run_starts_fresh_where_the_agent_may_not_be_at_its_prompt() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let mut session = f.complete(&job);
+    let mut fresh = |why: &str, typed: &str| {
+        let next = f.complete(&job);
+        assert_ne!(next, session, "{why}");
+        assert_eq!(f.typed(session), typed, "{why}");
+        session = next;
+        next
+    };
+    let first = f.latest(&job).session.unwrap();
+    f.type_in(first, "not sent");
+    let next = fresh("typed and not sent", "not sent");
+    // A command can have opened a menu.
+    f.type_in(next, "/model\r");
+    let next = fresh("a command", "/model\r");
+    // Interrupted, which no hook tells.
+    f.tell(next, "working", Some("working"));
+    f.type_in(next, "\x1b[27u");
+    let next = fresh("interrupted", "\x1b[27u");
+    // Written before the agent asked something, where the Enter was the answer.
+    f.tell(next, "working", Some("working"));
+    f.type_in(next, "draft");
+    f.tell(next, "waiting", Some("waiting"));
+    f.type_in(next, "\r");
+    f.tell(next, "working", Some("working"));
+    f.tell(next, "done", Some("done"));
+    let next = fresh("a draft from before a question", "draft\r");
+    fs::write(f.word(next), "dialog")?;
+    wait("the dialog", || !f.word(next).exists());
+    std::thread::sleep(Duration::from_secs(1));
+    let next = fresh("no paste", "");
+    f.store.open(next)?.stop()?;
+    wait("the terminal ends", || f.state(next) == State::Stopped);
+    fresh("the terminal is gone", "");
+    Ok(())
+}
+
+#[test]
+fn codex_goes_on_only_while_it_says_that_it_is_there() -> io::Result<()> {
+    let f = fixture()?;
+    let text = r#"#!/bin/sh
+stty raw -echo
+turn() { printf '\033]7501;state=working:app=codex\033\\\033]7501;state=done:app=codex\033\\'; }
+printf '\033[?2004h'
+turn
+while sleep 0.05; do
+  if [ -e "$TEST_ROOT/turn" ]; then rm "$TEST_ROOT/turn"; turn; fi
+  if [ -e "$TEST_ROOT/leave" ]; then rm "$TEST_ROOT/leave"; printf '\033]7501;state=clear\033\\'; fi
+done
+"#;
+    fs::write(f.root.join("bin/codex"), text)?;
+    let job = f.save(Provider::Codex, reuse())?;
+    assert!(f.dispatch(&job));
+    let session = f.until(&job, "completed").session.unwrap();
+    assert!(f.dispatch(&job));
+    assert_eq!(f.latest(&job).session, Some(session));
+    wait("the prompt is sent", || f.followed(session).2);
+    fs::write(f.root.join("turn"), "")?;
+    f.until(&job, "completed");
+    fs::write(f.root.join("leave"), "")?;
+    wait("it left", || f.followed(session).0.is_none());
+    assert!(f.dispatch(&job));
+    assert_ne!(f.until(&job, "completed").session, Some(session));
+    Ok(())
+}
+
+#[test]
+fn another_agent_folder_or_a_shell_command_starts_fresh() -> io::Result<()> {
+    let f = fixture()?;
+    let mut job = f.save(Provider::Claude, reuse())?;
+    let first = f.complete(&job);
+    let other = f.root.join("other");
+    fs::create_dir(&other)?;
+    let mut change = |cwd: &PathBuf, provider, prompt| -> io::Result<Schedule> {
+        job = f.chats.schedule_by_id(job.id)?;
+        job = f.chats.save_schedule(
+            Save::Edit(&job),
+            Target::Workspace { cwd, provider },
+            "Audit",
+            prompt,
+            Timing::Interval(3600),
+            Some(reuse()),
+        )?;
+        Ok(job.clone())
+    };
+    let moved = change(&other, Provider::Claude, PROMPT)?;
+    let second = f.complete(&moved);
+    assert_ne!(second, first);
+    let codex = change(&other, Provider::Codex, PROMPT)?;
+    fs::write(f.root.join("go"), "")?;
+    assert!(f.dispatch(&codex));
+    let third = f.until(&codex, "failed").session.unwrap();
+    assert_ne!(third, second);
+    // Back at the first agent, its terminal is still there.
+    let back = change(&other, Provider::Claude, PROMPT)?;
+    assert_eq!(f.complete(&back), second);
+    assert_eq!(f.typed(second), pasted());
+    // A paste would leave the first character out.
+    let shell = change(&other, Provider::Claude, "\u{1}!touch made")?;
+    assert_ne!(f.complete(&shell), second);
+    // The folder was replaced by another of its name.
+    let last = change(&other, Provider::Claude, PROMPT)?;
+    let before = f.complete(&last);
+    fs::rename(&other, f.root.join("old"))?;
+    fs::create_dir(&other)?;
+    assert_ne!(f.complete(&last), before);
+    assert_eq!(f.typed(first), "");
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_terminal_does_not_stop_the_automation() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let older = f.complete(&job);
+    f.type_in(older, "x");
+    let bad = f.complete(&job);
+    f.type_in(older, "\r");
+    f.tell(older, "working", Some("working"));
+    f.tell(older, "done", Some("done"));
+    f.store.open(bad)?.stop()?;
+    wait("the terminal ends", || f.state(bad) == State::Stopped);
+    let file = f
+        .root
+        .join(format!("profile/sessions/{bad}/session.sqlite3"));
+    fs::write(
+        &file,
+        b"not a database, and long enough to say so".repeat(100),
+    )?;
+    // Its agent may still work, for all anybody knows.
+    let next = f.complete(&job);
+    assert!(next != bad && next != older);
+    assert_eq!(f.complete(&job), next);
+    Ok(())
+}
+
+#[test]
+fn runs_that_opened_no_terminal_do_not_close_the_last_one() -> io::Result<()> {
+    let f = fixture()?;
+    let mut job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    let precheck = Precheck {
+        command: "exit 1".into(),
+        timeout_seconds: 60,
+    };
+    let options = Options {
+        precheck: Some(precheck),
+        ..reuse()
+    };
+    job = f.chats.set_schedule_options(job.id, &options)?;
+    for runs in 2..=4 {
+        f.dispatch(&job);
+        assert_eq!(f.runs(&job).len(), runs);
+        assert_eq!(f.latest(&job).state, "skipped_precheck");
+    }
+    f.age("finished", 11 * 60 * 1000);
+    f.chats.dispatch_due(&f.root)?;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.state(session), State::Running);
+    job = f.chats.set_schedule_options(job.id, &reuse())?;
+    assert_eq!(f.complete(&job), session);
+    Ok(())
+}
+
+#[test]
+fn two_schedulers_send_a_prompt_once_and_a_crash_never_sends_it_again() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    f.make_due(&job);
+    let schedulers: Vec<_> = (0..3).map(|_| f.scheduler().spawn().unwrap()).collect();
+    for mut scheduler in schedulers {
+        assert!(scheduler.wait()?.success());
+    }
+    wait("the prompt", || f.typed(session) == pasted());
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.typed(session), pasted());
+    let run = f.latest(&job);
+    assert_eq!((f.runs(&job).len(), run.session), (2, Some(session)));
+    f.finish(&job);
+    // Ruca ended after it chose the terminal and before it sent the prompt.
+    f.complete(&job);
+    let run = f.latest(&job).id.to_string();
+    let file = f
+        .root
+        .join(format!("profile/sessions/{session}/session.sqlite3"));
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute("UPDATE followed_agent SET run='earlier'", [])
+        .unwrap();
+    f.db.execute(
+        "UPDATE schedule_terminal_runs SET state='starting',finished=NULL WHERE run=?",
+        [run],
+    )
+    .unwrap();
+    assert_eq!(f.latest(&job).state, "starting");
+    f.age("started", 2 * 60 * 1000);
+    let run = f.latest(&job);
+    assert_eq!(run.state, "interrupted");
+    assert!(run.error.unwrap().contains("before the prompt"));
+    f.chats.dispatch_checked(&f.root)?;
+    assert_eq!(f.typed(session), pasted().repeat(2));
+    Ok(())
+}
+
+#[test]
+fn a_table_that_allowed_one_run_for_each_terminal_keeps_its_runs() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, reuse())?;
+    let session = f.complete(&job);
+    f.db.execute_batch(
+        "DROP VIEW ended_unstarted_runs;
+         CREATE TABLE kept AS SELECT * FROM schedule_terminal_runs;
+         DROP TABLE schedule_terminal_runs;
+         CREATE TABLE schedule_terminal_runs(
+            run TEXT PRIMARY KEY, session TEXT UNIQUE, state TEXT, started INTEGER,
+            finished INTEGER, error TEXT, closed INTEGER NOT NULL DEFAULT 0);
+         INSERT INTO schedule_terminal_runs SELECT * FROM kept; DROP TABLE kept;
+         CREATE VIEW ended_unstarted_runs AS SELECT run AS chat FROM schedule_terminal_runs;",
+    )
+    .unwrap();
+    f.store.chats()?;
+    assert_eq!(f.latest(&job).session, Some(session));
+    assert_eq!(f.complete(&job), session);
+    assert_eq!(f.runs(&job).len(), 2);
+    assert!(f.chats.list()?.is_empty());
     Ok(())
 }
 

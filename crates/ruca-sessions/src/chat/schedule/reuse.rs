@@ -149,7 +149,8 @@ impl Chats {
     /// that is gone, or that belongs to another agent or workspace than the automation now
     /// names, is passed over. So is one started with extra arguments, which Reuse excludes.
     fn conversation(&self, job: &Schedule) -> io::Result<Option<Uuid>> {
-        if !job.options.reuse_session {
+        // A terminal run goes on in a terminal, see `continue_terminal`.
+        if !job.options.reuse_session || job.options.terminal {
             return Ok(None);
         }
         self.db

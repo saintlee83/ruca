@@ -90,7 +90,7 @@ pub enum State {
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Working => "working",
@@ -253,7 +253,8 @@ pub(crate) fn at_work(session: &Session) -> bool {
     let mut reports = Reports::default();
     reports.poll(session);
     let state = reports.current().map(|report| report.state);
-    matches!(state, Some(State::Working | State::Waiting))
+    // Codex says it only to the terminal, where the session's worker notes it.
+    matches!(state, Some(State::Working | State::Waiting)) || session.agent_works().unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -324,6 +325,11 @@ impl Reports {
     /// The last report of an agent that still runs in this session.
     pub fn current(&self) -> Option<Report> {
         self.current
+    }
+
+    /// When the last report was written.
+    pub(crate) fn written(&self) -> Option<SystemTime> {
+        self.seen
     }
 
     /// How long ago the last report was written, which can be well before it was looked at.

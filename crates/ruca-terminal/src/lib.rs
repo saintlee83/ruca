@@ -10,6 +10,8 @@ use std::process::Command;
 mod keyboard;
 #[cfg(feature = "pty")]
 pub use keyboard::KeyboardModes;
+mod paste;
+pub use paste::paste;
 #[cfg(feature = "pty")]
 mod pty;
 #[cfg(feature = "pty")]
