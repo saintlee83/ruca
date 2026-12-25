@@ -994,8 +994,13 @@ fn a_message_can_mention_the_agents_and_open_chats_of_its_own_workspace_only() -
     fs::create_dir(&elsewhere)?;
     let foreign = Fixture::new(&app, &elsewhere)?;
     let live = agent.terminal(&app, "Live")?;
+    ended
+        .db
+        .execute("UPDATE session SET state='exited'", [])
+        .unwrap();
     let mut over = ended.terminal(&app, "Over")?;
-    over.ended = true;
+    over.poll();
+    assert!(over.ended);
     let far = foreign.terminal(&app, "Far")?;
     let tab = |fixture: &Fixture, name: &str| Tab::Conversation(fixture.source.chat(), name.into());
     let tabs = vec![
