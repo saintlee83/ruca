@@ -132,7 +132,9 @@ pub(crate) const UNTOLD: &str =
     "Ruca runs an automation in a terminal only with Claude Code, Codex or OpenCode.";
 
 /// Whether this agent says its state in a terminal reliably enough for an automation to wait
-/// for its end. An agent whose hooks nobody has tried live does not belong here.
+/// for its end. Tried live with Claude Code 2.1.358, Codex 0.180.0 and OpenCode 1.19.6. OpenCode 2
+/// has the same name here and was not tried: should it not load the plugin, its runs ask for the
+/// user and are given up after six hours. Other agents, untried too, do not belong here.
 pub(crate) fn tells(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "opencode")
 }
