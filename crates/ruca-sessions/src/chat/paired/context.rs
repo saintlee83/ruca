@@ -3,7 +3,10 @@
 use super::{
     Chats, OptionalExtension, Transaction, TransactionBehavior, Uuid, db_err, invalid, io, params,
 };
-use crate::{State, chat::context_usage};
+use crate::{
+    State,
+    chat::{context_usage, rewind},
+};
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
 
@@ -167,6 +170,7 @@ impl Chats {
                 return Err(changed());
             }
             context_usage::forget(&tx,&key)?;
+            rewind::end(&tx,&key)?;
             tx.commit().map_err(db_err)?;
             Ok(Cleared{after_turn,replayed:false})
         })

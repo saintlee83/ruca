@@ -249,7 +249,12 @@ impl View {
 }
 
 /// Where the keys of the focused box scroll to: by a row, a page or to an end.
-fn keys(ui: &Ui, held: egui::Id, (row, page, last): (f32, f32, f32), from: f32) -> Option<f32> {
+pub(super) fn keys(
+    ui: &Ui,
+    held: egui::Id,
+    (row, page, last): (f32, f32, f32),
+    from: f32,
+) -> Option<f32> {
     let arrows = EventFilter {
         vertical_arrows: true,
         ..Default::default()

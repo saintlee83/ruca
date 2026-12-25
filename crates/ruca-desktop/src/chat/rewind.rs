@@ -4,13 +4,22 @@
 use super::{Chat, Job, Store, Uuid, controls, egui, pictures, theme};
 use crate::toast;
 use eframe::egui::RichText;
-use ruca_sessions::chat::{
-    attachments::MAX_BYTES,
-    rewind::{Files, Rewind},
+use ruca_sessions::chat::{attachments::MAX_BYTES, rewind::Rewind};
+use ruca_workspace::file_snapshots::Changed;
+use std::{
+    io,
+    path::PathBuf,
+    time::{Duration, Instant},
 };
-use std::{io, path::PathBuf};
 
+mod changes;
+mod undo;
+
+const NO_ROOM: &str =
+    "The composer has no room for this message's pictures. Close this and remove some there first.";
 const FILES_BACK: &str = "rewind-files-back";
+/// Of the dialogs.
+const WIDTH: f32 = 460.;
 
 /// The message, and the pictures and files it had.
 struct Returned {
@@ -28,31 +37,53 @@ struct Question {
     looking: Option<Job<Rewind>>,
     /// What goes away, or why the chat can't go back.
     found: Option<Result<Rewind, String>>,
-    looking_at_files: Option<Job<Files>>,
-    /// What going back does to the files, or why they can't go back.
-    files: Option<Result<Files, String>>,
-    /// Also rewind workspace files.
-    with_files: bool,
+    files: changes::Choice,
+    /// Why it is asked once more.
+    again: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     question: Option<Question>,
-    going: Option<(Uuid, Job<Returned>)>,
+    /// The chat and the turn it goes back to.
+    going: Option<(Uuid, u64, Job<Returned>)>,
     /// The chat has no session of its own until its next turn forks the earlier one.
     pub fork: bool,
     /// Whether the open chat is of a kind that can go back.
     pub offered: bool,
+    pub undo: undo::State,
 }
 
 impl State {
     pub fn waiting(&self) -> bool {
-        self.going.is_some()
+        self.going.is_some() || self.undo.going().is_some()
     }
 
-    /// The composer of this chat is about to get the message, and keeps the room its pictures need.
+    /// The composer of this chat is about to get the message, and keeps the room its pictures
+    /// need, or to lose it again.
     pub fn returns_to(&self, chat: Option<Uuid>) -> bool {
-        self.going.as_ref().is_some_and(|(to, _)| Some(*to) == chat)
+        let back = self.going.as_ref().map(|(to, ..)| *to);
+        chat.is_some() && (back == chat || self.undo.going() == chat)
+    }
+
+    fn end(&self, until: Instant) {
+        let left = || until.saturating_duration_since(Instant::now());
+        if let Some((.., job)) = &self.going {
+            job.settle(left());
+        }
+        self.undo.end(left());
+    }
+}
+
+impl crate::Desktop {
+    /// When no frame will come any more: files that are on their way back get there first.
+    pub(crate) fn end_rewinds(&self) {
+        let until = Instant::now() + Duration::from_secs(30);
+        let tabs = self.benches.values().flat_map(|b| b.chat_drafts.values());
+        let chats = self.chat_panes.values().chain(self.conversations.values());
+        for chat in chats.chain(tabs) {
+            chat.rewind.end(until);
+        }
     }
 }
 
@@ -74,44 +105,35 @@ fn count(n: u64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What happens to the files, or why nothing can.
-fn told_of_files(files: &Files) -> (bool, String) {
-    let plan = &files.plan;
-    let (back, deleted) = (plan.put_back() as u64, plan.deleted() as u64);
-    let mut does = vec![];
-    if back > 0 {
-        does.push(format!(
-            "puts {} back as before this message",
-            count(back, "file")
-        ));
-    }
-    if deleted > 0 {
-        does.push(format!("deletes {} made since", count(deleted, "file")));
-    }
-    let mut text = if does.is_empty() {
-        "The files are as they were before this message.".to_owned()
-    } else {
-        format!(
-            "This {}. It undoes the edits of the agent, your own and those of others. Copies of those files as they are now stay for 30 days. Files that Git ignores, submodules and files over 10 MB stay as they are, as do commits, staged changes and unsaved text in open tabs.",
-            does.join(" and ")
-        )
+/// Says that the files went back, and where those are that this replaced or deleted.
+fn note_replaced(ctx: &egui::Context, title: &str, replaced: Option<PathBuf>) {
+    let Some(folder) = replaced else {
+        return toast::info(ctx, title);
     };
-    if plan.left > 0 {
-        text += &format!(
-            " {} can't be put back: too large by now, behind a link, in a repository of its own, or with access rules for other accounts.",
-            count(plan.left as u64, "more file")
-        );
-    }
-    if let Some(copies) = &plan.unfinished {
-        text += &format!(
-            " Ruca was closed while it put files back earlier. Copies of the files from before that are in {}.",
-            copies.display()
-        );
-    }
-    (!does.is_empty(), text)
+    toast::action(
+        ctx,
+        title,
+        "The files that were replaced or deleted stay in Ruca's folder for 30 days. Copy from there what you still need.",
+        "Show those files",
+        FILES_BACK,
+        f64::INFINITY,
+    );
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(FILES_BACK), folder));
 }
 
-fn told(shown: &Rewind, with_files: bool) -> Vec<String> {
+/// What a dialog says, which leaves its buttons in the window however much that is.
+fn body(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui)) {
+    let room = (ui.ctx().screen_rect().height() - 170.).max(140.);
+    egui::ScrollArea::vertical()
+        .id_salt("rewind-body")
+        .max_height(room)
+        // Else it keeps to the height of the frame before, when it had less to say.
+        .min_scrolled_height(room)
+        .show(ui, show);
+}
+
+/// `before`: an earlier rewind of the chat could still be undone.
+fn told(shown: &Rewind, with_files: bool, before: bool) -> Vec<String> {
     let mut lines = vec![
         "Discard this message and everything after it. The message returns to the composer so you can edit and resend it."
             .to_owned(),
@@ -125,7 +147,7 @@ fn told(shown: &Rewind, with_files: bool) -> Vec<String> {
             gone += &format!(" with {}", had.join(" and "));
         }
         lines.push(format!(
-            "{gone} and the agent's work shown with them leave this chat for good."
+            "{gone} and the agent's work shown with them leave this chat."
         ));
     }
     lines.push(if shown.starts_over() {
@@ -142,19 +164,26 @@ fn told(shown: &Rewind, with_files: bool) -> Vec<String> {
     if !with_files {
         lines.push("File changes on disk are kept.".to_owned());
     }
+    lines.push(
+        "You can undo this until the chat goes on: with your next message, another rewind or a cleared context. Then what went is deleted."
+            .to_owned(),
+    );
+    if before {
+        lines.push(
+            "The rewind before this one can no longer be undone then. What it took away is deleted for good."
+                .to_owned(),
+        );
+    }
     lines
 }
 
 impl Chat {
     /// Whether the menu of the user's messages has Rewind to here, and it can be chosen now.
     pub(super) fn can_rewind(&self, busy: bool) -> Option<bool> {
+        let asks = self.rewind.question.is_some() || self.rewind.undo.asks();
         self.rewind
             .offered
-            .then(|| !busy && self.question().is_none() && !self.submitting())
-    }
-
-    fn question(&self) -> Option<&Question> {
-        self.rewind.question.as_ref()
+            .then(|| !busy && !asks && !self.submitting())
     }
 
     pub(super) fn ask_rewind(&mut self, ctx: &egui::Context, sessions: &Store, turn: u64) {
@@ -166,16 +195,17 @@ impl Chat {
                 sessions.chats()?.review_rewind(chat, turn)
             })),
             found: None,
-            looking_at_files: Some(Job::start(ctx, move || {
-                store.chats()?.review_rewind_files(chat, turn)
-            })),
-            files: None,
-            with_files: false,
+            files: changes::Choice::new(
+                Job::start(ctx, move || store.chats()?.review_rewind_files(chat, turn)),
+                false,
+            ),
+            again: None,
         });
     }
 
     pub(super) fn show_rewind(&mut self, ctx: &egui::Context, sessions: &Store) {
-        self.poll_rewind(ctx);
+        self.show_undo(ctx, sessions);
+        self.poll_rewind(ctx, sessions);
         let room = pictures::MAX.saturating_sub(self.pictures.count());
         let id = self.composer_scope.with("rewind");
         let Some(question) = &mut self.rewind.question else {
@@ -189,54 +219,44 @@ impl Chat {
             question.looking = None;
             question.found = Some(found.map_err(|e| e.to_string()));
         }
-        if let Some(files) = question.looking_at_files.as_ref().and_then(Job::poll) {
-            question.looking_at_files = None;
-            question.files = Some(files.map_err(|e| e.to_string()));
-        }
+        question.files.poll();
+        let before = self.rewind.undo.offered(question.chat);
         let mut go = false;
         let modal = egui::Modal::new(id)
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.);
+                ui.set_width(WIDTH);
                 ui.label(RichText::new("Rewind to here?").size(16.).strong());
-                let text = |ui: &mut egui::Ui, text: &str, ink| {
-                    let text = RichText::new(text).size(13.).color(ink);
-                    ui.add(egui::Label::new(text).wrap());
-                };
-                let p = theme::palette(ui.ctx());
                 let mut ready = false;
-                match &question.found {
-                    None => text(ui, "Checking this chat…", p.muted_foreground),
-                    Some(Err(why)) => text(ui, why, p.destructive),
-                    Some(Ok(shown)) => {
-                        for line in told(shown, question.with_files) {
-                            text(ui, &line, p.muted_foreground);
-                        }
-                        ui.add_space(4.);
-                        let (can, note) = match &question.files {
-                            None => (false, "Checking file snapshot…".to_owned()),
-                            Some(Ok(files)) => told_of_files(files),
-                            Some(Err(why)) => (false, why.clone()),
-                        };
-                        ui.add_enabled(
-                            can,
-                            egui::Checkbox::new(
-                                &mut question.with_files,
-                                "Also rewind workspace files",
-                            ),
-                        );
-                        text(ui, &note, p.muted_foreground);
-                        ready = shown.images.len() <= room;
-                        if !ready {
-                            let why = "The composer has no room for this message's pictures. Close this and remove some there first.";
-                            text(ui, why, p.destructive);
+                body(ui, |ui| {
+                    let text = |ui: &mut egui::Ui, text: &str, ink| {
+                        let text = RichText::new(text).size(13.).color(ink);
+                        ui.add(egui::Label::new(text).wrap());
+                    };
+                    let p = theme::palette(ui.ctx());
+                    if let Some(again) = &question.again {
+                        text(ui, again, p.destructive);
+                    }
+                    match &question.found {
+                        None => text(ui, "Checking this chat…", p.muted_foreground),
+                        Some(Err(why)) => text(ui, why, p.destructive),
+                        Some(Ok(shown)) => {
+                            for line in told(shown, question.files.chosen, before) {
+                                text(ui, &line, p.muted_foreground);
+                            }
+                            ui.add_space(4.);
+                            question.files.show(ui);
+                            ready = shown.images.len() <= room;
+                            if !ready {
+                                text(ui, NO_ROOM, p.destructive);
+                            }
                         }
                     }
-                }
+                });
                 ui.add_space(8.);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !matches!(question.found, Some(Err(_))) {
-                        go = if question.with_files {
+                        go = if question.files.chosen {
                             controls::destructive_button(ui, ready, "Rewind chat & files")
                         } else {
                             controls::primary_button(ui, ready, "Rewind")
@@ -257,11 +277,10 @@ impl Chat {
         let Some(question) = self.rewind.question.take() else {
             return;
         };
-        let files = question.files.and_then(Result::ok);
-        let files = files.filter(|_| question.with_files);
+        let files = question.files.into_files();
         if let Some(Ok(shown)) = question.found {
             let (sessions, draw) = (sessions.clone(), ctx.clone());
-            let chat = shown.chat;
+            let (chat, turn) = (shown.chat, shown.turn);
             let work = move || {
                 let chats = sessions.chats()?;
                 // Read before they go from the store. One that can't be read stops it all.
@@ -302,18 +321,27 @@ impl Chat {
                     files,
                 })
             };
-            self.rewind.going = Some((chat, Job::start(ctx, work)));
+            self.rewind.going = Some((chat, turn, Job::start(ctx, work)));
         }
     }
 
-    fn poll_rewind(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.rewind.going.as_ref().and_then(|(_, job)| job.poll()) else {
+    fn poll_rewind(&mut self, ctx: &egui::Context, sessions: &Store) {
+        let Some(result) = self.rewind.going.as_ref().and_then(|(.., job)| job.poll()) else {
             return;
         };
-        let chat = self.rewind.going.take().map(|(chat, _)| chat);
+        let Some((to, turn, _)) = self.rewind.going.take() else {
+            return;
+        };
+        let chat = Some(to);
         let here = chat == self.current;
         self.updated = None;
         match result {
+            Err(e) if here && Changed::is(&e) => {
+                self.ask_rewind(ctx, sessions, turn);
+                if let Some(question) = &mut self.rewind.question {
+                    question.again = Some(format!("{e} This is what would happen now."));
+                }
+            }
             Err(e) if here => self.error = Some(e.to_string()),
             Err(e) => toast::info(ctx, e.to_string()),
             Ok(Returned {
@@ -332,22 +360,7 @@ impl Chat {
                 }
                 if let Some(replaced) = files {
                     let title = "The workspace files went back to before that message.";
-                    match replaced {
-                        Some(folder) => {
-                            toast::action(
-                                ctx,
-                                title,
-                                "The files that were replaced or deleted stay in Ruca's folder for 30 days. Copy from there what you still need.",
-                                "Show those files",
-                                FILES_BACK,
-                                f64::INFINITY,
-                            );
-                            ctx.data_mut(|data| {
-                                data.insert_temp(egui::Id::new(FILES_BACK), folder);
-                            });
-                        }
-                        None => toast::info(ctx, title),
-                    }
+                    note_replaced(ctx, title, replaced);
                 }
                 self.replies.forget(shown.chat, shown.turn);
                 let draft = if here {
@@ -357,7 +370,8 @@ impl Chat {
                 };
                 let prompt = self.mentions.restore(chat, draft, &shown.prompt);
                 self.pictures.give_back(chat, here, pictures);
-                self.documents.give_back(chat, here, attached);
+                let given = self.documents.give_back(chat, here, attached);
+                self.rewind.undo.given.insert(to, given);
                 if here {
                     // A goal takes no pictures, and the message was none.
                     self.goal_mode = false;

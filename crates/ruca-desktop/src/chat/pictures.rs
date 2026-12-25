@@ -232,6 +232,30 @@ impl Pictures {
         }));
     }
 
+    /// Takes out pictures that `give_back` put in, by their SHA-256, but none the user marked since.
+    pub fn take_back(&mut self, chat: Option<Uuid>, here: bool, given: &[String]) {
+        let from = if here {
+            Some(&mut self.draft)
+        } else {
+            self.parked.get_mut(&chat)
+        };
+        let Some(from) = from else { return };
+        let was = from.len();
+        for sha in given {
+            let same = |photo: &Draft| {
+                let kept = |ready: &Ready| ready.stored_sha.as_ref() == Some(sha);
+                photo.notes.is_empty() && matches!(&photo.data, Load::Ready(ready) if kept(ready))
+            };
+            if let Some(at) = from.iter().position(same) {
+                from.remove(at);
+            }
+        }
+        let viewed = self.viewer.as_ref().map(|viewer| &viewer.gallery);
+        if from.len() < was && here && matches!(viewed, Some(Gallery::Draft)) {
+            self.viewer = None;
+        }
+    }
+
     pub fn has_notes(&self) -> bool {
         self.draft.iter().any(|p| !p.notes.is_empty())
     }

@@ -115,6 +115,39 @@ fn both_ways_of_running_go_on_from_a_fork_that_ends_before_the_message() -> io::
 }
 
 #[test]
+fn after_an_undo_codex_goes_on_in_its_own_thread() -> io::Result<()> {
+    alone(
+        "codex::after_an_undo_codex_goes_on_in_its_own_thread",
+        |chat| {
+            chat.send("one")?;
+            let two = chat.send("two")?;
+            let first = chat.thread()?.unwrap();
+            chat.rewind(&two)?;
+            chat.undo()?;
+            assert_eq!(chat.thread()?.as_ref(), Some(&first));
+            assert_eq!(chat.send("three")?.answer, "one two three");
+            assert_eq!(chat.thread()?.as_ref(), Some(&first));
+            assert!(forks(chat)?.is_empty());
+
+            // The chat was a fork that had not begun yet.
+            chat.rewind(&two)?;
+            fs::write(chat.dir.join("broken"), "")?;
+            let failed = chat.send("again")?;
+            assert_eq!(failed.state, "failed");
+            fs::remove_file(chat.dir.join("broken"))?;
+            let waits = chat.chats()?.pending_fork(chat.id)?;
+            assert!(waits.is_some());
+            chat.rewind(&failed)?;
+            chat.undo()?;
+            assert_eq!(chat.chats()?.pending_fork(chat.id)?, waits);
+            assert_eq!(chat.said()?, ["one", "again"]);
+            assert_eq!(chat.send("then")?.answer, "one then");
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_chat_forked_from_a_reply_goes_on_from_there() -> io::Result<()> {
     alone(
         "codex::a_chat_forked_from_a_reply_goes_on_from_there",

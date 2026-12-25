@@ -33,11 +33,35 @@ const PAUSED: &str =
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS chat_file_snapshots(
     session TEXT PRIMARY KEY,why TEXT);";
 
-/// What going back does to the workspace's files, as the user was shown it.
+/// What going back, or undoing that, does to the workspace's files, as the user was shown it.
 #[derive(Clone, Debug)]
 pub struct Files {
-    turn: Uuid,
+    /// The snapshot they go to: a turn's, or that of the undo.
+    snapshot: Uuid,
     pub plan: Plan,
+}
+
+impl Files {
+    /// Puts the files back as shown and has `chat` follow, or does neither. With `undo`, the files
+    /// as they are before stay under that name. Gives the folder with the replaced and deleted
+    /// files.
+    pub(super) fn restore(
+        &self,
+        snapshots: &Snapshots,
+        undo: Option<Uuid>,
+        chat: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<PathBuf>> {
+        let restored = snapshots
+            .restore(self.snapshot, &self.plan, undo)
+            .map_err(took_too_long)?;
+        match chat() {
+            Ok(()) => Ok(restored.finish()),
+            Err(chat) => Err(match restored.undo() {
+                Ok(()) => chat,
+                Err(files) => io::Error::other(format!("{chat} {files}")),
+            }),
+        }
+    }
 }
 
 fn overlap(a: &Path, b: &Path) -> bool {
@@ -140,7 +164,10 @@ impl Chats {
             .map_err(db_err)?;
         let keep = self
             .db
-            .prepare("SELECT session FROM chat_file_snapshots WHERE why IS NULL")
+            .prepare(
+                "SELECT session FROM chat_file_snapshots WHERE why IS NULL
+                 UNION SELECT files FROM chat_rewind_undos WHERE files IS NOT NULL",
+            )
             .and_then(|mut query| {
                 query
                     .query_map([], |r| r.get::<_, String>(0))?
@@ -217,24 +244,67 @@ impl Chats {
             )
             .optional()
             .map_err(db_err)?;
-        let turn = match found {
-            Some((turn, Some(None))) => turn.parse().map_err(io::Error::other)?,
+        let snapshot = match found {
+            Some((session, Some(None))) => session.parse().map_err(io::Error::other)?,
             Some((_, Some(Some(why)))) => return Err(invalid(&why)),
             _ => return Err(invalid("No file snapshot was saved for this message.")),
         };
+        let mut files = self.look_at_files(chat, snapshot)?;
+        let ran: Vec<(u64, Option<u64>)> = self
+            .db
+            .prepare("SELECT created,finished FROM turns WHERE chat=? AND number>=?")
+            .and_then(|mut query| {
+                let ran = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+                query
+                    .query_map(params![chat.to_string(), turn], ran)?
+                    .collect()
+            })
+            .map_err(db_err)?;
+        let worked = |at: &u64| {
+            ran.iter()
+                .any(|(began, ended)| began <= at && ended.is_none_or(|ended| *at <= ended))
+        };
+        for file in &mut files.plan.files {
+            // A move keeps the time of the content, so that alone does not say who did it.
+            file.foreign = file.touched.is_some_and(|times| !times.iter().any(worked));
+        }
+        files.plan.files.sort_by_key(|file| !file.foreign);
+        Ok(files)
+    }
+
+    /// What putting a snapshot back does to the files of the chat's folder now. Those that
+    /// somebody else changed since come first.
+    pub(super) fn look_at_files(&self, chat: Uuid, snapshot: Uuid) -> io::Result<Files> {
         let cwd = self.info(chat)?.cwd;
         self.check_alone(chat, &cwd)?;
         let until = Instant::now() + ASKED_FOR;
-        let plan = Snapshots::open(self.profile(), &cwd, until)
-            .and_then(|snapshots| snapshots.plan(turn))
+        let mut plan = Snapshots::open(self.profile(), &cwd, until)
+            .and_then(|snapshots| snapshots.plan(snapshot))
             .map_err(took_too_long)?;
-        Ok(Files { turn, plan })
+        plan.files.sort_by_key(|file| !file.foreign);
+        Ok(Files { snapshot, plan })
     }
 
     /// Goes back with the files as the user was shown both, or with neither. Gives the folder
     /// with the replaced and deleted files.
     pub fn rewind_with_files(&self, shown: &Rewind, files: &Files) -> io::Result<Option<PathBuf>> {
-        let cwd = self.info(shown.chat)?.cwd;
+        self.with_files(shown.chat, |snapshots| {
+            // The files wait for what is known to stop the chat.
+            if self.review_rewind(shown.chat, shown.turn)? != *shown {
+                return Err(went_on());
+            }
+            let undo = Uuid::new_v4();
+            files.restore(snapshots, Some(undo), || self.go_back(shown, Some(undo)))
+        })
+    }
+
+    /// Runs `work` while nothing else changes the files of the chat's folder, as far as Ruca knows.
+    pub(super) fn with_files<T>(
+        &self,
+        chat: Uuid,
+        work: impl FnOnce(&Snapshots) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let cwd = self.info(chat)?.cwd;
         let until = Instant::now() + ASKED_FOR;
         let snapshots = Snapshots::open(self.profile(), &cwd, until).map_err(took_too_long)?;
         // No Ruca window changes the checkout, and no agent starts in it, until this is over.
@@ -244,21 +314,8 @@ impl Chats {
         let _starts = activity::close(self.profile(), &snapshots.top)?;
         // An agent that starts just now is seen, and a later one finds the folder closed.
         self.store
-            .with_starts_paused(|| self.check_alone(shown.chat, &cwd))?;
-        // The files wait for what is known to stop the chat.
-        if self.review_rewind(shown.chat, shown.turn)? != *shown {
-            return Err(went_on());
-        }
-        let restored = snapshots
-            .restore(files.turn, &files.plan)
-            .map_err(took_too_long)?;
-        match self.rewind(shown) {
-            Ok(()) => Ok(restored.finish()),
-            Err(chat) => Err(match restored.undo() {
-                Ok(()) => chat,
-                Err(files) => io::Error::other(format!("{chat} {files}")),
-            }),
-        }
+            .with_starts_paused(|| self.check_alone(chat, &cwd))?;
+        work(&snapshots)
     }
 }
 

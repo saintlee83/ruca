@@ -344,8 +344,14 @@ impl Snapshots {
         Ok(())
     }
 
-    /// Puts the snapshot back as `shown`, all of it or nothing.
-    pub fn restore(&self, name: Uuid, shown: &Plan) -> io::Result<Restored<'_>> {
+    /// Puts the snapshot back as `shown`, all of it or nothing. With `undo`, the files as they are
+    /// before stay under that name: putting it back changes only those files again.
+    pub fn restore(
+        &self,
+        name: Uuid,
+        shown: &Plan,
+        undo: Option<Uuid>,
+    ) -> io::Result<Restored<'_>> {
         let dir = &self.dir;
         let staged = self.place.join("staged");
         match fs::remove_dir_all(&staged) {
@@ -365,12 +371,12 @@ impl Snapshots {
             self.copy(dir, &shown.changes, &before)
         })();
         // Also when that failed, since a file that is gone is a reason.
-        let same = self.plan(name).map(|now| now.same(shown));
-        let ready = match same {
-            Ok(false) => Err(invalid(
-                "The files in this workspace changed since you were asked. Nothing was changed. Choose Rewind to here again to see what it would do now.",
-            )),
-            Ok(true) => ready,
+        let ready = match self.plan(name) {
+            Ok(now) if !now.same(shown) => Err(io::Error::other(Changed)),
+            Ok(now) => ready.and_then(|()| match undo {
+                Some(undo) => self.keep_before(undo, &now),
+                None => Ok(()),
+            }),
             Err(e) => Err(e),
         };
         if let Err(e) = ready {

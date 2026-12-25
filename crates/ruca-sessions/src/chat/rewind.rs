@@ -6,6 +6,8 @@
 //! That session is only read, never written to, and a turn that could not start leaves the
 //! fork for the next one to make. Claude forks as it starts the turn. Codex forks in a step before
 //! it, after which the chat has a session again.
+//!
+//! Until the chat goes on, the rewind can be undone: see `undo.rs`.
 use super::{Chats, Provider, Uuid, accounts, bots::inbox, context_usage, db_err, invalid, params};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -21,10 +23,13 @@ use std::{
 mod codex;
 mod files;
 mod fork;
+mod undo;
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
 pub(super) use fork::COPIED;
 pub use fork::Forked;
+pub use undo::Undo;
+pub(super) use undo::{end, make_room};
 
 /// `chat_turn_ends`: the last message of a turn in Claude's session, or Codex's own turn, and the
 /// folder the agent keeps that in. `chat_rewinds`: the session the chat's next turn forks, and the
@@ -45,6 +50,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     )
     .and_then(|()| db.execute_batch(files::TABLE))
     .and_then(|()| db.execute_batch(fork::TABLES))
+    .and_then(|()| db.execute_batch(undo::TABLE))
     .map_err(db_err)
 }
 
@@ -54,8 +60,9 @@ const TURNS: &str = "(SELECT session FROM turns WHERE chat=?1 AND number>=?2)";
 const ASKED: &str = "(SELECT session FROM turns WHERE chat=?1 AND number>=?2
     UNION SELECT item FROM chat_asks WHERE session IN
         (SELECT session FROM turns WHERE chat=?1 AND number>=?2))";
-/// Every table that names a turn, by the column that does, and which rows go with it. The turns
-/// themselves go last. What stays is listed in the tests, with why.
+/// Every table that names a turn, by the column that does, and which rows go with it, first out of
+/// the chat and then for good. The turns themselves go last. What stays is listed in the tests, with
+/// why.
 const GOES: &[(&str, &str, &str)] = &[
     ("chat_plans", "id", ASKED),
     ("chat_asks", "session", TURNS),
@@ -351,15 +358,10 @@ impl Chats {
         }
     }
 
-    fn rewind_in_snapshot(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
+    /// Makes sure that nothing runs in the chat, waits to run or goes on with it in a terminal.
+    fn check_idle(&self, chat: Uuid) -> io::Result<()> {
         let info = self.info(chat)?;
         let key = chat.to_string();
-        if !self.rewinds(chat)? {
-            return Err(invalid("This chat can't go back to an earlier message."));
-        }
-        if info.account.is_some_and(|account| !account.active) {
-            return Err(accounts::revoked());
-        }
         let has = |sql: &str| {
             self.db
                 .query_row(sql, [&key], |r| r.get::<_, bool>(0))
@@ -384,6 +386,19 @@ impl Chats {
                 "This chat is open in a terminal. Close it there first, then try again.",
             ));
         }
+        Ok(())
+    }
+
+    fn rewind_in_snapshot(&self, chat: Uuid, turn: u64) -> io::Result<Rewind> {
+        let info = self.info(chat)?;
+        let key = chat.to_string();
+        if !self.rewinds(chat)? {
+            return Err(invalid("This chat can't go back to an earlier message."));
+        }
+        if info.account.is_some_and(|account| !account.active) {
+            return Err(accounts::revoked());
+        }
+        self.check_idle(chat)?;
         let gone = || invalid("This message is no longer in the chat.");
         let (prompt, images): (String, String) = self
             .db
@@ -464,6 +479,11 @@ impl Chats {
 
     /// Goes back as the user was `shown`, all of it or nothing.
     pub fn rewind(&self, shown: &Rewind) -> io::Result<()> {
+        self.go_back(shown, None)
+    }
+
+    /// `files`: the snapshot of the workspace from before its files went back with the chat.
+    fn go_back(&self, shown: &Rewind, files: Option<Uuid>) -> io::Result<()> {
         self.reconcile(shown.chat)?;
         if let Some(from) = &shown.from {
             check_session(shown.agent, from)?;
@@ -481,58 +501,19 @@ impl Chats {
                     .map_err(db_err)
                     .map(|_| ())
             };
-            let highest = || {
-                tx.query_row("SELECT coalesce(max(number),0) FROM turns", [], |r| {
-                    r.get::<_, u64>(0)
-                })
-                .map_err(db_err)
-            };
-            for attached in [PICTURES, FILES, MADE] {
-                run(&format!(
-                    "DELETE FROM chat_attachment_chunks WHERE id IN {attached}"
-                ))?;
-                run(&format!(
-                    "DELETE FROM chat_attachments WHERE chat=?1 AND id IN {attached}"
-                ))?;
-            }
             run(&format!(
                 "INSERT INTO chat_rewound_turns(session,chat,created)
                  SELECT session,chat,created FROM turns t
                  WHERE chat=?1 AND number>=?2 AND state='completed' AND NOT {COPIED}"
             ))?;
-            if inbox::has(&tx, "chat_context_clears")? {
-                run("DELETE FROM chat_context_clears WHERE chat=?1 AND after_turn>=?2")?;
-            }
+            undo::end(&tx, &key)?;
+            undo::put_away(&tx, &key, shown.turn, files)?;
             run("UPDATE chat_prompt_cache SET compacted=NULL WHERE chat=?1 AND compacted>=?2")?;
             // A number of those can be free again, once an import with later ones is removed.
             run("UPDATE chat_forks SET through=?2-1 WHERE chat=?1 AND through>=?2")?;
-            let top = highest()?;
-            for (table, column, what) in GOES {
-                if inbox::has(&tx, table)? {
-                    run(&format!("DELETE FROM {table} WHERE {column} IN {what}"))?;
-                }
-            }
-            if highest()? < top {
-                // SQLite would give the number to the next turn of any chat, and receipts and
-                // other windows still know it as the one that is gone.
-                tx.execute(
-                    "INSERT INTO turns(number,chat,session,prompt,state,created) VALUES(?,'',?,'','rewound',0)",
-                    params![top, Uuid::new_v4().to_string()],
-                )
-                .map_err(db_err)?;
-            }
-            tx.execute(
-                "DELETE FROM turns WHERE chat='' AND number<(SELECT max(number) FROM turns)",
-                [],
-            )
-            .map_err(db_err)?;
             context_usage::forget(&tx, &key)?;
-            for sql in [
-                "UPDATE chats SET thread=NULL WHERE id=?",
-                "DELETE FROM chat_rewinds WHERE chat=?",
-            ] {
-                tx.execute(sql, [&key]).map_err(db_err)?;
-            }
+            tx.execute("UPDATE chats SET thread=NULL WHERE id=?", [&key])
+                .map_err(db_err)?;
             if let Some(from) = &shown.from {
                 tx.execute(
                     "INSERT INTO chat_rewinds(chat,thread,message) VALUES(?,?,?)",
@@ -540,6 +521,7 @@ impl Chats {
                 )
                 .map_err(db_err)?;
             }
+            undo::offer(&tx, &key)?;
             tx.commit().map_err(db_err)?;
             self.tidy_files();
             Ok(())

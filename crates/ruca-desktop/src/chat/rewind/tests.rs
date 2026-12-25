@@ -173,9 +173,7 @@ fn the_message_returns_to_the_composer_after_the_user_agreed() -> io::Result<()>
 
     ask(&mut h, "Second question");
     h.get_by_label("Discard this message and everything after it. The message returns to the composer so you can edit and resend it.");
-    h.get_by_label(
-        "1 later message and the agent's work shown with them leave this chat for good.",
-    );
+    h.get_by_label("1 later message and the agent's work shown with them leave this chat.");
     h.get_by_label("File changes on disk are kept.");
     click(&mut h, "Cancel");
     assert!(h.query_by_label("Rewind to here?").is_none());
@@ -340,13 +338,16 @@ fn the_files_go_back_only_when_the_user_ticks_it() -> io::Result<()> {
     fs::write(&file, "three")?;
     click(&mut h, "Rewind chat & files");
     wait(&mut h, |h| !h.state().rewind.waiting());
-    let error = h.state().error.clone().unwrap();
-    assert!(error.contains("changed since you were asked"), "{error}");
     assert_eq!(fs::read(&file)?, b"three");
     assert_eq!(f.said()?.len(), 3);
 
-    // It is not ticked again by itself.
-    asked_with_files(&mut h);
+    // The question comes again with the files as they are now, and is not ticked by itself.
+    let checked = |h: &Window| h.query_by_label("Checking file snapshot…").is_none();
+    wait(&mut h, |h| {
+        checked(h) && h.query_by_label("Checking this chat…").is_none()
+    });
+    h.get_by_label_contains("changed since you were asked. Nothing was changed.");
+    assert_eq!(h.state().error, None);
     h.get_by_label("Rewind");
     click(&mut h, ALSO);
     click(&mut h, "Rewind chat & files");
@@ -487,7 +488,8 @@ fn a_message_returns_with_its_files() -> io::Result<()> {
     assert_eq!(h.state().error, None);
     assert_eq!(h.state().composer(), "Read it");
     assert!(chats.attachments(f.id)?.is_empty());
-    assert!(!Path::new(&own.path).exists());
+    // It waits for an undo until the next message starts.
+    assert!(Path::new(&own.path).exists());
 
     // It is sent as before, from a new copy.
     h.get_by_label("Copy · a.pdf · 3 B");
@@ -504,5 +506,275 @@ fn a_message_returns_with_its_files() -> io::Result<()> {
     let (body, files) = split(&queued.prompt);
     assert_eq!((body, files[0].name.as_str()), ("Read it", "a.pdf"));
     assert_eq!(fs::read(&files[0].path)?, b"%P\xff");
+    Ok(())
+}
+
+const UNDO: &str = "Undo rewind";
+
+fn rewind(h: &mut Window, message: &str) {
+    ask(h, message);
+    click(h, "Rewind");
+    wait(h, |h| {
+        !h.state().rewind.waiting() && h.query_by_label(UNDO).is_some()
+    });
+}
+
+fn undone(h: &mut Window) {
+    wait(h, |h| {
+        !h.state().rewind.waiting() && h.query_by_label(UNDO).is_none()
+    });
+    assert_eq!(h.state().error, None);
+}
+
+#[test]
+fn an_undo_brings_the_messages_back_and_takes_this_one_out_of_the_composer() -> io::Result<()> {
+    use ruca_sessions::chat::files::notes;
+    let f = Fixture::new(Provider::Claude)?;
+    let bytes = picture(f.root.path())?;
+    let chats = f.sessions.chats()?;
+    let image = chats.attachment_start(f.id, "a.png", bytes.len() as u64, None)?;
+    chats.attachment_append(f.id, image.id, 0, &bytes)?;
+    chats.attachment_commit(f.id, image.id)?;
+    let sent = format!("Look at both{}", notes(&[f.attach("a.pdf")?]));
+    f.turn(&sent, "completed", &[image.id])?;
+    let all = f.said()?;
+    let mut h = f.window();
+    assert!(h.query_by_label(UNDO).is_none());
+    h.state_mut().prompt = "A draft".to_owned();
+    rewind(&mut h, "Look at both");
+    h.get_by_label("Rewound to before “Look at both”");
+    h.get_by_label("Copy · a.pdf · 3 B");
+    assert_eq!(h.state().pictures.count(), 1);
+    // Another window offers it too, and it has nothing to take out of its composer.
+    let mut other = f.window();
+    other.get_by_label(UNDO);
+    click(&mut h, UNDO);
+    undone(&mut h);
+    assert_eq!(f.said()?, all);
+    assert_eq!(h.state().composer(), "A draft");
+    assert_eq!(h.state().pictures.count(), 0);
+    assert!(h.query_by_label("Copy · a.pdf · 3 B").is_none());
+    wait(&mut h, |h| h.query_by_label("Look at both").is_some());
+    h.get_by_label("a.pdf · PDF, 3 B");
+    assert!(h.query_by_label("New").is_none());
+    other.state_mut().updated = None;
+    wait(&mut other, |h| h.query_by_label(UNDO).is_none());
+
+    // What the user made of the message since stays.
+    rewind(&mut h, "Look at both");
+    h.state_mut().prompt = "Look at both, please".to_owned();
+    click(&mut h, UNDO);
+    undone(&mut h);
+    assert_eq!(f.said()?, all);
+    assert_eq!(h.state().composer(), "Look at both, please");
+    assert_eq!(h.state().pictures.count(), 1);
+    h.get_by_label("Copy · a.pdf · 3 B");
+    Ok(())
+}
+
+#[test]
+fn an_undo_ends_with_the_next_message_and_with_another_rewind() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let mut h = f.window();
+    rewind(&mut h, "Third question");
+    ask(&mut h, "Second question");
+    h.get_by_label("The rewind before this one can no longer be undone then. What it took away is deleted for good.");
+    // It waits for the answer.
+    let undo = h.get_by_label(UNDO);
+    assert!(undo.accesskit_node().is_disabled());
+    click(&mut h, "Rewind");
+    wait(&mut h, |h| {
+        h.query_by_label("Rewound to before “Second question”")
+            .is_some()
+    });
+
+    // Another window sends a message before the click.
+    f.turn("From elsewhere", "completed", &[])?;
+    click(&mut h, UNDO);
+    wait(&mut h, |h| {
+        !h.state().rewind.waiting() && h.query_by_label(UNDO).is_none()
+    });
+    let error = h.state().error.clone().unwrap();
+    assert!(error.contains("can't be undone any more"), "{error}");
+    assert_eq!(f.said()?, ["First question", "From elsewhere"]);
+    assert_eq!(h.state().composer(), "Third question\n\nSecond question");
+    Ok(())
+}
+
+#[test]
+fn an_undo_of_a_chat_left_meanwhile_takes_the_message_out_of_its_draft() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    let mut h = f.window();
+    rewind(&mut h, "Third question");
+    f.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    click(&mut h, UNDO);
+    assert!(h.state().rewind.waiting());
+    let previous = h.state_mut().current.replace(Uuid::new_v4());
+    h.state_mut().switch_draft(previous);
+    h.state_mut().prompt = "Third question".to_owned();
+    f.db.execute_batch("COMMIT").unwrap();
+    wait(&mut h, |h| !h.state().rewind.waiting());
+    assert_eq!(f.said()?.len(), 3);
+    assert_eq!(h.state().composer(), "Third question");
+    let previous = h.state_mut().current.replace(f.id);
+    h.state_mut().switch_draft(previous);
+    assert_eq!(h.state().composer(), "");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_files_are_named_with_what_happens_to_each_before_the_user_agrees() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    fs::write(f.workspace().join("gone"), "one")?;
+    snapshot(&f)?;
+    fs::remove_file(f.workspace().join("gone"))?;
+    for n in 10..20 {
+        fs::write(f.workspace().join(format!("new-{n}")), "new")?;
+    }
+    fs::write(f.workspace().join("z\nend"), "new")?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    let count = |h: &Window, does: &str| h.query_all_by_label(does).count();
+    h.get_by_label("gone");
+    h.get_by_label("new-16");
+    assert_eq!((count(&h, "Brought back"), count(&h, "Deleted")), (1, 7));
+    assert!(h.query_by_label("new-17").is_none());
+    click(&mut h, "Show 4 more");
+    h.run_steps(2);
+    h.get_by_label("new-17");
+    assert!(h.query_by_label("Show 4 more").is_none());
+    // The rest is reached with the keyboard as well.
+    h.get_by_label("Files").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(3);
+    h.get_by_label("z end");
+    assert!(
+        h.query_by_label_contains("while this chat was not working")
+            .is_none()
+    );
+    click(&mut h, "Cancel");
+
+    // The turns were over before these were written.
+    f.db.execute("UPDATE turns SET finished=2", []).unwrap();
+    fs::write(f.workspace().join("a"), "two")?;
+    asked_with_files(&mut h);
+    h.get_by_label_contains("12 files were last changed while this chat was not working");
+    // The smallest window has room for the buttons.
+    h.set_size(egui::vec2(760., 480.));
+    h.run_steps(4);
+    assert!(h.get_by_label("Cancel").rect().bottom() < 480.);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_undo_that_changes_files_asks_first_and_names_them() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    snapshot(&f)?;
+    let (file, new) = (f.workspace().join("a"), f.workspace().join("new"));
+    fs::write(&file, "two")?;
+    fs::write(&new, "new")?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    click(&mut h, ALSO);
+    click(&mut h, "Rewind chat & files");
+    wait(&mut h, |h| h.query_by_label(UNDO).is_some());
+    assert_eq!((fs::read(&file)?, new.exists()), (b"one".to_vec(), false));
+    let ask = |h: &mut Window| {
+        click(h, UNDO);
+        wait(h, |h| h.query_by_label("Checking file snapshot…").is_none());
+        h.get_by_label("Undo this rewind?");
+    };
+
+    // The user went on in one of them.
+    fs::write(&file, "by hand")?;
+    ask(&mut h);
+    h.get_by_label_contains(
+        "1 file changed again since the rewind. It is listed first, and this undoes that too.",
+    );
+    h.get_by_label_contains("This puts 2 files back as before the rewind.");
+    click(&mut h, "Cancel");
+    assert_eq!(fs::read(&file)?, b"by hand");
+    assert_eq!(f.said()?.len(), 1);
+
+    ask(&mut h);
+    fs::write(&file, "later")?;
+    click(&mut h, "Undo chat & files");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("changed since you were asked")
+            .is_some()
+    });
+    wait(&mut h, |h| {
+        h.query_by_label("Checking file snapshot…").is_none()
+    });
+    assert_eq!((fs::read(&file)?, new.exists()), (b"later".to_vec(), false));
+    click(&mut h, "Undo chat & files");
+    undone(&mut h);
+    assert_eq!(f.said()?.len(), 3);
+    assert_eq!(
+        (fs::read(&file)?, fs::read(&new)?),
+        (b"two".to_vec(), b"new".to_vec())
+    );
+    assert_eq!(h.state().composer(), "");
+    let kept = super::replaced(&h.ctx).unwrap();
+    assert_eq!(fs::read(kept.join("a"))?, b"later");
+
+    // The chat alone, and the files stay as the rewind left them.
+    asked_with_files(&mut h);
+    click(&mut h, ALSO);
+    click(&mut h, "Rewind chat & files");
+    wait(&mut h, |h| h.query_by_label(UNDO).is_some());
+    ask(&mut h);
+    click(&mut h, "Also bring the workspace files back");
+    click(&mut h, "Undo chat only");
+    undone(&mut h);
+    assert_eq!(f.said()?.len(), 3);
+    assert_eq!((fs::read(&file)?, new.exists()), (b"one".to_vec(), false));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ruca_closes_only_after_the_files_are_back() -> io::Result<()> {
+    let f = Fixture::new(Provider::Claude)?;
+    snapshot(&f)?;
+    let file = f.workspace().join("a");
+    fs::write(&file, "two")?;
+    let mut h = f.window();
+    asked_with_files(&mut h);
+    click(&mut h, ALSO);
+    let busy = || {
+        let db = f.root.path().join("profile/sessions/chats.sqlite3");
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            db.execute_batch("COMMIT").unwrap();
+        })
+    };
+    let end = |h: &Window| {
+        h.state()
+            .rewind
+            .end(Instant::now() + Duration::from_secs(60))
+    };
+    let db = busy();
+    click(&mut h, "Rewind chat & files");
+    end(&h);
+    db.join().unwrap();
+    assert_eq!((fs::read(&file)?, f.said()?.len()), (b"one".to_vec(), 1));
+
+    // The next start offers to undo it.
+    let mut h = f.window();
+    click(&mut h, UNDO);
+    wait(&mut h, |h| {
+        h.query_by_label("Checking file snapshot…").is_none()
+    });
+    let db = busy();
+    click(&mut h, "Undo chat & files");
+    end(&h);
+    db.join().unwrap();
+    assert_eq!((fs::read(&file)?, f.said()?.len()), (b"two".to_vec(), 3));
     Ok(())
 }

@@ -81,7 +81,7 @@ impl Fixture {
     fn restore(&self, name: Uuid) -> Option<PathBuf> {
         let snapshots = self.open().unwrap();
         let plan = snapshots.plan(name).unwrap();
-        snapshots.restore(name, &plan).unwrap().finish()
+        snapshots.restore(name, &plan, None).unwrap().finish()
     }
 
     /// The files without the user's repository.
@@ -248,12 +248,122 @@ fn a_workspace_that_changed_since_it_was_shown_is_left_alone() {
         f.write("a", "two");
         f.write(path, text);
         let before = f.files();
-        let refused = f.open().unwrap().restore(name, &shown).map(|_| ());
+        let refused = f.open().unwrap().restore(name, &shown, None).map(|_| ());
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("changed since"), "{refused}");
         assert_eq!(f.files(), before);
         assert!(f.plan(name).unfinished.is_none());
     }
+}
+
+#[test]
+fn an_undo_changes_only_what_the_rewind_changed() {
+    let f = Fixture::new();
+    f.write(".gitignore", "*.o\n");
+    for path in ["edited", "again", "gone", "hidden", "other", "both"] {
+        f.write(path, "one");
+    }
+    let name = f.take();
+    for path in ["edited", "again", "hidden", "both"] {
+        f.write(path, "two");
+    }
+    fs::set_permissions(f.at("edited"), fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(f.at("gone")).unwrap();
+    f.write("made/deep/file", "new");
+    // Git ignores this one by now, and it goes back all the same.
+    f.write(".gitignore", "*.o\nhidden\n");
+    let before = f.files();
+
+    let undo = Uuid::new_v4();
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    let does = |plan: &Plan| -> Vec<_> {
+        let files = plan.files.iter();
+        files.map(|f| (f.path.clone(), f.does, f.foreign)).collect()
+    };
+    let of = |path: &str, does, foreign| (path.to_owned(), does, foreign);
+    use Does::*;
+    let rewind = [
+        of(".gitignore", PutBack, false),
+        of("again", PutBack, false),
+        of("both", PutBack, false),
+        of("edited", PutBack, false),
+        of("gone", BroughtBack, false),
+        of("hidden", PutBack, false),
+        of("made/deep/file", Deleted, false),
+    ];
+    assert_eq!(does(&plan), rewind);
+    let written = fs::metadata(f.at("again")).unwrap().modified().unwrap();
+    let written = written.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let touched = |at: usize| plan.files[at].touched.map(|at| at[0]);
+    assert_eq!(touched(1), Some(written.as_millis() as u64));
+    assert_eq!(touched(4), None);
+    let restored = snapshots.restore(name, &plan, Some(undo)).unwrap();
+    restored.finish().unwrap();
+    drop(snapshots);
+    assert!(!f.at("made").exists());
+
+    // The user goes on in the files.
+    f.write("again", "by hand");
+    f.write("both", "two");
+    f.write("other", "by hand");
+    f.write("fresh", "by hand");
+    fs::remove_file(f.at("edited")).unwrap();
+    let shown = f.plan(undo);
+    let back = [
+        of(".gitignore", PutBack, false),
+        of("again", PutBack, true),
+        of("edited", BroughtBack, true),
+        of("gone", Deleted, false),
+        of("hidden", PutBack, false),
+        of("made/deep/file", BroughtBack, false),
+    ];
+    assert_eq!(does(&shown), back);
+    assert_eq!((shown.put_back(), shown.deleted()), (5, 1));
+
+    // Ruca ended in the middle of it: the next try does the rest.
+    f.write("made/deep/file", "new");
+    f.write("gone", "one and more");
+    let snapshots = f.open().unwrap();
+    let refused = snapshots.restore(undo, &shown, None).err().unwrap();
+    assert!(Changed::is(&refused), "{refused}");
+    let rest = snapshots.plan(undo).unwrap();
+    let foreign: Vec<_> = rest.files.iter().filter(|file| file.foreign).collect();
+    assert_eq!((rest.files.len(), foreign.len()), (5, 3));
+    // This file is not in the list, so it is no reason to ask again.
+    f.write("fresh", "by hand again");
+    let copies = snapshots.restore(undo, &rest, None).unwrap().finish();
+    let copies = copies.unwrap();
+    let copy = |path: &str| fs::read_to_string(copies.join(path)).unwrap();
+    assert_eq!(
+        (copy("again"), copy("gone")),
+        ("by hand".into(), "one and more".into())
+    );
+    let mut after = f.files();
+    for (path, text) in [("other", "by hand"), ("fresh", "by hand again")] {
+        assert_eq!(after.remove(Path::new(path)).unwrap().1, text.as_bytes());
+    }
+    let mut before = before;
+    before.remove(Path::new("other"));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn an_undo_that_cannot_be_kept_stops_the_rewind() {
+    let f = Fixture::new();
+    f.write("a", "one");
+    let name = f.take();
+    f.write("a", "two");
+    let snapshots = f.open().unwrap();
+    let plan = snapshots.plan(name).unwrap();
+    // A file is where the folder of its name has to be.
+    let undo = Uuid::new_v4();
+    let refs = snapshots.place.join("git/refs/ruca");
+    fs::create_dir_all(refs.join(undo.to_string()).join("in the way")).unwrap();
+    fs::write(refs.join(undo.to_string()).join("in the way/file"), "").unwrap();
+    assert!(snapshots.restore(name, &plan, Some(undo)).is_err());
+    assert_eq!(fs::read(f.at("a")).unwrap(), b"two");
+    assert!(snapshots.plan(name).unwrap().unfinished.is_none());
 }
 
 #[test]
@@ -273,7 +383,11 @@ fn a_failure_half_way_puts_the_files_back() {
     let before = f.files();
     let snapshots = f.open().unwrap();
     let plan = snapshots.plan(name).unwrap();
-    let refused = snapshots.restore(name, &plan).err().unwrap().to_string();
+    let refused = snapshots
+        .restore(name, &plan, None)
+        .err()
+        .unwrap()
+        .to_string();
     assert!(refused.contains("z: a folder"), "{refused}");
     assert!(refused.contains("Nothing was changed"), "{refused}");
     assert_eq!(f.files(), before);
@@ -281,7 +395,7 @@ fn a_failure_half_way_puts_the_files_back() {
     fs::remove_dir_all(f.at("z")).unwrap();
     let before = f.files();
     let plan = snapshots.plan(name).unwrap();
-    let restored = snapshots.restore(name, &plan).unwrap();
+    let restored = snapshots.restore(name, &plan, None).unwrap();
     assert_eq!(fs::read(f.at("a")).unwrap(), b"one");
     // Ruca ends here, and the next time says where the files are.
     drop(restored);
@@ -295,7 +409,7 @@ fn a_failure_half_way_puts_the_files_back() {
     f.write("new/file", "new");
     let snapshots = f.open().unwrap();
     let plan = snapshots.plan(name).unwrap();
-    let restored = snapshots.restore(name, &plan).unwrap();
+    let restored = snapshots.restore(name, &plan, None).unwrap();
     restored.undo().unwrap();
     assert_eq!(f.files(), before);
 }
@@ -350,7 +464,7 @@ fn a_linked_worktree_and_a_folder_inside_a_checkout_have_snapshots_of_their_own_
         let in_it = !beside.starts_with("..");
         let plan = snapshots.plan(name).unwrap();
         assert_eq!(plan.put_back(), 1 + usize::from(in_it));
-        snapshots.restore(name, &plan).unwrap().finish();
+        snapshots.restore(name, &plan, None).unwrap().finish();
         assert_eq!(fs::read(folder.join(file)).unwrap(), b"one");
         assert_eq!(fs::read(folder.join(beside)).unwrap() == b"one", in_it);
     }
@@ -447,7 +561,7 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
 
     change();
     let plan = snapshots.plan(name).unwrap();
-    let restored = snapshots.restore(name, &plan).unwrap();
+    let restored = snapshots.restore(name, &plan, None).unwrap();
     for (path, .., expected, _) in files {
         assert_eq!(mode(&f.at(path)), expected, "{path}");
         assert_eq!(fs::read(f.at(path)).unwrap(), b"one");
@@ -467,7 +581,7 @@ fn a_restored_file_is_open_to_nobody_new_and_has_no_special_bits() {
         .ask(&["update-ref", &reference, &old], &[])
         .unwrap();
     let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
+    snapshots.restore(name, &plan, None).unwrap().finish();
     for (path, .., expected) in files {
         assert_eq!(mode(&f.at(path)), expected, "{path}");
     }
@@ -515,7 +629,7 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
     set("new", 0o710);
     let snapshots = f.open().unwrap();
     let plan = snapshots.plan(name).unwrap();
-    let restored = snapshots.restore(name, &plan).unwrap();
+    let restored = snapshots.restore(name, &plan, None).unwrap();
     for (path, folder, file) in [
         ("private", 0o700, 0o644),
         ("private/open", 0o755, 0o644),
@@ -544,7 +658,7 @@ fn a_folder_that_is_made_again_keeps_out_whom_it_kept_out() {
         .ask(&["update-ref", &reference, &old], &[])
         .unwrap();
     let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
+    snapshots.restore(name, &plan, None).unwrap().finish();
     assert_eq!((mode("plain"), mode("plain/file")), (0o700, 0o600));
 }
 
@@ -580,7 +694,7 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     fs::create_dir(&other).unwrap();
     fs::write(other.join("notes"), "mine").unwrap();
     symlink(&other, f.root.path().join("work")).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
+    snapshots.restore(name, &plan, None).unwrap().finish();
     assert_eq!(fs::read_to_string(moved.join("notes")).unwrap(), "one");
     assert_eq!(fs::read_to_string(other.join("notes")).unwrap(), "mine");
     assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
@@ -596,7 +710,7 @@ fn a_restore_stays_in_its_folder_when_the_path_leads_elsewhere() {
     snapshots.take(name).unwrap();
     fs::remove_file(&notes).unwrap();
     let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().finish();
+    snapshots.restore(name, &plan, None).unwrap().finish();
     assert_eq!(
         notes.metadata().unwrap().permissions().mode() & 0o777,
         0o600
@@ -651,7 +765,7 @@ fn what_has_access_rules_is_left_alone() {
     let snapshots = f.open().unwrap();
     for error in [
         snapshots.plan(name).err().unwrap(),
-        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.restore(name, &plan, None).err().unwrap(),
         snapshots.take(Uuid::new_v4()).err().unwrap(),
     ] {
         assert!(error.to_string().contains("access rules"), "{error}");
@@ -765,7 +879,7 @@ fn what_other_accounts_can_change_is_left_alone() {
     let snapshots = f.open().unwrap();
     for error in [
         snapshots.plan(name).err().unwrap(),
-        snapshots.restore(name, &plan).err().unwrap(),
+        snapshots.restore(name, &plan, None).err().unwrap(),
         snapshots.take(Uuid::new_v4()).err().unwrap(),
     ] {
         assert!(error.to_string().contains("can change"), "{error}");
@@ -872,7 +986,11 @@ fn a_download_that_comes_back_is_still_marked_as_one() {
     fs::write(f.at("gone"), "two").unwrap();
     let snapshots = f.open().unwrap();
     let plan = snapshots.plan(name).unwrap();
-    snapshots.restore(name, &plan).unwrap().undo().unwrap();
+    snapshots
+        .restore(name, &plan, None)
+        .unwrap()
+        .undo()
+        .unwrap();
     assert_eq!(fs::read_to_string(f.at("gone")).unwrap(), "two");
     assert!(is_marked("gone"));
 }
@@ -969,7 +1087,7 @@ fn an_object_that_an_agent_replaced_is_not_put_back() {
         let plan = snapshots.plan(name);
         assert_eq!(plan.is_ok(), planned, "{part}");
         let refused = match &plan {
-            Ok(plan) => snapshots.restore(name, plan).err(),
+            Ok(plan) => snapshots.restore(name, plan, None).err(),
             Err(e) => Some(invalid(e.to_string())),
         };
         assert_eq!(refused.unwrap().to_string(), GONE, "{part}");

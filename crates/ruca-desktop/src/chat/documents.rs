@@ -367,17 +367,25 @@ impl Documents {
         texts
     }
 
-    /// Files of a message that comes back from `chat`, open here or not.
-    pub fn give_back(&mut self, chat: Option<Uuid>, here: bool, files: Vec<super::pictures::File>) {
+    /// Files of a message that comes back from `chat`, open here or not. Gives the IDs they have
+    /// in the draft.
+    pub fn give_back(
+        &mut self,
+        chat: Option<Uuid>,
+        here: bool,
+        files: Vec<super::pictures::File>,
+    ) -> Vec<Uuid> {
+        let mut given = vec![];
         let to = if here {
             &mut self.active
         } else if files.is_empty() {
-            return;
+            return given;
         } else {
             self.parked.entry(chat).or_default()
         };
         to.items.extend(files.into_iter().map(|file| {
             let id = Uuid::new_v4();
+            given.push(id);
             Pick {
                 id,
                 approved: Some(Permission::Copy {
@@ -392,6 +400,19 @@ impl Documents {
                 checking: None,
             }
         }));
+        given
+    }
+
+    /// Takes out those that `give_back` put in.
+    pub fn take_back(&mut self, chat: Option<Uuid>, here: bool, given: &[Uuid]) {
+        let from = if here {
+            Some(&mut self.active)
+        } else {
+            self.parked.get_mut(&chat)
+        };
+        if let Some(from) = from {
+            from.items.retain(|item| !given.contains(&item.id));
+        }
     }
 
     pub fn include_saved(&mut self, chat: Uuid, id: Uuid, name: String, text: &str) {

@@ -313,8 +313,14 @@ fn store(db: &Connection, turn: Uuid, step: &str, all: &Output, total: usize) ->
     )
     .map_err(db_err)?;
     let sum = "SELECT sum(bytes) FROM chat_tool_outputs";
-    let held: usize = tx.query_row(sum, [], |r| r.get(0)).map_err(db_err)?;
-    if held > total {
+    let held = || {
+        tx.query_row(sum, [], |r| r.get::<_, usize>(0))
+            .map_err(db_err)
+    };
+    if held()? > total {
+        rewind::make_room(&tx)?;
+    }
+    if held()? > total {
         // An eighth more than has to go, so that not each output that follows removes another.
         tx.execute(
             "DELETE FROM chat_tool_outputs WHERE rowid IN (SELECT id FROM
