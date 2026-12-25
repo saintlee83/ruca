@@ -106,7 +106,8 @@ pub fn takes_keys(handle: &Response) {
     handle.ctx.data_mut(|d| d.insert_temp(id, true));
 }
 
-fn open_at(ctx: &Context, popup: Id, rect: Rect) {
+/// Opens a context menu below `rect` instead of at the pointer.
+pub fn open_at(ctx: &Context, popup: Id, rect: Rect) {
     // `Popup` has no call that opens a context menu away from the pointer.
     #[expect(deprecated)]
     ctx.memory_mut(|m| m.open_popup_at(popup, rect.left_bottom()));

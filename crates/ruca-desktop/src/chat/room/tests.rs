@@ -636,3 +636,38 @@ fn an_answer_s_link_is_read_for_its_card_only_while_link_previews_are_on() -> io
     assert_eq!(READS.load(Ordering::SeqCst), 1);
     Ok(())
 }
+
+#[test]
+fn a_room_s_messages_are_walked_with_the_keyboard() -> io::Result<()> {
+    use egui::{Key, Modifiers};
+    use egui_kittest::kittest::NodeT;
+    let mut f = fixture(false)?;
+    let sage = f.bots[0];
+    f.post("First", &[(sage, "completed", "Looks good", None)])?;
+    f.post("Second", &[(sage, "completed", "Still good", None)])?;
+    f.refresh();
+    f.write("a");
+    let press = |f: &mut Fixture, modifiers, key| {
+        f.h.key_press_modifiers(modifiers, key);
+        f.h.run_steps(5);
+        let node = f.h.root().children_recursive().find(|n| n.is_focused());
+        node.and_then(|n| n.accesskit_node().label())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        press(&mut f, Modifiers::SHIFT, Key::Tab),
+        "Sage: Still good"
+    );
+    let post = press(&mut f, Modifiers::NONE, Key::ArrowUp);
+    assert!(
+        post.starts_with("You, ") && post.ends_with(": Second"),
+        "{post}"
+    );
+    let answer = press(&mut f, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(answer, "Sage: Looks good");
+    assert_eq!(press(&mut f, Modifiers::NONE, Key::Tab), "Reply to Sage");
+    press(&mut f, Modifiers::NONE, Key::Enter);
+    assert_eq!(f.h.state().room.draft(), "@Sage a");
+    assert_eq!(f.h.ctx.memory(|m| m.focused()), f.h.state().room.input);
+    Ok(())
+}
