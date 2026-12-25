@@ -31,6 +31,9 @@ fn git(path: &Path, args: &[&str], input: &str) -> String {
 /// A file's path, the sides Git has of it (1 the base, 2 ours, 3 theirs), and its bytes on disk.
 type File<'a> = (&'a str, &'a [u8], Option<&'a [u8]>);
 
+/// The parts of a [`File`], the choices it is given and how its hint begins.
+type Case<'a> = (&'a str, &'a [u8], Option<&'a [u8]>, &'a [&'a str], &'a str);
+
 /// A repository in which each of the files is conflicted.
 pub(crate) fn repository(root: &Path, files: &[File<'_>]) -> PathBuf {
     let repo = root.join("repo");
@@ -181,7 +184,7 @@ fn each_kind_of_conflict_offers_what_can_settle_it() {
     let binary = Some(&b"\0\xff\n"[..]);
     let latin: &[u8] = b"caf\xe9\n<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b\n";
     let spaced = "g sp \u{e9} \u{d55c}.txt";
-    let cases: [(&str, &[u8], Option<&[u8]>, &[&str], &str); 11] = [
+    let cases: [Case<'_>; 11] = [
         (
             "deleted-by-them",
             b"12",
