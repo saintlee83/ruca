@@ -320,8 +320,18 @@ impl Chats {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let chat = self.insert_task(&bot, &title)?;
         tx.commit().map_err(db_err)?;
-        self.submit_task(chat, &prompt, worker, None)
-            .map(|turn| (chat, turn))
+        let sent = self.submit_task(chat, &prompt, worker, None);
+        if sent.is_err() {
+            // The caller still has the message, and each try makes its own task.
+            let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+                .map_err(db_err)?;
+            let id = chat.to_string();
+            if delete::count(&tx, "SELECT count(*) FROM turns WHERE chat=?", &id)? == 0 {
+                delete::release(&tx, &id, None)?;
+            }
+            tx.commit().map_err(db_err)?;
+        }
+        sent.map(|turn| (chat, turn))
     }
 
     pub(super) fn saved_prompt(&self, id: Uuid, prompt: &str) -> io::Result<String> {

@@ -358,6 +358,15 @@ fn paused_bot_is_refused() -> io::Result<()> {
     admitted("owner", &|| {
         chats.run_task(bot, "Hello", false, &worker).is_err()
     });
+
+    // A message that never became a turn leaves no task behind, however often it is tried.
+    let held = || -> io::Result<_> { Ok((chats.work(bot, 100)?.len(), chats.list()?.len())) };
+    let before = held()?;
+    for _ in 0..2 {
+        let gone = root.path().join("gone");
+        assert!(chats.run_task(bot, "Hello", false, &gone).is_err());
+    }
+    assert_eq!(held()?, before);
     Ok(())
 }
 
