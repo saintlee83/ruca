@@ -1,11 +1,14 @@
 //! Git gives a file of the working tree to a program before it compares it, when an attribute of
 //! the file names a filter and a configuration says which program that is. The attributes come
 //! with the repository, so only a filter that the user set up for all their repositories, as
-//! `git lfs install` does, may start one.
+//! `git lfs install` does, may start one. A repository's own may too where it is exactly the usual
+//! command of Git LFS or git-crypt, and the user has that program.
 use super::command;
-use crate::{canonical_path, git, invalid};
+use crate::{canonical_path, diagnostics::locate, git, invalid};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -14,11 +17,18 @@ use std::{
 /// For questions that Git answers at once.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// The options for Git, before its command, that turn off the filters which the repository's own
-/// configuration names, with `nested` also those of its submodules. One that the user has under
-/// the same name stays as the user set it. A file that only the repository's filter could tell to
-/// be unchanged then counts as changed.
-pub fn off(path: &Path, nested: bool) -> io::Result<Vec<String>> {
+/// How Git compares files without starting what the repository names.
+pub struct Off {
+    /// Options for Git, before its command.
+    pub options: Vec<String>,
+    /// A filter does not run, so a file that only it could tell to be unchanged counts as changed.
+    pub filter: bool,
+}
+
+/// What turns off the filters which the repository's own configuration names, with `nested` also
+/// those of its submodules, and its hooks: a diff that refreshes the index runs one. A filter that
+/// the user has under the same name stays as the user set it.
+pub fn off(path: &Path, nested: bool) -> io::Result<Off> {
     let mut filters = Filters::default();
     let (mut seen, mut next) = (BTreeSet::new(), vec![path.to_owned()]);
     while let Some(path) = next.pop() {
@@ -29,15 +39,54 @@ pub fn off(path: &Path, nested: bool) -> io::Result<Vec<String>> {
             }
         }
     }
-    filters.options()
+    let root = match filters.own.values().any(Option::is_some) {
+        true => git::root(path)?,
+        false => None,
+    };
+    let search = env::var_os("PATH").unwrap_or_default();
+    filters.off(|program| {
+        let root = root.as_deref();
+        root.is_some_and(|root| installed(program, &search, root))
+    })
+}
+
+/// The program that `git lfs install --local` or git-crypt sets up with this value. These start
+/// nothing else to compare a file. Others may: `python -m nbstripout` also runs a `nbstripout.py`
+/// of the repository.
+fn usual(value: &str) -> Option<&'static str> {
+    if let "git-lfs clean -- %f"
+    | "git-lfs smudge -- %f"
+    | "git-lfs smudge --skip -- %f"
+    | "git-lfs filter-process"
+    | "git-lfs filter-process --skip" = value
+    {
+        return Some("git-lfs");
+    }
+    let options = value.strip_prefix("\"git-crypt\" ")?;
+    let key = (options.strip_prefix("clean")).or(options.strip_prefix("smudge"))?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let named = key.strip_prefix(" --key-name=");
+    (key.is_empty() || named.is_some_and(|name| name.chars().all(plain))).then_some("git-crypt")
+}
+
+/// Whether the shell that Git starts for a filter finds `program` outside of the repository.
+fn installed(program: &str, search: &OsStr, repository: &Path) -> bool {
+    let outside =
+        |path: &Path| canonical_path(path).is_ok_and(|path| !path.starts_with(repository));
+    // The shell looks in a relative folder from the repository's.
+    let mut dirs = env::split_paths(search).take_while(|dir| dir.is_absolute());
+    let found = dirs.find_map(|dir| Some((locate(program, dir.as_os_str())?, dir)));
+    found.is_some_and(|(program, dir)| outside(&program) && outside(&dir))
 }
 
 #[derive(Default)]
 struct Filters {
-    /// The settings that a repository makes.
-    own: BTreeSet<String>,
+    /// The settings that a repository makes, with the program of a [`usual`] one.
+    own: BTreeMap<String, Option<&'static str>>,
     /// Those of the system and the user, with their values.
     users: BTreeMap<String, String>,
+    /// A repository names programs that Git LFS starts for each file, also the user's own.
+    extended: bool,
 }
 
 impl Filters {
@@ -47,7 +96,8 @@ impl Filters {
         let ask = |scope: &[&str]| {
             let mut git = command(path);
             git.args(["config", "--null"]).args(scope);
-            git::output_within(git.args(["--get-regexp", r"^filter\."]), LIMIT)
+            let programs = r"^(filter|lfs)\..*\.(clean|smudge|process)$";
+            git::output_within(git.args(["--get-regexp", programs]), LIMIT)
         };
         let mut said = ask(&["--show-scope"])?;
         // Git before 2.26 cannot say who set a filter, so none counts as the user's.
@@ -67,42 +117,65 @@ impl Filters {
             && let Some(setting) = fields.next()
         {
             let (name, value) = setting.split_once('\n').unwrap_or((setting, ""));
-            if matches!(scope, "system" | "global" | "command") {
+            let users = matches!(scope, "system" | "global" | "command");
+            if !name.starts_with("filter.") {
+                self.extended |= !users && name.to_lowercase().starts_with("lfs.extension.");
+            } else if users {
                 self.users.insert(name.to_owned(), value.to_owned());
             } else {
-                self.own.insert(name.to_owned());
+                // Each value counts: a submodule can have another one.
+                let program = usual(value);
+                let same = self.own.entry(name.to_owned()).or_insert(program);
+                *same = same.filter(|same| Some(*same) == program);
             }
         }
         Ok(())
     }
 
-    fn options(self) -> io::Result<Vec<String>> {
-        let mut options = BTreeMap::new();
-        for name in &self.own {
+    fn off(mut self, installed: impl Fn(&str) -> bool) -> io::Result<Off> {
+        if self.extended {
+            self.users.retain(|name, value| {
+                let lfs = value.contains("lfs");
+                if lfs {
+                    self.own.insert(name.clone(), None);
+                }
+                !lfs
+            });
+        }
+        let runs = |program: &str| !(self.extended && program == "git-lfs") && installed(program);
+        let (mut options, mut off) = (BTreeMap::new(), false);
+        for (name, program) in &self.own {
             let Some((filter, part)) = name.rsplit_once('.') else {
                 continue;
             };
-            let none = match part {
-                "clean" | "smudge" | "process" => "",
-                "required" => "false",
-                _ => continue,
+            let value = match self.users.get(name) {
+                Some(value) => value.as_str(),
+                None if program.is_some_and(runs) => continue,
+                None => "",
             };
             if name.contains('=') {
                 return Err(invalid(format!(
                     "This repository sets up a Git filter that Ruca cannot turn off: {name}. Take it out of the repository's Git configuration, then refresh."
                 )));
             }
-            let value = self.users.get(name).map_or(none, String::as_str);
-            options
-                .entry(name.clone())
-                .or_insert_with(|| value.to_owned());
+            options.insert(name.clone(), value.to_owned());
             if value.is_empty() {
                 // Git would fail for the lack of the program.
                 options.insert(format!("{filter}.required"), "false".to_owned());
+                // Nothing that compares files smudges them.
+                off |= part != "smudge";
             }
         }
+        let hooks = ("core.hooksPath".to_owned(), "/dev/null".to_owned());
         let option = |(name, value)| ["-c".to_owned(), format!("{name}={value}")];
-        Ok(options.into_iter().flat_map(option).collect())
+        Ok(Off {
+            options: options
+                .into_iter()
+                .chain([hooks])
+                .flat_map(option)
+                .collect(),
+            filter: off,
+        })
     }
 }
 

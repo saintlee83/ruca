@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read},
     path::Path,
+    process::Command,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +241,16 @@ fn outdated() -> io::Error {
 /// The UI needs literal path boundaries, including both sides of rename pairs.
 /// Keep the public summary text used by existing CLI consumers unchanged.
 pub fn status(worktree: &Path) -> io::Result<Changes> {
-    let mut git = files_command(&root(worktree)?)?;
+    read_status(files_command(&root(worktree)?)?)
+}
+
+/// [`status`] with the repository's own filters, as in a terminal: for just before Git starts
+/// them anyway, to change the files as the user asked.
+pub fn filtered_status(worktree: &Path) -> io::Result<Changes> {
+    read_status(command(&root(worktree)?))
+}
+
+fn read_status(mut git: Command) -> io::Result<Changes> {
     git.args([
         "status",
         "--porcelain=v1",

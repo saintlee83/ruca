@@ -92,7 +92,7 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         view,
         GitInspect::Blame { .. } | GitInspect::BlameLine { .. }
     ) {
-        cmd.args(crate::comparison::filters::off(worktree, false)?);
+        cmd.args(crate::comparison::filters::off(worktree, false)?.options);
     }
     let path = match view {
         GitInspect::Branches => {

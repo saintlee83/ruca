@@ -156,42 +156,162 @@ fn no_read_starts_a_program_that_the_repository_or_a_submodule_names() -> io::Re
 }
 
 /// What turns off a filter of which only the `clean` program is named.
-fn off(filter: &str) -> [String; 4] {
-    let filter = format!("filter.{filter}");
-    let flag = || "-c".to_owned();
-    [
-        flag(),
-        format!("{filter}.clean="),
-        flag(),
-        format!("{filter}.required=false"),
-    ]
+fn off(filter: &str) -> Vec<String> {
+    let options = [
+        format!("filter.{filter}.clean="),
+        format!("filter.{filter}.required=false"),
+        "core.hooksPath=/dev/null".to_owned(),
+    ];
+    options
+        .into_iter()
+        .flat_map(|o| ["-c".to_owned(), o])
+        .collect()
 }
 
 #[test]
 fn a_filter_counts_as_the_user_s_only_where_git_says_so() -> io::Result<()> {
-    let mut filters = Filters::default();
+    let read = |listed: &str, scoped| {
+        let mut filters = Filters::default();
+        filters.add(listed.as_bytes(), scoped).map(|()| filters)
+    };
     let listed = "system\0filter.lfs.process\nold\0global\0filter.lfs.process\ngit-lfs a=b\0\
-        global\0filter.lfs.required\ntrue\0local\0filter.lfs.process\nevil\0\
-        local\0filter.lfs.required\nfalse\0worktree\0filter.own.required\0\
-        worktree\0filter.own.smudge\nevil\0command\0filter.lfs.clean\nmine\0";
-    filters.add(listed.as_bytes(), true)?;
+        local\0filter.lfs.process\nevil\0worktree\0filter.own.smudge\nevil\0\
+        command\0filter.lfs.clean\nmine\0";
+    let off_now = read(listed, true)?.off(|_| true)?;
     assert_eq!(
-        filters.options()?,
+        off_now.options,
         [
             "-c",
             "filter.lfs.process=git-lfs a=b",
             "-c",
-            "filter.lfs.required=true",
-            "-c",
             "filter.own.required=false",
             "-c",
             "filter.own.smudge=",
+            "-c",
+            "core.hooksPath=/dev/null",
         ]
     );
+    // To compare a file, Git does not smudge it.
+    assert!(!off_now.filter);
     // An old Git does not tell.
-    let mut filters = Filters::default();
-    filters.add(b"filter.lfs.clean\ngit-lfs clean\0", false)?;
-    assert_eq!(filters.options()?, off("lfs"));
+    let off_now = read("filter.own.clean\ntr a b\0", false)?.off(|_| true)?;
+    assert_eq!(off_now.options, off("own"));
+    assert!(off_now.filter);
+    Ok(())
+}
+
+#[test]
+fn only_the_usual_commands_of_an_installed_program_run_for_a_repository() -> io::Result<()> {
+    let run = |values: &[&str], also: &str, installed: bool| -> io::Result<bool> {
+        let mut filters = Filters::default();
+        for value in values {
+            let listed = format!("local\0filter.lfs.clean\n{value}\0{also}");
+            filters.add(listed.as_bytes(), true)?;
+        }
+        filters.off(|_| installed).map(|off| !off.filter)
+    };
+    let usual = [
+        "git-lfs clean -- %f",
+        "git-lfs smudge -- %f",
+        "git-lfs smudge --skip -- %f",
+        "git-lfs filter-process",
+        "git-lfs filter-process --skip",
+        r#""git-crypt" clean"#,
+        r#""git-crypt" smudge"#,
+        r#""git-crypt" clean --key-name=for_all-2"#,
+    ];
+    for value in usual {
+        assert!(run(&[value], "", true)?, "{value}");
+        assert!(!run(&[value], "", false)?, "{value}");
+        for other in [
+            format!("{value};evil"),
+            format!("{value} "),
+            format!(" {value}"),
+            format!("./{value}"),
+            value.replacen("git-", "git-x", 1),
+        ] {
+            assert!(!run(&[&other], "", true)?, "{other}");
+        }
+        // Another repository, as a submodule, has another command.
+        assert!(!run(&[value, "evil"], "", true)? && !run(&["evil", value], "", true)?);
+    }
+    for value in [
+        "",
+        "git-lfs clean --config=evil -- %f",
+        r#""git-crypt" clean --key-name=$(evil)"#,
+        r#""/repo/git-crypt" clean"#,
+        r#""python3" -m nbstripout"#,
+    ] {
+        assert!(!run(&[value], "", true)?, "{value}");
+    }
+    // Git LFS starts what an extension names, and also does so when the user set it up.
+    let extension = "local\0lfs.Extension.spy.clean\nevil\0";
+    assert!(!run(&[usual[0]], extension, true)?);
+    assert!(run(&[usual[5]], extension, true)?);
+    let mine = "global\0filter.lfs.clean\ngit-lfs clean -- %f\0global\0filter.up.clean\ntr a A\0";
+    for (scope, runs) in [("local", false), ("global", true)] {
+        let mut filters = Filters::default();
+        let extension = extension.replace("local", scope);
+        filters.add(format!("{mine}{extension}").as_bytes(), true)?;
+        let now = filters.off(|_| true)?;
+        assert_eq!(now.filter, !runs, "{scope}");
+        assert_eq!(now.options == off("lfs"), !runs, "{scope}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_in_the_repository_or_a_relative_folder_is_not_the_user_s() -> io::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir()?;
+    let root = canonical_path(dir.path())?;
+    let (repo, bin, linked) = (root.join("repo"), root.join("bin"), root.join("linked"));
+    for dir in [&repo, &bin, &linked] {
+        fs::create_dir(dir)?;
+    }
+    for dir in [&repo, &bin] {
+        fs::write(dir.join("git-lfs"), "")?;
+        fs::set_permissions(dir.join("git-lfs"), fs::Permissions::from_mode(0o755))?;
+    }
+    symlink(repo.join("git-lfs"), linked.join("git-lfs"))?;
+    symlink("/bin/sh", repo.join("git-crypt"))?;
+    let finds =
+        |program: &str, dirs: &[&Path]| installed(program, &env::join_paths(dirs).unwrap(), &repo);
+    let nowhere = root.join("nowhere");
+    assert!(finds("git-lfs", &[&nowhere, &bin, Path::new("."), &repo]));
+    for first in [&repo, &linked, Path::new("."), Path::new("")] {
+        assert!(!finds("git-lfs", &[first, &bin]), "{first:?}");
+    }
+    assert!(!finds("git-crypt", &[&repo]) && !finds("git-crypt", &[&bin]));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_diff_that_refreshes_the_index_runs_no_hook_of_the_repository() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let top = canonical_path(dir.path())?.join("top");
+    repository(&top, "none");
+    let (hook, ran) = (
+        top.join(".git/hooks/post-index-change"),
+        top.join(".git/ran"),
+    );
+    fs::create_dir_all(hook.parent().unwrap())?;
+    fs::write(&hook, format!("#!/bin/sh\necho >'{}'\n", ran.display()))?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    // Git finds only the time of the file to be another.
+    let again = |time| -> io::Result<()> {
+        let file = fs::File::options().write(true).open(top.join("a"))?;
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(time))
+    };
+    again(1_000_000)?;
+    git(&top, &["diff"]);
+    assert!(fs::remove_file(&ran).is_ok(), "Git ran no hook");
+    again(2_000_000)?;
+    assert_eq!(read_changes(&top, ChangeView::Unstaged)?.text, "");
+    assert!(!ran.exists());
     Ok(())
 }
 
@@ -205,15 +325,17 @@ fn a_submodule_is_found_from_a_folder_inside_and_a_link_leads_nowhere_twice() ->
     git(&top, &["submodule", "--quiet", "add", "../inner", "sub"]);
     fs::create_dir(top.join("folder"))?;
     git(&top.join("sub"), &["config", "filter.inner.clean", "cat"]);
-    assert_eq!(super::off(&top.join("folder"), true)?, off("inner"));
-    assert!(super::off(&top, false)?.is_empty());
+    let options = |path: &Path, nested| super::off(path, nested).map(|off| off.options);
+    let none = &off("")[4..];
+    assert_eq!(options(&top.join("folder"), true)?, off("inner"));
+    assert_eq!(options(&top, false)?, none);
     #[cfg(unix)]
     {
         fs::rename(top.join("sub"), root.join("moved"))?;
         std::os::unix::fs::symlink(&top, top.join("sub"))?;
-        assert!(super::off(&top, true)?.is_empty());
+        assert_eq!(options(&top, true)?, none);
     }
     // Outside a repository there is nothing to turn off.
-    assert!(super::off(&root, true)?.is_empty());
+    assert_eq!(options(&root, true)?, none);
     Ok(())
 }

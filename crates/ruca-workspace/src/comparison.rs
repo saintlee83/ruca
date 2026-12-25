@@ -62,7 +62,7 @@ pub(crate) fn command(path: &Path) -> Command {
 /// [`command`] for what reads files of the working tree.
 pub(crate) fn files_command(path: &Path) -> io::Result<Command> {
     let mut cmd = command(path);
-    cmd.args(filters::off(path, true)?);
+    cmd.args(filters::off(path, true)?.options);
     Ok(cmd)
 }
 

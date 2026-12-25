@@ -114,7 +114,7 @@ pub(crate) fn command(path: &Path) -> Command {
 /// a filter.
 pub(crate) fn comparing(path: &Path) -> io::Result<Command> {
     let mut command = command(path);
-    command.args(ruca_workspace::comparison::filters::off(path, true)?);
+    command.args(ruca_workspace::comparison::filters::off(path, true)?.options);
     Ok(command)
 }
 

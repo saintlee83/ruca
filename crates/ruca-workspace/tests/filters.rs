@@ -1,6 +1,11 @@
 //! A program of its own, because it gives Git another configuration of the user.
-use ruca_workspace::comparison::file::status;
-use std::{fs, io, path::Path, process::Command};
+use ruca_workspace::{commit_staged, comparison::file::status, stage_paths};
+use std::{
+    fs, io,
+    path::Path,
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
 fn git(path: &Path, args: &[&str]) {
     let who = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
@@ -23,6 +28,11 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
         git(&repo, &["config", scope, &name, value]);
     };
     git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "--global", "user.name", "Test"]);
+    git(
+        &repo,
+        &["config", "--global", "user.email", "t@example.invalid"],
+    );
     set("--global", "mine.clean", "tr a-z A-Z");
     set("--global", "mine.required", "true");
     set("--local", "own.clean", "tr a-z A-Z");
@@ -55,5 +65,54 @@ fn a_filter_of_the_user_s_own_works_and_the_repository_cannot_put_another_in_its
     git(&repo, &["config", "--unset", "filter.mine.process"]);
     assert_eq!(changed()?, [" M a.own"]);
     assert!(!ran.exists());
+
+    // Git starts it as ever for what is staged, so that no commit goes without the filter.
+    git(&repo, &["config", "--unset", "filter.mine.clean"]);
+    // Otherwise Git compares a file that is as new as its index again.
+    let earlier = SystemTime::now() - Duration::from_secs(60);
+    let file = fs::File::options().write(true).open(repo.join("a.own"))?;
+    file.set_modified(earlier)?;
+    stage_paths(&repo, &["a.own".into()], true)?;
+    assert_eq!(status(&repo)?.text, "## main\0");
+    fs::write(repo.join("a.own"), "more\n")?;
+    stage_paths(&repo, &["a.own".into()], true)?;
+    commit_staged(&repo, "Second")?;
+    let mut stored = Command::new("git");
+    stored.arg("-C").arg(&repo);
+    let stored = stored.args(["cat-file", "blob", "HEAD:a.own"]).output()?;
+    assert_eq!(stored.stdout, b"MORE\n");
+    #[cfg(unix)]
+    a_local_git_lfs_works(root.path())?;
+    Ok(())
+}
+
+/// As `git lfs install --local` sets it up, with a stand-in for the program on the PATH.
+#[cfg(unix)]
+fn a_local_git_lfs_works(root: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, bin) = (root.join("local"), root.join("bin"));
+    for dir in [&repo, &bin] {
+        fs::create_dir(dir)?;
+    }
+    fs::write(bin.join("git-lfs"), "#!/bin/sh\ntr a-z A-Z\n")?;
+    fs::set_permissions(bin.join("git-lfs"), fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = [bin].into_iter().chain(std::env::split_paths(&path));
+    // SAFETY: as above.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).unwrap()) };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &["config", "filter.lfs.clean", "git-lfs clean -- %f"],
+    );
+    git(&repo, &["config", "filter.lfs.required", "true"]);
+    fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n")?;
+    fs::write(repo.join("a.bin"), "text\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "first"]);
+    fs::write(repo.join("a.bin"), "text\n")?;
+    assert_eq!(status(&repo)?.text, "## main\0");
+    fs::write(repo.join("a.bin"), "next\n")?;
+    assert_eq!(status(&repo)?.text, "## main\0 M a.bin\0");
     Ok(())
 }
