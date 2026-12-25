@@ -33,7 +33,7 @@ pub(super) struct Out<T> {
 }
 
 impl<T: Send> Out<T> {
-    fn send(&self, value: T) {
+    pub fn send(&self, value: T) {
         let _ = self.values.send(value);
         self.ctx.request_repaint();
     }

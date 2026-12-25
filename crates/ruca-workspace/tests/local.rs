@@ -327,7 +327,7 @@ fn edits_git_was_told_not_to_check_stop_the_ordinary_removal() -> io::Result<()>
         let head = topic.head.as_deref().unwrap();
         assert!(
             store
-                .remove_linked_worktree(&project, &topic.path, head)
+                .remove_linked_worktree(&project, &topic.path, head, 0)
                 .is_err()
         );
         assert_eq!(

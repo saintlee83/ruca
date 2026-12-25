@@ -85,6 +85,10 @@ pub struct Settings {
     pub setup_scripts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub local_setup: BTreeMap<String, String>,
+    /// The archive script trusted for a project's deletions, by its path: the exact text, so
+    /// that a changed one is asked about again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub archive_scripts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub skip_setup: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -484,6 +488,7 @@ impl Default for Settings {
             source_control_tree: false,
             setup_scripts: BTreeMap::new(),
             local_setup: BTreeMap::new(),
+            archive_scripts: BTreeMap::new(),
             skip_setup: BTreeSet::new(),
             parallel_setup: BTreeSet::new(),
             autosave: false,

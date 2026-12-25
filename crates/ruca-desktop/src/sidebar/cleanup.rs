@@ -1,6 +1,7 @@
 //! Orca's Review workspaces: every worktree that could go, with why and what holds it back,
 //! then one confirmation that names what is lost, then the deletions one after another. They
 //! go on when the dialog is closed.
+use super::along::{self, Branch};
 use super::force_delete::{self, Held};
 use super::*;
 use crate::status_bar::megabytes;
@@ -205,6 +206,22 @@ impl Cleanup {
             .is_some_and(|run| run.deleting().is_some())
     }
 
+    /// Shows in the list what became of the branch of the worktree that was at `path`. Without
+    /// the list it comes back.
+    pub(super) fn branch_ended(&mut self, path: PathBuf, branch: Branch) -> Option<Branch> {
+        let Some(run) = &mut self.run else {
+            return Some(branch);
+        };
+        run.branches.insert(path, branch);
+        None
+    }
+
+    pub(super) fn stop_script(&self) {
+        if let Some(run) = &self.run {
+            run.watch.stop();
+        }
+    }
+
     /// Whether it is this one. Its files go one by one.
     pub(crate) fn deletes(&self, path: &Path) -> bool {
         let item = self.run.as_ref().and_then(Run::deleting);
@@ -241,6 +258,8 @@ enum Asked {
     Back,
     Delete,
     Stop,
+    /// Whether to delete the branch of the worktree that was here, too.
+    Branch(PathBuf),
     Done,
 }
 
@@ -312,6 +331,7 @@ impl Desktop {
                 self.cleanup_notice(ctx, true);
             }
             Some(Asked::Done) => self.cleanup = Cleanup::default(),
+            Some(Asked::Branch(path)) => self.ask_about_branch(path),
             Some(Asked::Refresh) => self.scan_cleanup(ctx, None),
             Some(Asked::Confirm) => {
                 let rows = self.cleanup.pick.iter().flat_map(|pick| &pick.rows);
@@ -328,6 +348,12 @@ impl Desktop {
             Some(Asked::Back) => self.cleanup.confirm = None,
             Some(Asked::Delete) => {
                 self.cleanup.pick = None;
+                let scripts = self.cleanup.confirm.iter().flat_map(|c| &c.scripts);
+                for (project, script) in scripts {
+                    if let Ok(script) = script {
+                        script.remember(&mut self.settings, project);
+                    }
+                }
                 self.cleanup.run = self.cleanup.confirm.take().map(Run::new);
                 ctx.request_repaint();
             }
@@ -484,7 +510,7 @@ impl Desktop {
                 let height = (screen.height() * 0.9).min(720.0) - 40.0;
                 asked = if let Some(run) = &self.cleanup.run {
                     run_step(ui, run, height)
-                } else if let Some(confirm) = &self.cleanup.confirm {
+                } else if let Some(confirm) = &mut self.cleanup.confirm {
                     confirm_step(ui, confirm, height)
                 } else if let Some(pick) = &mut self.cleanup.pick {
                     pick_step(ui, pick, height)
@@ -790,14 +816,20 @@ fn entry<S>(ui: &mut Ui, item: &Chosen<S>, status: &str, lines: impl FnOnce(&mut
     });
 }
 
-fn confirm_step(ui: &mut Ui, confirm: &Confirm, height: f32) -> Option<Asked> {
+fn confirm_step(ui: &mut Ui, confirm: &mut Confirm, height: f32) -> Option<Asked> {
     let p = theme::palette(ui.ctx());
     let mut asked = None;
     let count = confirm.count();
     let total = confirm.items.len();
     if confirm.ready() {
         let what = plural(count, "workspace", "workspaces");
-        ui.heading(format!("Delete {what}?"));
+        match confirm.branches() {
+            0 => ui.heading(format!("Delete {what}?")),
+            n => ui.heading(format!(
+                "Delete {what} and {}?",
+                plural(n, "branch", "branches")
+            )),
+        };
     } else {
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(14.0));
@@ -812,6 +844,21 @@ fn confirm_step(ui: &mut Ui, confirm: &Confirm, height: f32) -> Option<Asked> {
         .max_height(left)
         .min_scrolled_height(left)
         .show(ui, |ui| {
+            let ready = confirm.ready();
+            let goes = |project: &Project| {
+                let of = |item: &&Chosen<_>| item.project.path == project.path;
+                let mut items = confirm.items.iter().filter(of);
+                items.any(|item| matches!(item.state, Some(Ok(_))))
+            };
+            let scripts = confirm.scripts.iter_mut();
+            for (project, script) in scripts.filter(|(p, _)| ready && goes(p)) {
+                let title = format!("Archive script of {}", project.name);
+                ui.push_id(&project.path, |ui| match script {
+                    Ok(script) => script.show(ui, &title),
+                    Err(why) => quiet(ui, format!("{title}: {why}")),
+                });
+                ui.add_space(6.0);
+            }
             let part = |of: fn(&run::Planned) -> bool| {
                 confirm.items.iter().filter(move |item| of(&item.state))
             };
@@ -834,8 +881,13 @@ fn confirm_step(ui: &mut Ui, confirm: &Confirm, height: f32) -> Option<Asked> {
                                 let line = RichText::new(format!("•  {line}")).size(12.0);
                                 ui.label(line.color(p.destructive));
                             }
-                            for line in &plan.stays {
+                            let mut also = plan.also.get();
+                            for line in &plan.stays[usize::from(also)..] {
                                 quiet(ui, line);
+                            }
+                            if let Some(branch) = &plan.branch {
+                                along::also_delete(ui, branch, &mut also);
+                                plan.also.set(also);
                             }
                         }
                         Some(Err(why)) => quiet(ui, why),
@@ -938,6 +990,9 @@ fn run_step(ui: &mut Ui, run: &Run, height: f32) -> Option<Asked> {
                     State::Partly(_) => "Partly deleted",
                 };
                 entry(ui, item, status, |ui| match &item.state {
+                    State::Deleting(..) => {
+                        run.watch.show(ui);
+                    }
                     State::Kept(why) => quiet(ui, why),
                     State::Partly(why) => {
                         ui.label(RichText::new(why).size(12.0).color(p.destructive));
@@ -949,6 +1004,26 @@ fn run_step(ui: &mut Ui, run: &Run, height: f32) -> Option<Asked> {
                             crate::toast::copy(ui.ctx(), command, "command");
                         }
                     }
+                    State::Deleted(None) => match run.branches.get(&item.path) {
+                        Some(Branch::Kept(branch)) => {
+                            let name = &branch.name;
+                            quiet(
+                                ui,
+                                format!(
+                                    "The branch {name} stays. {} has all its commits.",
+                                    branch.base
+                                ),
+                            );
+                            if ui.small_button(format!("Delete branch {name}…")).clicked() {
+                                asked = Some(Asked::Branch(item.path.clone()));
+                            }
+                        }
+                        Some(Branch::Deleted(name)) => {
+                            quiet(ui, format!("The branch {name} is deleted too."));
+                        }
+                        Some(Branch::Refused(why)) => quiet(ui, why),
+                        None => (),
+                    },
                     _ => (),
                 });
             }

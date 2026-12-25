@@ -1,0 +1,231 @@
+//! Deletes the branch of a worktree that is gone, as `git branch -d` does and never by force.
+//! Only one whose every commit is in the branch its project merges into. What was shown is the
+//! approval: all of it is read again right before.
+use super::*;
+use crate::{comparison, index::activity, local_base};
+use std::{io::Write, process::Command};
+
+/// A branch whose every commit stays without it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedBranch {
+    pub name: String,
+    /// The commit it was shown at.
+    pub head: String,
+    /// The branch that has every commit of it.
+    pub base: String,
+    /// Commits that were in it before and that only its log still has. The log goes with it.
+    pub logged: u64,
+    /// What Git still waits for before it deletes it, and what to do about that.
+    pub first: Option<String>,
+}
+
+/// Whether `reference` is `branch`, or a copy of it on a remote, whose name may have slashes.
+/// Case does not count, as some file systems have none.
+fn copies(reference: &str, branch: &str) -> bool {
+    let (reference, branch) = (reference.to_lowercase(), branch.to_lowercase());
+    reference == format!("refs/heads/{branch}")
+        || reference.starts_with("refs/remotes/") && reference.ends_with(&format!("/{branch}"))
+}
+
+/// Git that sees the commits as they are: one that is replaced or grafted can look merged.
+fn plain(repo: &Path) -> Command {
+    let mut command = comparison::command(repo);
+    command
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null");
+    command
+}
+
+/// What Git printed, or None when it ended with 1, its answer for "no" or "nothing".
+fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
+    let out = plain(repo).args(args).output()?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&git::checked(out)?).trim().into(),
+    ))
+}
+
+/// How many commits only the log of the worktree at `path` has, which goes with it: as after work
+/// on a detached HEAD that was left again. The logs of branches and of the stash stay.
+pub(super) fn only_in_own_log(repo: &Path, path: &Path, head: &str) -> io::Result<u64> {
+    // Seen from `repo`, the logs are those of all refs and of its own HEAD.
+    only_logged(
+        (path, "HEAD"),
+        repo,
+        &["--single-worktree", "--reflog", head],
+    )
+}
+
+/// How many commits the log of a name, as it is in a checkout, has that no ref and none of
+/// `others` has, as after an amend or a reset.
+fn only_logged(log: (&Path, &str), repo: &Path, others: &[&str]) -> io::Result<u64> {
+    let log = ask(log.0, &["rev-list", "-g", log.1, "--"])?.unwrap_or_default();
+    let mut child = plain(repo)
+        .args(["rev-list", "--count", "--stdin", "--not", "--glob=refs/*"])
+        .args(others)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A Git that stopped reading says why on stderr.
+    let _ = child
+        .stdin
+        .take()
+        .expect("piped Git input")
+        .write_all(log.as_bytes());
+    let count = git::checked(child.wait_with_output()?)?;
+    let count = git::git_line(&count)?.parse();
+    count.map_err(io::Error::other)
+}
+
+impl Store {
+    /// The branch `name` at `head`, when no commit is lost with it: the project's base has them
+    /// all. None for any other, for the default branch, for one whose remote state is not known,
+    /// and for one in use, except by the worktree `own`.
+    pub fn merged_branch(
+        &self,
+        p: &Project,
+        name: &str,
+        head: &str,
+        own: Option<&Path>,
+    ) -> io::Result<Option<MergedBranch>> {
+        let (repo, full) = (&p.path, format!("refs/heads/{name}"));
+        let Some(target) = self.cleanup_target(p) else {
+            return Ok(None);
+        };
+        let configured = ask(repo, &["config", "--get", "init.defaultBranch"])?;
+        // The default branch of each remote, and a branch that is only another name of this one.
+        let aliased = [
+            "for-each-ref",
+            "--format=%(symref)",
+            "refs/heads/",
+            "refs/remotes/",
+        ];
+        let aliased = ask(repo, &aliased)?.unwrap_or_default();
+        let default = ["main", "master"]
+            .into_iter()
+            .chain(configured.as_deref())
+            .any(|main| main.eq_ignore_ascii_case(name))
+            || aliased
+                .lines()
+                .chain([&*target.reference])
+                .any(|reference| copies(reference, name));
+        let free = match local_base::usage(repo, &full)? {
+            local_base::Use::Free => own.is_none(),
+            local_base::Use::CheckedOut(Some(owner)) => {
+                own.is_some_and(|own| crate::canonical_path(&owner).is_ok_and(|o| o == own))
+            }
+            _ => false,
+        };
+        let commit = |name: &str| ask(repo, &["rev-parse", "--verify", "--quiet", name]);
+        if default
+            || !free
+            || local_base::symbolic(repo, &full) != Some(false)
+            || commit(&full)?.as_deref() != Some(head)
+        {
+            return Ok(None);
+        }
+        let beyond = format!("{}..{head}", target.commit);
+        if ask(repo, &["rev-list", "--count", &beyond])?.as_deref() != Some("0") {
+            return Ok(None);
+        }
+        let upstream = ["for-each-ref", "--format=%(upstream)", &full];
+        let upstream = ask(repo, &upstream)?.unwrap_or_default();
+        let tip = match &*upstream {
+            // Git follows a remote branch here that it keeps no copy of.
+            "" if ask(repo, &["config", "--get", &format!("branch.{name}.merge")])?.is_some() => {
+                return Ok(None);
+            }
+            "" => None,
+            upstream => match commit(&format!("{upstream}^{{commit}}"))? {
+                // Deleted on the remote, as after a merged pull request.
+                None if !local_base::absent(repo, upstream) => return Ok(None),
+                tip => tip,
+            },
+        };
+        // What `git branch -d` itself asks.
+        let judge = tip.as_deref().unwrap_or("HEAD");
+        let first = if local_base::ancestor(repo, head, judge).unwrap_or(false) {
+            None
+        } else {
+            let (lacks, way) = match upstream.strip_prefix("refs/remotes/") {
+                Some(copy) if tip.is_some() => (copy.to_owned(), "Push the branch first"),
+                _ if tip.is_some() => (upstream.replace("refs/heads/", ""), "Update that first"),
+                _ => {
+                    let on = ask(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+                    let on = on.as_deref().unwrap_or("the commit checked out");
+                    let place = format!("{on} in {}", repo.display());
+                    (place, "Update that first")
+                }
+            };
+            Some(format!("{lacks} does not have all its commits. {way}"))
+        };
+        Ok(Some(MergedBranch {
+            name: name.to_owned(),
+            head: head.to_owned(),
+            base: target.short().to_owned(),
+            logged: only_logged((repo, &full), repo, &[])?,
+            first,
+        }))
+    }
+
+    /// Deletes a branch no worktree has any more, if all that was `shown` of it still holds. Git
+    /// then checks it itself.
+    pub fn delete_merged_branch(&self, p: &Project, shown: &MergedBranch) -> io::Result<()> {
+        let _mutation = activity::begin_in(self.profile_dir(), &p.path)?;
+        match self.merged_branch(p, &shown.name, &shown.head, None)? {
+            Some(MergedBranch {
+                first: Some(first), ..
+            }) => return Err(invalid(first)),
+            Some(now) if now == *shown => (),
+            // Someone else was first.
+            _ if local_base::absent(&p.path, &format!("refs/heads/{}", shown.name)) => {
+                return Ok(());
+            }
+            _ => {
+                return Err(invalid(
+                    "it was changed since it was shown, or is in use. Look at it in Git first",
+                ));
+            }
+        }
+        #[cfg(test)]
+        tests::BEFORE_DELETE.with_borrow(|race| race.iter().for_each(|race| race()));
+        let whole = format!("core.abbrev={}", shown.head.len());
+        let out = comparison::command(&p.path)
+            .args(local_base::NO_HOOKS)
+            .args(["-c", &whole, "-c", "advice.forceDeleteBranch=false"])
+            .args(["branch", "-d", "--", &shown.name])
+            .output()?;
+        let said = git::checked(out).map_err(|e| {
+            io::Error::other(format!(
+                "{e}. Resolve that, then run git branch -d {} in {}",
+                shown.name,
+                p.path.display()
+            ))
+        })?;
+        // Git takes no commit to compare with, but names the one the branch was at.
+        let said = String::from_utf8_lossy(&said);
+        let was = said
+            .rsplit_once("(was ")
+            .and_then(|(_, r)| r.split(')').next());
+        if let Some(was) = was.filter(|was| *was != shown.head) {
+            let full = format!("refs/heads/{}", shown.name);
+            let none = "0".repeat(was.len());
+            git::checked(
+                comparison::command(&p.path)
+                    .args(local_base::NO_HOOKS)
+                    .args(["update-ref", &full, was, &none])
+                    .output()?,
+            )?;
+            return Err(invalid(
+                "it moved to another commit at the last moment. Look at it in Git first",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,9 @@
 //! confirmation, and the deletions, one after another.
 use super::scan::Reads;
 use super::*;
+use crate::sidebar::along::{self, Agreed, Branch, Script, Watch};
+use ruca_workspace::lineage::branch::MergedBranch;
+use std::cell::Cell;
 
 pub(super) struct Plan {
     /// The digest of all that was confirmed, compared again right before the deletion. Git's
@@ -12,6 +15,9 @@ pub(super) struct Plan {
     pub stays: Vec<String>,
     pub rescue: Option<String>,
     children: Vec<PathBuf>,
+    /// Its branch when nothing is lost with it, and whether it goes too: only once ticked.
+    pub branch: Option<MergedBranch>,
+    pub also: Cell<bool>,
 }
 
 /// One worktree on its way through the confirmation and the run.
@@ -40,9 +46,16 @@ pub(super) type Planned = Option<Result<Plan, String>>;
 
 pub(super) struct Confirm {
     pub items: Vec<Chosen<Planned>>,
+    /// Of the projects that have one, or why it cannot be read.
+    pub scripts: Vec<(Project, Result<Script, String>)>,
     /// Back took the keyboard once.
-    pub focused: std::cell::Cell<bool>,
-    reads: Option<Reads<(usize, io::Result<Plan>)>>,
+    pub focused: Cell<bool>,
+    reads: Option<Reads<Read>>,
+}
+
+enum Read {
+    Script(Project, Result<Script, String>),
+    Plan(usize, io::Result<Plan>),
 }
 
 pub(super) fn plan(
@@ -59,6 +72,8 @@ pub(super) fn plan(
         terminals: terminals.to_vec(),
     };
     let rescue = force_delete::rescue(&plan);
+    let branch = plan.branch.as_deref();
+    let branch = along::merged(store, project, path, branch, Some(&plan.head));
     let mut lost = force_delete::summary(&plan, &held);
     lost.extend(rescue.iter().map(|_| force_delete::loose(&plan)));
     Ok(Plan {
@@ -67,6 +82,8 @@ pub(super) fn plan(
         stays: force_delete::stays(&plan),
         rescue,
         children: plan.children,
+        branch,
+        also: Cell::new(false),
     })
 }
 
@@ -78,11 +95,24 @@ impl Confirm {
             .enumerate()
             .map(|(at, c)| (at, c.project.clone(), c.path.clone(), c.terminals.clone()))
             .collect();
+        let mut projects = BTreeMap::new();
+        for Chosen { project, .. } in &chosen {
+            let trusted = || (project.clone(), along::trusted(&app.settings, project));
+            projects.entry(&project.path).or_insert_with(trusted);
+        }
+        let projects: Vec<_> = projects.into_values().collect();
         Self {
+            scripts: vec![],
             focused: Default::default(),
             reads: Some(Reads::start(ctx, move |out| {
+                for (project, trusted) in projects {
+                    let script = Script::read(&store, &project, trusted.as_deref());
+                    if let Some(script) = script.transpose() {
+                        out.send(Read::Script(project, script));
+                    }
+                }
                 out.each(&todo, |(at, project, path, terminals)| {
-                    (*at, plan(&store, &sessions, project, path, terminals))
+                    Read::Plan(*at, plan(&store, &sessions, project, path, terminals))
                 });
             })),
             items: chosen.into_iter().map(|c| c.with(None)).collect(),
@@ -94,8 +124,13 @@ impl Confirm {
             return;
         };
         let (found, ended) = reads.take();
-        for (at, plan) in found {
-            self.items[at].state = Some(plan.map_err(|e| e.to_string()));
+        for found in found {
+            match found {
+                Read::Script(project, script) => self.scripts.push((project, script)),
+                Read::Plan(at, plan) => {
+                    self.items[at].state = Some(plan.map_err(|e| e.to_string()));
+                }
+            }
         }
         if ended {
             self.reads = None;
@@ -117,12 +152,18 @@ impl Confirm {
             .filter(|item| matches!(item.state, Some(Ok(_))))
             .count()
     }
+
+    /// How many branches go too.
+    pub fn branches(&self) -> usize {
+        let plans = self.items.iter().filter_map(|item| item.state.as_ref());
+        plans.flatten().filter(|plan| plan.also.get()).count()
+    }
 }
 
 pub(super) enum State {
     Waiting(Plan),
     /// The way back to its commits, for when it is gone.
-    Deleting(Job<Outcome>, Option<String>),
+    Deleting(Job<(Outcome, Option<Branch>)>, Option<String>),
     Deleted(Option<String>),
     Kept(String),
     Partly(String),
@@ -136,8 +177,14 @@ pub(super) enum Outcome {
     Partly(String),
 }
 
+#[derive(Default)]
 pub(super) struct Run {
     pub items: Vec<Chosen<State>>,
+    pub scripts: Vec<(Project, Script)>,
+    /// Of the one that is being deleted.
+    pub watch: Arc<Watch>,
+    /// What became of the branches of those that are gone.
+    pub branches: BTreeMap<PathBuf, Branch>,
 }
 
 pub(super) struct Counts {
@@ -156,14 +203,18 @@ pub(super) fn delete(
     path: &Path,
     terminals: &[Uuid],
     approval: &[u8; 32],
+    script: Option<(&str, &Watch)>,
 ) -> Outcome {
     let mut begun = false;
     let result = force_delete::close(store, sessions, path, terminals).and_then(|_closed| {
-        let now = store.preview_force_removal(project, path)?;
+        let mut now = store.preview_force_removal(project, path)?;
         if now.digest() != *approval {
             return Err(io::Error::other(
                 "It was changed since it was confirmed. Review it again.",
             ));
+        }
+        if let Some((script, watch)) = script {
+            now = watch.run_forced(script, store, project, &now)?;
         }
         begun = true;
         store.force_remove_worktree(project, &now, || {
@@ -172,7 +223,7 @@ pub(super) fn delete(
     });
     let why = match result {
         Ok(unrecorded) => return Outcome::Deleted(unrecorded),
-        Err(e) => e.to_string(),
+        Err(e) => along::told(e),
     };
     match why.strip_prefix("Nothing was deleted: ") {
         Some(refused) => Outcome::Kept(refused.to_owned()),
@@ -210,7 +261,12 @@ impl Run {
             // As many steps as there are links, should they ever form a circle.
             up.take(parents.len()).count()
         });
-        Self { items }
+        let scripts = confirm.scripts.into_iter();
+        Self {
+            items,
+            scripts: scripts.filter_map(|(p, s)| Some((p, s.ok()?))).collect(),
+            ..Default::default()
+        }
     }
 
     /// The one that is being deleted.
@@ -228,7 +284,7 @@ impl Run {
             return None;
         };
         let ended = job.settle(std::time::Duration::MAX);
-        matches!(ended, Some(Ok(Outcome::Deleted(_)))).then(|| item.path.clone())
+        matches!(ended, Some(Ok((Outcome::Deleted(_), _)))).then(|| item.path.clone())
     }
 
     pub fn finished(&self) -> bool {
@@ -275,6 +331,11 @@ impl Desktop {
             let Some(result) = job.poll() else {
                 return false;
             };
+            let result = result.map(|(outcome, branch)| {
+                let kept = branch.map(|branch| (item.path.clone(), branch));
+                run.branches.extend(kept);
+                outcome
+            });
             let mut unrecorded = None;
             item.state = match result {
                 Ok(Outcome::Deleted(why)) => {
@@ -317,15 +378,38 @@ impl Desktop {
             let (project, path) = (item.project.clone(), item.path.clone());
             let (terminals, approval) = (item.terminals.clone(), plan.approval);
             let rescue = plan.rescue.take();
+            let script = run.scripts.iter().find(|(p, _)| p.path == project.path);
+            let agreed = Agreed {
+                script: script.and_then(|(_, s)| s.chosen()).map(Into::into),
+                branch: plan.branch.take(),
+                also: plan.also.get(),
+            };
+            run.watch = Watch::new(ctx);
+            let watch = run.watch.clone();
             let job = Job::start(ctx, move || {
-                Ok(delete(
-                    &store, &sessions, &project, &path, &terminals, &approval,
-                ))
+                let script = agreed.script.as_deref().map(|script| (script, &*watch));
+                let outcome = delete(
+                    &store, &sessions, &project, &path, &terminals, &approval, script,
+                );
+                let gone = matches!(outcome, Outcome::Deleted(_));
+                let branch = gone.then(|| agreed.branch(&store, &project)).flatten();
+                Ok((outcome, branch))
             });
             item.state = State::Deleting(job, rescue);
             break;
         }
         changed
+    }
+
+    /// Asks about a branch in the list that stayed.
+    pub(super) fn ask_about_branch(&mut self, path: PathBuf) {
+        if let Some(run) = &self.cleanup.run
+            && let Some(Branch::Kept(branch)) = run.branches.get(&path)
+            && let Some(item) = run.items.iter().find(|item| item.path == path)
+        {
+            let project = item.project.clone();
+            self.kept_branch = Some(KeptBranch::ask(project, branch.clone(), path));
+        }
     }
 
     /// Lets go of a deleted worktree without opening the workspace in front again, which may

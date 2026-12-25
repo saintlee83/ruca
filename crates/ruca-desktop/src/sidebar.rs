@@ -1,6 +1,7 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
 mod agents;
+mod along;
 mod card_drop;
 pub(crate) mod cleanup;
 pub(crate) mod display;
@@ -8,8 +9,9 @@ mod options;
 pub(crate) mod picked;
 mod sections;
 mod visibility;
+pub(crate) use along::KeptBranch;
 pub(crate) use card_drop::Placement;
-pub(crate) use deletion::Deletion;
+pub(crate) use deletion::{Deletion, Look};
 use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
@@ -131,8 +133,12 @@ pub(crate) enum Prompt {
     Notes(Box<crate::activity::Notes>),
     Details(Box<details::Details>),
     /// The removal as planned by the store. One that is not removable explains why, with a
-    /// forced deletion where that may override it.
-    Delete(Removal, Option<Box<force_delete::ForceDelete>>),
+    /// forced deletion where that may override it. Then what may go along.
+    Delete(
+        Removal,
+        Option<Box<force_delete::ForceDelete>>,
+        Box<along::Along>,
+    ),
     RemoveProject(Project),
     DeleteQuickCommand(crate::state::QuickCommand),
     /// A file or a folder to create in `directory` of `workspace`. A file for the plus menu
@@ -4211,24 +4217,27 @@ impl Desktop {
             _ => None,
         };
         let mut held = force_delete::Held::default();
-        let mut below = deletion::Below::default();
-        if let Some(Prompt::Delete(plan, force)) = &self.prompt {
+        let mut terminals_below = 0;
+        if let Some(Prompt::Delete(plan, force, along)) = &self.prompt {
             let path = plan.workspace.path.clone();
             held = self.held_in(&path);
-            below = self.below(plan);
+            let below = along.below.iter().map(|w| self.held_in(&w.workspace.path));
+            terminals_below = below.map(|held| held.terminals.len()).sum();
             // Only once the ordinary deletion is known to be refused, and by more than children.
             if force.is_none() && (!plan.removable_without_children || !held.unsaved.is_empty()) {
                 let opened = force_delete::ForceDelete::open(ctx, self, &path, &held);
-                if let Some(Prompt::Delete(_, force)) = &mut self.prompt {
+                if let Some(Prompt::Delete(_, force, _)) = &mut self.prompt {
                     *force = opened;
                 }
             }
-            if let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt
-                && let Some(error) = force.poll(ctx, &held)
+            if let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt
+                && let Some(ended) = force.poll(ctx, &held, along)
             {
                 self.prompt = None;
-                self.force_deleted(&path);
-                self.error = error;
+                match ended {
+                    Ok(gone) => self.force_deleted(ctx, &path, gone),
+                    Err(failed) => self.script_failed(ctx, path, failed),
+                }
                 return;
             }
         }
@@ -4238,7 +4247,7 @@ impl Desktop {
         let p = theme::palette(ctx);
         // While one is busy, its dialog waits for the end.
         let (force_offered, force_ready, busy) = match prompt {
-            Prompt::Delete(_, Some(force)) => (force.offered(), force.ready(), force.deleting()),
+            Prompt::Delete(_, Some(force), _) => (force.offered(), force.ready(), force.deleting()),
             Prompt::Details(draft) => (false, false, draft.saving),
             _ => (false, false, false),
         };
@@ -4297,20 +4306,29 @@ impl Desktop {
                         confirmed |= entered;
                         (Some(action), false)
                     }
-                    Prompt::Delete(plan, force) => {
+                    Prompt::Delete(plan, force, along) => {
                         let meta = self.metadata.get(&plan.workspace.path);
                         ui.heading(format!("Delete {}?", card_title(&plan.workspace, meta)));
                         ui.monospace(plan.workspace.path.display().to_string());
+                        along.show_back(ui);
                         if plan.removable && force.is_none() {
+                            let stay = match along.also() {
+                                Some(_) => "Its commits stay",
+                                None => "Its branch and commits stay",
+                            };
                             quiet(
                                 ui,
-                                "The checkout is removed from disk. Its branch and commits stay \
-                                 in the repository."
-                                    .into(),
+                                format!(
+                                    "The checkout is removed from disk. {stay} in the repository."
+                                ),
                             );
                             if !held.terminals.is_empty() {
                                 quiet(ui, deletion::stopped(held.terminals.len()));
                             }
+                            for line in deletion::logs(plan, &[]) {
+                                ui.colored_label(p.destructive, line);
+                            }
+                            along.show(ui);
                             (Some("Delete"), true)
                         } else {
                             if plan.dirty_or_ignored {
@@ -4325,12 +4343,19 @@ impl Desktop {
                             if plan.workspace.branch.is_none() {
                                 quiet(ui, "It is on no branch.".into());
                             }
+                            if plan.submodules {
+                                quiet(
+                                    ui,
+                                    "It holds submodules, and Git does not remove such a worktree."
+                                        .into(),
+                                );
+                            }
                             if !plan.children.is_empty() {
                                 quiet(
                                     ui,
                                     format!(
                                         "{} nested under it.",
-                                        plural(below.worktrees, "workspace is", "workspaces are")
+                                        plural(along.nested, "workspace is", "workspaces are")
                                     ),
                                 );
                             }
@@ -4353,7 +4378,12 @@ impl Desktop {
                                 if !held.terminals.is_empty() {
                                     quiet(ui, deletion::stopped(held.terminals.len()));
                                 }
-                                quiet(ui, below.go_too());
+                                quiet(ui, deletion::go_too(along, terminals_below));
+                                along.show_below(ui);
+                                for line in deletion::logs(plan, &along.below) {
+                                    ui.colored_label(p.destructive, line);
+                                }
+                                along.show(ui);
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
                                     if controls::destructive_button(ui, true, "Delete all").clicked() {
@@ -4368,7 +4398,7 @@ impl Desktop {
                             }
                             if let Some(force) = force {
                                 ui.separator();
-                                force.show(ui, &held);
+                                force.show(ui, &held, along);
                             }
                             (None, false)
                         }
@@ -4481,16 +4511,16 @@ impl Desktop {
             self.error = None;
             return;
         }
-        if forced && let Some(Prompt::Delete(_, Some(force))) = &mut self.prompt {
+        if forced && let Some(Prompt::Delete(_, Some(force), along)) = &mut self.prompt {
             self.error = None;
-            force.confirm(ctx, &held);
+            force.confirm(ctx, &held, along, &mut self.settings);
             return;
         }
         if let Some(delete_all) = lineage
-            && let Some(Prompt::Delete(plan, _)) = self.prompt.take()
+            && let Some(Prompt::Delete(plan, _, along)) = self.prompt.take()
         {
             let path = plan.workspace.path.clone();
-            if let Err(e) = self.delete_worktree(ctx, plan, Some(delete_all)) {
+            if let Err(e) = self.delete_worktree(ctx, plan, Some(delete_all), along) {
                 self.card_notices.insert(path, e.to_string());
             }
             return;
@@ -4507,9 +4537,9 @@ impl Desktop {
                 Ok(())
             }
             Some(Prompt::Details(draft)) => self.save_details(draft),
-            Some(Prompt::Delete(plan, _)) => {
+            Some(Prompt::Delete(plan, _, along)) => {
                 let path = plan.workspace.path.clone();
-                match self.delete_worktree(ctx, plan, None) {
+                match self.delete_worktree(ctx, plan, None, along) {
                     // A removal that failed once the dialog closed is told on its card, as Orca's.
                     Err(e) if self.prompt.is_none() => {
                         self.card_notices.insert(path, e.to_string());
@@ -4547,6 +4577,7 @@ impl Desktop {
                 let key = project.path.to_string_lossy();
                 self.settings.project_marks.remove(key.as_ref());
                 self.settings.setup_scripts.remove(key.as_ref());
+                self.settings.archive_scripts.remove(key.as_ref());
                 self.settings.local_setup.remove(key.as_ref());
                 self.settings.skip_setup.remove(key.as_ref());
                 self.settings.parallel_setup.remove(key.as_ref());

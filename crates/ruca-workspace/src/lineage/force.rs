@@ -6,6 +6,7 @@ use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs,
     hash::{Hash, Hasher},
@@ -39,6 +40,8 @@ pub struct ForcePlan {
     pub head: String,
     /// Commits that only this branch, or this detached HEAD, holds.
     pub only_here: u64,
+    /// Commits that only its own log still has. They go with it.
+    pub only_logged: u64,
     pub lost: Vec<Lost>,
     pub unfinished: Option<&'static str>,
     /// They stay, no longer nested under it.
@@ -66,6 +69,22 @@ impl ForcePlan {
         let mut sha = Sha(Sha256::new());
         self.hash(&mut sha);
         sha.0.finalize().into()
+    }
+
+    /// Whether nothing goes that is not in `shown`. Files may be gone since.
+    pub fn within(&self, shown: &Self) -> bool {
+        self.path == shown.path
+            && self.checkout == shown.checkout
+            && (&self.branch, &self.head) == (&shown.branch, &shown.head)
+            && self.only_here <= shown.only_here
+            && self.only_logged <= shown.only_logged
+            && self.unfinished == shown.unfinished
+            && self.children == shown.children
+            && self.index == shown.index
+            && self
+                .entries
+                .iter()
+                .all(|(path, stamp)| shown.entries.get(path) == Some(stamp))
     }
 }
 
@@ -307,6 +326,14 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
 }
 
+/// The submodules the index lists.
+pub(super) fn submodules(index: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
+    let rows = index.split(|b| *b == 0);
+    rows.filter(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 ")))
+        .filter_map(|row| row.splitn(2, |b| *b == b'\t').nth(1))
+        .map(String::from_utf8_lossy)
+}
+
 /// Files marked assume-unchanged or skip-worktree, in which Git reports no change.
 pub(super) fn hidden(path: &Path, index: &[u8]) -> Vec<String> {
     let mut files = vec![];
@@ -399,6 +426,7 @@ impl Store {
         Ok(ForcePlan {
             path: path.to_owned(),
             only_here: only_here(&p.path, &head, plan.workspace.branch.as_deref())?,
+            only_logged: branch::only_in_own_log(&p.path, path, &head)?,
             branch: plan.workspace.branch,
             head,
             lost: lost(path, &index)?,

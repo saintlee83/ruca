@@ -586,6 +586,8 @@ enum Worktree {
         worktree: PathBuf,
     },
     /// Remove a clean linked checkout with the exact reviewed HEAD, retaining its Git branch.
+    /// The project's archive script does not run. Refuses when commits are only in the
+    /// checkout's own log, which goes with it.
     Remove {
         #[arg(long)]
         worktree: PathBuf,
@@ -1742,13 +1744,24 @@ fn run(cli: Cli) -> io::Result<i32> {
             expect_head,
         }) => {
             let (p, w) = resolve_workspace(&store, &worktree)?;
-            let plan = store.remove_linked_worktree(&p, &w.path, &expect_head)?;
+            // Nobody was asked about commits that only its own log has.
+            let plan = store.remove_linked_worktree(&p, &w.path, &expect_head, 0)?;
             stop_sessions(&store, &w.path).map_err(|e| {
                 io::Error::other(format!(
                     "Removed {}, but its terminals and agents may still run: {e}",
                     w.path.display()
                 ))
             })?;
+            // It takes the user's agreement to the script as it is, which only the app asks for.
+            if !cli.json
+                && store
+                    .repo_hooks(&p, None)
+                    .is_ok_and(|hooks| hooks.archive.is_some())
+            {
+                eprintln!(
+                    "warning: the project's archive script did not run. The desktop app shows it and runs it on request before it deletes a workspace."
+                );
+            }
             print(cli.json, "removed", &plan.workspace, [w.path.display()])?;
         }
         Command::Worktree(Worktree::Activate { worktree }) => {
