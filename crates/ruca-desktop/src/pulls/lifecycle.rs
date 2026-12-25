@@ -184,6 +184,11 @@ impl Lifecycle {
                         | MergeState::ChecksPending
                 )
             });
+        let stacked = header.stacked();
+        if can_merge && stacked {
+            hint = "In a stack. Merge it on GitHub, together with any open pull requests below it.";
+        }
+        let can_merge = can_merge && !stacked;
         let hint = RichText::new(hint).size(12.0).color(p.muted_foreground);
         if narrow {
             ui.colored_label(color, label);
@@ -233,6 +238,7 @@ impl Lifecycle {
                             self.confirmed = Some((header.shown(), Change::DisableAutoMerge));
                         }
                     } else if let Some(method) = status.auto_methods.first()
+                        && !header.stacked()
                         && ui
                             .button("Enable auto-merge")
                             .on_hover_text(

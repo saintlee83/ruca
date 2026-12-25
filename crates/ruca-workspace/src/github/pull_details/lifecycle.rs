@@ -192,6 +192,11 @@ impl Shown {
                 "The pull request changed after you opened it, so nothing was sent. Review it as it is now.",
             ));
         }
+        if matches!(change, Change::EnableAutoMerge(_)) && now.stacked() {
+            return Err(invalid(
+                "This pull request is in a stack, for which GitHub has no auto-merge. Nothing was sent.",
+            ));
+        }
         if !now.item["node_id"].as_str().is_some_and(manage::node_id) {
             return Err(invalid(
                 "GitHub did not identify the pull request, so nothing was sent.",

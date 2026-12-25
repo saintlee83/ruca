@@ -1,3 +1,5 @@
+mod stack;
+
 use super::*;
 use crate::review::{PanelTarget, Review};
 use egui_kittest::{
@@ -77,9 +79,45 @@ struct GitHub {
     next: Option<OnCreate>,
     /// Runs before the next answer about a branch, the last read before a push.
     meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// Runs before the first answer about a branch to be stacked, which is published by then.
+    published: Option<Box<dyn FnOnce() + Send>>,
     /// Every request to create, and the pull requests that are open.
     sent: Vec<Value>,
     open: Vec<Value>,
+    /// Every request to stack, the numbers in the stack, and whether the next one is refused.
+    stacking: Vec<Value>,
+    stack: Vec<u64>,
+    refuse_stack: bool,
+}
+
+/// The commit of a branch of the bare repository, empty without one.
+fn tip(bare: &Path, branch: &str) -> String {
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(bare)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{branch}"))
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// An open pull request as `acme/app` describes it.
+fn pull(bare: &Path, number: u64, title: &Value, head: &str, base: &str) -> Value {
+    let repo = json!({"full_name": "acme/app", "id": 1});
+    json!({
+        "number": number, "title": title, "state": "open",
+        "html_url": format!("https://github.com/acme/app/pull/{number}"),
+        "head": {"ref": head, "sha": tip(bare, head), "repo": repo},
+        "base": {"ref": base, "sha": tip(bare, base), "repo": repo},
+    })
+}
+
+impl GitHub {
+    fn stack_record(&self) -> Value {
+        let pulls: Vec<_> = self.stack.iter().map(|n| json!({"number": n})).collect();
+        json!({"number": 3, "open": true, "pull_requests": pulls})
+    }
 }
 
 /// Answers for `acme/app` from the branches of the bare repository.
@@ -107,19 +145,25 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
             reader.read_exact(&mut body).unwrap();
             let target = first.split(' ').nth(1).unwrap();
             let mut github = shared.lock().unwrap();
-            let (status, reply) = if first.starts_with("POST") {
+            let (status, reply) = if first.starts_with("POST") && target.contains("/stacks") {
+                let asked: Value = serde_json::from_slice(&body).unwrap();
+                github.stacking.push(asked.clone());
+                if std::mem::take(&mut github.refuse_stack) {
+                    (500, json!({}))
+                } else {
+                    let added = asked["pull_requests"].as_array().unwrap().iter();
+                    github.stack.extend(added.filter_map(Value::as_u64));
+                    (201, github.stack_record())
+                }
+            } else if first.starts_with("POST") {
                 let asked: Value = serde_json::from_slice(&body).unwrap();
                 github.sent.push(asked.clone());
                 let next = github.next.take();
                 if matches!(next, Some(OnCreate::Refuse)) {
                     (422, json!({}))
                 } else {
-                    let repo = json!({"full_name": "acme/app"});
-                    let pull = json!({
-                        "number": 7, "title": asked["title"],
-                        "head": {"ref": asked["head"], "repo": repo},
-                        "base": {"ref": asked["base"], "repo": repo},
-                    });
+                    let name = |side: &str| asked[side].as_str().unwrap().to_owned();
+                    let pull = pull(&bare, 7, &asked["title"], &name("head"), &name("base"));
                     github.open.push(pull.clone());
                     if next.is_some() {
                         continue;
@@ -127,26 +171,39 @@ fn serve(bare: PathBuf) -> Arc<Mutex<GitHub>> {
                     (201, pull)
                 }
             } else if target.contains("/pulls?") {
-                (200, json!(github.open))
+                let mut open = github.open.clone();
+                if let Some((_, head)) = target.split_once("head=acme%3A") {
+                    let head = head.split('&').next().unwrap();
+                    open.retain(|pull| pull["head"]["ref"] == head);
+                }
+                (200, json!(open))
+            } else if let Some((_, number)) = target.split_once("/stacks?pull_request=") {
+                let held = github.stack.contains(&number.parse().unwrap());
+                (200, json!(held.then(|| github.stack_record()).as_slice()))
+            } else if let Some((_, branch)) = target.split_once("/branches/") {
+                if let Some(work) = github.published.take() {
+                    work();
+                }
+                (
+                    200,
+                    json!({"name": branch, "commit": {"sha": tip(&bare, branch)}}),
+                )
             } else if let Some((_, branch)) = target.split_once("/git/ref/") {
                 if let Some(work) = github.meanwhile.take() {
                     work();
                 }
-                let name = format!("refs/{branch}");
-                let out = Command::new("git")
-                    .arg("--git-dir")
-                    .arg(&bare)
-                    .args(["rev-parse", "--verify", "--quiet", &name])
-                    .output()
-                    .unwrap();
-                let sha = String::from_utf8(out.stdout).unwrap();
+                let sha = tip(&bare, branch.trim_start_matches("heads/"));
                 if sha.is_empty() {
                     (404, json!({}))
                 } else {
-                    (200, json!({"ref": name, "object": {"sha": sha.trim()}}))
+                    let name = format!("refs/{branch}");
+                    (200, json!({"ref": name, "object": {"sha": sha}}))
                 }
             } else {
-                (200, json!({"default_branch": "main"}))
+                (
+                    200,
+                    json!({"default_branch": "main", "id": 1, "full_name": "acme/app"}),
+                )
             };
             drop(github);
             let reply = reply.to_string();

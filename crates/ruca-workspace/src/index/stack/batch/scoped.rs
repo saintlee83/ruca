@@ -12,6 +12,9 @@ use std::io;
 
 pub struct Grant(pub(super) Forge);
 impl Grant {
+    pub(crate) fn github_com(api: github::ReviewStackApi) -> Self {
+        Self(Forge::Github(api))
+    }
     pub fn pin(store: &Store, project: &Project, origin: &str) -> io::Result<Self> {
         let scope = Self(Forge::Github(github::ReviewStackApi::pinned(
             store, project, origin,
@@ -203,10 +206,13 @@ impl Grant {
         }
     }
 
+    /// `chosen` is the parent the user saw. Another pull request found in its place is refused.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_child(
         &self,
         p: &Pair,
         id: RepoId,
+        chosen: Option<u64>,
         mut child: Layer,
         check: impl Fn() -> io::Result<()>,
         prepare: impl Fn(&mut Layer) -> io::Result<Option<&'static str>>,
@@ -249,6 +255,9 @@ impl Grant {
                 e["base"] = json!(p.base);
                 e
             })?;
+            if chosen.is_some_and(|number| number != parent.number) {
+                return Err(failure("stack_parent_unverified", "unknown"));
+            }
             let existing = self.lookup(p, id, false)?;
             let a = self.github();
             membership::registration(a, parent.number, existing.as_ref().map(|r| r.number))

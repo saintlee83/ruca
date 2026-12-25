@@ -1,11 +1,13 @@
 //! Create a pull request from Source Control. The branch is pushed first when GitHub does
 //! not have its commit, and one confirmation covers both steps.
+mod stack;
 mod write;
 
 use super::{Draft, Pulls, Read, Reply};
 use crate::{controls, job::Job};
 use eframe::egui;
 use ruca_workspace::github::push_create::{self, Fields, Plan, Repository, Start, Submitted};
+pub(super) use stack::Offer;
 use std::{io, path::Path};
 pub(super) use write::Writer;
 pub(crate) use write::Writing;
@@ -14,6 +16,8 @@ pub(super) struct Pushed {
     plan: Plan,
     /// The open pull request found for the branch instead of creating another.
     open: Option<u64>,
+    /// The pull request the last submission was to be stacked on, and that one's branch.
+    above: Option<(u64, String)>,
 }
 
 pub(super) type Submission = Job<Result<Submitted, push_create::Failed>>;
@@ -46,7 +50,12 @@ impl Pulls {
                     head: plan.branch.clone(),
                     base: plan.base.clone(),
                     title: plan.title.clone(),
-                    pushed: Some(Pushed { plan, open: None }),
+                    offer: Offer::beside(&plan.base),
+                    pushed: Some(Pushed {
+                        plan,
+                        open: None,
+                        above: None,
+                    }),
                     ..form
                 })))
             })),
@@ -93,10 +102,11 @@ impl Pulls {
     /// Carries out the confirmed form, or opens the pull request found instead. False for a
     /// form that does not push.
     pub(super) fn submit(&mut self, ctx: &egui::Context) -> bool {
-        let Some(draft) = &self.draft else {
+        let Some(draft) = &mut self.draft else {
             return false;
         };
-        let Some(pushed) = &draft.pushed else {
+        let above = draft.above();
+        let Some(pushed) = &mut draft.pushed else {
             return false;
         };
         if self.submission.is_some() {
@@ -112,12 +122,14 @@ impl Pulls {
         let (path, plan) = (self.path.clone(), pushed.plan.clone());
         let (title, base) = (draft.title.trim().to_owned(), draft.base.trim().to_owned());
         let (body, draft) = (draft.body.clone(), draft.draft);
+        pushed.above = above.map(|parent| (parent, base.clone()));
         self.submission = Some(Job::start(ctx, move || {
             let fields = Fields {
                 title: &title,
                 body: &body,
                 base: &base,
                 draft,
+                above,
             };
             Ok(push_create::submit(
                 &path,
@@ -127,6 +139,30 @@ impl Pulls {
             ))
         }));
         true
+    }
+
+    /// Tries once more to stack a pull request that was created without it.
+    pub(super) fn stack_again(&mut self, ctx: &egui::Context) {
+        let pushed = self.draft.as_ref().and_then(|draft| draft.pushed.as_ref());
+        let Some((pushed, number)) = pushed.and_then(|pushed| Some((pushed, pushed.open?))) else {
+            return;
+        };
+        let Some((parent, base)) = pushed.above.clone().filter(|_| !self.submitting()) else {
+            return;
+        };
+        self.error = None;
+        self.read = None;
+        let (path, plan) = (self.path.clone(), pushed.plan.clone());
+        self.submission = Some(Job::start(ctx, move || {
+            let repository = repository(&path)?;
+            Ok(push_create::stack_again(
+                &repository,
+                &plan,
+                &base,
+                parent,
+                number,
+            ))
+        }));
     }
 
     /// Takes the result of a submission, whether or not the form is on screen. True when
@@ -145,6 +181,12 @@ impl Pulls {
                 let repo = pushed.plan.repo.clone();
                 self.created(&repo, number, ctx);
                 return true;
+            }
+            Ok(Ok(Submitted::Unstacked(number, why))) => {
+                pushed.open = Some(number);
+                let stack = pushed.above.as_ref();
+                let stack = stack.map_or_else(String::new, |(n, _)| format!(" of #{n}"));
+                format!("PR #{number} is open, but it is not in the stack{stack}. {why}")
             }
             Ok(Ok(Submitted::Open(number))) => {
                 pushed.open = Some(number);
@@ -170,6 +212,7 @@ impl Pulls {
                         .pushed
                         .as_ref()
                         .map_or_else(String::new, |p| p.plan.branch.clone());
+                    draft.look(&self.path, ctx);
                 }
                 format!("{what} Nothing was sent. Check the details and confirm again.")
             }
@@ -187,9 +230,12 @@ impl Pulls {
 impl Draft {
     /// What confirming does, over the fields.
     pub(super) fn explain(&self) -> String {
-        let Some(Pushed { plan, .. }) = &self.pushed else {
+        let Some(Pushed { plan, open, .. }) = &self.pushed else {
             return format!("Offers {} as it is on GitHub: push it first.", self.head);
         };
+        if let Some(number) = open {
+            return format!("PR #{number} is open for {} in {}.", plan.branch, plan.repo);
+        }
         let mut text = if plan.push {
             format!(
                 "Pushes {} to origin, then creates a pull request in {}.",
@@ -201,6 +247,9 @@ impl Draft {
                 plan.repo, plan.branch
             )
         };
+        if let Some(parent) = self.above() {
+            text += &format!(" Then adds it to a GitHub stack above #{parent}.");
+        }
         if plan.dirty {
             text += " Uncommitted changes are not included.";
         }

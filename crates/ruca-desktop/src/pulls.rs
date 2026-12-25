@@ -13,6 +13,7 @@ mod people;
 mod replies;
 mod runs;
 mod sidebar;
+mod stack;
 
 use crate::controls::{self, RowFill};
 use crate::issues::{search::Search, table};
@@ -38,6 +39,7 @@ struct Draft {
     draft: bool,
     /// Set for a form that pushes the branch when GitHub does not have it.
     pushed: Option<create::Pushed>,
+    offer: create::Offer,
     writer: create::Writer,
 }
 
@@ -455,6 +457,7 @@ impl Pulls {
             let form = Draft::opening(&path, &base);
             Ok(Reply::Draft(Box::new(Draft {
                 head,
+                offer: create::Offer::beside(&base),
                 base,
                 title,
                 ..form
@@ -557,17 +560,21 @@ impl Pulls {
                             previous.on_return(*header)
                         }
                         other => {
+                            let (tab, stack) = other.map(|d| (d.tab, d.stack)).unwrap_or_default();
                             let tab = if self.open_checks.take() == Some(header.revision.number) {
                                 detail::Tab::Checks
                             } else {
-                                other.map(|d| d.tab).unwrap_or_default()
+                                tab
                             };
-                            detail::Detail::new(*header, tab)
+                            let mut detail = detail::Detail::new(*header, tab);
+                            detail.stack = stack.again();
+                            detail
                         }
                     });
                 }
                 Ok(Reply::Draft(mut draft)) => {
                     draft.draft = Writing::of(ctx).as_draft;
+                    draft.look(&self.path, ctx);
                     self.draft = Some(*draft);
                 }
                 Ok(Reply::Open(number)) => self.load(Read::Pull(number), ctx),
@@ -682,6 +689,11 @@ impl Pulls {
             if self.send_confirmed(ui.ctx()) {
                 return page;
             }
+            let chosen = self.detail.as_mut().and_then(|d| d.stack.chosen.take());
+            if let Some(number) = chosen {
+                self.load(Read::Pull(number), ui.ctx());
+                return page;
+            }
             if back {
                 if self.quiet {
                     self.pending = None;
@@ -705,6 +717,7 @@ impl Pulls {
         }
         if let Some(draft) = &mut self.draft {
             let mut create = false;
+            let mut stack = false;
             let mut cancel = false;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -732,6 +745,8 @@ impl Pulls {
                             };
                             field(ui, "Title", &mut draft.title);
                             field(ui, "Into branch", &mut draft.base);
+                            // It comes while one writes the description, which keeps its focus.
+                            ui.push_id("bases", |ui| draft.bases(ui));
                             let label = ui.add(
                                 egui::Label::new(egui::RichText::new("Description").size(13.0))
                                     .selectable(false),
@@ -746,12 +761,15 @@ impl Pulls {
                         });
                         ui.horizontal(|ui| {
                             create = draft.button(ui);
+                            stack = draft.stack_button(ui);
                             cancel = controls::ghost_button(ui, true, "Cancel").clicked();
                         });
                     });
                 });
             if create {
                 self.create(ui.ctx());
+            } else if stack {
+                self.stack_again(ui.ctx());
             } else if cancel {
                 self.draft = None;
                 self.error = None;

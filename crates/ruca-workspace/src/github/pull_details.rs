@@ -7,6 +7,7 @@ pub mod marks;
 mod merge;
 pub use merge::Reviewed;
 pub mod reply;
+pub mod stack;
 
 use super::{
     ApiPull, PullAction, PullRequest, access, checks, invalid, read_json, repository_url, request,
