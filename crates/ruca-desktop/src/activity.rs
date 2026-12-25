@@ -106,7 +106,17 @@ impl Desktop {
 
     /// How many threads hold something unread, for the bell's badge.
     pub(crate) fn unread_threads(&self) -> usize {
-        self.threads().iter().filter(|t| t.unread).count()
+        let terminals = self
+            .benches
+            .values()
+            .flat_map(|tabs| &tabs.list)
+            .filter_map(|tab| match tab {
+                Tab::Terminal(split) => Some(split.leaves()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|t| t.running_agent().is_some() && self.inbox.unread(t));
+        terminals.count() + self.unread_chats()
     }
 
     /// The Activity list, in the sidebar's place for the projects.
@@ -292,6 +302,13 @@ impl Desktop {
                         .inner;
                     if current && std::mem::take(&mut self.inbox.scroll) {
                         response.scroll_to_me(None);
+                    }
+                    // The keyboard and a screen reader also reach a row that is out of sight.
+                    let reached = response.has_focus()
+                        || response.clicked()
+                        || response.context_menu_opened();
+                    if !reached && !ui.is_rect_visible(rect) {
+                        continue;
                     }
                     let glyph = egui::Rect::from_center_size(
                         egui::pos2(rect.left() + 14.0, rect.top() + 13.0),

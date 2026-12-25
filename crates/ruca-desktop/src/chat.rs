@@ -1297,7 +1297,7 @@ impl Chat {
         let mut rewind_to = None;
         let can_rewind = self.can_rewind(active);
         let mut jump_to_reply = None;
-        let scroll_target = self.scroll_target;
+        let mut scroll_target = self.scroll_target;
         let mut queue_action = None;
         let field_id = self
             .composer_scope
@@ -2106,7 +2106,7 @@ impl Chat {
                                         .on_hover_text(body)
                                         .clicked()
                                     {
-                                        self.scroll_target = Some(t.number);
+                                        scroll_target = Some(t.number);
                                     }
                                 }
                             }
@@ -2124,9 +2124,9 @@ impl Chat {
                 // An explicit Find jump must win over following new output.
                 let finding = self.find.destination().is_some()
                     || self.replies.jumping()
-                    || self.subagents.leading();
-                let blocked =
-                    self.find.open || finding || self.updated.is_none() || scroll_target.is_some();
+                    || self.subagents.leading()
+                    || scroll_target.is_some();
+                let blocked = self.find.open || finding || self.updated.is_none();
                 let resuming = self.transcript.off_tail();
                 let ends =
                     |turns: &[Turn]| [turns.first(), turns.last()].map(|t| t.map(|t| t.number));
@@ -2210,6 +2210,14 @@ impl Chat {
                             for t in &self.turns {
                                 let top = ui.cursor().top();
                                 geometry.turn(t.number, top, origin);
+                                let edge = [last, new].map(|n| n == Some(t.number));
+                                if geometry.skip(ui, t, edge) {
+                                    continue;
+                                }
+                                let parent = &mut *ui;
+                                let mut drawn = parent
+                                    .new_child(egui::UiBuilder::new().id_salt(("turn", t.number)));
+                                let ui = &mut drawn;
                                 if scroll_target == Some(t.number) {
                                     ui.scroll_to_rect(
                                         egui::Rect::from_x_y_ranges(
@@ -2630,6 +2638,9 @@ impl Chat {
                                     transcript::divider(ui, "Context cleared");
                                 }
                                 self.bot_cards.after(ui, Some(t.number), &local_now);
+                                let rect = drawn.min_rect();
+                                parent.advance_cursor_after_rect(rect);
+                                geometry.measure(parent, t, edge, (top, rect.size()));
                             }
                             self.transcript.later(ui, &mut geometry);
                             if self.before.is_some() || self.transcript.off_tail() {

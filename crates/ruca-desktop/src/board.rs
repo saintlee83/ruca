@@ -299,6 +299,7 @@ impl Desktop {
                 let area = ui.available_rect_before_wrap();
                 let background =
                     ui.interact(area, ui.id().with("board-area"), Sense::CLICK | Sense::DRAG);
+                let all = controls::all_needed(ui.ctx());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let height = ui.available_height() - 12.0;
@@ -357,129 +358,169 @@ impl Desktop {
                                         );
                                     });
                                     ui.add_space(4.0);
-                                    for at in cards {
-                                        let item = &items[at];
-                                        let label =
-                                            format!("{}, {}", item.title, item.project.name);
-                                        let selected =
-                                            self.board_selected.contains(&item.workspace.path);
-                                        let branch = item.workspace.branch.as_deref().filter(|b| {
-                                            !self.settings.compact_cards
-                                                && !b.is_empty()
-                                                && *b != item.title
-                                        });
-                                        let name = names.then_some(item.project.name.as_str());
-                                        let second = name.is_some() || branch.is_some();
-                                        let (rect, card) = controls::row(
-                                            ui,
-                                            if second { 46.0 } else { 30.0 },
-                                            selected,
-                                            true,
-                                            fill,
-                                            &label,
-                                        );
-                                        let card = card.interact(Sense::click_and_drag());
-                                        card_rects.push((at, rect));
-                                        if !card.hovered() && !selected {
-                                            ui.painter().rect_filled(rect, 6, p.wash(0.05));
-                                        }
-                                        let left = rect.left() + 10.0;
-                                        let mut title_left = left;
-                                        let mut project_clicked = false;
-                                        if self.settings.card_project_icon {
-                                            let tile = egui::Rect::from_min_size(
-                                                pos2(left, rect.top() + 7.0),
-                                                vec2(16.0, 16.0),
-                                            );
-                                            project_clicked = project_badges::icon(
-                                                ui,
-                                                &card,
-                                                tile,
-                                                &item.project.name,
-                                                &marks[item.project_index],
-                                                self.settings.mark(&item.project.path),
-                                            );
-                                            title_left += 22.0;
-                                        }
-                                        let used = controls::text(
-                                            ui,
-                                            pos2(title_left, rect.top() + 15.0),
-                                            rect.right()
-                                                - title_left
-                                                - if item.pinned { 26.0 } else { 10.0 },
-                                            &item.title,
-                                            theme::sans(13.5),
-                                            p.foreground,
-                                        );
-                                        if item.pinned {
-                                            icons::paint(
-                                                ui.painter(),
-                                                egui::Rect::from_center_size(
-                                                    pos2(
-                                                        title_left + used + 10.0,
-                                                        rect.top() + 15.0,
-                                                    ),
-                                                    vec2(11.0, 11.0),
-                                                ),
-                                                Icon::Pin,
-                                                p.muted_foreground,
-                                            );
-                                        }
-                                        if second {
-                                            let metadata = egui::Rect::from_min_max(
-                                                pos2(left, rect.top() + 24.0),
-                                                pos2(rect.right() - 10.0, rect.top() + 40.0),
-                                            );
-                                            project_clicked |= project_badges::metadata(
-                                                ui, &card, metadata, name, branch,
-                                            );
-                                        }
-                                        if project_clicked {
-                                            edit_project = Some(at);
-                                        }
-                                        let carried: Vec<usize> = if selected {
-                                            (0..items.len())
-                                                .filter(|i| {
-                                                    self.board_selected
-                                                        .contains(&items[*i].workspace.path)
-                                                })
-                                                .collect()
-                                        } else {
-                                            vec![at]
-                                        };
-                                        card.dnd_set_drag_payload(carried.clone());
-                                        if card.clicked() && !project_clicked {
-                                            if command {
-                                                toggled = Some(item.workspace.path.clone());
-                                            } else {
-                                                opened = Some(at);
-                                            }
-                                        }
-                                        card.context_menu(|ui| {
-                                            self.preview_menu(ui, &item.workspace.path);
-                                            for target in columns(&items) {
-                                                if target == item.status {
+                                    // Orca's lanes scroll below their headers. A drag over the
+                                    // free space selects cards.
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("lane", &column))
+                                        .auto_shrink([false, true])
+                                        .scroll_source(egui::scroll_area::ScrollSource {
+                                            drag: false,
+                                            ..Default::default()
+                                        })
+                                        .show(ui, |ui| {
+                                            for at in cards {
+                                                let item = &items[at];
+                                                let label = format!(
+                                                    "{}, {}",
+                                                    item.title, item.project.name
+                                                );
+                                                let selected = self
+                                                    .board_selected
+                                                    .contains(&item.workspace.path);
+                                                let branch =
+                                                    item.workspace.branch.as_deref().filter(|b| {
+                                                        !self.settings.compact_cards
+                                                            && !b.is_empty()
+                                                            && *b != item.title
+                                                    });
+                                                let name =
+                                                    names.then_some(item.project.name.as_str());
+                                                let second = name.is_some() || branch.is_some();
+                                                let (rect, card) = controls::row(
+                                                    ui,
+                                                    if second { 46.0 } else { 30.0 },
+                                                    selected,
+                                                    true,
+                                                    fill,
+                                                    &label,
+                                                );
+                                                let card = card.interact(Sense::click_and_drag());
+                                                // A box over the board takes what shows, not what is
+                                                // scrolled behind a header.
+                                                if ui.is_rect_visible(rect) {
+                                                    let shown = rect.intersect(ui.clip_rect());
+                                                    card_rects.push((at, shown));
+                                                }
+                                                // The keyboard goes on from a card to its buttons, and a
+                                                // menu stays open.
+                                                let own = ["project-icon", "project-name"]
+                                                    .map(|part| Some(card.id.with(part)));
+                                                let reached = all
+                                                    || card.has_focus()
+                                                    || card.clicked()
+                                                    || own.contains(&ui.memory(|m| m.focused()))
+                                                    || card.context_menu_opened();
+                                                if !reached && !ui.is_rect_visible(rect) {
                                                     continue;
                                                 }
-                                                let name = target.as_deref().map_or_else(
-                                                    || "No status".to_owned(),
-                                                    status_label,
-                                                );
-                                                if ui.button(format!("Move to {name}")).clicked() {
-                                                    dropped = Some((
-                                                        carried.clone(),
-                                                        Drop::Status(target),
-                                                    ));
-                                                    ui.close();
+                                                if !card.hovered() && !selected {
+                                                    ui.painter().rect_filled(rect, 6, p.wash(0.05));
                                                 }
-                                            }
-                                            ui.separator();
-                                            if !item.pinned && ui.button("Pin").clicked() {
-                                                dropped = Some((carried.clone(), Drop::Pin));
-                                                ui.close();
+                                                let left = rect.left() + 10.0;
+                                                let mut title_left = left;
+                                                let mut project_clicked = false;
+                                                if self.settings.card_project_icon {
+                                                    let tile = egui::Rect::from_min_size(
+                                                        pos2(left, rect.top() + 7.0),
+                                                        vec2(16.0, 16.0),
+                                                    );
+                                                    project_clicked = project_badges::icon(
+                                                        ui,
+                                                        &card,
+                                                        tile,
+                                                        &item.project.name,
+                                                        &marks[item.project_index],
+                                                        self.settings.mark(&item.project.path),
+                                                    );
+                                                    title_left += 22.0;
+                                                }
+                                                let used = controls::text(
+                                                    ui,
+                                                    pos2(title_left, rect.top() + 15.0),
+                                                    rect.right()
+                                                        - title_left
+                                                        - if item.pinned { 26.0 } else { 10.0 },
+                                                    &item.title,
+                                                    theme::sans(13.5),
+                                                    p.foreground,
+                                                );
+                                                if item.pinned {
+                                                    icons::paint(
+                                                        ui.painter(),
+                                                        egui::Rect::from_center_size(
+                                                            pos2(
+                                                                title_left + used + 10.0,
+                                                                rect.top() + 15.0,
+                                                            ),
+                                                            vec2(11.0, 11.0),
+                                                        ),
+                                                        Icon::Pin,
+                                                        p.muted_foreground,
+                                                    );
+                                                }
+                                                if second {
+                                                    let metadata = egui::Rect::from_min_max(
+                                                        pos2(left, rect.top() + 24.0),
+                                                        pos2(
+                                                            rect.right() - 10.0,
+                                                            rect.top() + 40.0,
+                                                        ),
+                                                    );
+                                                    project_clicked |= project_badges::metadata(
+                                                        ui, &card, metadata, name, branch,
+                                                    );
+                                                }
+                                                if project_clicked {
+                                                    edit_project = Some(at);
+                                                }
+                                                let carried: Vec<usize> = if selected {
+                                                    (0..items.len())
+                                                        .filter(|i| {
+                                                            self.board_selected
+                                                                .contains(&items[*i].workspace.path)
+                                                        })
+                                                        .collect()
+                                                } else {
+                                                    vec![at]
+                                                };
+                                                card.dnd_set_drag_payload(carried.clone());
+                                                if card.clicked() && !project_clicked {
+                                                    if command {
+                                                        toggled = Some(item.workspace.path.clone());
+                                                    } else {
+                                                        opened = Some(at);
+                                                    }
+                                                }
+                                                card.context_menu(|ui| {
+                                                    self.preview_menu(ui, &item.workspace.path);
+                                                    for target in columns(&items) {
+                                                        if target == item.status {
+                                                            continue;
+                                                        }
+                                                        let name = target.as_deref().map_or_else(
+                                                            || "No status".to_owned(),
+                                                            status_label,
+                                                        );
+                                                        if ui
+                                                            .button(format!("Move to {name}"))
+                                                            .clicked()
+                                                        {
+                                                            dropped = Some((
+                                                                carried.clone(),
+                                                                Drop::Status(target),
+                                                            ));
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    ui.separator();
+                                                    if !item.pinned && ui.button("Pin").clicked() {
+                                                        dropped =
+                                                            Some((carried.clone(), Drop::Pin));
+                                                        ui.close();
+                                                    }
+                                                });
                                             }
                                         });
-                                    }
                                 });
                                 if let Some(cards) = landed {
                                     dropped =
@@ -573,6 +614,151 @@ mod tests {
         assert_eq!(parse_color("ff8000"), None);
         assert_eq!(parse_color("#fff"), None);
         assert_eq!(parse_color("#gg0000"), None);
+    }
+
+    fn cards(h: &mut egui_kittest::Harness<'_, Desktop>, root: &std::path::Path, count: usize) {
+        h.state_mut().sidebar_open = false;
+        h.state_mut().board_open = true;
+        let known = h.state().workspaces.len();
+        let made = (known..count).map(|n| Workspace {
+            path: root.join(format!("card-{n}")),
+            branch: Some(format!("card-{n}")),
+            head: None,
+            is_main: false,
+        });
+        h.state_mut().workspaces.extend(made);
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn cards_out_of_sight_are_not_laid_out() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let mut frames = vec![];
+        for count in [100, 400] {
+            cards(&mut h, root.path(), count);
+            // A screen reader reaches the buttons of every card.
+            assert_eq!(h.get_all_by_label("Project icon · project").count(), count);
+            let ctx = h.ctx.clone();
+            ctx.disable_accesskit();
+            for _ in 0..3 {
+                let input = h.input().clone();
+                let _ = ctx.run(input, |ctx| h.state_mut().show(ctx));
+            }
+            frames.push(ctx.fonts(|fonts| fonts.num_galleys_in_cache()));
+            ctx.enable_accesskit();
+        }
+        assert!(frames[1] < frames[0] + 10, "{frames:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_tab_key_goes_through_the_cards_out_of_sight() -> std::io::Result<()> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        cards(&mut h, root.path(), 60);
+        h.get_by_label("card-10, project").focus();
+        h.run_steps(2);
+        let end = h.get_by_label("card-50, project");
+        let above = h.get_by_label("card-49, project").rect();
+        let icon = h
+            .get_all_by_label("Project icon · project")
+            .find(|icon| above.contains(icon.rect().center()))
+            .unwrap();
+        let (end, icon) = (end.accesskit_node().id(), icon.accesskit_node().id());
+        let ctx = h.ctx.clone();
+        ctx.disable_accesskit();
+        let mut run = |event| {
+            let mut input = h.input().clone();
+            input.events = vec![event];
+            for _ in 0..3 {
+                let _ = ctx.run(input.clone(), |ctx| h.state_mut().show(ctx));
+                input.events.clear();
+            }
+            let focus = ctx.memory(|m| m.focused()).unwrap();
+            let rect = ctx.read_response(focus).unwrap().rect;
+            (egui::accesskit::NodeId(focus.value()), rect.center().y)
+        };
+        let tab = |modifiers| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // Each card and its project's icon.
+        for _ in 0..79 {
+            run(tab(egui::Modifiers::NONE));
+        }
+        let (focus, y) = run(tab(egui::Modifiers::NONE));
+        assert_eq!(focus, end);
+        assert!((0.0..800.0).contains(&y), "{y}");
+        // Back from a card that was scrolled away is the icon of the one above it.
+        run(egui::Event::PointerMoved(pos2(170.0, 400.0)));
+        for _ in 0..10 {
+            run(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 100_000.0),
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let (focus, y) = run(egui::Event::PointerMoved(pos2(170.0, 401.0)));
+        assert_eq!(focus, end);
+        assert!(y > 800.0, "{y}");
+        assert_eq!(run(tab(egui::Modifiers::SHIFT)).0, icon);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_column_scrolls_below_its_header() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        cards(&mut h, root.path(), 60);
+        let last = "card-59, project";
+        let header = h.get_by_label("No status  60").rect();
+        assert!(h.get_by_label(last).rect().top() > 800.0);
+        let over = header.center() + vec2(0.0, 200.0);
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -100_000.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        h.run_steps(4);
+        let shown = h.get_by_label(last).rect();
+        assert!(shown.top() > over.y && shown.bottom() < 800.0, "{shown:?}");
+        assert_eq!(h.get_by_label("No status  60").rect(), header);
+        let boxed = |h: &mut egui_kittest::Harness<'_, Desktop>, from: egui::Pos2, by| {
+            let to = from + by;
+            for (pos, pressed) in [
+                (from, Some(true)),
+                (from + by / 2.0, None),
+                (to, None),
+                (to, Some(false)),
+            ] {
+                let events = &mut h.input_mut().events;
+                events.push(egui::Event::PointerMoved(pos));
+                events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+                h.run_steps(1);
+            }
+            h.state().board_selected.len()
+        };
+        // A box over the header takes none of the cards that are now behind it.
+        assert_eq!(boxed(&mut h, header.center(), vec2(30.0, 6.0)), 0);
+        let beside = pos2(shown.left() - 4.0, over.y);
+        let taken = boxed(&mut h, beside, vec2(60.0, 80.0));
+        assert!((2..5).contains(&taken), "{taken}");
+        Ok(())
     }
 
     #[test]

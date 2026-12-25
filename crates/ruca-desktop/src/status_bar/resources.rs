@@ -431,6 +431,11 @@ impl Tree<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Desktop {
     pub(super) fn resource_inventory(&self) -> Vec<Pane> {
         if self.settings.status_hidden.iter().any(|s| s == "resources") {
@@ -439,6 +444,13 @@ impl Desktop {
         let mut seen = HashSet::new();
         let mut rows = vec![];
         for (workspace, tabs) in &self.benches {
+            // Finding the project goes through every workspace there is.
+            let mut panes = tabs.terminals().flat_map(|split| split.leaves());
+            if panes.all(|pane| pane.ended) {
+                continue;
+            }
+            #[cfg(test)]
+            SEARCHES.set(SEARCHES.get() + 1);
             let project = self.projects.iter().find(|project| {
                 project.path == *workspace
                     || if self.project.as_ref() == Some(*project) {

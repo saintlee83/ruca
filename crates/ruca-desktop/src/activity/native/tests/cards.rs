@@ -192,6 +192,22 @@ fn workspace_card_overflow_and_fold_keep_the_hidden_agent_state_and_do_not_hide_
     assert!(row_description(&h, "Second chat").is_none());
     assert_eq!(h.state().session_marks(&path), (true, true));
     assert_eq!(h.state().unread_threads(), 2);
+    // Its arc turns without asking for every frame of the display. A background read that ends
+    // just then asks for one more.
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let input = crate::egui::RawInput {
+            predicted_dt: 0.,
+            ..h.input().clone()
+        };
+        let ctx = h.ctx.clone();
+        let output = ctx.run(input, |ctx| h.state_mut().show(ctx));
+        let delay = output.viewport_output[&crate::egui::ViewportId::ROOT].repaint_delay;
+        if !delay.is_zero() {
+            break;
+        }
+        assert!(Instant::now() < until, "The window never rests.");
+    }
     card_row(&h, "First chat", true);
     h.run_steps(3);
     h.get_by_label("Continue in terminal");
