@@ -58,9 +58,10 @@ impl crate::Store {
         }
         Ok(p)
     }
+    /// `None` leaves a part as it is. `Some(None)` returns the cadence to the host's own setting.
     pub fn set_github_check_policy(
         &self,
-        cadence: Option<Cadence>,
+        cadence: Option<Option<Cadence>>,
         reuse: Option<u8>,
     ) -> io::Result<Policy> {
         if reuse.is_some_and(|s| s > 60) {
@@ -71,7 +72,7 @@ impl crate::Store {
         self.change_catalog(|c| {
             let p = c.github_check_policy.get_or_insert_with(Policy::default);
             if let Some(cadence) = cadence {
-                p.cadence = Some(cadence);
+                p.cadence = cadence;
             }
             if let Some(seconds) = reuse {
                 p.reuse_seconds = seconds;

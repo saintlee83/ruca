@@ -1066,6 +1066,7 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
+    saving_projects: Vec<settings::project::Saving>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1134,10 +1135,10 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
-    /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
-    git_present: Option<bool>,
-    /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
-    gh_present: Option<bool>,
+    /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
+    tools_run: Option<[bool; 2]>,
+    trying_tools: Option<job::Job<[bool; 2]>>,
+    git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
     jump_to_top: bool,
@@ -1149,7 +1150,6 @@ struct Desktop {
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
-    git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
     /// The query in the Agents panel. Results belong to the active list request.
@@ -1187,6 +1187,7 @@ struct Desktop {
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
+    formatting: Vec<format::Formatting>,
     creation_error: Option<String>,
     creation_lookup: creation::Lookup,
     waiting_setups: Vec<creation::Waiting>,
@@ -1368,6 +1369,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             unsaved_projects: vec![],
+            saving_projects: vec![],
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -1415,8 +1417,8 @@ impl Desktop {
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),
-            git_present: None,
-            gh_present: None,
+            tools_run: None,
+            trying_tools: None,
             gh_warning_dismissed: false,
             jump_to_top: false,
             revealed_at: None,
@@ -1444,6 +1446,7 @@ impl Desktop {
             dispatching: None,
             dispatched_at: None,
             creation: None,
+            formatting: Vec::new(),
             creation_error: None,
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
@@ -3654,6 +3657,7 @@ impl Desktop {
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);
+        self.poll_formatting(std::time::Duration::ZERO);
         self.local_base.poll(
             ctx,
             &mut self.settings.refresh_local_base,
@@ -3870,8 +3874,9 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.leave_project_page();
+        self.finish_project_saves();
         self.finish_look_focus();
+        self.poll_formatting(format::LIMIT);
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
@@ -3961,6 +3966,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the window never showed {label:?}");
+    }
+
+    /// A project's settings are saved off the UI thread.
+    pub(super) fn project_saved(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        harness.run_steps(3);
+        while !harness.state().saving_projects.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(3);
+        }
     }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.
@@ -6203,7 +6219,7 @@ mod tests {
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{include:?}");
             let chosen = harness.state().store.formatter(&project.path)?;
             assert_eq!(chosen.is_some(), accepted);
@@ -6211,13 +6227,27 @@ mod tests {
         assert_eq!(harness.state().error, None);
         harness.state_mut().page = Page::Workbench;
 
-        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+        let save = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
             harness.state_mut().next = Some(Navigation::File(file.into()));
             harness.run_steps(3);
             let explorer = harness.state_mut().explorer.as_mut().unwrap();
             let doc = &mut explorer.documents[explorer.active];
             doc.text.push_str(" and more");
-            harness.state_mut().save_file()
+            let ctx = harness.ctx.clone();
+            harness.state_mut().save_file(&ctx)
+        };
+        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+            let saved = save(harness, file);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while !harness.state().formatting.is_empty() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the formatter never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                harness.run_steps(1);
+            }
+            saved
         };
         let read = |file: &str| std::fs::read_to_string(folder.join(file));
         // A file the program is for is saved as the program leaves it, another as typed.
@@ -6238,9 +6268,19 @@ mod tests {
         assert!(edit(&mut harness, "notes"));
         assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more");
         let said = harness.state_mut().error.take().unwrap_or_default();
-        assert!(said.starts_with("Saved without formatting: "), "{said}");
+        assert!(
+            said.starts_with("Saved notes without formatting: "),
+            "{said}"
+        );
         let chosen = harness.state().store.formatter(&project.path)?.unwrap();
         assert!(sidebar::FormatterFields::of(chosen).changed);
+
+        // One saved just before the window closes is formatted still.
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+        assert!(save(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more and more");
+        eframe::App::on_exit(harness.state_mut(), None);
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE AND MORE AND MORE");
         Ok(())
     }
 
@@ -8552,7 +8592,7 @@ mod tests {
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
         // Orca's shared paths are kept as each is added, and a path out of the checkout refused.
@@ -9400,7 +9440,7 @@ mod tests {
         assert!(app.has_edits());
         assert!(app.next.is_some());
         assert_eq!(std::fs::read_to_string(folder.join("notes"))?, "local-only");
-        assert!(app.save_file());
+        assert!(app.save_file(&ctx));
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));
         assert_eq!(
             std::fs::read_to_string(folder.join("notes"))?,
@@ -10108,7 +10148,7 @@ mod tests {
         let doc = &mut explorer.documents[explorer.active];
         assert!(doc.read_only && doc.text.starts_with("head"));
         doc.text.push_str(" more");
-        assert!(!app.save_file());
+        assert!(!app.save_file(&egui::Context::default()));
         assert_eq!(std::fs::read(folder.join("blob.bin"))?, b"head\0tail");
         Ok(())
     }

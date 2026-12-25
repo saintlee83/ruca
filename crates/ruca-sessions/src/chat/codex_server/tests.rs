@@ -26,7 +26,9 @@ fn its_items_become_the_steps_that_exec_would_give() {
     );
     tell(
         "item.completed",
-        json!({"type":"mcpToolCall","id":"m","status":"completed","tool":"findUser"}),
+        json!({"type":"mcpToolCall","id":"m","status":"completed","tool":"findUser",
+            "result":{"content":[{"type":"image","data":"QQ==","mimeType":"image/png"}],
+                "structuredContent":null}}),
     );
     tell(
         "item.completed",
@@ -47,6 +49,7 @@ fn its_items_become_the_steps_that_exec_would_give() {
         ]
     );
     assert_eq!(kept[0].agent.as_ref().unwrap().state, State::Completed);
+    assert_eq!(kept[3].gave, ["QQ=="]);
     assert_eq!(kept[1].detail.as_deref(), Some("One\nTwo"));
     assert!(item(&json!({"type":"userMessage","id":"u"})).is_none());
 

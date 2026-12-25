@@ -2762,17 +2762,29 @@ impl Review {
                     // patch while a range note is being written. Preserve its
                     // composer only if the owner and all bytes still match.
                     let mut view = match previous {
-                        Some(old)
+                        Some(mut old)
                             if !old.truncated
                                 && !data.truncated
                                 && old.view.matches_patch(&data.text) =>
                         {
+                            old.view.reread_pictures();
                             old.view
                         }
                         previous => {
                             let mut view = DiffView::new(data.text.clone());
-                            if let Some(old) = previous {
+                            view.compare_pictures(
+                                worktree,
+                                &match (self.view, &self.diff.revision) {
+                                    (ChangeView::Staged, _) => file::Source::Staged,
+                                    (_, Some(revision)) if self.committed_only => {
+                                        file::Source::Committed(revision.clone())
+                                    }
+                                    _ => file::Source::Unstaged,
+                                },
+                            );
+                            if let Some(mut old) = previous {
                                 view.restore_sections(&old.view, old.truncated, data.truncated);
+                                view.keep_pictures(&mut old.view);
                             } else if let Some(old) = left
                                 .filter(DiffView::noting)
                                 .or_else(|| self.noted.remove(worktree))
@@ -3406,3 +3418,6 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
+
+#[cfg(test)]
+mod picture_tests;

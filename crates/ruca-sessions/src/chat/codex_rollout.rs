@@ -1,5 +1,6 @@
 //! What `codex exec --json` leaves out and Codex's own session file has: how full the context
-//! window is after each response, and when the conversation was compacted.
+//! window is after each response, when the conversation was compacted, and the pictures the agent
+//! made and opened.
 //!
 //! Codex appends to `sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl` in its home, by the local
 //! day the thread began. It is only read, from where the turn began, and a file that cannot be
@@ -16,10 +17,11 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
+use url::Url;
 use uuid::Uuid;
 
-/// A longer record is passed over: what is read here is short.
-const RECORD_LIMIT: usize = 1024 * 1024;
+/// A longer record is passed over. A picture the agent made is in one record.
+const RECORD_LIMIT: usize = super::codex_server::FRAME_LIMIT;
 
 pub(super) struct Rollout {
     home: Option<PathBuf>,
@@ -136,7 +138,7 @@ impl Rollout {
                 Some("item_completed") if told["item"]["type"] == "ContextCompaction" => {
                     changed |= self.compacted(kept);
                 }
-                _ => {}
+                _ => changed |= pictured(told, kept),
             }
         }
         changed
@@ -193,6 +195,39 @@ impl Rollout {
             }
         }
     }
+}
+
+/// Keeps a picture the agent made or opened, unless the turn's own events told of it.
+fn pictured(told: &Value, kept: &mut Vec<Step>) -> bool {
+    let item = &told["item"];
+    let item = match told["type"].as_str() {
+        Some("item_completed") if item["kind"] == "image_gen.generation" => {
+            json!({"type":"image_generation","id":item["id"],"status":item["status"],
+                "failure":item["failure"],"result":item["result"],"saved_path":item["savedPath"]})
+        }
+        Some("item_completed") if item["type"] == "ImageView" => {
+            let path = item["path"].as_str().unwrap_or("");
+            let file = Url::parse(path)
+                .ok()
+                .and_then(|url| url.to_file_path().ok());
+            let path = file.as_deref().and_then(Path::to_str).unwrap_or(path);
+            json!({"type":"image_view","id":item["id"],"path":path})
+        }
+        // The word for it in an older history, which does not tell of one that was opened.
+        Some("image_generation_end") => {
+            json!({"type":"image_generation","id":told["call_id"],"status":told["status"],
+                "failure":told["failure"],"result":told["result"],"saved_path":told["saved_path"]})
+        }
+        _ => return false,
+    };
+    if kept
+        .iter()
+        .any(|step| step.id.is_some() && step.id.as_deref() == item["id"].as_str())
+    {
+        return false;
+    }
+    let event = json!({"type":"item.completed","item":item});
+    steps::observe(kept, Provider::Codex, &event, crate::now())
 }
 
 #[cfg(test)]
