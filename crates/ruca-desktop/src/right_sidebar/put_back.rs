@@ -1,7 +1,7 @@
 //! Undo for what the explorer moved to the trash: the same item goes back to its old place,
 //! never over what is there now and never another item of that name.
 use super::*;
-use crate::job::Job;
+use crate::{explorer::copy, job::Job};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use std::sync::Arc;
@@ -80,6 +80,8 @@ type Failed = Vec<(Trashed, io::Error)>;
 
 pub(crate) struct Pending {
     workspace: PathBuf,
+    /// The folder that was at the workspace's path.
+    root: copy::Identity,
     job: Job<Failed>,
 }
 
@@ -88,10 +90,12 @@ impl Desktop {
         &mut self,
         ctx: &egui::Context,
         workspace: PathBuf,
+        made_in: copy::Identity,
         items: Vec<Trashed>,
     ) {
+        let later = |items| (made_in, Undo::Trashed(items));
         if self.putting_back.is_some() {
-            self.tree_undo = Some((workspace, Undo::Trashed(items)));
+            self.tree_undo.insert(workspace, later(items));
             return;
         }
         // Not kept with the items, which outlive the explorer.
@@ -99,7 +103,7 @@ impl Desktop {
             Some(Ok(root)) => root,
             Some(Err(e)) => {
                 self.error = Some(e.to_string());
-                self.tree_undo = Some((workspace, Undo::Trashed(items)));
+                self.tree_undo.insert(workspace, later(items));
                 return;
             }
             None => return,
@@ -115,7 +119,7 @@ impl Desktop {
                 "Could not put back {}: an open file has that name now. Close it and undo again.",
                 item.path.display()
             ));
-            self.tree_undo = Some((workspace, Undo::Trashed(items)));
+            self.tree_undo.insert(workspace, later(items));
             return;
         }
         let job = Job::start(ctx, move || {
@@ -126,23 +130,28 @@ impl Desktop {
                 .filter_map(|item| item.restore(&root).err().map(|e| (item, e)))
                 .collect())
         });
-        self.putting_back = Some(Pending { workspace, job });
+        self.putting_back = Some(Pending {
+            workspace,
+            root: made_in,
+            job,
+        });
     }
 
     pub(crate) fn finish_put_back(&mut self) {
         let Some(result) = self.putting_back.as_ref().and_then(|p| p.job.poll()) else {
             return;
         };
-        let Some(Pending { workspace, .. }) = self.putting_back.take() else {
+        let Some(Pending {
+            workspace, root, ..
+        }) = self.putting_back.take()
+        else {
             return;
         };
         if self.workspace.as_ref() == Some(&workspace) {
             self.review.invalidate();
             self.invalidate_explorer_search();
-            if let Some(explorer) = &mut self.explorer
-                && let Err(e) = explorer.refresh()
-            {
-                self.error = Some(e.to_string());
+            if let Some(explorer) = &mut self.explorer {
+                explorer.refresh_by_hand();
             }
         }
         match result {
@@ -157,9 +166,10 @@ impl Desktop {
                 self.error = Some(text);
                 // Once the name is free, Command-Z can try those still in the trash again.
                 failed.retain(|(_, e)| e.kind() != io::ErrorKind::NotFound);
-                if self.tree_undo.is_none() && !failed.is_empty() {
+                if !failed.is_empty() {
                     let items = failed.into_iter().rev().map(|(item, _)| item).collect();
-                    self.tree_undo = Some((workspace, Undo::Trashed(items)));
+                    let undo = self.tree_undo.entry(workspace);
+                    undo.or_insert((root, Undo::Trashed(items)));
                 }
             }
             Err(e) => self.error = Some(e.to_string()),

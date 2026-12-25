@@ -15,11 +15,11 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Identity(u64, u64, Option<SystemTime>);
+pub(crate) struct Identity(u64, u64, Option<SystemTime>);
 
 impl Identity {
     // All metadata used for identity comes from opened handles, including on Windows.
-    fn of(meta: &Metadata) -> Self {
+    pub(super) fn of(meta: &Metadata) -> Self {
         Self(meta.dev(), meta.ino(), meta.created().ok())
     }
 }

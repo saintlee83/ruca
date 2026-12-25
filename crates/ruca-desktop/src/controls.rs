@@ -688,7 +688,7 @@ pub fn keyed_row(ui: &mut Ui, id: Id, height: f32, fill: RowFill, label: &str) -
     (rect, row_at(ui, id, rect, [false, true], fill, label))
 }
 
-fn row_at(
+pub(crate) fn row_at(
     ui: &Ui,
     id: Id,
     rect: Rect,

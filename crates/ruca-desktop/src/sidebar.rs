@@ -4683,6 +4683,7 @@ impl Desktop {
         // A read that began before still has it.
         self.rows_stale |= self.rows_job.is_some();
         self.search.forget(path);
+        self.tree_undo.remove(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {

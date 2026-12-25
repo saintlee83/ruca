@@ -188,7 +188,7 @@ impl Desktop {
         let here = self.workspace.as_ref() == Some(&file.workspace);
         let open = self.explorer.as_mut().filter(|_| here).and_then(|e| {
             let doc = e.documents.iter_mut().find(|doc| doc.path == file.path)?;
-            Some((&e.root, doc))
+            Some((&*e.root, doc))
         });
         let mut closed;
         let (root, doc) = match open {

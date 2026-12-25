@@ -202,8 +202,9 @@ fn explorer_move_uses_the_snapshot_and_never_moves_a_selected_child_twice() -> i
     fs::create_dir(workspace.join("nested"))?;
     fs::write(workspace.join("nested/item"), "inside")?;
     let explorer = h.state_mut().explorer.as_mut().unwrap();
-    explorer.refresh()?;
+    explorer.refresh();
     explorer.reveal(Path::new("nested/item"));
+    explorer.settle()?;
     h.run_steps(4);
     select(&mut h, "item");
     select(&mut h, "nested");
@@ -404,7 +405,9 @@ fn file_drop_targets_the_inactive_groups_exact_leaf_without_typing_enter() -> io
     #[cfg(windows)]
     let name = "한글 name's file.txt";
     fs::write(path.join(name), "body")?;
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.refresh();
+    explorer.settle()?;
     let (a, first) = Queue::attach(h.state(), &path, false)?;
     let (b, other) = Queue::attach(h.state(), &path, true)?;
     let split = Split::Branch {
@@ -550,8 +553,9 @@ fn editor_ignores_directories_but_opens_their_explicitly_selected_files() -> io:
     let (mut h, workspace) = fixture(temp.path(), false)?;
     fs::write(workspace.join("target/child.md"), "# Child")?;
     let explorer = h.state_mut().explorer.as_mut().unwrap();
-    explorer.refresh()?;
+    explorer.refresh();
     explorer.reveal(Path::new("target/child.md"));
+    explorer.settle()?;
     h.run_steps(4);
     select(&mut h, "target");
     select(&mut h, "child.md");
@@ -656,7 +660,9 @@ fn markdown_drop_gives_find_to_the_rendered_preview() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, path) = fixture(root.path(), false)?;
     fs::write(path.join("preview.md"), "# New heading")?;
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.refresh();
+    explorer.settle()?;
     h.state_mut().settings.markdown_view = "preview".into();
     h.run_steps(4);
     let to = editor(&h, "right.md");
@@ -676,8 +682,9 @@ fn explorer_background_and_undo_use_the_literal_source_folder() -> io::Result<()
     fs::create_dir(path.join(" files"))?;
     fs::write(path.join(" files/child.txt"), "preserve")?;
     let explorer = h.state_mut().explorer.as_mut().unwrap();
-    explorer.refresh()?;
+    explorer.refresh();
     explorer.reveal(Path::new(" files/child.txt"));
+    explorer.settle()?;
     h.run_steps(4);
     let to = row(&h, "Explorer background");
     drop_to(&mut h, "child.txt", to);
@@ -746,7 +753,9 @@ fn drop_review_show_beside_defers_group_creation_through_failure_cancel_and_retr
     let root = tempfile::tempdir()?;
     let (mut h, path) = beside_fixture(root.path())?;
     fs::write(path.join("broken.bin"), b"binary\0data")?;
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.refresh();
+    explorer.settle()?;
     h.run_steps(4);
     let to = editor(&h, "right.md");
     let unchanged = |h: &Panel| {
@@ -832,8 +841,9 @@ fn drop_review_composer_keeps_explicit_children_even_when_their_folder_is_select
     let (mut h, path) = fixture(temp.path(), false)?;
     fs::write(path.join("target/child.md"), "# Child")?;
     let explorer = h.state_mut().explorer.as_mut().unwrap();
-    explorer.refresh()?;
+    explorer.refresh();
     explorer.reveal(Path::new("target/child.md"));
+    explorer.settle()?;
     let (draft, input, to) = background_draft(&mut h, &path);
     select(&mut h, "target");
     select(&mut h, "child.md");
