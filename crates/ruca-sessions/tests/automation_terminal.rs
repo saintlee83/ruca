@@ -698,9 +698,18 @@ impl Drop for Stuck {
 
 #[test]
 fn a_run_that_waits_for_room_gives_up_when_its_scheduler_is_closed() -> io::Result<()> {
+    gives_up_when_closed(terminal())
+}
+
+#[test]
+fn a_run_in_a_chat_gives_up_for_room_like_one_in_a_terminal() -> io::Result<()> {
+    gives_up_when_closed(Options::default())
+}
+
+fn gives_up_when_closed(options: Options) -> io::Result<()> {
     let f = fixture()?;
-    let job = f.save(Provider::Claude, terminal())?;
-    let left = f.finished(&job);
+    let left = f.finished(&f.save(Provider::Claude, terminal())?);
+    let job = f.save(Provider::Claude, options)?;
     f.store.capacity(Some(Some(1)))?;
     let worker = fs::read_to_string(f.root.join(format!("worker-{left}")))?;
     let stuck = Stuck(worker.trim().parse().unwrap());

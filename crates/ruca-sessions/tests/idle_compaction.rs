@@ -7,7 +7,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     process::Command,
-    sync::Barrier,
+    sync::{Barrier, atomic::Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -99,6 +99,9 @@ fn exercise() -> io::Result<()> {
     asked(55);
     stays("closed", &none, &HashSet::new())?;
     stays("archived", &archived, &open)?;
+    store.closing().store(true, Ordering::Relaxed);
+    stays("Ruca closes", &none, &open)?;
+    store.closing().store(false, Ordering::Relaxed);
     let queued = chats.queue_add(id, "newer".into())?;
     stays("a message waits", &none, &open)?;
     chats.queue_edit(id, queued.id, queued.revision, None)?;

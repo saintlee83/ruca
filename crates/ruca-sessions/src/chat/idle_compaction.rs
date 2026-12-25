@@ -78,6 +78,9 @@ impl Chats {
             })
             .map_err(db_err)?;
         for chat in due {
+            if self.store.is_closing() {
+                break;
+            }
             let chat = chat.parse().map_err(io::Error::other)?;
             if open.contains(&chat) {
                 // A turn that could not start says so in its chat; the others still have theirs.

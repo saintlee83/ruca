@@ -66,6 +66,16 @@ const WORKER: &str = "__orca_session_worker_v1";
 const INPUT_LIMIT: usize = 1024 * 1024;
 const JOURNAL_LIMIT: usize = 4 * 1024 * 1024;
 const START_WAIT: Duration = Duration::from_secs(12);
+const CLOSED: &str =
+    "Ruca closed while this waited for room under the terminal limit. Run it again.";
+/// The state of a run or chat turn whose session could not start.
+fn not_started(e: &io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::Interrupted {
+        "interrupted"
+    } else {
+        "failed"
+    }
+}
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
 }
@@ -378,9 +388,9 @@ impl Store {
             closing: Default::default(),
         })
     }
-    /// To set when this process is about to end, for this store and its copies: no further
-    /// automation starts, and one that waits for room under the terminal limit gives up. Ending
-    /// it there would look like a crash and pause every automation.
+    /// To set when this process is about to end, for this store and its copies: nothing further
+    /// starts by itself, and what waits for room under the terminal limit gives up. Ending it
+    /// there would look like a crash and pause every automation.
     pub fn closing(&self) -> Arc<AtomicBool> {
         self.closing.clone()
     }
@@ -544,7 +554,8 @@ impl Store {
     }
 
     /// Where the terminal limit is reached, first ends what finished runs of automations left open.
-    /// Another start can take that room, so it goes on while there is more to make.
+    /// Another start can take that room, so it goes on while there is more to make. A start that
+    /// Ruca closing cuts short is `Interrupted`.
     fn start_as(
         &self,
         id: Uuid,
@@ -557,6 +568,9 @@ impl Store {
         loop {
             match self.start_once(id, cwd, argv, worker_exe, purpose, launch) {
                 Err(e) if capacity::full(&e) && self.make_room().unwrap_or(false) => {}
+                Err(e) if capacity::full(&e) && self.is_closing() => {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, CLOSED));
+                }
                 done => return done,
             }
         }
