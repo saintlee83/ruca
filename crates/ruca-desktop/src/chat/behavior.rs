@@ -92,7 +92,7 @@ impl Default for Behavior {
 pub(crate) fn matches(setting: &str, wanted: &str) -> bool {
     let aliases = match setting {
         PERMISSION => "new chats only permission mode ask for approval accept edits full access",
-        QUEUE => "queue steer",
+        QUEUE => "queue steer interrupt",
         SCROLL => "position follow the reply",
         MARK_NEW => "unread",
         LINK_PREVIEWS => "unfurl hover card github",
@@ -135,7 +135,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, behavior: &mut Behavior) {
         (
             &mut behavior.queue_follow_ups,
             QUEUE,
-            "Hold messages and images until the turn ends. Cmd/Ctrl+Enter reverses this for one message. With an empty box, it sends the first queued message now. Only Claude and Codex take messages while they work.",
+            "Hold messages and images until the turn ends. Cmd/Ctrl+Enter reverses this for one message. With an empty box, it sends the first queued message now. Only Claude and Codex take messages while they work. With Gemini, OpenCode and Copilot, Cmd/Ctrl+Enter stops the agent and sends your message next.",
         ),
         (
             &mut behavior.scroll_on_send,
