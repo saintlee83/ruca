@@ -3,11 +3,18 @@
 //!
 //! It is made as if the chat had been taken back to just after that reply, so its first turn
 //! forks the agent's session as after a rewind. The old chat and its session are only read.
+//!
+//! Orca's side chat, `/btw`, is such a chat too, with the question for it in its queue.
 use super::{
     Chats, Point, Provider, Uuid, accounts, check_session, codex, db_err, inbox, invalid, params,
 };
 use crate::chat::{
-    attachments, files::DIRECTORY, idle_compaction::COMMAND, now, outputs, steps::COMPACTING,
+    attachments,
+    files::DIRECTORY,
+    idle_compaction::COMMAND,
+    now, outputs, plans,
+    queued::{self, BatchItem, Queued},
+    steps::COMPACTING,
     titles,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
@@ -196,6 +203,20 @@ impl Chats {
 
     /// Makes a chat that goes on from the end of `turn`, all of it or nothing. No agent starts.
     pub fn fork(&self, chat: Uuid, turn: u64) -> io::Result<Uuid> {
+        self.fork_asking(chat, turn, None).map(|(id, _)| id)
+    }
+
+    /// The same with the new chat's first message in its queue, for the caller to send: no window
+    /// that closes in between can lose the question or leave a chat without it.
+    pub fn fork_asking(
+        &self,
+        chat: Uuid,
+        turn: u64,
+        question: Option<String>,
+    ) -> io::Result<(Uuid, Option<BatchItem>)> {
+        if let Some(question) = &question {
+            queued::validate(question)?;
+        }
         self.reconcile(chat)?;
         if self.info(chat)?.provider == Provider::Codex && self.rewinds(chat)? {
             self.find_codex_reply(chat, turn)?;
@@ -212,17 +233,55 @@ impl Chats {
         let (turns, attached) = self.turns_to_copy(chat, id, turn)?;
         let made = self
             .copy_bytes(&attached)
-            .and_then(|()| self.make_fork(chat, turn, &from, &end, turns, &attached));
+            .and_then(|()| self.make_fork((chat, turn), &from, &end, turns, &attached, question));
         if made.is_err() {
             for own in attached.used.values().filter_map(|own| own.parse().ok()) {
                 let _ = self.abort_attachment(id, own);
             }
         }
-        for file in made? {
+        let (files, question) = made?;
+        for file in files {
             // The user finds it where the message says. The agent has its own place for it.
             let _ = self.lay_file(id, file);
         }
-        Ok(id)
+        Ok((id, question))
+    }
+
+    /// The reply a side question goes on from, the newest that is finished, or why there is none.
+    pub fn newest_reply(&self, chat: Uuid) -> io::Result<Result<u64, &'static str>> {
+        let from = chat.to_string();
+        let since = self.last_clear(&from, i64::MAX as u64)?;
+        let find = |which: &str| {
+            let sql = format!(
+                "SELECT number FROM turns WHERE chat=? AND number>? AND {which}
+                 ORDER BY number DESC LIMIT 1"
+            );
+            let found = self.db.query_row(&sql, params![from, since], |r| r.get(0));
+            found.optional().map_err(db_err)
+        };
+        let blank = "char(9,10,13,32)";
+        let said = format!("state NOT IN ('queued','running') AND trim(answer,{blank})<>''");
+        Ok(match find(&said)? {
+            Some(turn) => Ok(turn),
+            None if find("state IN ('queued','running')")?.is_some() => {
+                Err("Available when this reply finishes.")
+            }
+            None => Err("Available after the first reply."),
+        })
+    }
+
+    /// The last turn before the last time the context was cleared, looking only before `turn`.
+    fn last_clear(&self, chat: &str, turn: u64) -> io::Result<u64> {
+        if !inbox::has(&self.db, "chat_context_clears")? {
+            return Ok(0);
+        }
+        self.db
+            .query_row(
+                "SELECT coalesce(max(after_turn),0) FROM chat_context_clears WHERE chat=? AND after_turn<?",
+                params![chat, turn],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
     }
 
     /// The finished turns the agent knows at the end of `turn`: nothing from before the last clear.
@@ -233,17 +292,7 @@ impl Chats {
         turn: u64,
     ) -> io::Result<(Vec<CopiedTurn>, Attached)> {
         let from = chat.to_string();
-        let since: u64 = if inbox::has(&self.db, "chat_context_clears")? {
-            self.db
-                .query_row(
-                    "SELECT coalesce(max(after_turn),0) FROM chat_context_clears WHERE chat=? AND after_turn<?",
-                    params![from, turn],
-                    |r| r.get(0),
-                )
-                .map_err(db_err)?
-        } else {
-            0
-        };
+        let since = self.last_clear(&from, turn)?;
         let ids: Vec<String> = self
             .db
             .prepare("SELECT id FROM chat_attachments WHERE chat=? AND ready=1")
@@ -343,13 +392,13 @@ impl Chats {
     /// Gives the attachments that have a copy on the disk.
     fn make_fork(
         &self,
-        chat: Uuid,
-        turn: u64,
+        (chat, turn): (Uuid, u64),
         from: &(Provider, Point),
         end: &str,
         turns: Vec<CopiedTurn>,
         attached: &Attached,
-    ) -> io::Result<Vec<Uuid>> {
+        question: Option<String>,
+    ) -> io::Result<(Vec<Uuid>, Option<BatchItem>)> {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         if self.fork_point(chat, turn)? != *from {
@@ -407,15 +456,22 @@ impl Chats {
             [id, old],
         )
         .map_err(db_err)?;
-        titles::fork(&tx, chat, id.parse().map_err(io::Error::other)?)?;
+        let new = id.parse().map_err(io::Error::other)?;
+        titles::fork(&tx, chat, new)?;
         let laid = self.own_attachments(&tx, attached)?;
         tx.execute(
             "INSERT INTO chat_rewinds(chat,thread,message) VALUES(?,?,?)",
             params![id, from.1.thread, end],
         )
         .map_err(db_err)?;
+        let question = match question {
+            Some(text) if plans::on(&tx, id)? => Some(self.insert_planned(new, text, &[])?),
+            Some(text) => Some(self.insert_queued(new, text, &[])?),
+            None => None,
+        };
         tx.commit().map_err(db_err)?;
-        Ok(laid)
+        let item = |Queued { id, revision, .. }| BatchItem { id, revision };
+        Ok((laid, question.map(item)))
     }
 
     /// Makes the copied attachments the new chat's own, and keeps the copies on the disk that its

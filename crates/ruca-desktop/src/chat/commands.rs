@@ -68,7 +68,12 @@ impl Chat {
         // A bot's chat keeps the bot's own options.
         let own = self.bot.is_none() && (!open || replyable);
         let idle = own && !busy;
-        let mut rows = vec![];
+        let side = open && self.rewind.offered;
+        let mut rows: Vec<_> = side
+            .then(|| self.side_rows())
+            .into_iter()
+            .flatten()
+            .collect();
         let mut add = |offered: bool, name, about: &str| {
             if offered {
                 let about = about.to_owned();

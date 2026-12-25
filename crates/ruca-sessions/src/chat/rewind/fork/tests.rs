@@ -474,3 +474,71 @@ fn a_new_message_is_not_taken_for_one_that_came_along() -> io::Result<()> {
     assert_eq!(f.count(&copies), 0);
     Ok(())
 }
+
+#[test]
+fn a_side_question_waits_in_its_fork_or_there_is_no_fork() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let (chats, chat) = (&f.chats, f.chat);
+    let set = |state: &str| {
+        let sql = "UPDATE turns SET state=?,created=? WHERE prompt='two'";
+        f.sql(sql, params![state, now()]);
+    };
+    assert_eq!(
+        chats.newest_reply(chat)?,
+        Err("Available after the first reply.")
+    );
+    let one = f.turn(chat, "one", &[])?;
+    f.turn(chat, "two", &[])?;
+    set("running");
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
+    let clear = "INSERT INTO chat_context_clears VALUES('a',?,'v',?)";
+    f.sql(clear, params![chat.to_string(), one.0]);
+    let why = "Available when this reply finishes.";
+    assert_eq!(chats.newest_reply(chat)?, Err(why));
+    f.sql("DELETE FROM chat_context_clears", []);
+
+    chats.queue_add(chat, "later".into())?;
+    crate::chat::plans::set(&chats.db, &chat.to_string(), true)?;
+    let kept = |chat| Ok::<_, io::Error>(serde_json::to_string(&chats.history(chat, None, 9)?)?);
+    let before = kept(chat)?;
+    let (side, asked) = chats.fork_asking(chat, one.0, Some("왜?".into()))?;
+    let (asked, waits) = (asked.unwrap(), chats.queue_list(side)?);
+    assert_eq!((waits.len(), waits[0].prompt.as_str()), (1, "왜?"));
+    assert_eq!((waits[0].id, waits[0].revision), (asked.id, asked.revision));
+    // It is asked in the mode the chat is in.
+    assert!(waits[0].plan);
+    assert_eq!(f.said(side)?, ["one"]);
+    assert_eq!(kept(chat)?, before);
+    let queued = chats.queue_list(chat)?;
+    assert_eq!((queued.len(), queued[0].prompt.as_str()), (1, "later"));
+    // If Ruca closes before it is sent, it waits there for the user.
+    let later = chats.queue_upcoming(side, now() + 1000)?;
+    assert!(later.next.is_none() && later.held.unwrap().contains("closed before"));
+    crate::chat::plans::set(&chats.db, &chat.to_string(), false)?;
+    let (side, _) = chats.fork_asking(chat, one.0, Some("Why?".into()))?;
+    assert!(!chats.queue_list(side)?[0].plan);
+    let (side, asked) = chats.fork_asking(chat, one.0, None)?;
+    assert!(asked.is_none() && chats.queue_list(side)?.is_empty());
+
+    let made = || f.count("SELECT count(*) FROM chats");
+    let all = made();
+    let refused = |question: String| {
+        let refused = chats.fork_asking(chat, one.0, Some(question));
+        refused.unwrap_err().to_string()
+    };
+    assert!(refused("a".repeat(128 * 1024 + 1)).contains("128 KiB"));
+    let full =
+        "CREATE TRIGGER full BEFORE INSERT ON chat_prompts BEGIN SELECT RAISE(ABORT,'full'); END";
+    chats.db.execute_batch(full).unwrap();
+    assert!(refused("Why?".into()).contains("full"));
+    assert_eq!(made(), all);
+
+    // A turn that said nothing is no reply to go on from.
+    set("failed");
+    f.sql(
+        "UPDATE turns SET answer=char(10)||' ' WHERE prompt='two' AND chat=?",
+        [chat.to_string()],
+    );
+    assert_eq!(chats.newest_reply(chat)?, Ok(one.0));
+    Ok(())
+}

@@ -249,7 +249,7 @@ Pick a model and, in a Codex, Claude or Copilot chat, a reasoning effort. Codex 
 
 The effort menu of a Claude chat shows the levels that Claude Code names for the model. An effort needs Claude Code 2.1.38 or later; an earlier one answers with its own. If `CLAUDE_CODE_EFFORT_LEVEL` is set in Claude's own settings, Claude uses that instead of your choice. In the same menu you can turn on **Fast mode** for a model you chose, if Claude Code has it for that model. It can cost more: on a Claude plan it draws from usage credits, even if the plan has usage left. It is off until you turn it on. Both apply from the next message, and go back to the default when you choose another model. A Claude bot can start its new chats with them, those of its automations and groups included: choose **Reasoning** in the bot's editor. If you turn **Fast mode** off there, it also ends in the bot's groups. The chats the bot already has elsewhere keep theirs. Ruca does not change Claude's own settings.
 
-Type `/` in an empty message box to see the commands for this chat, such as `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude or Codex chat, `/fork` forks it from its latest reply. In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it.
+Type `/` in an empty message box to see the commands for this chat, such as `/new`, `/model`, `/effort`, `/permissions`, `/clear`, `/goal` and `/resume`. In a Claude or Codex chat, `/fork` forks it from its latest reply. `/btw` with a question [asks it in a side chat](#side-chats). In a Claude chat, `/plan` switches to Plan mode: Claude shows a plan and changes nothing until you approve it.
 
 While Claude is working on a message from the desktop, **Steer** puts another one into the same turn. So does Codex in **Ask for approval** and **Accept edits**. The agent reads it after the tool that is running, or after its reply. One it did not read returns to the queue.
 
@@ -334,6 +334,18 @@ To try something else without losing where you are, choose **Fork from this resp
 The new chat has the same model, effort, fast mode, permission mode, account and Plan mode, but no goal. If the context was cleared before that reply, the new chat starts after that. It has its own copies of the pictures and files in its messages, so they stay when you rewind the original, and forking needs room for them on the disk. There are no file snapshots for the turns that came along, so rewinding one of those takes back only the chat. Files in the workspace are not copied: both chats work in the same folder.
 
 Forking has the same limits as **Rewind to here**: Claude must not have summarized the conversation after that reply or be doing so, also not before you send the first message in the new chat, and Codex must be 0.180.0 or later. If a reply can't be forked, Ruca says why and makes no chat. Chats with other agents, imported ones, and those of bots, groups, automations and agent runs can't be forked.
+
+#### Side chats
+
+To ask something on the side, write `/btw` and your question in the message box of a Claude or Codex chat, such as `/btw Why is this table needed?`. `/side` does the same. Ruca forks the chat from its latest finished reply, opens the new chat beside this one and asks the question there. You don't have to wait for the agent: this chat goes on, also in the middle of a turn, and its agent never learns of the question. Nor does the side chat know what the agent did since that reply. If you went to another tab in the meantime, the side chat opens behind it.
+
+Afterwards the side chat is a chat like any other fork. Go on there, or close its tab when you are done. **It may do all that the first chat may**, so its agent can change files in the same folder while the other one works. If it should only look, say so in the question, or choose **Plan** in a Claude chat before you ask.
+
+Only text goes along: with pictures, files or long pasted text attached, Ruca asks you to remove them first. If you chose **Reply** on a message, or wrote quotes and an empty line over the command, the quote is part of the question. `/btw` alone opens a side chat without a question.
+
+Your text stays in the message box until the side chat has it. If there is no finished reply yet, or the chat can't be forked, Ruca says why and sends nothing. If the agent then can't start, the side chat shows the reason and you can try again there. If Ruca is ended by force before the question goes out, it waits in the queue of the side chat, which is in the session history.
+
+If a skill of yours is called `btw` or `side`, choose it from the list to use it; typed by hand, the command is Ruca's. Only the message box on the desktop has it, not the `ruca` command and not messages that wait in the queue.
 
 ### Project settings
 

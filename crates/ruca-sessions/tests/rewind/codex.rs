@@ -193,6 +193,12 @@ fn a_chat_forked_from_a_reply_goes_on_from_there() -> io::Result<()> {
 }
 
 #[test]
+fn side_questions_are_asked_once_and_their_chat_learns_nothing() -> io::Result<()> {
+    let name = "codex::side_questions_are_asked_once_and_their_chat_learns_nothing";
+    alone(name, asked_beside)
+}
+
+#[test]
 fn a_fork_that_fails_sends_nothing_and_is_made_by_the_next_turn() -> io::Result<()> {
     alone(
         "codex::a_fork_that_fails_sends_nothing_and_is_made_by_the_next_turn",

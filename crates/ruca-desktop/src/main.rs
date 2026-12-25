@@ -3967,6 +3967,7 @@ impl Desktop {
         self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
+        self.open_side_chats(ctx);
         self.name_chats(ctx);
         self.follow_pointer(ctx);
         self.finish_terminal_keys(ctx);
@@ -3994,6 +3995,7 @@ impl eframe::App for Desktop {
         self.finish_automation_starts();
         self.finish_tidy_ups();
         self.agent_runs.finish();
+        self.end_side_chats();
         self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_deletion();
