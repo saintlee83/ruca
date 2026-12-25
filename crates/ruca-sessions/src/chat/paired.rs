@@ -72,6 +72,7 @@ impl Chats {
             &super::codex::Selection {
                 model: options.model,
                 effort,
+                fast: false,
             },
         )?;
         tx.commit().map_err(db_err)

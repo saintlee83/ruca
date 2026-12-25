@@ -50,6 +50,7 @@ pub(crate) use message::{
     FileAction, links::external as web_link, links::resolve as file_link,
     links::resolve_from as file_link_from,
 };
+pub(crate) mod claude_choice;
 pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
@@ -756,6 +757,7 @@ impl Chat {
             self.model = options.model;
             self.reasoning = model_choice::Reasoning {
                 effort: options.reasoning_effort,
+                fast: options.fast,
                 explicit: false,
             };
             self.permission = options.permission;
@@ -1907,13 +1909,6 @@ impl Chat {
                                             self.set_plan_mode(sessions, !on);
                                         }
                                     }
-                                    if self.restarts {
-                                        ui.label(
-                                            RichText::new("Changed: restarts on next message")
-                                                .size(11.5)
-                                                .color(p.muted_foreground),
-                                        );
-                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
@@ -1949,32 +1944,30 @@ impl Chat {
                                         if let Some(usage) = self.context {
                                             context_usage::ring(ui, usage);
                                         }
-                                        let codex = agent == Provider::Codex && self.bot.is_none();
-                                        let levels = codex
-                                            || agent == Provider::Copilot && self.bot.is_none() && self.model.is_some();
+                                        let levels = self.bot.is_none() && match agent {
+                                            Provider::Codex | Provider::Claude => true,
+                                            Provider::Copilot => self.model.is_some(),
+                                            _ => false,
+                                        };
                                         let compact = levels && ui.available_width() < 250.0;
                                         if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
                                         // The menus a command opens. A narrow composer holds the effort
-                                        // in the model's.
-                                        let salt = if levels && !compact { model_choice::EFFORT } else { "chat-model" };
+                                        // in the model's, which is then another one: a menu keeps its height.
+                                        let menu = if compact { "chat-model-and-effort" } else { "chat-model" };
+                                        let salt = if levels && !compact { model_choice::effort_salt(agent) } else { menu };
                                         let effort = ui.make_persistent_id(egui::Id::new(salt)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Effort, effort);
-                                        let model = ui.make_persistent_id(egui::Id::new("chat-model")).with("popup");
+                                        let model = ui.make_persistent_id(egui::Id::new(menu)).with("popup");
                                         self.commands.open(ui.ctx(), commands::Action::Model, model);
-                                        let effort_picker = |ui: &mut egui::Ui, model: Option<&str>, effort: Option<&str>| {
-                                            if codex {
-                                                model_choice::effort_picker(ui, model, effort, compact)
-                                            } else {
-                                                model_choice::copilot_effort(ui, sessions, model, effort, compact)
-                                            }
+                                        let now = self.reasoning.selection(&self.model);
+                                        let effort_picker = |ui: &mut egui::Ui| {
+                                            model_choice::chat_effort(ui, sessions, (agent, bound), &now, compact)
                                         };
                                         if levels && !compact {
-                                            chosen_effort = effort_picker(
-                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
-                                            );
+                                            chosen_effort = effort_picker(ui);
                                         }
                                         let source = model_lists::Source {
                                             provider: agent,
@@ -1995,21 +1988,20 @@ impl Chat {
                                             let shown = self.model.as_deref().map_or("Default model", |m| {
                                                 model_choice::label(agent, models, m)
                                             });
-                                            let picker = egui::ComboBox::from_id_salt("chat-model")
+                                            let picker = egui::ComboBox::from_id_salt(menu)
                                                 .selected_text(shown)
                                                 .width(ui.available_width().clamp(54.0, 140.0))
                                                 .truncate()
+                                                .height(if compact { model_choice::MENU_HEIGHT } else { ui.spacing().combo_height })
                                                 .show_ui(ui, |ui| {
                                                     source.ask(ui.ctx(), sessions);
                                                     let offer = source.offer(ui.ctx());
                                                     let models = &offer.models;
                                                     // A menu a search made shorter does not grow back, and cuts off its last rows.
-                                                    ui.set_min_height(if offer.asking { 200.0 } else { 120.0 });
+                                                    ui.set_min_height(if compact { 300.0 } else if offer.asking { 200.0 } else { 120.0 });
                                                     if compact {
                                                         ui.set_min_width(220.0);
-                                                        chosen_effort = effort_picker(
-                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(),
-                                                        );
+                                                        chosen_effort = effort_picker(ui);
                                                     }
                                                     // Orca's Search models….
                                                     let search = ui.add(
@@ -2058,6 +2050,15 @@ impl Chat {
                                             ui.ctx().accesskit_node_builder(picker.response.id, |node| {
                                                 node.set_label("Chat model");
                                                 node.set_value(shown);
+                                            });
+                                        }
+                                        // Last, so that the pickers stay where they were used.
+                                        if self.restarts {
+                                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                                let changed = RichText::new("Changed: restarts on next message")
+                                                    .size(11.5)
+                                                    .color(p.muted_foreground);
+                                                ui.add(egui::Label::new(changed).truncate());
                                             });
                                         }
                                     });

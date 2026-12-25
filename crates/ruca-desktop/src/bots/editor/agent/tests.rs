@@ -47,8 +47,8 @@ fn the_editor_asks_before_it_switches_the_agent_and_the_old_home_says_whose_it_i
         zebra,
         &ruca_sessions::chat::bots::settings::Settings {
             model: Some("gpt-5.6-terra".into()),
-            effort: None,
             permission: Some("ask".into()),
+            ..Default::default()
         },
     )?;
     let home = chats.open_bot_thread(zebra, HOME)?;

@@ -330,3 +330,40 @@ fn a_session_that_is_not_proven_to_be_the_listing_s_stays() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn claude_says_what_a_model_can_be_given() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let all = json!(["low", "medium", "high", "xhigh", "max", "beyond"]);
+    let answer = json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":"ruca-models","response":{"models":[
+            {"value":"default","resolvedModel":"claude-opus-9","supportsEffort":true,
+             "supportedEffortLevels":["low","high"]},
+            {"value":"opus","resolvedModel":"claude-opus-9","supportsEffort":true,
+             "supportedEffortLevels":["low","high","max"]},
+            {"value":"fable","resolvedModel":"claude-fable-9","supportsEffort":true,
+             "supportedEffortLevels":all,"supportsFastMode":true},
+            {"value":"small","resolvedModel":"claude-small-9"}]}}});
+    fs::write(f.dir().join("answer"), format!("{answer}\n"))?;
+    let agent = f.agent("claude", "read -r line; cat answer; cat > /dev/null")?;
+    let ask = |model| {
+        let (claude, program) = (Provider::Claude, Some(&agent));
+        f.chats
+            .models_within(claude, program, None, Some(model), PATIENT)
+    };
+    let ids = |model| -> io::Result<Vec<String>> {
+        Ok(ask(model)?.into_iter().map(|(id, _)| id).collect())
+    };
+    assert_eq!(ids(CLAUDE_DEFAULT)?, ["low", "high"]);
+    assert_eq!(ids("opus[1m]")?, ["low", "high", "max"]);
+    let fast = ["low", "medium", "high", "xhigh", "max", claude_code::FAST];
+    assert_eq!(ids("claude-fable-9")?, fast);
+    assert_eq!(ask("fable")?[3], ("xhigh".into(), "Extra high".into()));
+    assert!(ids("small")?.is_empty());
+    assert!(ids("unknown").is_err());
+    let asked = f.read("asked");
+    let asked: Vec<_> = asked.lines().collect();
+    assert!(!asked[0].contains("--model"));
+    assert!(asked[1].ends_with("--model opus[1m]"));
+    Ok(())
+}

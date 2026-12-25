@@ -448,6 +448,7 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
                 model: Some("gpt-5.6-terra".into()),
                 effort: Some("high".into()),
                 permission: Some(permission.into()),
+                ..Default::default()
             },
         )
     };
@@ -495,9 +496,10 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
     let claude = register(&chats, root.path(), Provider::Claude, "Writer")?;
     let effort = Settings {
         model: Some("gpt-5.6-terra".into()),
-        effort: Some("high".into()),
+        effort: Some("ultra".into()),
         ..Default::default()
     };
+    // Not a level of Claude.
     assert!(chats.set_bot_settings(claude, &effort).is_err());
     // A new bot comes with its settings or not at all.
     let make = |provider| {
@@ -527,5 +529,51 @@ fn new_chats_start_with_the_bots_settings_and_nothing_gets_more_than_it_had() ->
         )
         .unwrap();
     assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn a_claude_bot_gives_its_effort_and_fast_mode_only_with_its_own_model() -> io::Result<()> {
+    let (_root, chats, bot) = setup(Provider::Claude)?;
+    let settings = |model: Option<&str>, fast| Settings {
+        model: model.map(str::to_owned),
+        effort: Some("max".into()),
+        fast,
+        permission: None,
+    };
+    let options = |chat| -> io::Result<_> {
+        let o = chats.stored_options(chat)?;
+        Ok((o.model, o.reasoning_effort, o.fast))
+    };
+    // Its fast mode needs a named model.
+    assert!(chats.set_bot_settings(bot, &settings(None, true)).is_err());
+    chats.set_bot_settings(bot, &settings(None, false))?;
+    let chat = chats.open_bot_thread(bot, "default")?;
+    assert_eq!(options(chat)?, (None, Some("max".into()), false));
+
+    let fast = settings(Some("fable"), true);
+    chats.set_bot_settings(bot, &fast)?;
+    assert_eq!(chats.bot(bot)?.settings, fast);
+    let given = (Some("fable".to_owned()), Some("max".to_owned()), true);
+    let start = || io::Result::Ok(chats.start_bot_session(bot, Uuid::new_v4())?.session_id);
+    let blank = start()?;
+    assert_eq!(options(blank)?, given);
+    assert_eq!(start()?, blank);
+    // The arguments of an automation bring another model, without what was chosen for this one.
+    let job = chats.schedule(bot, "notes", 3600, true, true)?;
+    let mut job = chats.schedule_by_id(job)?;
+    let run = chats.reserve_run(&job, now(), true)?.0;
+    assert_eq!(options(run)?, given);
+    job.options.extra_args = Some("--model opus".into());
+    let run = chats.reserve_run(&job, now() + 1, true)?.0;
+    assert_eq!(options(run)?, (None, None, false));
+    // An earlier Ruca saves another model and leaves the rest of the row as it is.
+    for model in ["opus", "fable"] {
+        chats
+            .db
+            .execute("UPDATE bot_settings SET model=?", [model])
+            .unwrap();
+        assert!(!chats.bot(bot)?.settings.fast);
+    }
     Ok(())
 }

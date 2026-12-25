@@ -179,7 +179,8 @@ impl Chats {
         let (cwd, provider, role, paused, settings) = self
             .db
             .query_row(
-                "SELECT cwd,provider,role,coalesce(s.paused,0),s.model,s.effort,s.permission
+                "SELECT cwd,provider,role,coalesce(s.paused,0),s.model,s.effort,s.permission,
+                        coalesce(s.fast,0)
                  FROM bots b LEFT JOIN bot_settings s ON s.bot=b.id WHERE b.id=?",
                 [id.to_string()],
                 |r| {
@@ -192,6 +193,7 @@ impl Chats {
                             model: r.get(4)?,
                             effort: r.get(5)?,
                             permission: r.get(6)?,
+                            fast: r.get(7)?,
                         },
                     ))
                 },

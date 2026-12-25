@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod asks;
 pub mod attachments;
 pub mod bots;
+pub mod claude;
 pub mod codex;
 mod codex_rollout;
 mod codex_server;
@@ -1223,11 +1224,14 @@ impl Chats {
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
         let mut context = context_usage::Tracker::new(&self.db, info.id);
         let mut mcp = mcp_servers::Tracker::new(&self.db, info.id, sid);
+        let plan = plans::on(&self.db, &sid.to_string())?;
+        if provider == Provider::Claude {
+            claude::apply(&mut cmd, &options, plan, &mut agent.command());
+        }
         if self.turn_questions_enabled(sid)? {
             return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
         }
         let asks = self.asks_enabled(sid)?;
-        let plan = plans::on(&self.db, &sid.to_string())?;
         let (prompt, files) = images::input(
             &self.db,
             info.id,

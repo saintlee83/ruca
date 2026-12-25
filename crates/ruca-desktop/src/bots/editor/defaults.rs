@@ -1,7 +1,10 @@
 //! What a bot's new chats start with, in the bot's editor.
-use crate::chat::{PERMISSIONS, model_choice, models};
+use crate::chat::{PERMISSIONS, claude_choice, model_choice, models};
 use eframe::egui::{self, RichText, Ui};
-use ruca_sessions::chat::{Provider, bots::settings::Settings, options};
+use ruca_sessions::{
+    Store,
+    chat::{Provider, bots::settings::Settings, codex::Selection, options},
+};
 
 fn picker<T: Clone + PartialEq>(
     ui: &mut Ui,
@@ -30,7 +33,7 @@ fn picker<T: Clone + PartialEq>(
 }
 
 /// Rows of the editor's grid. Only what `provider` can be given is offered.
-pub(super) fn rows(ui: &mut Ui, provider: Provider, settings: &mut Settings) {
+pub(super) fn rows(ui: &mut Ui, sessions: &Store, provider: Provider, settings: &mut Settings) {
     let listed = models(provider);
     if !listed.is_empty() {
         ui.label("Model");
@@ -54,7 +57,7 @@ pub(super) fn rows(ui: &mut Ui, provider: Provider, settings: &mut Settings) {
         );
         ui.end_row();
         if settings.model != before {
-            settings.effort = None;
+            (settings.effort, settings.fast) = (None, false);
         }
     }
     if provider == Provider::Codex
@@ -66,6 +69,18 @@ pub(super) fn rows(ui: &mut Ui, provider: Provider, settings: &mut Settings) {
             model_choice::effort_picker(ui, model, settings.effort.as_deref(), false)
         {
             settings.effort = effort;
+        }
+        ui.end_row();
+    }
+    if provider == Provider::Claude {
+        ui.label("Reasoning");
+        let now = Selection {
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
+            fast: settings.fast,
+        };
+        if let Some(pick) = claude_choice::picker(ui, sessions, None, &now, false) {
+            (settings.effort, settings.fast) = (pick.effort, pick.fast);
         }
         ui.end_row();
     }

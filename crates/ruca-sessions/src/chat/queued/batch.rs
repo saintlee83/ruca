@@ -96,7 +96,7 @@ fn target(
     } else {
         None
     };
-    let input = serde_json::to_vec(&(
+    let mut input = serde_json::to_vec(&(
         info.id,
         info.provider,
         info.cwd.as_os_str(),
@@ -107,6 +107,10 @@ fn target(
         options,
         &options.reasoning_effort,
     ))?;
+    // Apart, so that what an earlier Ruca reviewed without it still counts.
+    if options.fast {
+        input.extend(b"fast");
+    }
     Ok(digest(&SHA256, &input).as_ref().to_vec())
 }
 

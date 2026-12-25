@@ -1,6 +1,7 @@
 //! The launcher's terminal choice is independent from an interactive
 //! Codex chat seed. A cancelled configuration never writes to the profile.
 use crate::chat::{
+    claude_choice,
     model_choice::{effort_picker, unlisted},
     model_lists::Source,
 };
@@ -37,6 +38,9 @@ pub(super) struct Picker {
     picked: bool,
     chat: Option<Selection>,
     chat_picked: bool,
+    /// For `model`, in a Claude chat only.
+    effort: Option<String>,
+    fast: bool,
 }
 
 impl Picker {
@@ -115,6 +119,9 @@ impl Picker {
                 }
                 self.chat_picked = true;
             } else {
+                if self.model != model {
+                    (self.effort, self.fast) = (None, false);
+                }
                 self.model = model;
                 self.picked = true;
                 self.chat = None;
@@ -131,7 +138,22 @@ impl Picker {
             pick.effort = effort;
             self.chat_picked = true;
         }
+        if as_chat
+            && provider == Provider::Claude
+            && let Some(pick) =
+                claude_choice::picker(ui, sessions, None, &self.claude_choice(), true)
+        {
+            (self.effort, self.fast) = (pick.effort, pick.fast);
+        }
         Ok(())
+    }
+
+    pub(super) fn claude_choice(&self) -> Selection {
+        Selection {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            fast: self.fast,
+        }
     }
 
     pub(super) fn accept_codex(&self, sessions: &Store) -> io::Result<Option<Selection>> {
@@ -190,6 +212,7 @@ mod tests {
             &Selection {
                 model: Some("gpt-5.6-sol".into()),
                 effort: Some("ultra".into()),
+                fast: false,
             },
         )?;
         h.run_steps(4);
@@ -264,7 +287,8 @@ mod tests {
             chats.interactive_codex(None)?,
             Selection {
                 model: Some("gpt-5.6-luna".into()),
-                effort: Some("max".into())
+                effort: Some("max".into()),
+                fast: false,
             }
         );
         assert_eq!(effort(&h), "Effort · Max");
@@ -277,6 +301,47 @@ mod tests {
         assert!(h.state().agent_launch.is_none());
         assert!(h.state().session_starts.is_empty());
         assert!(chats.list()?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_chat_starts_with_the_effort_and_fast_mode_chosen_for_its_model() -> io::Result<()> {
+        use crate::chat::{
+            claude_choice::tests::claude,
+            model_lists::{stand_in, tests::wait},
+        };
+        let tmp = tempfile::tempdir()?;
+        let mut h = window(tmp.path())?;
+        let bin = tmp.path().join("bin");
+        let claude = claude(&bin.join("claude"))?;
+        h.ctx.data_mut(|d| d.insert_temp(stand_in(), claude));
+        let app = h.state_mut();
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = app.installed_agents.clone();
+        app.agent_launch.as_mut().unwrap().chosen = Some("claude");
+        h.run_steps(4);
+        wait(&mut h, |h| h.query_by_label("Extra high").is_none());
+        click(&mut h, "Max");
+        // Chosen for the default model.
+        click(&mut h, "Fable");
+        let picked = |h: &Window| {
+            let picker = &h.state().agent_launch.as_ref().unwrap().model_picker;
+            (picker.effort.clone(), picker.fast)
+        };
+        assert_eq!(picked(&h), (None, false));
+        wait(&mut h, |h| {
+            !h.get_by_label("Fast mode").accesskit_node().is_disabled()
+        });
+        click(&mut h, "Fast mode");
+        click(&mut h, "High");
+        assert_eq!(picked(&h), (Some("high".into()), true));
+        // As for Codex, a terminal gets the model alone.
+        click(&mut h, "Open as terminal");
+        assert!(h.query_by_label("Fast mode").is_none());
+        click(&mut h, "Open as chat");
+        click(&mut h, "Launch chat");
+        assert_eq!(effort(&h), "Effort · High · Fast");
         Ok(())
     }
 
@@ -356,6 +421,7 @@ echo '{"id":2,"result":{"data":[{"model":"MODEL'$ACCOUNT'","displayName":"MODEL'
         let desired = Selection {
             model: Some("gpt-5.5".into()),
             effort: Some("low".into()),
+            fast: false,
         };
         chats.pick_codex(None, &desired)?;
         click(&mut h, "Launch chat");
