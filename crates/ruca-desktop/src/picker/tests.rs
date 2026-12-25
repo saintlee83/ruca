@@ -130,6 +130,12 @@ fn selecting_a_git_repo_adds_it_once_after_the_sheet_completes() -> io::Result<(
     assert_eq!(h.state().projects.len(), 1);
     tx.send(vec![repo.clone()]).unwrap();
     h.run_steps(5);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.state().busy() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
     assert_eq!(h.state().projects.len(), 2);
     assert_eq!(
         h.state().workspace.as_ref().unwrap().canonicalize()?,

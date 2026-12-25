@@ -7284,9 +7284,10 @@ mod tests {
         std::fs::create_dir(folder.join("docs"))?;
         harness.state_mut().next = Some(Navigation::File("notes".into()));
         harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
         for (into, moved) in [("missing", false), (" docs/ ", true)] {
             harness.state_mut().prompt = Some(sidebar::Prompt::Move {
-                workspace: folder.clone(),
+                workspace: workspace.clone(),
                 path: "notes".into(),
                 folder: into.into(),
             });
