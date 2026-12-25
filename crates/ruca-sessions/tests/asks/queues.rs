@@ -124,3 +124,57 @@ fn what_is_written_while_a_turn_stops_goes_before_what_the_stop_left() -> io::Re
         },
     )
 }
+
+#[test]
+fn a_new_message_stops_the_turn_and_goes_before_all_that_waits() -> io::Result<()> {
+    alone(
+        "queues::a_new_message_stops_the_turn_and_goes_before_all_that_waits",
+        |f| {
+            let chats = f.chats()?.attended();
+            // As the composer does it with other agents, and then the windows until the queue is
+            // empty.
+            let interrupt = |text: &str| -> io::Result<()> {
+                let turn = chats.history(f.id, None, 1)?[0].session;
+                let mine = chats.queue_add(f.id, text.into())?;
+                assert!(chats.queue_interrupt(f.id, mine.id, turn)?);
+                f.until(|chats| {
+                    f.look()?;
+                    Ok(chats.queue_list(f.id)?.is_empty().then_some(()))
+                })?;
+                f.settled()?;
+                Ok(())
+            };
+            // A request that nobody answered goes with its turn.
+            f.send("tool")?;
+            f.waiting()?;
+            chats.queue_add(f.id, "last".into())?;
+            interrupt("mine")?;
+            assert!(chats.asks(f.id, None)?.is_empty());
+            let turns = chats.history(f.id, None, 9)?;
+            let said: Vec<_> = turns.iter().map(|t| (&*t.prompt, &*t.state)).collect();
+            let done = "completed";
+            assert_eq!(
+                said,
+                [("tool", "interrupted"), ("mine", done), ("last", done)]
+            );
+
+            f.send("steer-stop")?;
+            f.steer("unread")?;
+            f.until(|_| Ok(f.dir.join("steered.jsonl").exists().then_some(())))?;
+            f.steer("back")?;
+            chats.queue_add(f.id, "later".into())?;
+            interrupt("again")?;
+            let turns = chats.history(f.id, None, 9)?;
+            let (stopped, after) = (&turns[3], &turns[4..]);
+            assert_eq!(stopped.state, "interrupted");
+            // One that nobody can tell about stands in the stopped turn; the others come back.
+            let shown = |text: &str| stopped.steps.iter().any(|step| step.target == text);
+            let mut expected = vec!["again", "unread", "back", "later"];
+            expected.retain(|text| !shown(text));
+            let said: Vec<_> = after.iter().map(|turn| &*turn.prompt).collect();
+            assert_eq!(said, expected);
+            assert!(after.iter().all(|turn| turn.state == done));
+            Ok(())
+        },
+    )
+}

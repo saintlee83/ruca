@@ -1191,6 +1191,7 @@ impl Desktop {
             #[cfg(unix)]
             trust_run_folders(&mut chats, trust);
             let runs = chats.dispatch_due(&worker);
+            let _ = chats.tidy_undos();
             // A schedule that cannot start must not hold back a chat waiting for its usage limit.
             let archived = store.archived_paths()?;
             chats.continue_due_limits(&worker, &archived, behavior.continue_limits)?;

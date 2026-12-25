@@ -4,7 +4,7 @@ use ruca_sessions::chat::{queued::Queued, steps::STEERED};
 
 impl Chat {
     /// Queues `text` and puts it into the running turn, as Cmd+Enter in the composer does.
-    fn steer(&self, text: &str) -> io::Result<Queued> {
+    pub(super) fn steer(&self, text: &str) -> io::Result<Queued> {
         let turn = self.until(|chats| chats.steerable(self.id))?;
         let chats = self.chats()?.attended();
         let message = chats.queue_add(self.id, text.into())?;

@@ -10,6 +10,7 @@ use ruca_sessions::chat::queued::{
     BatchItem, Delivery, EditAction, EditHold, QueueReview, Upcoming,
 };
 use std::time::{Duration, Instant};
+mod order;
 
 /// The same short-lived edit hold is honored by the paired client and
 /// every local dispatch worker. A hidden tab cannot renew it indefinitely.
@@ -99,6 +100,8 @@ pub(super) struct State {
     /// The running turn, if it takes messages, and those it has yet to read.
     pub steerable: Option<Steerable>,
     pub steers: Vec<Queued>,
+    /// The running turn, if a message from the composer can stop it to go next.
+    pub interruptible: Option<Uuid>,
 }
 
 pub(super) enum Action {
@@ -110,6 +113,7 @@ pub(super) enum Action {
     Pause(bool),
     SendNext(Uuid),
     Steer(Uuid),
+    Move(order::Move),
 }
 
 impl State {
@@ -221,8 +225,11 @@ impl State {
             .max_height((ui.ctx().screen_rect().height() * 0.22).clamp(92., 212.))
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                // A row that is being edited keeps its place, and so do those around it.
+                let movable = controls_enabled && self.holds.is_empty();
+                let mut order = order::Order::new(rows, movable);
                 for (index, queued) in rows.iter().enumerate() {
-                    ui.push_id(queued.id, |ui| {
+                    let row = ui.push_id(queued.id, |ui| {
                         images(ui, queued);
                         if let Some(editor) =
                             editing.as_mut().filter(|editor| editor.id == queued.id)
@@ -241,6 +248,7 @@ impl State {
                             reply::summary(ui, &quote);
                         }
                         ui.horizontal(|ui| {
+                            order.grip(ui, index);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_enabled_ui(controls_enabled && !self.held(queued), |ui| {
                                     if controls::small_icon_button(ui, Icon::Trash2, "Delete")
@@ -294,6 +302,10 @@ impl State {
                             });
                         });
                     });
+                    order.row(row.response.rect);
+                }
+                if let Some(to) = order.moved(ui) {
+                    action = Some(Action::Move(to));
                 }
             });
         action
@@ -379,13 +391,23 @@ impl Chat {
                         .steer(chat, id, row.revision, turn.session)?;
                 }
             }
+            Action::Move(row) => {
+                let moved = sessions
+                    .chats()?
+                    .queue_move(chat, row.id, row.revision, row.before);
+                moved.map_err(|e| match e.kind() {
+                    io::ErrorKind::InvalidInput => changed(),
+                    _ => e,
+                })?;
+            }
             Action::SendNext(id) => {
+                // A queue that a link left to the user has their word now.
+                self.held = false;
                 let Some(active) = self.queue_state.active else {
                     let row = self.queued.iter().find(|row| row.id == id);
                     let revision = row.ok_or_else(changed)?.revision;
                     self.go_latest();
                     self.stalled = false;
-                    self.held = false;
                     self.send_queued(ctx, sessions, BatchItem { id, revision }, true);
                     return Ok(());
                 };

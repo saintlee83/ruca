@@ -299,9 +299,13 @@ impl Chats {
         revision: u32,
         before: Option<Uuid>,
     ) -> io::Result<u32> {
+        // With those on their way into the running turn: one it does not read comes back between
+        // the same messages.
         let mut q = tx
             .prepare(
-                "SELECT id,revision,created FROM chat_prompts WHERE chat=? ORDER BY created,id",
+                "SELECT id,revision,created,1 FROM chat_prompts WHERE chat=?1
+                 UNION ALL SELECT id,revision,created,0 FROM chat_steers WHERE chat=?1
+                 ORDER BY created,id",
             )
             .map_err(db_err)?;
         let mut queue = q
@@ -310,6 +314,7 @@ impl Chats {
                     r.get::<_, String>(0)?,
                     r.get::<_, u32>(1)?,
                     r.get::<_, u64>(2)?,
+                    r.get::<_, bool>(3)?,
                 ))
             })
             .map_err(db_err)?
@@ -319,36 +324,41 @@ impl Chats {
         let changed = || invalid("Queued prompt or destination changed");
         let old = queue
             .iter()
-            .position(|r| r.0 == id.to_string() && r.1 == revision)
+            .position(|r| r.3 && r.0 == id.to_string() && r.1 == revision)
             .ok_or_else(changed)?;
         let start = queue[0].2;
+        let before = before.map(|next| next.to_string());
+        if queue[old + 1..].iter().find(|r| r.3).map(|r| &r.0) == before.as_ref() {
+            return Ok(revision);
+        }
         let entry = queue.remove(old);
         let new = match before {
             Some(next) => queue
                 .iter()
-                .position(|r| r.0 == next.to_string())
+                .position(|r| r.3 && r.0 == next)
                 .ok_or_else(changed)?,
             None => queue.len(),
         };
-        if old == new {
-            return Ok(revision);
-        }
         queue.insert(new, entry);
         upcoming::keep_times(tx, chat)?;
         let moved = old.min(new)..=old.max(new);
         // created is the existing queue ordering key. Assign distinct values
         // even for older prompts saved in the same millisecond.
-        for (position, (key, _, _)) in queue.iter().enumerate() {
-            tx.execute(
-                "UPDATE chat_prompts SET created=?1,revision=revision+?2 WHERE chat=?3 AND id=?4",
-                params![
-                    start + position as u64,
-                    moved.contains(&position),
-                    chat.to_string(),
-                    key
-                ],
-            )
-            .map_err(holds::edit_error)?;
+        for (position, (key, _, _, queued)) in queue.iter().enumerate() {
+            let created = start + position as u64;
+            if *queued {
+                tx.execute(
+                    "UPDATE chat_prompts SET created=?1,revision=revision+?2 WHERE chat=?3 AND id=?4",
+                    params![created, moved.contains(&position), chat.to_string(), key],
+                )
+                .map_err(holds::edit_error)?;
+            } else {
+                tx.execute(
+                    "UPDATE chat_steers SET created=? WHERE id=?",
+                    params![created, key],
+                )
+                .map_err(db_err)?;
+            }
         }
         revision.checked_add(1).ok_or_else(changed)
     }
