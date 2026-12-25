@@ -45,6 +45,7 @@ pub enum GitInspect<'a> {
     Graph {
         limit: u16,
     },
+    /// A merge is compared with its first parent.
     CommitDiff {
         commit: &'a str,
         path: Option<&'a Path>,
@@ -107,6 +108,11 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
                 "--no-textconv",
                 "--no-show-signature",
                 "--format=fuller",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                // A merge without conflicts would show nothing: compare it with its first parent.
+                "-m",
+                "--first-parent",
                 "--patch",
             ])
             .arg(format!("{commit}^{{commit}}"));

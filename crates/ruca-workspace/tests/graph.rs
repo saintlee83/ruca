@@ -226,3 +226,28 @@ fn annotated_tags_use_the_tagged_commit_and_replacement_refs_cannot_change_its_p
     );
     Ok(())
 }
+
+#[test]
+fn a_merge_s_commit_diff_shows_what_it_brought_in() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(path, &["switch", "-qc", "topic"]);
+    fs::write(path.join("brought"), "in\n")?;
+    git(path, &["add", "."]);
+    git(path, &["commit", "-qm", "topic"]);
+    git(path, &["switch", "-q", "main"]);
+    git(path, &["merge", "-q", "--no-ff", "-m", "merged", "topic"]);
+    let commit = git(path, &["rev-parse", "HEAD"]);
+    let view = ruca_workspace::index::GitInspect::CommitDiff {
+        commit: &commit,
+        path: None,
+    };
+    let diff = ruca_workspace::index::inspect_git(path, view)?.text;
+    assert!(
+        diff.contains("+++ b/brought\n") && diff.contains("+in\n"),
+        "{diff}"
+    );
+    Ok(())
+}
