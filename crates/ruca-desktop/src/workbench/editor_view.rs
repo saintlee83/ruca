@@ -1,5 +1,5 @@
 //! A visible file owns its editor state even when its group does not own the keyboard.
-use super::{Desktop, Path, Tab, Ui, egui, find};
+use super::{Desktop, Path, PathBuf, Tab, Ui, egui, find};
 use egui::Id;
 
 pub(super) fn id(workspace: &Path, file: &Path) -> Id {
@@ -62,6 +62,13 @@ impl View {
     }
 }
 
+/// The large files edited: the editor and the workspace of each.
+type Large = Vec<(Id, PathBuf)>;
+
+fn large() -> Id {
+    Id::new("large-file-editors")
+}
+
 fn owner(ctx: &egui::Context) -> Option<Id> {
     ctx.data(|d| d.get_temp(Id::new("focused-file-editor")))
 }
@@ -73,7 +80,10 @@ impl Desktop {
             return;
         }
         if let Some(old) = old {
-            let previous = View::take(self);
+            let mut previous = View::take(self);
+            if let Some(find) = &mut previous.find {
+                find.forget();
+            }
             ctx.data_mut(|d| {
                 d.insert_temp(old, previous);
                 d.remove_temp::<View>(next).unwrap_or_default()
@@ -91,6 +101,31 @@ impl Desktop {
         ctx.data_mut(|d| d.insert_temp(Id::new("focused-file-editor"), next));
     }
 
+    /// egui keeps up to a hundred copies of a text to undo its edits. Those of a large file
+    /// go with its tab.
+    pub(super) fn forget_closed(&self, ctx: &egui::Context) {
+        let Some(mut files) = ctx.data_mut(|d| d.remove_temp::<Large>(large())) else {
+            return;
+        };
+        files.retain(|(id, workspace)| {
+            // By the editor, not the file: a note keeps its editor when it gets its name.
+            let open = |tabs: &crate::tabs::Tabs| {
+                tabs.list.iter().any(
+                    |tab| matches!(tab, Tab::File(file) if tabs.editor_id(workspace, file) == *id),
+                )
+            };
+            if self.benches.get(workspace).is_some_and(open) {
+                return true;
+            }
+            if let Some(mut state) = egui::TextEdit::load_state(ctx, id.with("source")) {
+                state.clear_undoer();
+            }
+            ctx.data_mut(|d| d.remove::<super::folding::Folds>(id.with("folds")));
+            false
+        });
+        ctx.data_mut(|d| d.insert_temp(large(), files));
+    }
+
     pub(super) fn file_editor(
         &mut self,
         ui: &mut Ui,
@@ -105,6 +140,14 @@ impl Desktop {
             return;
         };
         let file_id = self.benches[workspace].editor_id(workspace, file);
+        if explorer.documents[index].text.len() > super::HIGHLIGHT_LIMIT {
+            ui.data_mut(|d| {
+                let files = d.get_temp_mut_or_default::<Large>(large());
+                if !files.iter().any(|(id, _)| *id == file_id) {
+                    files.push((file_id, workspace.to_owned()));
+                }
+            });
+        }
         if focused {
             // The group may have taken focus after settle_tabs, in this very frame.
             explorer.active = index;

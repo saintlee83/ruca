@@ -1,4 +1,15 @@
-use super::{blocks, moved};
+use super::{Block, begins_block, block, moved};
+
+fn blocks(text: &str) -> Vec<Block> {
+    let starts = text.match_indices('\n').map(|(at, _)| at + 1);
+    let lines = (1..).zip([0].into_iter().chain(starts));
+    let blocks = lines.filter_map(|(line, start)| {
+        let found = block(&text[start..], line);
+        assert_eq!(begins_block(&text[start..]), found.is_some());
+        found
+    });
+    blocks.collect()
+}
 
 #[test]
 fn blocks_nest_by_indentation_and_leave_the_blank_lines_after_them_visible() {
