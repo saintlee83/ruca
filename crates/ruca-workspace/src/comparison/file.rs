@@ -1,7 +1,7 @@
 //! Read one exact Git change. The stored target is untrusted on session restore.
 //! Git's pathspec parser is disabled and the raw record must still name exactly
 //! the requested file before its patch can be returned to the viewer.
-use super::{Revision, command, name, root};
+use super::{Revision, command, files_command, name, root};
 use crate::{
     Changes,
     changes::{bounded_output, complete_patch},
@@ -145,7 +145,14 @@ impl Target {
         let mut git = if let Source::Commit(id) = &self.source {
             super::history::file_patch(path, id)?
         } else {
-            let mut git = command(path);
+            let mut git = match self.source {
+                Source::Unstaged
+                | Source::Submodule {
+                    view: SubmoduleView::Working,
+                    ..
+                } => files_command(path)?,
+                _ => command(path),
+            };
             git.args([
                 "--literal-pathspecs",
                 "diff",
@@ -233,7 +240,7 @@ fn outdated() -> io::Error {
 /// The UI needs literal path boundaries, including both sides of rename pairs.
 /// Keep the public summary text used by existing CLI consumers unchanged.
 pub fn status(worktree: &Path) -> io::Result<Changes> {
-    let mut git = command(&root(worktree)?);
+    let mut git = files_command(&root(worktree)?)?;
     git.args([
         "status",
         "--porcelain=v1",

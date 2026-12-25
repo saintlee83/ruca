@@ -199,7 +199,7 @@ fn run_within(path: &Path, args: &[&str], limit: Duration) -> io::Result<()> {
     Ok(())
 }
 
-fn ended_within(
+pub(crate) fn ended_within(
     child: &mut Child,
     limit: Duration,
 ) -> io::Result<Option<std::process::ExitStatus>> {
@@ -209,12 +209,12 @@ fn ended_within(
         if status.is_some() || Instant::now() >= deadline {
             return Ok(status);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
 /// Stops a child that leads its own process group, and the group with it.
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = -(child.id() as i32);

@@ -702,22 +702,21 @@ type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
 /// Lines added and deleted by each changed file, unstaged and staged, as `git diff --numstat`
 /// counts them; binary files are left out.
 fn line_counts(worktree: &Path) -> LineCounts {
+    use crate::explorer::sparse;
     let mut counts = std::collections::HashMap::new();
     for staged in [false, true] {
-        let mut git = std::process::Command::new("git");
-        git.arg("-C").arg(worktree).args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--numstat",
-            "--no-renames",
-        ]);
-        if staged {
-            git.arg("--cached");
-        }
-        let Ok(out) = git.stderr(std::process::Stdio::null()).output() else {
-            continue;
+        let git = if staged {
+            Ok(sparse::command(worktree))
+        } else {
+            sparse::comparing(worktree)
         };
+        let out = git.and_then(|mut git| {
+            git.args(["diff", "--no-ext-diff", "--no-textconv"])
+                .args(["--numstat", "--no-renames"])
+                .args(staged.then_some("--cached"))
+                .output()
+        });
+        let Ok(out) = out else { continue };
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut fields = line.splitn(3, '\t');
             if let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next())
@@ -3451,6 +3450,17 @@ mod tests {
         assert_eq!(new.switch(&path)?, "Created new.");
         assert_eq!(track.switch(&path)?, "Switched to tracked.");
         assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_are_counted_without_a_program_of_the_repository() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let ran = crate::explorer::sparse::tests::spied(root.path())?;
+        let counts = line_counts(root.path());
+        assert_eq!(counts.get(&("a".into(), false)), Some(&(1, 1)));
+        assert!(!ran.exists());
         Ok(())
     }
 
