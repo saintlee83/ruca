@@ -155,7 +155,7 @@ Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preser
 
 When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
 
-In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
+In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between inline and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle changes view** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
 
 Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. On macOS, **More actions → Export as PDF** saves the shown document on A4 pages, with syntax colors chosen for white paper whatever the app’s theme is. The export includes pictures from the workspace. It never downloads pictures from the web. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
@@ -177,7 +177,7 @@ On macOS, **Browser** opens HTTP and HTTPS links from terminals, the ports list,
 
 On an active embedded page, use Command+L for the address, Command+F for Find, Command+R to reload, and Command+Shift+R for a hard reload. Remapped shortcuts take precedence. Find reports whether the text matched. Supported new-window links open another tab in the same group. The New Tab page lists local development servers and links for the current workspace. After a refused loopback connection, a newly detected listener can trigger one retry.
 
-Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open page in default browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
+Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open Page In Default Browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
 
 Open a saved HTML file from Explorer or its tab menu to preview it in a browser tab. A local preview reads approved files from its workspace and is not restored as a file grant on restart. Save edits to see the new version. **Settings → General → Browser → Free inactive browser tabs** is off by default. When enabled, it can release untouched web pages after 1–168 hours out of view. Reopening reloads the address and may lose private page state. Local previews, forms and media are excluded.
 
@@ -259,7 +259,7 @@ Save sparse checkout presets in the project settings to use them in **Create wor
 
 Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
 
-Under **Setup script**, choose **Repository script** or **Local script**. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup before starting an agent** to run setup in its own terminal alongside the agent. The form for a new workspace calls this **Wait before agent**.
+Under **Setup script**, choose **Repository script** or **Local script**. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait before agent** to run setup in its own terminal alongside the agent. The form for a new workspace has the same option.
 
 **MCP configs** in project settings lists the servers in `.mcp.json`, `.cursor/mcp.json`, `.claude.json` and `.claude/mcp.json`, for the open workspace if it belongs to the project. It shows the program or host and only the names of environment variables and headers. Linked files are not read. If there is no config, choose **Add MCP config** twice to create an empty `.mcp.json`.
 
@@ -346,7 +346,7 @@ Open **Activity** to filter or group terminal and chat threads across workspaces
 
 In the operating system’s window list, **◌ Ruca** means an agent is working. **● Ruca** takes precedence when an agent rings the bell or a chat failure needs attention. The title uses just the status symbol and application name.
 
-Click the PTY count in the status bar to open **Resource Manager**. CPU and memory measurements refresh while the panel is open and Ruca is in the foreground. Expand a project or workspace to see its individual terminals. Review the listed panes before confirming a stop, as running commands and unsaved terminal work can be lost.
+Click the PTY count in the status bar to open **Resource Manager**. CPU and memory measurements refresh while the panel is open and Ruca is in the foreground. Expand a project or workspace to see its individual terminals. Review the listed panes before you end them, as running commands and unsaved terminal work can be lost.
 
 Choose a notification sound during onboarding or in Settings. Selecting a preset or custom file plays a preview. Windows custom sounds use WAV files at system volume. On Linux, custom sounds and presets need pw-play or paplay.
 

@@ -296,7 +296,7 @@ fn changes_mode_can_be_bound_from_the_editors_shortcut_list() -> io::Result<()> 
     h.run_steps(3);
     h.get_by_label("Editors");
     h.get_by_label("Editor only");
-    h.get_by_label("Add shortcut for Toggle Changes View")
+    h.get_by_label("Add shortcut for Toggle changes view")
         .click();
     h.run_steps(3);
     h.key_press(Key::F9);
