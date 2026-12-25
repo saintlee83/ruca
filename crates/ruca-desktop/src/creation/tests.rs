@@ -742,13 +742,19 @@ fn a_new_workspace_does_not_take_the_tabs_of_one_deleted_outside_ruca() -> io::R
     let old = |tab: &Tab| matches!(tab, Tab::File(_));
     assert!(!app.benches[&path].list.iter().any(old));
     // Nor those still open in this window.
-    let workspace = path.to_str().unwrap();
     let repo = app.project.clone().unwrap().path;
     app.benches
         .get_mut(&path)
         .unwrap()
         .reveal(Tab::File("notes".into()));
-    git(&repo, &["worktree", "remove", "--force", workspace])?;
+    // On Windows a read of the opened workspace that still runs holds the folder.
+    let until = Instant::now() + Duration::from_secs(30);
+    while path.exists() {
+        let removed = fs::remove_dir_all(&path);
+        assert!(Instant::now() < until, "{removed:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    git(&repo, &["worktree", "prune"])?;
     git(&repo, &["branch", "-D", "issue-7"])?;
     let request = asked(&app, "issue-7");
     app.start_creation(&ctx, request);

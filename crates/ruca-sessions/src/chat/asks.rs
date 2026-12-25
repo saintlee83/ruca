@@ -550,7 +550,7 @@ impl Asker {
                 Said::Watches(stops::monitor(frame).unwrap_or_default()),
                 false,
             ),
-            Some("control_response") if stops::answers(frame) => {
+            Some("control_response") if stops::answers(&frame["response"]["request_id"]) => {
                 (Said::Stopped(frame["response"].clone()), true)
             }
             Some("command_lifecycle") => {
@@ -655,7 +655,8 @@ impl Desk {
                 Ok(Said::Watches(monitor)) => self.monitors.push(monitor),
                 Ok(Said::Stopped(response)) => {
                     if let Some(chats) = &chats {
-                        let _ = chats.subagent_stop_answered(self.turn.1, &response);
+                        let _ =
+                            chats.subagent_stop_answered(self.turn.1, Provider::Claude, &response);
                     }
                 }
                 Ok(Said::Withdrawn(id)) => {
@@ -702,8 +703,8 @@ impl Desk {
             let Some(chats) = &chats else { continue };
             if self.steerable {
                 self.steer(chats);
-                if let Ok(Some(request)) = chats.take_subagent_stop(self.turn.1) {
-                    self.write(&request);
+                if let Ok(Some((id, task))) = chats.take_subagent_stop(self.turn.1) {
+                    self.write(&stops::request(&id, &task));
                 }
             }
             for asked in std::mem::take(&mut self.waiting) {
