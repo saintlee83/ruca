@@ -669,6 +669,7 @@ impl Desktop {
             && (ctx.memory(|m| m.focused().is_none()) || self.search.tree_focused(ctx))
             && self.renaming_entry.is_none()
             && self.prompt.is_none()
+            && ctx.memory(|m| m.top_modal_layer().is_none())
             && !self.terminal_has_keyboard()
     }
 
@@ -1017,6 +1018,7 @@ impl Desktop {
                                     field_rect,
                                     egui::TextEdit::singleline(typed).font(theme::sans(13.0)),
                                 );
+                                controls::name(&field, "File name");
                                 if !field.has_focus() && !field.lost_focus() {
                                     field.request_focus();
                                 }

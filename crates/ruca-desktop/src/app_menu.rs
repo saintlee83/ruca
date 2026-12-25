@@ -473,7 +473,7 @@ impl Rows<'_> {
 }
 
 /// Clicked with Enter or Space, or by an assistive tool.
-fn by_key(response: &egui::Response) -> bool {
+pub(crate) fn by_key(response: &egui::Response) -> bool {
     response.clicked() && !response.ctx.input(|i| i.pointer.any_click())
 }
 

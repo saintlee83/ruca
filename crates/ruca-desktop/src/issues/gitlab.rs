@@ -389,7 +389,7 @@ impl Tasks {
         }
         let filters = kind.filters();
         let old = list.filter;
-        egui::ComboBox::from_id_salt(("gitlab-filter", kind))
+        let chooser = egui::ComboBox::from_id_salt(("gitlab-filter", kind))
             .selected_text(filters[list.filter].0)
             .width(80.0)
             .show_ui(ui, |ui| {
@@ -397,6 +397,7 @@ impl Tasks {
                     ui.selectable_value(&mut list.filter, index, *name);
                 }
             });
+        controls::name(&chooser.response, "Filter");
         let mut submit = old != list.filter;
         if kind != Kind::Todos {
             let hint = if kind == Kind::Issues {

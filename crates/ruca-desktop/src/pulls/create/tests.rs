@@ -365,6 +365,7 @@ fn an_unpublished_branch_is_pushed_and_created_once_on_a_double_click() {
     f.compose(PUSH);
     f.window
         .get_by_label_contains("Uncommitted changes are not included.");
+    assert_eq!(crate::focus::tests::nameless(&f.window), [""; 0]);
     f.confirm(PUSH, 2);
     f.wait_created();
     assert_eq!(f.remote_head(), f.head());

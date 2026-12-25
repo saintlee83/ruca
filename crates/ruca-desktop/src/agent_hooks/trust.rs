@@ -23,8 +23,10 @@ use unicode_normalization::UnicodeNormalization;
 /// look at what was written, wait for it.
 const LIMIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 1500 });
 
+pub(crate) const LABEL: &str = "Automatically trust folders for agents";
+
 pub(crate) fn setting(ui: &mut egui::Ui, on: &mut bool) {
-    crate::controls::switch_row(ui, on, "Automatically trust folders for agents");
+    crate::controls::switch_row(ui, on, LABEL);
     settings::quiet(
         ui,
         "Claude Code and Codex launched in Ruca’s terminals skip the trust prompt and load \

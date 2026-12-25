@@ -1,7 +1,7 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
 use super::{
-    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker, context_usage,
-    db_err, invalid,
+    Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, asks::acp::Asker,
+    codex_server::FRAME_LIMIT, context_usage, db_err, invalid,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -19,9 +19,6 @@ use std::{
 };
 
 mod tools;
-
-// A reloaded user-message notification can carry a previous 8 MiB image in base64.
-const FRAME_LIMIT: usize = 12 * 1024 * 1024;
 
 const POLL: Duration = Duration::from_millis(50);
 const MAX_PENDING: usize = 8;
@@ -67,7 +64,7 @@ fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
         ));
     }
     if line.len() > FRAME_LIMIT {
-        return Err(invalid("Gemini ACP frame exceeds 12 MiB"));
+        return Err(invalid("Gemini ACP frame exceeds 32 MiB"));
     }
     let frame: Value = serde_json::from_slice(&line)?;
     if frame["jsonrpc"] != "2.0" {
@@ -384,7 +381,7 @@ impl Chats {
             let update = &event["update"];
             context.observe(Provider::Gemini, update);
             if calls.observe(&mut taken, update, crate::now()) {
-                self.store_steps(sid, &taken)?;
+                self.store_steps(sid, &mut taken)?;
             }
             if update["sessionUpdate"] == "agent_message_chunk"
                 && update["content"]["type"] == "text"

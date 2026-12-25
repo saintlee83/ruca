@@ -33,6 +33,13 @@ impl Chats {
         if !cwd.is_dir() {
             return Err(invalid("Select a local workspace directory"));
         }
+        self.runs_at(cwd)
+    }
+    /// As `runs`, also for a folder that is gone while workers may still run. Only for stopping them.
+    pub fn runs_to_stop(&self, cwd: &Path) -> io::Result<Runs<'_>> {
+        self.runs_at(resolve_gone(&std::path::absolute(cwd)?)?)
+    }
+    fn runs_at(&self, cwd: PathBuf) -> io::Result<Runs<'_>> {
         let workspace = serde_json::to_vec(cwd.as_os_str())?;
         ensure_schema(&self.db)?;
         Ok(Runs {
@@ -40,6 +47,16 @@ impl Chats {
             cwd,
             workspace,
         })
+    }
+}
+
+/// The canonical path a folder had, also when it or some of its parents no longer exist.
+fn resolve_gone(path: &Path) -> io::Result<PathBuf> {
+    match (path.canonicalize(), path.parent(), path.file_name()) {
+        (Err(e), Some(parent), Some(name)) if e.kind() == io::ErrorKind::NotFound => {
+            Ok(resolve_gone(parent)?.join(name))
+        }
+        (found, ..) => found,
     }
 }
 
@@ -174,6 +191,10 @@ impl Runs<'_> {
         Ok(())
     }
     pub fn create(&self, id: Uuid, objective: &str) -> io::Result<Run> {
+        self.create_in(None, id, objective)
+    }
+    /// `chat` coordinates the new run and lists its workers. A run that is already there keeps its own.
+    pub fn create_in(&self, chat: Option<Uuid>, id: Uuid, objective: &str) -> io::Result<Run> {
         if objective.trim().is_empty() || objective.len() > 8192 {
             return Err(invalid("Use an objective of 1–8192 bytes"));
         }
@@ -181,7 +202,14 @@ impl Runs<'_> {
         let n=tx.execute("INSERT INTO local_runs(id,workspace,objective,state,created) VALUES(?,?,?,'active',?) ON CONFLICT(id) DO NOTHING",
             params![id.to_string(),self.workspace,objective,now()]).map_err(db_err)?;
         if n != 0 {
-            self.select(id)?
+            self.select(id)?;
+            if let Some(chat) = chat {
+                tx.execute(
+                    "INSERT INTO run_chats(run,chat) VALUES(?,?)",
+                    [id.to_string(), chat.to_string()],
+                )
+                .map_err(db_err)?;
+            }
         }
         let run = self.show(id)?;
         if run.objective != objective {
