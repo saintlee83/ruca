@@ -20,10 +20,12 @@ use std::{
     process::Command,
 };
 
+mod cli_session;
 mod codex;
 mod files;
 mod fork;
 mod undo;
+pub use cli_session::{CliSession, Unshown};
 pub(super) use codex::TOO_OLD;
 pub use files::Files;
 pub(super) use fork::COPIED;
@@ -51,6 +53,7 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     .and_then(|()| db.execute_batch(files::TABLE))
     .and_then(|()| db.execute_batch(fork::TABLES))
     .and_then(|()| db.execute_batch(undo::TABLE))
+    .and_then(|()| db.execute_batch(cli_session::TABLE))
     .map_err(db_err)
 }
 
@@ -282,6 +285,7 @@ impl Chats {
         if let Some(session) = session
             && let Some(point) = self.turn_end(&session)?
         {
+            self.check_cli_session(chat, &thread, &message, &point.home)?;
             check_session(Provider::Claude, &point)?;
         }
         Ok(vec![

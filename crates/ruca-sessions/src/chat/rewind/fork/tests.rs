@@ -106,6 +106,7 @@ fn a_fork_has_the_turns_up_to_the_reply_and_the_chat_stays() -> io::Result<()> {
         Some(Forked {
             source: Some((chat, Some(name.to_owned()))),
             through: Some(through),
+            terminal: None,
         })
     };
     assert_eq!(chats.forked_from(fork)?, from(chat, "one", turns[1].number));

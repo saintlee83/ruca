@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-pub(in crate::chat) const TOO_OLD: &str = "To go back in a Codex chat or fork it, Ruca needs Codex 0.180.0 or later. Update Codex, then try again.";
+pub(in crate::chat) const TOO_OLD: &str = "To go back in a Codex chat, fork it or go on with a session of its own, Ruca needs Codex 0.180.0 or later. Update Codex, then try again.";
 
 /// A turn as Codex names it. Ruca's turn is one of these, or more where Codex went on by itself.
 struct Turn {
@@ -22,10 +22,11 @@ struct Turn {
     ended: bool,
 }
 
-/// The turns a thread's own file has. A fork can leave the earlier ones in the file it came from.
-fn turns(home: &Path, thread: &str) -> io::Result<Vec<Turn>> {
+/// The turns of a thread. A fork can leave the earlier ones in the files of the one it came from,
+/// which are only read if `forks` is set.
+fn turns(home: &Path, thread: &str, forks: bool) -> io::Result<Vec<Turn>> {
     let mut turns: Vec<Turn> = Vec::new();
-    let Some(mut file) = codex_rollout::find(home, thread).map(io::BufReader::new) else {
+    let Some(mut file) = codex_rollout::whole(home, thread, forks)?.map(io::BufReader::new) else {
         return Ok(turns);
     };
     let mut line = Vec::new();
@@ -97,7 +98,7 @@ fn is_message(said: &str, prompt: &str) -> bool {
 
 /// Unlike with Claude, a summary made since does no harm: a fork from before it has none.
 pub(super) fn check_session(point: &Point) -> io::Result<()> {
-    let turns = turns(&point.home, &point.thread)?;
+    let turns = turns(&point.home, &point.thread, true)?;
     if turns.iter().any(|turn| turn.id == point.message) {
         Ok(())
     } else {
@@ -156,7 +157,7 @@ impl Chats {
         if let (Some(thread), Some(known)) = (&before.3, &before.4) {
             // A thread that was forked since can have turns that were taken back.
             if chosen.3.as_ref() == Some(thread) {
-                let turns = turns(&home, thread)?;
+                let turns = turns(&home, thread, true)?;
                 let since = turns.iter().skip_while(|turn| turn.id != *known);
                 if let Some(last) = since.take_while(|turn| turn.began < chosen.1).last()
                     && !last.id.is_empty()
@@ -217,7 +218,7 @@ impl Chats {
             )
             .map_err(db_err)?;
         let ran = began..=ended.unwrap_or(u64::MAX);
-        let mut turns = turns(&kept.home, &kept.thread)?;
+        let mut turns = turns(&kept.home, &kept.thread, true)?;
         if let Some(at) = turns.iter().position(|turn| turn.id == kept.message) {
             turns.truncate(at + 1);
         }
@@ -253,7 +254,7 @@ impl Chats {
             .map_err(db_err)?;
         let mut found = Vec::new();
         for thread in threads {
-            let turns = turns(home, &thread)?.into_iter();
+            let turns = turns(home, &thread, false)?.into_iter();
             found.extend(
                 turns
                     .filter(|turn| during.contains(&turn.began))
@@ -280,7 +281,8 @@ impl Chats {
             return Ok(None);
         };
         let home: PathBuf = self.codex_home(chat.id).unwrap_or_default();
-        let turns = turns(&home, &thread)?;
+        self.check_cli_session(chat.id, &thread, &last, &home)?;
+        let turns = turns(&home, &thread, true)?;
         let at = turns.iter().position(|turn| turn.id == last);
         let at = at.ok_or_else(|| gone(Provider::Codex))?;
         let until = match turns.get(at + 1) {
@@ -334,13 +336,16 @@ mod tests {
             day.join(format!("rollout-2026-12-24T18-03-17-{thread}.jsonl")),
             lines.join("\n"),
         )?;
-        let found = turns(home.path(), thread)?;
+        let found = turns(home.path(), thread, false)?;
         let found: Vec<_> = found
             .iter()
             .map(|turn| (&*turn.id, turn.said.len(), turn.ended))
             .collect();
         assert_eq!(found, [("a", 1, true), ("d", 0, false)]);
-        assert_eq!(turns(home.path(), thread)?[0].began, 1_798_102_997_890);
+        assert_eq!(
+            turns(home.path(), thread, false)?[0].began,
+            1_798_102_997_890
+        );
         Ok(())
     }
 

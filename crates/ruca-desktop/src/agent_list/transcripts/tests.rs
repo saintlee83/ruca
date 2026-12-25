@@ -673,3 +673,214 @@ fn a_chat_shows_the_newest_exchanges_without_what_the_agent_told_itself() -> io:
     );
     Ok(())
 }
+
+#[cfg(unix)]
+fn press(h: &mut Panel, at: eframe::egui::Pos2, button: eframe::egui::PointerButton) {
+    use eframe::egui::{Event, Modifiers};
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+/// Opens a row's menu.
+#[cfg(unix)]
+fn right_click(h: &mut Panel, title: &str) {
+    let at = h.get_by_label(title).rect().center();
+    press(h, at, eframe::egui::PointerButton::Secondary);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_goes_on_in_one_chat_that_says_what_it_shows() {
+    use crate::tabs::Tab;
+    use eframe::egui::{Key, PointerButton};
+    use egui_kittest::kittest::NodeT;
+    use std::os::unix::fs::PermissionsExt;
+    const MENU: &str = "Resume in New Chat";
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = window(temp.path()).unwrap();
+    h.set_size(eframe::egui::vec2(1500., 1100.));
+    let cwd = h.state().workspace.clone().unwrap();
+    let other = temp.path().canonicalize().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    let base = temp.path().join("claude");
+    let root = base.join("projects");
+    let log = claude(&root, A, &cwd, "Fix the build");
+    let name = json!({"type":"custom-title","customTitle":"The build","sessionId":A});
+    let mut text = fs::read_to_string(&log).unwrap().replace(
+        "\"type\":\"user\"",
+        &format!("\"type\":\"user\",\"uuid\":\"{B}\""),
+    );
+    text = text.replace(
+        "\"type\":\"assistant\"",
+        &format!("\"type\":\"assistant\",\"parentUuid\":\"{B}\",\"uuid\":\"{C}\""),
+    );
+    fs::write(&log, format!("{text}{name}\n")).unwrap();
+    claude(&root, B, &other, "Not one that Claude can go on with");
+    let gemini = temp.path().join("gemini");
+    write(
+        &gemini.join("p/chats/session-1.jsonl"),
+        &[
+            json!({"sessionId":A}),
+            json!({"id":"2","type":"user","content":[{"text":"Explain it"}]}),
+        ],
+    );
+    let kept = fs::read(&log).unwrap();
+    // Found, but never run: making a chat starts no agent.
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("claude"), "").unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let app = h.state_mut();
+    app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+    app.agent_list.scan.roots = vec![("claude", root), ("gemini", gemini)];
+    app.agent_list.everywhere = true;
+    app.activity = Activity::Agents;
+    settle(&mut h);
+
+    right_click(&mut h, "Explain it");
+    assert!(h.get_by_label(MENU).accesskit_node().is_disabled());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // The one asked for twice, once from the menu.
+    let chats = h.state().sessions.chats().unwrap();
+    right_click(&mut h, "The build");
+    let at = h.get_by_label(MENU).rect().center();
+    press(&mut h, at, PointerButton::Primary);
+    settle(&mut h);
+    let opened = |h: &Panel| match h.state().benches[&cwd].front() {
+        Some(Tab::Conversation(id, title)) => (*id, title.clone()),
+        _ => panic!("no chat in front: {:?}", h.state().error),
+    };
+    let (id, title) = opened(&h);
+    assert_eq!(title, "The build");
+    let count = h.state().benches[&cwd].list.len();
+    let row = |h: &Panel, title: &str| {
+        let rows = &h.state().agent_list.rows;
+        let mut rows = rows.iter().filter(|row| row.log.is_some());
+        rows.find(|row| row.title == title).unwrap().clone()
+    };
+    let (near, far) = (
+        row(&h, "The build"),
+        row(&h, "Not one that Claude can go on with"),
+    );
+    assert_eq!(near.first_prompt.as_deref(), Some("Fix the build"));
+    let ctx = h.ctx.clone();
+    h.state_mut().request_transcript_chat(&ctx, &cwd, &near);
+    h.state_mut().request_transcript_chat(&ctx, &cwd, &near);
+    settle(&mut h);
+    assert_eq!(opened(&h).0, id);
+    assert_eq!(h.state().benches[&cwd].list.len(), count);
+    assert_eq!(chats.list().unwrap().len(), 1);
+    assert_eq!(fs::read(&log).unwrap(), kept);
+
+    // What it shows, and what the first message will do.
+    h.run_steps(6);
+    h.get_by_label("From a session of Claude");
+    let mode = "Permission: Full access. Never asks before edits or commands.";
+    let waits = |h: &Panel| h.query_by_label_contains(mode).is_some();
+    assert!(waits(&h));
+    assert_eq!(
+        chats.options(id, None, None).unwrap().permission.as_deref(),
+        Some("full-access")
+    );
+    assert!(h.query_by_label_contains("earlier messages").is_none());
+    let db = h.state().store.profile_dir().join("sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute_batch(
+        "UPDATE chats SET thread='x'; UPDATE chat_cli_sessions SET earlier=1,summarized=1",
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while waits(&h) {
+        assert!(Instant::now() < deadline, "the chat was not read again");
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(2);
+    }
+    h.get_by_label_contains("earlier messages that are not shown");
+    h.get_by_label_contains("only from the summary");
+
+    // One that cannot go on makes none, and says so.
+    h.state_mut().request_transcript_chat(&ctx, &cwd, &far);
+    settle(&mut h);
+    let error = h.state().error.clone().unwrap();
+    assert!(
+        error.contains("Nothing was said in this session yet."),
+        "{error}"
+    );
+    assert_eq!(chats.list().unwrap().len(), 1);
+
+    // The user goes elsewhere while the next one is made.
+    db.execute_batch("UPDATE chat_forks SET source='another'")
+        .unwrap();
+    h.state_mut().request_transcript_chat(&ctx, &cwd, &near);
+    h.state_mut().page = crate::Page::Tasks;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while h.state().agent_list.making.is_some() {
+        assert!(Instant::now() < deadline, "no chat was made");
+        std::thread::sleep(Duration::from_millis(8));
+        h.run_steps(1);
+    }
+    assert_eq!(chats.list().unwrap().len(), 2);
+    assert_eq!(h.state().benches[&cwd].list.len(), count);
+    let said = crate::toast::said(&h.ctx);
+    let ready = "The chat “The build” is ready. Open it in Agents.";
+    assert!(said.iter().any(|said| said == ready), "{said:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_of_another_folder_opens_it_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = window(temp.path()).unwrap();
+    let cwd = h.state().workspace.clone().unwrap();
+    let other = temp.path().canonicalize().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    let root = temp.path().join("claude/projects");
+    let log = claude(&root, A, &other, "Elsewhere");
+    let text = fs::read_to_string(&log).unwrap();
+    let text = text.replace(
+        "\"type\":\"user\"",
+        &format!("\"type\":\"user\",\"uuid\":\"{B}\""),
+    );
+    fs::write(&log, text).unwrap();
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("claude"), "").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let app = h.state_mut();
+    app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+    app.agent_list.scan.roots = vec![("claude", root)];
+    app.agent_list.everywhere = true;
+    app.activity = Activity::Agents;
+    settle(&mut h);
+    let row = h.state().agent_list.rows[0].clone();
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.open_in_slot("notes".into(), None, false).unwrap();
+    explorer.documents[0].text = "not saved yet".into();
+    let ctx = h.ctx.clone();
+    h.state_mut().request_transcript_chat(&ctx, &cwd, &row);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while h.state().next.is_none() {
+        assert!(Instant::now() < deadline, "{:?}", h.state().error);
+        std::thread::sleep(Duration::from_millis(8));
+        h.state_mut().poll_transcript_chat(&ctx);
+    }
+    // Ordinary navigation, which asks about the edits first.
+    assert!(
+        matches!(&h.state().next, Some(crate::Navigation::ResumeConversation(folder, ..))
+            if *folder == other)
+    );
+    let text = &h.state().explorer.as_ref().unwrap().documents[0].text;
+    assert_eq!(text, "not saved yet");
+}

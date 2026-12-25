@@ -6,6 +6,7 @@ pub(crate) mod folder;
 pub(crate) mod put_back;
 
 use crate::Desktop;
+use crate::agent_list::transcripts::resume::{self, Way};
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
@@ -1647,6 +1648,17 @@ impl Desktop {
                                             .weak(),
                                     );
                                 }
+                                let known = |text: &String| {
+                                    *text == row.title
+                                        || row.preview.first().is_some_and(|(_, said)| said == text)
+                                };
+                                if let Some(text) = row.first_prompt.as_ref().filter(|t| !known(t))
+                                {
+                                    ui.label(
+                                        egui::RichText::new(format!("First prompt: {text}"))
+                                            .size(12.0),
+                                    );
+                                }
                                 for (role, text) in &row.preview {
                                     let who = if role == "user" { "You" } else { "Agent" };
                                     ui.label(
@@ -1655,12 +1667,13 @@ impl Desktop {
                                 }
                             });
                             if row.log.is_some() {
-                                let mut resume = response.clicked();
+                                let mut resume = response.clicked().then_some(Way::Terminal);
                                 response.context_menu(|ui| {
-                                    resume |= crate::agent_list::transcripts::resume::menu(ui, row);
+                                    resume = resume::menu(ui, row).or(resume);
                                 });
-                                if resume {
-                                    asked = Some(SessionAsk::Transcript(Box::new(row.clone())));
+                                if let Some(way) = resume {
+                                    asked =
+                                        Some(SessionAsk::Transcript(Box::new(row.clone()), way));
                                 }
                                 return;
                             }
@@ -1778,9 +1791,10 @@ impl Desktop {
             Some(SessionAsk::Resume(id, target)) => {
                 self.request_session(workspace, id, target);
             }
-            Some(SessionAsk::Transcript(row)) => {
-                self.request_transcript(ui.ctx(), workspace, &row);
-            }
+            Some(SessionAsk::Transcript(row, way)) => match way {
+                Way::Terminal => self.request_transcript(ui.ctx(), workspace, &row),
+                Way::Chat => self.request_transcript_chat(ui.ctx(), workspace, &row),
+            },
             Some(SessionAsk::Handoff(id, agent, title)) => {
                 self.open_handoff(workspace.to_owned(), id, agent, title);
             }
@@ -1809,7 +1823,7 @@ impl Desktop {
 enum SessionAsk {
     Resume(ruca_sessions::Uuid, SessionTarget),
     /// One from an agent's own file.
-    Transcript(Box<crate::agent_list::Row>),
+    Transcript(Box<crate::agent_list::Row>, Way),
     Handoff(ruca_sessions::Uuid, String, String),
 }
 

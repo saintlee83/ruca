@@ -1,11 +1,12 @@
 //! Orca's Fork from this response: a new chat beside this one that knows it up to and including a
 //! reply. This chat stays as it is, with its draft and a turn that runs.
 use super::{
-    Chat, Job, Store, Turn, Uuid, appearance, controls, egui, is_active, tabs, transcript,
+    Chat, Job, PERMISSIONS, Provider, Store, Turn, Uuid, appearance, controls, egui, is_active,
+    tabs, transcript,
 };
 use crate::{icons::Icon, toast};
 use egui::{RichText, Ui};
-use ruca_sessions::chat::rewind::Forked;
+use ruca_sessions::chat::rewind::{Forked, Unshown};
 use std::io;
 
 #[derive(Default)]
@@ -33,11 +34,21 @@ impl State {
     }
 
     /// Orca's line under the turns that came along. True when the user asks for the chat they
-    /// are from.
-    pub fn after(&self, ui: &mut Ui, turn: u64) -> bool {
+    /// are from. `waits` has the permission of a chat whose first message is still to come.
+    pub fn after(
+        &self,
+        ui: &mut Ui,
+        turn: u64,
+        agent: Provider,
+        waits: Option<Option<&str>>,
+    ) -> bool {
         let from = self.from.as_ref().filter(|from| from.through == Some(turn));
         let Some(from) = from else { return false };
         let Some((_, name)) = &from.source else {
+            if let Some(unshown) = from.terminal {
+                session(ui, agent, unshown, waits);
+                return false;
+            }
             transcript::divider(ui, "Forked from another chat");
             return false;
         };
@@ -61,6 +72,35 @@ impl State {
             ui.painter().hline(x, link.rect.center().y, (1., p.border));
         }
         link.clicked()
+    }
+}
+
+/// What stands under the turns of a session of the agent's own.
+fn session(ui: &mut Ui, agent: Provider, unshown: Unshown, waits: Option<Option<&str>>) {
+    transcript::divider(ui, &format!("From a session of {agent:?}"));
+    let mut lines = vec![format!(
+        "This is what was said in the session. {agent:?} also knows its tool calls, files and pictures, which are not shown here."
+    )];
+    if unshown.earlier {
+        lines.push("The session has earlier messages that are not shown here.".to_owned());
+    }
+    if unshown.summarized {
+        lines.push(format!(
+            "{agent:?} has summarized the session, and knows what was said before that only from the summary."
+        ));
+    }
+    if let Some(mode) = waits {
+        let known = PERMISSIONS.iter().find(|(id, ..)| Some(*id) == mode);
+        let (label, about) = known.map_or(
+            ("Agent settings", "The agent's own settings decide"),
+            |(_, label, about)| (*label, *about),
+        );
+        lines.push(format!(
+            "Nothing runs yet. Your first message goes to a copy of the session, which itself stays as it is. The copy keeps the session's model and effort unless you choose others here. Permission: {label}. {about}."
+        ));
+    }
+    for line in lines {
+        ui.label(RichText::new(line).size(12.).weak());
     }
 }
 

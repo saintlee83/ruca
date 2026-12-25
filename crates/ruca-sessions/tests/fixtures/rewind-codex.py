@@ -106,7 +106,10 @@ def fork(params):
         end = min((n for n in starts.values() if n > starts[turn]), default=end)
     elif turn := params.get("beforeTurnId"):
         end = starts[turn]
-    return start({"thread_id": params["threadId"], "end": end}, params["model"]), None
+    own = open(path(params["threadId"]), "rb").readlines()
+    taken = own[:max(end - len(rows) + len(own), 0)]
+    base = {"thread_id": params["threadId"], "end": end, "end_byte_offset": len(b"".join(taken))}
+    return start(base, params["model"]), None
 
 
 for line in sys.stdin:

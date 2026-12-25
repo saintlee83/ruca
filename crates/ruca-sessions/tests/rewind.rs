@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "rewind/cli_session.rs"]
+mod cli_session;
 #[path = "rewind/codex.rs"]
 mod codex;
 #[path = "rewind/files.rs"]

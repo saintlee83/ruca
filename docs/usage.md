@@ -512,6 +512,17 @@ Search settings to configure worktree locations and branch prefixes, agents and 
 
 Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. Search uses titles when indexing is off. Enable message indexing to sort matches by relevance or newest activity. Use **Show more sessions** or **Load more matches** for the next 25 results.
 
+The list also has the sessions of Claude, Codex, Gemini, Copilot and OpenCode that you started outside Ruca's chats, for example in a terminal. Ruca reads them from the agents' own files. Click one to resume it in a terminal. For a session of Claude or Codex, the row menu also has **Resume in New Chat**:
+
+- The chat shows what you and the agent said in the session so far. Tool calls, pictures, files and subagents are not shown, but the agent still knows what it knew of them. A line under these messages says so, and also says when the session has earlier messages that are left out: a chat takes the newest 2,000 turns with up to 16 MB of text.
+- The chat goes on in a copy of the session. The session itself stays as it is, and can be open in a terminal, another window or the agent's own app meanwhile.
+- No agent starts before you send a message. Until then, the line under the messages names the permission mode, which is the one for new chats in Settings. The copy keeps the session's model and effort unless you choose others, and a session of Claude keeps its Plan mode.
+- The chat works in the folder of the session. If that is not the open workspace, Ruca opens the folder first. If it is gone, no chat is made.
+- Choosing the command again leads to the same chat. If the session went on since, a chat you have not written in yet takes in the new messages, and otherwise you get another chat.
+- Your first message is refused, with the reason, if the session no longer fits what the chat shows: messages were taken back or summarized meanwhile, or Codex was in the middle of a turn that went on. Choose **Resume in New Chat** again.
+
+Codex must be 0.180.0 or later. Archives that you imported yourself stay read-only.
+
 Drag a conversation onto a workbench group to resume it without sending text to the underlying shell. An open conversation returns to its existing tab. A session from another folder opens in its original workspace after any unsaved changes are handled.
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
