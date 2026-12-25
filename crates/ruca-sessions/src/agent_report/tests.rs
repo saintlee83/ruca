@@ -347,6 +347,36 @@ fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
 }
 
 #[test]
+fn a_report_from_before_the_session_runs_is_read_again() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let session = session(&temp.path().canonicalize()?)?;
+    let file = session.directory.join(REPORT);
+    for (pid, told) in [(std::process::id(), Some(true)), (1, None)] {
+        session
+            .db
+            .execute("UPDATE session SET state='starting'", [])
+            .unwrap();
+        let mut reports = Reports {
+            opened: SystemTime::UNIX_EPOCH,
+            ..Default::default()
+        };
+        fs::write(&file, format!("done {pid} claude\n"))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(reports.poll(&session), None);
+        session
+            .db
+            .execute("UPDATE session SET state='running'", [])
+            .unwrap();
+        assert_eq!(reports.poll(&session), told, "{pid}");
+        assert_eq!(state(&reports), told.map(|_| State::Done));
+        // Another program's stays refused.
+        assert_eq!(reports.poll(&session), None);
+        assert!(reports.seen.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn only_ruca_s_own_command_is_its_own() {
     let own = command("claude", State::Waiting);
     assert!(is_command(&own));

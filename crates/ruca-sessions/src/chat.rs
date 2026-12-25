@@ -146,6 +146,10 @@ impl Provider {
         Self::parse(value).unwrap_or(Self::Unsupported)
     }
     pub fn executable(self) -> io::Result<PathBuf> {
+        Ok(self.installed()?.executable)
+    }
+    /// The agent that works for this provider, with the arguments it always takes.
+    fn installed(self) -> io::Result<ruca_terminal::agents::Agent> {
         if self == Self::Unsupported {
             return Err(invalid(
                 "This version of Ruca cannot run this conversation's agent. Update Ruca to continue it",
@@ -158,7 +162,7 @@ impl Provider {
                 .then(|| named("opencode2"))
                 .flatten()
                 .or_else(|| named(self.name()))
-                .map(|a| a.executable.clone())
+                .cloned()
         };
         find()
             // It may be on the PATH that is just being read.

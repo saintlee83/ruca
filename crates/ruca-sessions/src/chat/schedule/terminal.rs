@@ -15,6 +15,8 @@ const PUBLISH_LIMIT: u64 = 60 * 1000;
 /// Orca's care for what finished runs leave open: the newest of an automation stay.
 const KEPT: u32 = 3;
 const CLOSE_AFTER: u64 = 10 * 60 * 1000;
+/// For a terminal to end before the next one takes its place.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const NOT_STARTED: &str = "The agent has not started on the prompt. It may wait for you to sign in or to trust the folder.";
 
@@ -138,15 +140,7 @@ impl Chats {
     /// The agent's own command with what a chat of this automation gives it, never through a shell.
     fn terminal_command(&self, run: Uuid, prompt: &str) -> io::Result<Vec<OsString>> {
         let provider = self.info(run)?.provider;
-        let agent = installed()
-            .into_iter()
-            .find(|agent| agent.id == provider.name())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("{} is not installed.", provider.name()),
-                )
-            })?;
+        let agent = provider.installed()?;
         let options = self.stored_options(run)?;
         let mut argv = agent.command();
         let own = argv.len();
@@ -227,10 +221,11 @@ impl Chats {
             *self.scheduler_run.borrow_mut() = lease;
         }
         let purpose = Some(crate::Purpose::Automation(&info.cwd));
-        match self
-            .store
-            .start_as(session, &info.cwd, &argv, &worker, purpose, None)
-        {
+        let started = self.make_room().and_then(|()| {
+            self.store
+                .start_as(session, &info.cwd, &argv, &worker, purpose, None)
+        });
+        match started {
             Ok(started) => {
                 if let Some(lease) = self.scheduler_run.borrow_mut().as_mut()
                     && let Some(child) = started.worker
@@ -372,22 +367,77 @@ impl Chats {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?;
         for id in old {
-            match self.store.open(id.parse().map_err(io::Error::other)?) {
-                Ok(session) => {
-                    let running = session.info()?.state == crate::State::Running;
-                    if running && !session.viewed()? {
-                        session.stop()?;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+            if let Some(session) = self.unseen(&id)? {
+                session.stop()?;
             }
-            self.db
-                .execute(
-                    "UPDATE schedule_terminal_runs SET closed=1 WHERE session=?",
-                    [id],
-                )
-                .map_err(db_err)?;
+            self.mark_closed(&id)?;
+        }
+        Ok(())
+    }
+
+    /// The session, if it still runs and nobody ever looked at it.
+    fn unseen(&self, id: &str) -> io::Result<Option<crate::Session>> {
+        match self.store.open(id.parse().map_err(io::Error::other)?) {
+            Ok(session) => {
+                let running = session.info()?.state == crate::State::Running;
+                Ok((running && !session.viewed()?).then_some(session))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn mark_closed(&self, session: &str) -> io::Result<()> {
+        self.db
+            .execute(
+                "UPDATE schedule_terminal_runs SET closed=1 WHERE session=?",
+                [session],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Where the terminal limit is reached, ends as many of the terminals finished runs left
+    /// open as one more needs, or none when they are too few.
+    fn make_room(&self) -> io::Result<()> {
+        let capacity = self.store.capacity(None)?;
+        let Some(limit) = capacity.max_terminals else {
+            return Ok(());
+        };
+        let excess = (capacity.starting + capacity.running + 1).saturating_sub(limit.into());
+        if excess == 0 {
+            return Ok(());
+        }
+        // One that was closed and still runs is about to end, so it comes first.
+        let finished = self
+            .db
+            .prepare(
+                "SELECT session FROM schedule_terminal_runs
+                 WHERE session IS NOT NULL AND state IN ('completed','failed')
+                 ORDER BY closed DESC,finished",
+            )
+            .map_err(db_err)?
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?;
+        let unseen: Vec<_> = finished
+            .into_iter()
+            // One that cannot be read is left alone.
+            .filter_map(|id| Some((self.unseen(&id).ok()??, id)))
+            .take(excess)
+            .collect();
+        if unseen.len() < excess {
+            return Ok(());
+        }
+        for (session, id) in &unseen {
+            session.stop()?;
+            self.mark_closed(id)?;
+        }
+        let deadline = std::time::Instant::now() + CLOSE_WAIT;
+        for (session, _) in &unseen {
+            // One that takes longer leaves no room, and the start says so.
+            let _ = session.wait_stopped(deadline);
         }
         Ok(())
     }

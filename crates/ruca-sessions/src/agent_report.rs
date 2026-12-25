@@ -350,6 +350,8 @@ impl Reports {
         if self.root.is_none() {
             self.root = resources::program(session).ok().flatten();
         }
+        // While the session starts nobody can tell whose report it is: it is read again.
+        self.root?;
         // Any program can write here, but only for an agent that runs in this terminal.
         let above = self.above(report.pid);
         self.seen = Some(at);

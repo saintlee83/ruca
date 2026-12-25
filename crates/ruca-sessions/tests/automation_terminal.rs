@@ -49,6 +49,14 @@ printf '\033]7501;state=error:app=codex\033\\\033]7501;state=done:app=codex\033\
 sleep 60
 "#;
 
+/// Says which one it is, and at once that it is done, as its plugin does.
+const OPENCODE: &str = r#"#!/bin/sh
+umask 077
+{ printf '%s\0' "${0##*/}"; for arg in "$@"; do printf '%s\0' "$arg"; done; } >"$TEST_ROOT/args"
+printf 'done %s opencode\n' "$$" >"$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE/agent-report"
+sleep 60
+"#;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -295,6 +303,36 @@ fn codex_says_it_in_the_terminal_and_its_first_end_counts() -> io::Result<()> {
 }
 
 #[test]
+fn opencode_2_is_chosen_like_in_a_chat_and_keeps_its_own_arguments() -> io::Result<()> {
+    let mut f = fixture()?;
+    let bin = f.root.join("bin");
+    // Without an OpenCode of this machine.
+    f.path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+    agent_report::set_plugin(&f.root.join("profile"), true)?;
+    let job = f.save(Provider::OpenCode, terminal())?;
+    let prompt = format!(" {PROMPT}");
+    let second = ["opencode2", "--standalone", "--prompt", &prompt];
+    let first = ["opencode", "--prompt", &prompt];
+    let runs = |words: &[&str]| {
+        assert!(f.dispatch(&job), "{:?}", f.latest(&job).error);
+        f.until(&job, "completed");
+        let args = fs::read_to_string(f.root.join("args")).unwrap();
+        assert_eq!(args, format!("{}\0", words.join("\0")));
+    };
+    let install = |name| {
+        fs::write(bin.join(name), OPENCODE)?;
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700))
+    };
+    install("opencode2")?;
+    runs(&second);
+    install("opencode")?;
+    runs(&second);
+    fs::remove_file(bin.join("opencode2"))?;
+    runs(&first);
+    Ok(())
+}
+
+#[test]
 fn a_silent_run_asks_for_the_user_and_is_not_watched_for_good() -> io::Result<()> {
     let f = fixture()?;
     let job = f.save(Provider::Claude, terminal())?;
@@ -382,6 +420,54 @@ fn older_finished_terminals_nobody_looked_at_are_closed() -> io::Result<()> {
         assert_eq!(f.state(sessions[kept]), State::Running, "{kept}");
     }
     assert!(f.runs(&job).iter().all(|run| run.state == "completed"));
+    Ok(())
+}
+
+#[test]
+fn a_full_terminal_limit_closes_only_the_finished_terminals_it_needs() -> io::Result<()> {
+    let f = fixture()?;
+    let job = f.save(Provider::Claude, terminal())?;
+    let other = f.save(Provider::Claude, terminal())?;
+    let started = |job| {
+        assert!(f.dispatch(job), "{:?}", f.latest(job).error);
+        f.say(job, "working");
+        f.until(job, "running").session.unwrap()
+    };
+    let finished = |job| {
+        let session = started(job);
+        f.say(job, "done");
+        f.until(job, "completed");
+        session
+    };
+    f.store.capacity(Some(Some(4)))?;
+    let argv = ["/bin/sleep".into(), "600".into()];
+    let worker = env!("CARGO_BIN_EXE_ruca-session").as_ref();
+    let own = f.store.start(&f.project, &argv, worker)?.id();
+    let viewed = finished(&job);
+    f.store.open(viewed)?.resize(30, 90)?;
+    let oldest = finished(&other);
+    let newer = finished(&job);
+    let busy = started(&other);
+    assert_eq!(f.state(oldest), State::Stopped);
+    assert_eq!(f.state(newer), State::Running);
+    let last = finished(&job);
+    assert_eq!(f.state(newer), State::Stopped);
+    let refused = || {
+        assert!(!f.dispatch(&job));
+        let run = f.latest(&job);
+        assert!(run.error.unwrap().contains("capacity"));
+        // Time for one that was stopped by mistake to end.
+        std::thread::sleep(Duration::from_secs(1));
+        for kept in [own, viewed, busy, last] {
+            assert_eq!(f.state(kept), State::Running);
+        }
+    };
+    // The only one that may be closed would not make enough room.
+    f.store.capacity(Some(Some(3)))?;
+    refused();
+    f.store.capacity(Some(Some(4)))?;
+    f.store.open(last)?.resize(30, 90)?;
+    refused();
     Ok(())
 }
 

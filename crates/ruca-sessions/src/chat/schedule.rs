@@ -539,8 +539,10 @@ impl Chats {
     /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active
     /// or the slot was past its missed-run grace. A run with a precheck appears twice: when that starts, and when the agent does.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        // First, for the room it makes. What goes wrong there holds no run back.
+        let closed = self.close_finished_terminals();
         let mut events = self.dispatch_slots(worker, true)?;
-        self.close_finished_terminals()?;
+        closed?;
         if self.scheduler_status()?.is_none() {
             events.extend(self.dispatch_pending_events(worker)?);
         }
