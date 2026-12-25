@@ -304,7 +304,9 @@ impl Desktop {
                         response.scroll_to_me(None);
                     }
                     // The keyboard and a screen reader also reach a row that is out of sight.
-                    let reached = response.has_focus() || response.clicked();
+                    let reached = response.has_focus()
+                        || response.clicked()
+                        || response.context_menu_opened();
                     if !reached && !ui.is_rect_visible(rect) {
                         continue;
                     }

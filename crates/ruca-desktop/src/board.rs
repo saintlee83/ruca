@@ -295,7 +295,7 @@ impl Desktop {
                 let area = ui.available_rect_before_wrap();
                 let background =
                     ui.interact(area, ui.id().with("board-area"), Sense::click_and_drag());
-                let read_aloud = controls::read_aloud(ui.ctx());
+                let all = controls::all_needed(ui.ctx());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let height = ui.available_height() - 12.0;
@@ -377,9 +377,15 @@ impl Desktop {
                                         );
                                         let card = card.interact(Sense::click_and_drag());
                                         card_rects.push((at, rect));
-                                        // The keyboard goes on from a card to its buttons.
-                                        let reached =
-                                            card.has_focus() || card.clicked() || read_aloud;
+                                        // The keyboard goes on from a card to its buttons, and a
+                                        // menu stays open.
+                                        let own = ["project-icon", "project-name"]
+                                            .map(|part| Some(card.id.with(part)));
+                                        let reached = all
+                                            || card.has_focus()
+                                            || card.clicked()
+                                            || own.contains(&ui.memory(|m| m.focused()))
+                                            || card.context_menu_opened();
                                         if !reached && !ui.is_rect_visible(rect) {
                                             continue;
                                         }
@@ -584,26 +590,30 @@ mod tests {
         assert_eq!(parse_color("#gg0000"), None);
     }
 
+    fn cards(h: &mut egui_kittest::Harness<'_, Desktop>, root: &std::path::Path, count: usize) {
+        h.state_mut().sidebar_open = false;
+        h.state_mut().board_open = true;
+        let known = h.state().workspaces.len();
+        let made = (known..count).map(|n| Workspace {
+            path: root.join(format!("card-{n}")),
+            branch: Some(format!("card-{n}")),
+            head: None,
+            is_main: false,
+        });
+        h.state_mut().workspaces.extend(made);
+        h.run_steps(4);
+    }
+
     #[test]
     fn cards_out_of_sight_are_not_laid_out() -> std::io::Result<()> {
         use egui_kittest::kittest::Queryable;
         let root = tempfile::tempdir()?;
         let mut h = crate::tests::window(root.path())?;
-        h.state_mut().sidebar_open = false;
-        h.state_mut().board_open = true;
         let mut frames = vec![];
-        for cards in [100, 400] {
-            let known = h.state().workspaces.len();
-            let made = (known..cards).map(|n| Workspace {
-                path: root.path().join(format!("card-{n}")),
-                branch: Some(format!("card-{n}")),
-                head: None,
-                is_main: false,
-            });
-            h.state_mut().workspaces.extend(made);
-            h.run_steps(4);
+        for count in [100, 400] {
+            cards(&mut h, root.path(), count);
             // A screen reader reaches the buttons of every card.
-            assert_eq!(h.get_all_by_label("Project icon · project").count(), cards);
+            assert_eq!(h.get_all_by_label("Project icon · project").count(), count);
             let ctx = h.ctx.clone();
             ctx.disable_accesskit();
             for _ in 0..3 {
@@ -614,6 +624,37 @@ mod tests {
             ctx.enable_accesskit();
         }
         assert!(frames[1] < frames[0] + 10, "{frames:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_tab_key_goes_through_the_cards_out_of_sight() -> std::io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        cards(&mut h, root.path(), 60);
+        h.get_by_label("card-10, project").focus();
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        ctx.disable_accesskit();
+        // Each card and its project's icon.
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..80 {
+            let mut input = h.input().clone();
+            input.events = vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
+            for _ in 0..3 {
+                let _ = ctx.run(input.clone(), |ctx| h.state_mut().show(ctx));
+                input.events.clear();
+            }
+            let focus = ctx.memory(|m| m.focused());
+            assert!(focus.is_some() && seen.insert(focus), "{}", seen.len());
+        }
         Ok(())
     }
 

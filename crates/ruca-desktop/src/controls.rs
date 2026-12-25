@@ -605,11 +605,13 @@ pub struct RowFill {
     pub current: Color32,
 }
 
-/// Whether a screen reader is connected. It reads and presses what is out of sight too, so
-/// everything has to be drawn for it.
-pub fn read_aloud(ctx: &egui::Context) -> bool {
-    ctx.accesskit_node_builder(egui::accesskit_root_id(), |_| ())
-        .is_some()
+/// Whether what is out of sight has to be drawn too: for a screen reader, which reads and
+/// presses it, and for the Tab key, which goes on to it.
+pub fn all_needed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Tab))
+        || ctx
+            .accesskit_node_builder(egui::accesskit_root_id(), |_| ())
+            .is_some()
 }
 
 /// A full-width list row: transparent when idle, tinted on hover, filled while current.

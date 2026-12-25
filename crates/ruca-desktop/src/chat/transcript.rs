@@ -11,7 +11,7 @@ const RETAINED: usize = 4 * PAGE;
 const PREFETCH: f32 = 600.;
 const JUMP: f32 = 48.;
 const FOLLOW: f32 = 4.;
-/// Turns this close to the view are drawn too, for the Tab key to go on to.
+/// Turns this close to the view are drawn too: their room is right before they are seen.
 const NEAR: f32 = 200.;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +66,10 @@ pub(super) struct Geometry {
     measured: Vec<Measured>,
     /// From the frame before, in the order of the turns.
     before: Vec<Measured>,
+    /// Whether every turn is drawn.
+    all: bool,
+    /// How much the turns above the view have grown since the frame before.
+    grown: f32,
     blocked: bool,
     restore: Option<Anchor>,
     shift: Option<f32>,
@@ -84,10 +88,9 @@ impl Geometry {
     /// Whether the turn is out of sight and its room is known, which it then keeps. One that
     /// still works grows.
     pub(super) fn skip(&mut self, ui: &mut Ui, t: &Turn, edge: [bool; 2]) -> bool {
-        let Ok(at) = self.before.binary_search_by_key(&t.number, |m| m.number) else {
+        let Some(old) = self.old(t.number).filter(|_| !self.all) else {
             return false;
         };
-        let old = &self.before[at];
         let same = old.tail == Tail::size(t)
             && old.state == t.state
             && old.edge == edge
@@ -96,17 +99,36 @@ impl Geometry {
         let near = ui.clip_rect().y_range().expand(NEAR);
         let away = top > near.max || top + old.size.y < near.min;
         let size = old.size;
-        if !same || !away || is_active(t) || controls::read_aloud(ui.ctx()) {
+        if !same || !away || is_active(t) {
             return false;
         }
         ui.allocate_exact_size(size, egui::Sense::hover());
         // A turn that is drawn takes two automatic IDs.
         ui.skip_ahead_auto_ids(1);
-        self.measure(ui, t, edge, size);
+        self.measure(ui, t, edge, (top, size));
         true
     }
 
-    pub(super) fn measure(&mut self, ui: &Ui, t: &Turn, edge: [bool; 2], size: egui::Vec2) {
+    fn old(&self, number: u64) -> Option<&Measured> {
+        let at = self.before.binary_search_by_key(&number, |m| m.number);
+        Some(&self.before[at.ok()?])
+    }
+
+    /// Notes the top and the size of a turn.
+    pub(super) fn measure(
+        &mut self,
+        ui: &Ui,
+        t: &Turn,
+        edge: [bool; 2],
+        (top, size): (f32, egui::Vec2),
+    ) {
+        let old = self.old(t.number);
+        let old = old.filter(|m| m.width == ui.available_width());
+        if let Some(was) = old.map(|m| m.size.y)
+            && top - self.grown + was <= ui.clip_rect().top()
+        {
+            self.grown += size.y - was;
+        }
         self.measured.push(Measured {
             number: t.number,
             tail: Tail::size(t),
@@ -151,6 +173,9 @@ pub(super) struct Transcript {
     away: bool,
     held_focus: Option<egui::Id>,
     measured: Vec<Measured>,
+    /// Whether every turn is drawn in this frame, and whether the keyboard needs them in the next.
+    all: bool,
+    keyboard: bool,
     /// What stands over the transcript's end, below Jump to latest.
     pub(super) lift: f32,
 }
@@ -168,6 +193,10 @@ impl Transcript {
         if refresh {
             self.measured.clear();
         }
+        // An open menu closes with the turn it belongs to.
+        self.all = controls::all_needed(ui.ctx())
+            || std::mem::take(&mut self.keyboard)
+            || egui::Popup::is_any_open(ui.ctx());
         self.away = returning || !focused || !self.focused || self.view.detached;
         self.last_frame = Some(frame);
         self.last_chat = chat;
@@ -298,6 +327,7 @@ impl Transcript {
             restore: self.view.restore.take(),
             // What is looked for has to be drawn, wherever it is.
             before: if blocked || jump { vec![] } else { before },
+            all: self.all,
             ..Default::default()
         }
     }
@@ -334,11 +364,26 @@ impl Transcript {
         block: bool,
         older_page: bool,
     ) -> bool {
-        self.measured = std::mem::take(&mut shown.inner.measured);
         let mut state = shown.state;
         let viewport = shown.inner_rect;
+        if !block {
+            // Find unfolds what it looks through: that room is not kept.
+            self.measured = std::mem::take(&mut shown.inner.measured);
+        }
+        // The keyboard stays with a control that is scrolled out of view, and goes on from it.
+        let focused = ui.memory(|m| m.focused());
+        let focused = focused.and_then(|id| ui.ctx().read_response(id));
+        self.keyboard = ui.input(|i| i.key_pressed(egui::Key::Tab))
+            || focused.is_some_and(|r| {
+                let seen = r.interact_rect;
+                r.layer_id == ui.layer_id()
+                    && viewport.x_range().contains(r.rect.center().x)
+                    && (!seen.is_positive() || viewport.contains(seen.center()))
+            });
         let limit = (shown.content_size.y - viewport.height()).max(0.);
-        if let Some(shift) = shown.inner.shift.filter(|d| d.abs() > 0.5) {
+        // At the end the scroll area itself follows what grows.
+        let grown = self.view.detached.then_some(shown.inner.grown);
+        if let Some(shift) = shown.inner.shift.or(grown).filter(|d| d.abs() > 0.5) {
             // The actual prior row is the anchor, even if the older page
             // also gained content at the end while its read was pending.
             state.offset.y = (state.offset.y + shift).clamp(0., limit);

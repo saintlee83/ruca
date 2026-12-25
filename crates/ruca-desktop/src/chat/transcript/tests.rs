@@ -443,7 +443,94 @@ fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() 
     Ok(())
 }
 
-/// The harness always stands in for a screen reader, for which every turn is drawn.
+/// The chat in a window without a screen reader. The harness always stands in for one, and then
+/// every turn is drawn.
+struct Quiet<'a> {
+    ctx: egui::Context,
+    fixture: &'a Fixture,
+    root: &'a Path,
+    chat: Chat,
+    time: f64,
+}
+
+impl<'a> Quiet<'a> {
+    fn new(fixture: &'a Fixture, root: &'a Path) -> Self {
+        let mut chat = Chat::of(fixture.id);
+        chat.providers = Some(vec![Provider::Codex]);
+        let ctx = egui::Context::default();
+        crate::configure_style(&ctx);
+        Self {
+            ctx,
+            fixture,
+            root,
+            chat,
+            time: 0.,
+        }
+    }
+
+    /// The texts painted and where, after some frames.
+    fn run(&mut self, frames: usize, mut events: Vec<Event>) -> Vec<(String, f32)> {
+        let mut texts = vec![];
+        for _ in 0..frames {
+            self.time += 0.25;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(820., 650.),
+                )),
+                time: Some(self.time),
+                events: std::mem::take(&mut events),
+                ..Default::default()
+            };
+            let mut width = "comfortable".to_owned();
+            let output = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let sessions = &self.fixture.sessions;
+                    self.chat.show(ui, sessions, self.root, &mut width, None);
+                });
+            });
+            texts = output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// Leaves the end of the chat, as a reader does.
+    fn detach(&mut self) {
+        let up = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 170.),
+            modifiers: Modifiers::NONE,
+        };
+        self.run(20, vec![Event::PointerMoved(egui::pos2(350., 180.)), up]);
+    }
+
+    fn offset(&self, to: Option<f32>) -> f32 {
+        let (id, _) = self.chat.transcript.view.scroll.unwrap();
+        let mut state = egui::scroll_area::State::load(&self.ctx, id).unwrap();
+        if let Some(y) = to {
+            state.offset.y = y;
+            state.store(&self.ctx, id);
+        }
+        state.offset.y
+    }
+
+    /// egui forgets a text the frame after nobody asked for it.
+    fn laid_out(&self) -> usize {
+        self.ctx.fonts(|fonts| fonts.num_galleys_in_cache())
+    }
+}
+
+fn top_of(texts: &[(String, f32)], wanted: &str) -> f32 {
+    texts.iter().find(|(text, _)| text == wanted).unwrap().1
+}
+
 #[test]
 fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()> {
     let mut frames = vec![];
@@ -453,75 +540,107 @@ fn turns_out_of_sight_keep_their_room_without_being_laid_out() -> io::Result<()>
         let answer = "One paragraph of the answer.\n\n".repeat(40);
         let sql = "UPDATE turns SET answer=answer||char(10)||char(10)||?";
         fixture.db.execute(sql, [answer]).unwrap();
-        let mut chat = Chat::of(fixture.id);
-        chat.providers = Some(vec![Provider::Codex]);
-        let mut width = "comfortable".to_owned();
-        let ctx = egui::Context::default();
-        crate::configure_style(&ctx);
-        let mut time = 0.;
-        // The texts painted and where, after some frames.
-        let mut run = |chat: &mut Chat, mut events: Vec<Event>| {
-            let mut texts = vec![];
-            for _ in 0..20 {
-                time += 0.25;
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(820., 650.),
-                    )),
-                    time: Some(time),
-                    events: std::mem::take(&mut events),
-                    ..Default::default()
-                };
-                let output = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        chat.show(ui, &fixture.sessions, root.path(), &mut width, None);
-                    });
-                });
-                texts = output
-                    .shapes
-                    .into_iter()
-                    .filter_map(|s| match s.shape {
-                        egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos.y)),
-                        _ => None,
-                    })
-                    .collect();
-            }
-            // egui forgets a text the frame after nobody asked for it.
-            (texts, ctx.fonts(|fonts| fonts.num_galleys_in_cache()))
-        };
-        let offset = |chat: &Chat, to: Option<f32>| {
-            let (id, _) = chat.transcript.view.scroll.unwrap();
-            let mut state = egui::scroll_area::State::load(&ctx, id).unwrap();
-            if let Some(y) = to {
-                state.offset.y = y;
-                state.store(&ctx, id);
-            }
-            state.offset.y
-        };
-        frames.push(run(&mut chat, vec![]).1);
-        assert_eq!(chat.turns.len() as u64, turns);
-        let end = offset(&chat, None);
-        let up = Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0., 170.),
-            modifiers: Modifiers::NONE,
-        };
-        run(
-            &mut chat,
-            vec![Event::PointerMoved(egui::pos2(350., 180.)), up],
-        );
-        offset(&chat, Some(0.));
-        let (texts, count) = run(&mut chat, vec![]);
-        frames.push(count);
-        let first = texts.iter().find(|(text, _)| text == "question 1").unwrap();
-        assert!((0. ..200.).contains(&first.1), "{first:?}");
-        offset(&chat, Some(100_000.));
-        run(&mut chat, vec![]);
-        assert!((offset(&chat, None) - end).abs() < 2.);
+        let mut h = Quiet::new(&fixture, root.path());
+        h.run(20, vec![]);
+        frames.push(h.laid_out());
+        assert_eq!(h.chat.turns.len() as u64, turns);
+        let end = h.offset(None);
+        h.detach();
+        h.offset(Some(0.));
+        let texts = h.run(20, vec![]);
+        frames.push(h.laid_out());
+        assert!((0. ..200.).contains(&top_of(&texts, "question 1")));
+        h.offset(Some(100_000.));
+        h.run(20, vec![]);
+        assert!((h.offset(None) - end).abs() < 2.);
     }
     // Five times as many turns, and no more than a few words of the others.
     assert!(frames[2] < frames[0] + 10, "{frames:?}");
     assert!(frames[3] < frames[1] + 10, "{frames:?}");
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_grew_out_of_sight_does_not_move_what_is_read() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let answer = "UPDATE turns SET answer=?1 WHERE (number<12)=?2";
+    let lines: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+    fixture.db.execute(answer, params![lines, false]).unwrap();
+    let short = "word  ".repeat(100);
+    fixture.db.execute(answer, params![short, true]).unwrap();
+    let mut h = Quiet::new(&fixture, root.path());
+    h.run(4, vec![]);
+    h.detach();
+    // Turn 12 fills the view, and turn 11 ends too far above it to be drawn.
+    let room = |h: &Quiet<'_>, turn: usize| h.chat.transcript.measured[turn - 1].size.y;
+    let above: f32 = (1..12).map(|turn| room(&h, turn) + 12.).sum();
+    h.offset(Some(16. + above + 260.));
+    let texts = h.run(4, vec![]);
+    let inside =
+        |(text, y): &&(String, f32)| text.starts_with("line ") && (200. ..300.).contains(y);
+    let (line, y) = texts.iter().find(inside).unwrap();
+    // As long as before, and many times as tall.
+    let tall = short.replace("  ", "\n\n");
+    fixture.db.execute(answer, params![tall, true]).unwrap();
+    h.chat.updated = None;
+    let before = room(&h, 11);
+    assert_eq!(top_of(&h.run(4, vec![]), line), *y);
+    assert_eq!(h.chat.turns[10].answer, tall);
+    assert_eq!(room(&h, 11), before);
+    h.offset(Some(h.offset(None) - 100.));
+    let now = top_of(&h.run(4, vec![]), line);
+    assert!(room(&h, 11) > before + 500.);
+    assert!((now - y - 100.).abs() < 2., "from {y} to {now}");
+    Ok(())
+}
+
+#[test]
+fn the_tab_key_reaches_the_turns_out_of_sight() -> io::Result<()> {
+    let mut stops = vec![];
+    for turns in [5, 25] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::new(root.path(), turns)?;
+        // Show more is in each of them.
+        let sql = "UPDATE turns SET prompt=prompt||?, answer=?";
+        let (prompt, answer) = ("\nline".repeat(20), "word\n\n".repeat(60));
+        fixture.db.execute(sql, params![prompt, answer]).unwrap();
+        let mut h = Quiet::new(&fixture, root.path());
+        h.run(4, vec![]);
+        let mut seen = vec![];
+        // Until it starts again.
+        for _ in 0..200 {
+            let tab = Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            h.run(3, vec![tab]);
+            let focus = h.ctx.memory(|m| m.focused());
+            if seen.contains(&focus) {
+                break;
+            }
+            seen.push(focus);
+        }
+        stops.push(seen.len());
+    }
+    assert_eq!(stops[1], stops[0] + 20);
+    Ok(())
+}
+
+#[test]
+fn a_message_of_the_rail_is_shown_from_the_end_of_the_chat() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 25)?;
+    let mut h = fixture.window(root.path());
+    h.state_mut().chat.rail = true;
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "question 3").click();
+    h.run_steps(6);
+    let at = h.get_by_role_and_label(Role::Label, "question 3").rect();
+    assert!((0. ..200.).contains(&at.top()), "{at:?}");
+    h.get_by_label("Jump to latest");
     Ok(())
 }
