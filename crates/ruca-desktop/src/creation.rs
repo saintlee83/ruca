@@ -213,6 +213,10 @@ impl Desktop {
                         );
                     }
                 }
+                if let Err(error) = ruca_plugins::workspace_created(&store, &target, &workspace) {
+                    let text = format!("Workspace created. Could not tell plugins: {error}");
+                    toast::info(&notices, text);
+                }
                 // It never fails the workspace just made.
                 if !source.review_head && (refresh || suggest) && !progress.cancelled() {
                     progress.begin(Phase::Updating, &notices)?;

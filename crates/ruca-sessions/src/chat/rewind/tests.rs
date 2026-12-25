@@ -156,15 +156,26 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
     let other = chats.create(f.root.path(), Provider::Claude)?;
     let (kept, returned, dropped, steered) =
         (f.picture()?, f.picture()?, f.picture()?, f.picture()?);
+    let (made, earlier) = (f.picture()?, f.picture()?);
+    let (shot, inner, drawn) = (f.picture()?, f.picture()?, f.picture()?);
     let one = f.turn(chat, "one", &[kept])?;
     let two = f.turn(chat, "two", &[returned])?;
     let elsewhere = f.turn(other, "elsewhere", &[])?;
     let three = f.turn(chat, "three", &[dropped, kept])?;
-    let steps = serde_json::json!([{"action":"Steered","target":"also","steer":{"images":[steered],"after":0}}]);
-    f.sql(
-        "UPDATE turns SET steps=? WHERE number=?",
-        params![steps.to_string(), three.0],
-    );
+    let steps = serde_json::json!([{"action":"Steered","target":"also","steer":{"images":[steered],"after":0}},
+        {"action":"Generated image","target":"","image":made},
+        {"action":"Called","target":"shot","returned":[shot]},
+        {"action":"Started agent","target":"","agent":{"name":"a","prompt":{"text":""},
+            "state":"completed","answer":{"text":""},"steps":[
+                {"action":"Called","target":"shot","returned":[inner]},
+                {"action":"Generated image","target":"","image":drawn}]}}]);
+    let before = serde_json::json!([{"action":"Generated image","target":"","image":earlier}]);
+    for (steps, turn) in [(before, one.0), (steps, three.0)] {
+        f.sql(
+            "UPDATE turns SET steps=? WHERE number=?",
+            params![steps.to_string(), turn],
+        );
+    }
     for (turn, session) in [one, two, elsewhere, three] {
         let session = session.to_string();
         let item = Uuid::new_v4().to_string();
@@ -180,6 +191,7 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
             f.sql(&sql, params![item, session]);
         }
         f.sql("INSERT INTO stopped_turns VALUES(?)", [&session]);
+        f.sql("INSERT INTO chat_dock_cleared VALUES(?,'call')", [&session]);
         f.sql("INSERT INTO chat_send_now VALUES(?,1)", [&session]);
         f.sql("INSERT INTO chat_stops VALUES(?,1)", [&session]);
         f.sql(
@@ -237,11 +249,11 @@ fn all_that_belongs_to_the_turns_goes_with_them_and_nothing_else() -> io::Result
         ),
         1
     );
-    let left: Vec<_> = chats.attachments(chat)?.into_iter().map(|a| a.id).collect();
-    assert_eq!(left, [kept]);
+    let left: BTreeSet<_> = chats.attachments(chat)?.into_iter().map(|a| a.id).collect();
+    assert_eq!(left, [kept, earlier].into());
     assert_eq!(
         f.count("SELECT count(DISTINCT id) FROM chat_attachment_chunks"),
-        1
+        2
     );
     // The last number is not given out again, and nothing shows who held it.
     let next = f.turn(chat, "next", &[])?;

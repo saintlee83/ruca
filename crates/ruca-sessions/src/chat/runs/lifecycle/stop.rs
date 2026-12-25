@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::{OWNER_STOPPED, WORKER_DIED};
 
 #[derive(Debug)]
 struct KeptOpen;
@@ -52,7 +53,7 @@ impl Runs<'_> {
         if b.turn_state == "queued" {
             self.db()
                 .execute(
-                    "UPDATE turns SET state='canceled',error='Worker stopped before launch'
+                    "UPDATE turns SET state='canceled',error='Worker stopped by owner before launch'
                  WHERE session=? AND chat=? AND state='queued'",
                     params![b.session, b.chat],
                 )
@@ -114,11 +115,22 @@ impl Runs<'_> {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             session.stop()?;
-            waiting.push(session);
+            waiting.push((session, b.chat));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
-        for session in waiting {
+        for (session, chat) in waiting {
             session.wait_stopped(deadline)?;
+            // The stop can end the turn's own process before it says why.
+            self.chats
+                .reconcile(chat.parse().map_err(io::Error::other)?)?;
+            if session.stop_requested()? {
+                self.db()
+                    .execute(
+                        "UPDATE turns SET error=? WHERE session=? AND error=?",
+                        params![OWNER_STOPPED, session.id.to_string(), WORKER_DIED],
+                    )
+                    .map_err(db_err)?;
+            }
         }
         Ok(())
     }

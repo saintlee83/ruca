@@ -261,6 +261,7 @@ fn explicit_issue_submission_keeps_a_failed_draft_and_reuses_its_id() {
         h.state().sent.is_empty(),
         "a valid title alone must not submit"
     );
+    assert_eq!(crate::focus::tests::nameless(&h), [""; 0]);
     click(&mut h, "Create issue");
     wait(&mut h, "Inconclusive response");
     assert_eq!(h.state().sent.len(), 1);

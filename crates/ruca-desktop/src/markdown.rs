@@ -184,6 +184,51 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
     out
 }
 
+/// The section a link's `#name` leads to: its index and its line. Names are GitHub's: the
+/// heading in lower case without its punctuation, spaces as hyphens, and a number after one
+/// that is taken. A heading inside a list or a quote leads to the section it is in.
+pub fn anchored(text: &str, first_line: usize, name: &str) -> Option<(usize, usize)> {
+    let name = crate::terminal_session::decode_uri_path(name)?.to_lowercase();
+    let dropped = regex::Regex::new(r"[^\w\- ]").expect("a fixed pattern");
+    let mut taken = std::collections::HashMap::<String, usize>::new();
+    let (mut title, mut heading, mut image) = (String::new(), false, false);
+    let sections = sections(text, first_line);
+    let (mut index, mut end) = (0, sections.first()?.text.len());
+    // The whole text once: what a section renders repeats every definition it refers to.
+    for (event, span) in parser(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                heading = true;
+                while span.start >= end {
+                    index += 1;
+                    end += sections[index].text.len();
+                }
+            }
+            Event::Start(Tag::Image { .. }) => image = true,
+            Event::End(TagEnd::Image) => image = false,
+            Event::Text(run) | Event::Code(run) if heading && !image => title.push_str(&run),
+            Event::SoftBreak if heading => title.push(' '),
+            Event::End(TagEnd::Heading(_)) => {
+                heading = false;
+                let title = std::mem::take(&mut title).to_lowercase();
+                let plain = dropped.replace_all(&title, "").replace(' ', "-");
+                let mut anchor = plain.clone();
+                while taken.contains_key(&anchor) {
+                    let count = taken.entry(plain.clone()).or_default();
+                    *count += 1;
+                    anchor = format!("{plain}-{count}");
+                }
+                if anchor == name {
+                    return Some((index, sections[index].line));
+                }
+                taken.insert(anchor, 0);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The workspace path a picture link of a document in `dir` names, when it is a plain path
 /// that stays inside the workspace. A link writes a space or a Korean letter as `%XX`.
 fn resolve(dir: &Path, link: &str) -> Option<PathBuf> {
@@ -291,6 +336,11 @@ pub(crate) fn clicked_link() -> egui::Id {
     egui::Id::new("markdown-preview-link")
 }
 
+/// Where a heading's name waits for the document of the editor `id` to be drawn.
+pub(crate) fn wanted_anchor(id: egui::Id) -> egui::Id {
+    id.with("markdown-anchor")
+}
+
 /// A web address goes to the browser. Anything else names a file: the system would look for it
 /// in the folder Ruca was started in, or open it with whatever claims its scheme.
 fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
@@ -386,6 +436,34 @@ mod tests {
         ] {
             assert_eq!(split_front_matter(text), (None, text));
         }
+    }
+
+    #[test]
+    fn a_link_finds_its_heading_by_github_s_name_for_it() {
+        let text = "Intro\n# What's *new* in `v1.2`?\n## 설치 방법\n## Notes\n## 설치 방법\n\
+            ## Notes-1\n> ## Notes\n\n## snake_case & more ![logo](a.png)\n## [Guide][g]\n\n\
+            [g]: https://x\n";
+        for (name, found) in [
+            ("whats-new-in-v12", Some((1, 12))),
+            ("What%27s-new", None),
+            ("설치-방법", Some((2, 13))),
+            ("%EC%84%A4%EC%B9%98-%EB%B0%A9%EB%B2%95-1", Some((4, 15))),
+            ("Notes", Some((3, 14))),
+            ("notes-1", Some((5, 16))),
+            ("notes-2", Some((5, 16))),
+            ("notes-1-1", None),
+            ("snake_case--more-", Some((6, 19))),
+            ("guide", Some((7, 20))),
+            ("", None),
+        ] {
+            assert_eq!(anchored(text, 11, name), found, "{name}");
+        }
+        // A long definition that every section refers to is not read again for each.
+        let long = format!("[g]:{}https://x\n\n", " ".repeat(1 << 20));
+        let text = long + &"## See [Guide][g]\n".repeat(3000);
+        let began = std::time::Instant::now();
+        assert_eq!(anchored(&text, 1, "see-guide-2999"), Some((3000, 3002)));
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

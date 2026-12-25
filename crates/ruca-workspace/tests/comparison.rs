@@ -575,3 +575,52 @@ fn viewer_patches_hold_whole_files_until_those_are_too_large() -> io::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn picture_sides_come_from_the_named_version_and_never_from_outside_the_workspace() -> io::Result<()>
+{
+    use comparison::picture::{Side, read};
+    let tmp = repo()?;
+    let path = tmp.path();
+    let head = git(path, &["rev-parse", "HEAD"]);
+    let blob = git(path, &["rev-parse", "main:file"]);
+    fs::write(path.join("file"), "index\n")?;
+    git(path, &["add", "file"]);
+    fs::write(path.join("file"), "disk\n")?;
+    let side = |side: Side| read(path, None, &side, "file");
+    assert_eq!(side(Side::Blob(blob.clone()))?, b"base\n");
+    assert_eq!(side(Side::Commit(head.clone()))?, b"base\ncommitted\n");
+    assert_eq!(side(Side::Index)?, b"index\n");
+    assert_eq!(side(Side::Working)?, b"disk\n");
+    assert!(side(Side::Blob("HEAD:file".into())).is_err());
+    for name in ["../file", "/file", ".git/config", "gone"] {
+        assert!(read(path, None, &Side::Working, name).is_err(), "{name}");
+    }
+    let file = fs::File::create(path.join("large"))?;
+    file.set_len((16 << 20) + 1)?;
+    let error = read(path, None, &Side::Working, "large").unwrap_err();
+    assert!(error.to_string().contains("16 MiB"));
+    file.set_len(16 << 20)?;
+    assert_eq!(read(path, None, &Side::Working, "large")?.len(), 16 << 20);
+
+    let outside = repo()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.path().join("file"), path.join("link"))?;
+        symlink(outside.path(), path.join("folder"))?;
+        for name in ["link", "folder/file"] {
+            assert!(read(path, None, &Side::Working, name).is_err(), "{name}");
+        }
+        assert!(read(path, Some("folder"), &Side::Index, "folder/file").is_err());
+    }
+    let source = outside.path().to_str().unwrap();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(path, &[&add[..], &[source, "library"]].concat());
+    fs::write(path.join("library/file"), "module disk\n")?;
+    let module = |side: Side| read(path, Some("library"), &side, "library/file");
+    assert_eq!(module(Side::Index)?, b"base\ncommitted\n");
+    assert_eq!(module(Side::Working)?, b"module disk\n");
+    assert!(read(path, Some("library"), &Side::Index, "file").is_err());
+    Ok(())
+}
