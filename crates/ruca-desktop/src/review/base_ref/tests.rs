@@ -586,11 +586,13 @@ fn stage_all_and_a_rebase_act_on_the_files_and_the_base_the_panel_shows() -> io:
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "released");
     finish_reads(&mut h);
 
-    // The remote's default branch was renamed, which leaves `origin/HEAD` pointing at nothing.
+    // The remote's default branch was renamed. The first fetch after that drops it here and leaves
+    // `origin/HEAD` pointing at nothing, as the second one finds it.
     git(&path, &["remote", "set-head", "origin", "release"]);
     git(&writer, &["push", "-q", "origin", ":release"]);
-    git(&path, &["update-ref", "-d", "refs/remotes/origin/release"]);
-    assert_eq!(base_commit(&path, None)?.0, "origin/main");
+    for _ in 0..2 {
+        assert_eq!(base_commit(&path, None)?.0, "origin/main");
+    }
     let gone = base_commit(&path, Some("refs/remotes/origin/release".into())).unwrap_err();
     assert!(gone.to_string().contains("Change Base Ref"), "{gone}");
     Ok(())

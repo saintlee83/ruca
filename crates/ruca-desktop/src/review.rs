@@ -799,24 +799,25 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
         (out.status.success() && !text.is_empty()).then_some(text)
     };
     let commit = |name: &str| git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")]);
-    let name = pinned
-        .or_else(|| {
-            // Left behind when the default branch was renamed on the remote, it names nothing.
-            git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-                .filter(|name| commit(name).is_some())
-        })
-        .or_else(|| {
-            [
-                "refs/remotes/origin/main",
-                "refs/remotes/origin/master",
-                "refs/heads/main",
-                "refs/heads/master",
-            ]
-            .into_iter()
-            .find(|name| commit(name).is_some())
-            .map(str::to_owned)
-        })
-        .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
+    let automatic = || {
+        // Left behind when the default branch was renamed on the remote, it names nothing.
+        git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            .filter(|name| commit(name).is_some())
+            .or_else(|| {
+                [
+                    "refs/remotes/origin/main",
+                    "refs/remotes/origin/master",
+                    "refs/heads/main",
+                    "refs/heads/master",
+                ]
+                .into_iter()
+                .find(|name| commit(name).is_some())
+                .map(str::to_owned)
+            })
+            .ok_or_else(|| io::Error::other("No base branch to rebase onto."))
+    };
+    let chosen = pinned.is_some();
+    let mut name = pinned.map_or_else(automatic, Ok)?;
     // A remote's name may itself hold a slash.
     let remotes = git(&["remote"]).unwrap_or_default();
     let remote = name.strip_prefix("refs/remotes/").and_then(|rest| {
@@ -825,6 +826,10 @@ fn base_commit(path: &Path, pinned: Option<String>) -> io::Result<(String, Strin
     });
     if let Some(remote) = remote {
         transfer(path, Operation::Fetch, Some(remote), None)?;
+        // The fetch drops a default branch that was renamed since the last one.
+        if !chosen {
+            name = automatic()?;
+        }
     }
     let short = base_ref::short(&name).to_owned();
     let commit = commit(&name).ok_or_else(|| {
