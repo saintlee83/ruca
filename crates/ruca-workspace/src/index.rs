@@ -87,7 +87,11 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
         GitInspect::CommitDiff { commit, path } => {
             let commit = pinned_commit(worktree, commit)?;
             cmd.args([
+                // The user's own settings must not hide what a merge or a first commit brought.
+                "-c",
+                "log.diffMerges=separate",
                 "show",
+                "--root",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-show-signature",

@@ -239,16 +239,55 @@ fn a_merge_s_commit_diff_shows_what_it_brought_in() -> io::Result<()> {
     git(path, &["commit", "-qm", "topic"]);
     git(path, &["switch", "-q", "main"]);
     git(path, &["merge", "-q", "--no-ff", "-m", "merged", "topic"]);
-    let commit = git(path, &["rev-parse", "HEAD"]);
-    let view = ruca_workspace::index::GitInspect::CommitDiff {
-        commit: &commit,
-        path: None,
+    let diff = || {
+        let commit = git(path, &["rev-parse", "HEAD"]);
+        let view = ruca_workspace::index::GitInspect::CommitDiff {
+            commit: &commit,
+            path: None,
+        };
+        ruca_workspace::index::inspect_git(path, view).map(|diff| diff.text)
     };
-    let diff = ruca_workspace::index::inspect_git(path, view)?.text;
-    assert!(
-        diff.contains("+++ b/brought\n") && diff.contains("+in\n"),
-        "{diff}"
+    let brought = |diff: &str, files: usize| {
+        assert!(diff.contains("+in\n"), "{diff}");
+        assert_eq!(diff.matches("\n+++ b/").count(), files, "{diff}");
+    };
+    brought(&diff()?, 1);
+    // One with three parents is also compared with the first alone, whatever the user's Git
+    // shows for a merge.
+    for branch in ["left", "right"] {
+        git(path, &["switch", "-qc", branch, "main"]);
+        fs::write(path.join(branch), "in\n")?;
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", branch]);
+    }
+    git(path, &["switch", "-q", "main"]);
+    git(
+        path,
+        &["merge", "-q", "--no-ff", "-m", "both", "left", "right"],
     );
+    git(path, &["config", "log.diffMerges", "combined"]);
+    git(path, &["config", "diff.noprefix", "true"]);
+    brought(&diff()?, 2);
+    // One that keeps only its own side has nothing to show but itself.
+    git(path, &["switch", "-qc", "dropped"]);
+    git(path, &["rm", "-q", "left"]);
+    git(path, &["commit", "-qm", "dropped"]);
+    git(path, &["switch", "-q", "main"]);
+    git(
+        path,
+        &[
+            "merge", "-q", "--no-ff", "-s", "ours", "-m", "kept", "dropped",
+        ],
+    );
+    let kept = diff()?;
+    assert!(kept.contains("    kept\n") && !kept.contains("diff --git"));
+    // A first commit has all it holds to show.
+    git(path, &["config", "log.showRoot", "false"]);
+    git(path, &["switch", "-q", "--orphan", "fresh"]);
+    fs::write(path.join("first"), "in\n")?;
+    git(path, &["add", "first"]);
+    git(path, &["commit", "-qm", "first"]);
+    brought(&diff()?, 1);
     Ok(())
 }
 
