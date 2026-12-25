@@ -2,11 +2,12 @@
 //! are read, so a line that does not parse is left out rather than failing the file.
 use super::{super::iso_ms, File, Row, invalid, opencode::Stored, text};
 use crate::terminal::{clean_title, open_regular};
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, chat::Provider};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
     io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     time::UNIX_EPOCH,
@@ -51,9 +52,7 @@ struct Talk {
 impl Talk {
     fn add(&mut self, user: bool, content: &Value) {
         let said = said(content);
-        let start: String = said.trim_start().chars().take(64).collect();
-        let start = start.to_lowercase();
-        if user && CONTEXT.iter().any(|context| start.starts_with(context)) {
+        if user && is_context(&said) {
             return;
         }
         let Some(line) = clean_title(if user { request(&said) } else { &said }) else {
@@ -69,6 +68,12 @@ impl Talk {
         let role = if user { "user" } else { "assistant" };
         self.preview.push_back((role.into(), line));
     }
+}
+
+fn is_context(said: &str) -> bool {
+    let start: String = said.trim_start().chars().take(64).collect();
+    let start = start.to_lowercase();
+    CONTEXT.iter().any(|context| start.starts_with(context))
 }
 
 /// The text of a message, without its tools, pictures and thoughts.
@@ -385,16 +390,88 @@ fn claude(session: &mut Session, records: impl Iterator<Item = Value>, path: &Pa
                     generated = Some(title);
                 }
             }
-            Some(kind @ ("user" | "assistant")) if record["isMeta"] != true => {
-                session
-                    .talk
-                    .add(kind == "user", &record["message"]["content"]);
-                session.model(&record["message"]["model"]);
+            _ => {
+                if let Some((user, content)) = claude_message(&record) {
+                    session.talk.add(user, content);
+                    session.model(&record["message"]["model"]);
+                }
             }
-            _ => {}
         }
     }
     session.name = session.name.take().or(generated);
+}
+
+/// Whether the user said it, and what was said, in a record that holds a message.
+fn claude_message(record: &Value) -> Option<(bool, &Value)> {
+    let kind = record["type"].as_str()?;
+    (matches!(kind, "user" | "assistant")
+        && record["isMeta"] != true
+        && record["isSidechain"] != true)
+        .then(|| (kind == "user", &record["message"]["content"]))
+}
+
+/// The same for Copilot.
+fn copilot_message(record: &Value) -> Option<(bool, &Value)> {
+    let data = &record["data"];
+    // A subagent's records are in its parent's file.
+    if text(&record["agentId"]).is_some() || text(&data["parentToolCallId"]).is_some() {
+        return None;
+    }
+    // One agent can prompt another.
+    let sent = text(&data["source"]).is_some_and(|from| from.starts_with("agent-"));
+    match record["type"].as_str()? {
+        "user.message" if !sent => Some((true, &data["content"])),
+        "assistant.message" => Some((false, &data["content"])),
+        _ => None,
+    }
+}
+
+/// The newest `count` prompts of a conversation, each with what the agent said to it.
+// shortcut: what the user took back with /rewind is still there, and of a file over 16 MiB only
+// the end is read. Follow `parentUuid` and page backwards when someone misses it.
+pub(crate) fn exchanges(
+    provider: Provider,
+    file: fs::File,
+    count: usize,
+) -> io::Result<Vec<(String, String)>> {
+    const TAIL: u64 = 16 * 1024 * 1024;
+    let mut file = file;
+    let size = file.metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes)?;
+    let mut all: VecDeque<(String, String)> = VecDeque::new();
+    for record in records(&bytes) {
+        let message = match provider {
+            Provider::Copilot => copilot_message(&record),
+            _ => claude_message(&record),
+        };
+        let Some((user, content)) = message else {
+            continue;
+        };
+        let said = said(content);
+        if said.trim().is_empty() || user && is_context(&said) {
+            continue;
+        }
+        if user || all.is_empty() {
+            all.push_back(Default::default());
+            if all.len() > count {
+                all.pop_front();
+            }
+        }
+        let Some((prompt, answer)) = all.back_mut() else {
+            continue;
+        };
+        if user {
+            *prompt = said;
+        } else {
+            if !answer.is_empty() {
+                answer.push_str("\n\n");
+            }
+            answer.push_str(&said);
+        }
+    }
+    Ok(all.into())
 }
 
 /// The one key of a tagged value, or the value itself when it is text.
@@ -581,14 +658,11 @@ fn copilot(session: &mut Session, record: &Value) {
                 .map(str::to_owned);
         }
         Some("session.model_change") => session.model(&data["newModel"]),
-        // One agent can prompt another.
-        Some("user.message")
-            if text(&data["source"]).is_none_or(|from| !from.starts_with("agent-")) =>
-        {
-            session.talk.add(true, &data["content"]);
+        _ => {
+            if let Some((user, content)) = copilot_message(record) {
+                session.talk.add(user, content);
+            }
         }
-        Some("assistant.message") => session.talk.add(false, &data["content"]),
-        _ => {}
     }
 }
 

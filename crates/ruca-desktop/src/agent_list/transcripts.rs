@@ -2,6 +2,7 @@
 //! history files. Read only, bounded, and never copied into the profile, a log or an API.
 mod opencode;
 mod parse;
+pub(crate) use parse::exchanges;
 mod places;
 pub(crate) mod resume;
 #[cfg(test)]

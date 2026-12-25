@@ -64,6 +64,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check_catalog(Path::new(&boot.profile))?;
     }
     let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
+    // Another version of Ruca can have made the record.
+    let tracked = boot.interactive_workspace
+        && !linked
+        && !session
+            .db
+            .column_exists(None, "input", "chat_enter")
+            .map_err(db_err)?;
+    if tracked {
+        session.follow_typed_line()?;
+    }
     let (watch, printed) = if boot.automation {
         let (watch, printed) = agent_run::Watch::start(Path::new(&boot.profile), boot.id, agent)?;
         (Some(watch), Some(printed))
@@ -150,20 +160,30 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     }
     let mut exit = None;
     let mut size = (24, 80);
-    // Only the workers of a verified chat and of an automation own the extra columns. Plain sessions
-    // and older databases keep their existing input format.
+    // Only a worker that follows the typed line or an automation owns the extra columns.
+    // Background turns and older databases keep their existing input format.
     let input_sql = if linked || followed {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,NULL FROM input i
+         LEFT JOIN control_pending c ON c.input_id=i.id WHERE i.id>? ORDER BY i.id LIMIT 1"
+    } else if tracked {
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body,i.reader FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id WHERE i.id>? ORDER BY i.id LIMIT 1"
     } else if boot.interactive_workspace {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0 FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0,NULL FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id WHERE i.id>? ORDER BY i.id LIMIT 1"
     } else {
-        "SELECT id,data,0,NULL,NULL,0,0 FROM input WHERE id>? ORDER BY id LIMIT 1"
+        "SELECT id,data,0,NULL,NULL,0,0,NULL FROM input WHERE id>? ORDER BY id LIMIT 1"
+    };
+    let publish = if linked {
+        "UPDATE terminal_chat SET line_pending=?"
+    } else {
+        "UPDATE typed_line SET pending=?"
     };
     let mut enter_due = None;
     let mut line = terminal_chat::InputLine::default();
     let mut noted = false;
+    // The text of a message was held back, so that its Enter is too.
+    let mut refused = false;
     let mut taken = Vec::new();
     // No write before this, once one has failed.
     let mut hold = Instant::now();
@@ -203,7 +223,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         if let Some(error) = pty.take_io_error() {
             return Err(io::Error::other(error));
         }
-        remove(db, &mut taken, &mut hold);
+        remove(db, publish, &mut taken, &mut hold);
         // A size that came with the input is not in the table before that input is removed.
         if taken.iter().all(|input: &Taken| input.size.is_none())
             && let Some((rows, cols)) = db
@@ -230,14 +250,15 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                         r.get::<_, Option<u16>>(3)?.zip(r.get::<_, Option<u16>>(4)?),
                         r.get::<_, bool>(5)?,
                         r.get::<_, bool>(6)?,
+                        r.get::<_, Option<u32>>(7)?,
                     ))
                 })
                 .optional()
                 .map_err(db_err)?;
-            let Some((id, bytes, remote, new_size, chat_enter, chat_body)) = input else {
+            let Some((id, bytes, remote, new_size, chat_enter, chat_body, reader)) = input else {
                 break;
             };
-            if chat_enter {
+            if chat_enter && !refused {
                 // Orca's native chat submit gap. Some agent TUIs swallow
                 // Enter if the PTY delivers it with the pasted body. Leave
                 // it at the head of the queue without blocking stop/output.
@@ -246,6 +267,23 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 if Instant::now() < *due || exit.is_some() {
                     break;
                 }
+            }
+            if let Some(reader) = reader
+                && (refused || !pty.reads(reader) || agent_report::asks(&session.directory))
+            {
+                enter_due = None;
+                // Without its Enter, a message that is typed already still stands there.
+                let pending = (chat_enter && !refused).then(|| line.feed(b" ")).flatten();
+                refused = !chat_enter;
+                taken.push(Taken {
+                    id,
+                    remote,
+                    size: None,
+                    pending,
+                    refused: true,
+                });
+                remove(db, publish, &mut taken, &mut hold);
+                continue;
             }
             if followed && new_size.is_none() && !noted {
                 // Before it is sent: what the agent says next can be its answer.
@@ -269,7 +307,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             }
             enter_due = None;
             noted = false;
-            let pending = if linked && !chat_enter && !chat_body && new_size.is_none() {
+            let pending = if (linked || tracked) && !chat_enter && !chat_body && new_size.is_none()
+            {
                 line.feed(&bytes)
             } else {
                 None
@@ -279,8 +318,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 remote,
                 size: new_size,
                 pending,
+                refused: false,
             });
-            remove(db, &mut taken, &mut hold);
+            remove(db, publish, &mut taken, &mut hold);
         }
         if exit.is_none()
             && let Some(status) = pty.status()?
@@ -322,6 +362,14 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
+    if tracked {
+        // The chat still has the message whose Enter was not sent.
+        tx.execute(
+            "UPDATE typed_line SET refused=1 WHERE EXISTS(SELECT 1 FROM input WHERE reader IS NOT NULL)",
+            [],
+        )
+        .map_err(db_err)?;
+    }
     tx.execute("DELETE FROM input", []).map_err(db_err)?;
     tx.execute(
         "UPDATE session SET state=?,code=?,error=coalesce(?,error)",
@@ -331,16 +379,18 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     tx.commit().map_err(db_err)
 }
 
-/// Input the program got, while it waits to be removed from the queue.
+/// Input that is dealt with, while it waits to be removed from the queue.
 struct Taken {
     id: i64,
     remote: bool,
     size: Option<(u16, u16)>,
     pending: Option<bool>,
+    /// The program did not get it after all.
+    refused: bool,
 }
 
-/// Removes what the program got. What cannot be removed yet is not sent again.
-fn remove(db: &Connection, taken: &mut Vec<Taken>, hold: &mut Instant) {
+/// Removes what is dealt with. What cannot be removed yet is not sent again.
+fn remove(db: &Connection, publish: &str, taken: &mut Vec<Taken>, hold: &mut Instant) {
     if taken.is_empty() || Instant::now() < *hold {
         return;
     }
@@ -354,7 +404,10 @@ fn remove(db: &Connection, taken: &mut Vec<Taken>, hold: &mut Instant) {
                 )?;
             }
             if let Some(pending) = input.pending {
-                tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])?;
+                tx.execute(publish, [pending])?;
+            }
+            if input.refused {
+                tx.execute("UPDATE typed_line SET refused=1", [])?;
             }
             tx.execute("DELETE FROM input WHERE id=?", [input.id])?;
             if input.remote {

@@ -124,9 +124,19 @@ fn history_root(provider: Provider) -> Option<PathBuf> {
     home_folder(Some(variable), folder)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The home folder of the test on this thread, when it has one.
+    pub(crate) static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The folder a variable names, or `folder` in the home folder. Tests never read the
 /// developer's own.
 pub(crate) fn home_folder(variable: Option<&str>, folder: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with_borrow(Clone::clone) {
+        return Some(home.join(folder));
+    }
     if cfg!(test) {
         return None;
     }
@@ -168,6 +178,11 @@ struct Seen {
     /// A name the user gave the conversation with /rename.
     custom: Option<String>,
     generated: Option<String>,
+}
+
+/// The file Claude keeps this conversation in.
+pub(super) fn claude_file(id: Uuid, root: PathBuf) -> io::Result<PathBuf> {
+    History::new(Provider::Claude, id, root).path()
 }
 
 struct History {

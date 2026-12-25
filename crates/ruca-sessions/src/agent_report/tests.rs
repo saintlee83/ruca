@@ -266,6 +266,18 @@ fn a_hook_names_the_conversation_the_user_has_open() -> io::Result<()> {
         later.poll(&session);
         assert_eq!(open(&later), None);
     }
+    // Copilot writes it another way. A subagent's hook can name a session of its own.
+    let event = |id: Uuid, rest: &str| format!(r#"{{"sessionId":"{id}","timestamp":1{rest}}}"#);
+    for (id, rest) in [
+        (first, ""),
+        (first, r#","recoverable":true"#),
+        (foreign, r#","agentId":"a1""#),
+    ] {
+        agent.runs_as("copilot", State::Working, &event(id, rest));
+        let mut later = Reports::default();
+        later.poll(&session);
+        assert_eq!(open(&later), Some(first), "{rest}");
+    }
     agent.kill();
     Ok(())
 }
@@ -339,6 +351,11 @@ fn what_no_hook_would_write_changes_nothing() -> io::Result<()> {
     assert_eq!(Reports::default().poll(&session), None);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
     assert_eq!(Reports::default().poll(&session), Some(false));
+    assert!(!asks(&session.directory));
+    // Emptied by a hook that is about to write: that can be a question.
+    fs::write(&file, "")?;
+    assert!(asks(&session.directory));
+    fs::write(&file, &good)?;
     let elsewhere = session.directory.join("elsewhere");
     fs::rename(&file, &elsewhere)?;
     std::os::unix::fs::symlink(&elsewhere, &file)?;

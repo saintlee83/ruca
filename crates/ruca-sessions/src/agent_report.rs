@@ -1,7 +1,7 @@
 //! What the hooks Ruca puts into a terminal agent's own config say the agent is doing. A hook
 //! writes one short line into the folder of the session it runs in, over the line before it,
 //! and the window looks at that file. So nothing listens, and nothing piles up. A second file
-//! names the conversation Claude Code has open.
+//! names the conversation the agent has open.
 //!
 //! OpenCode writes the same line from a plugin, which it is told of in the session's
 //! environment. Codex says it to its terminal: see [`from_terminal`]. Neither names its
@@ -42,14 +42,15 @@ const LIMIT: u64 = 128;
 /// an error ended the turn. Quotes in a text are escaped there, so that no text looks like it.
 /// And the ID of the conversation, which a subagent's event shares: the first one, as a tool's
 /// input after it can hold another. An error Copilot goes on after does not end its turn, and of
-/// what it calls a notification or a tool only some ask the user.
+/// what it calls a notification or a tool only some ask the user. Its subagents name a session that
+/// may be their own.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done, and in which conversation. It keeps nothing else, prints nothing and
 # always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"session_id":"[0-9a-fA-F-]{36}"|"agent_id":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
+found=$(LC_ALL=C command -p grep -oE '"session(_id|Id)": *"[0-9a-fA-F-]{36}"|"agent_id":|"agentId":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
@@ -73,8 +74,15 @@ case $found in
   *'"recoverable"'*) [ "$1 $state" = 'copilot done' ] && state=working ;;
 esac
 # First, so that whoever reads the report finds the conversation it is of.
-id=${found#*'"session_id":"'}
-printf '%s %s\n' "$3" "${id%%'"'*}" >"${file%report}conversation"
+case $found in
+  *'"agentId":'*) ;;
+  *)
+    id=${found#*'"session'}
+    id=${id#*:}
+    id=${id#*'"'}
+    printf '%s %s\n' "$3" "${id%%'"'*}" >"${file%report}conversation"
+    ;;
+esac
 printf '%s %s %s\n' "$state" "$3" "$1" >"$file"
 exit 0
 "#;
@@ -265,7 +273,7 @@ pub struct Report {
     pub failed: bool,
     /// The user's conversation it has open, where it says so.
     pub conversation: Option<Uuid>,
-    pid: u32,
+    pub(crate) pid: u32,
 }
 
 fn parse(text: &str) -> Option<Report> {
@@ -290,6 +298,16 @@ fn parse(text: &str) -> Option<Report> {
         conversation: None,
         pid,
     })
+}
+
+/// Whether the last word of an agent in the session kept in this folder is a question, or is just
+/// being written.
+pub(crate) fn asks(directory: &Path) -> bool {
+    let mut text = String::new();
+    private::ownership_file(&directory.join(REPORT), false)
+        .and_then(|file| file.take(LIMIT).read_to_string(&mut text))
+        .is_err()
+        || parse(&text).is_none_or(|report| report.state == State::Waiting)
 }
 
 /// The conversation the agent with this process has open.

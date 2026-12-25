@@ -4,7 +4,10 @@ mod input;
 pub(super) use input::InputLine;
 
 use super::{Connection, OsString, Path, Session, Store, Uuid, db_err, invalid, io, params};
-use crate::chat::{Chats, Provider, Turn};
+use crate::{
+    agent_report::Report,
+    chat::{Chats, Provider, Turn},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TerminalChat {
@@ -94,6 +97,19 @@ impl TerminalChat {
         .map_err(db_err)?;
         Ok(())
     }
+}
+
+/// What stands before the next message to an agent that was started by hand in a terminal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TypedLine {
+    Empty,
+    /// Someone types in the terminal.
+    Typed,
+    /// The last message is not with the agent yet.
+    Sending,
+    /// The agent did not get the last message: the terminal's keys no longer went to it, or it
+    /// had asked something, which the message would have answered.
+    Refused,
 }
 
 /// Lets the queue of a new session tell a prompt and its Enter from what is typed.
@@ -240,19 +256,87 @@ impl Session {
 
     /// Caller holds the transaction, so that the Enter never goes without its text.
     pub(super) fn queue_prompt(db: &Connection, body: &[u8]) -> io::Result<()> {
-        Self::queue_unused(db, body)?;
-        db.execute(
-            "UPDATE input SET chat_body=1 WHERE id=last_insert_rowid()",
-            [],
-        )
-        .map_err(db_err)?;
-        Self::queue_unused(db, b"\r")?;
-        db.execute(
-            "UPDATE input SET chat_enter=1 WHERE id=last_insert_rowid()",
-            [],
-        )
-        .map_err(db_err)?;
+        for (part, kind) in [(body, "chat_body"), (b"\r", "chat_enter")] {
+            Self::queue_unused(db, part)?;
+            db.execute(
+                &format!("UPDATE input SET {kind}=1 WHERE id=last_insert_rowid()"),
+                [],
+            )
+            .map_err(db_err)?;
+        }
         Ok(())
+    }
+
+    /// Called by the worker before it takes input: follows what is typed, for an agent that is
+    /// started by hand later.
+    pub(super) fn follow_typed_line(&self) -> io::Result<()> {
+        order_prompts(&self.db)?;
+        self.db
+            .execute_batch(
+                "ALTER TABLE input ADD COLUMN reader INTEGER;
+                 CREATE TABLE typed_line(pending INTEGER NOT NULL, refused INTEGER NOT NULL);
+                 INSERT INTO typed_line VALUES(0,0)",
+            )
+            .map_err(db_err)
+    }
+
+    /// `None` where a chat cannot send: the program was started for a chat of its own, or by an
+    /// older worker.
+    pub fn typed_line(&self) -> io::Result<Option<TypedLine>> {
+        if !self.db.table_exists(None, "typed_line").map_err(db_err)? {
+            return Ok(None);
+        }
+        Self::read_typed_line(&self.db).map(Some)
+    }
+
+    fn read_typed_line(db: &Connection) -> io::Result<TypedLine> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM input WHERE reader IS NOT NULL),
+                pending OR EXISTS(SELECT 1 FROM input WHERE length(data)>0 AND reader IS NULL),
+                refused FROM typed_line",
+            [],
+            |r| {
+                Ok(match (r.get(0)?, r.get(1)?, r.get(2)?) {
+                    (true, _, _) => TypedLine::Sending,
+                    (_, _, true) => TypedLine::Refused,
+                    (_, true, _) => TypedLine::Typed,
+                    _ => TypedLine::Empty,
+                })
+            },
+        )
+        .map_err(db_err)
+    }
+
+    /// Types a message for the agent that made this report, and Enter after it. The worker looks
+    /// again before each of the two whether the terminal's keys still go to that agent: a shell
+    /// would run the message as a command.
+    pub fn submit_to_agent(&mut self, agent: &Report, body: &[u8]) -> io::Result<()> {
+        if self.info()?.state != super::State::Running || self.typed_line()?.is_none() {
+            return Err(invalid("The conversation is no longer connected."));
+        }
+        if body.is_empty() || body.len() > super::INPUT_LIMIT {
+            return Err(invalid("Enter a message of at most 1 MiB."));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(super::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        tx.execute("UPDATE typed_line SET refused=0", [])
+            .map_err(db_err)?;
+        if Self::read_typed_line(&tx)? != TypedLine::Empty {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Finish or cancel the current terminal input before sending a chat message.",
+            ));
+        }
+        Self::mark_used(&tx)?;
+        Self::queue_prompt(&tx, body)?;
+        tx.execute(
+            "UPDATE input SET reader=? WHERE chat_body=1 OR chat_enter=1",
+            [agent.pid],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// Legacy and unlinked terminals have no association. The title and
