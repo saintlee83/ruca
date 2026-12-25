@@ -169,7 +169,7 @@ fn close_preserves_replaced_changed_and_hardlinked_placeholders() -> io::Result<
             "write" => fs::write(&path, "external")?,
             _ => fs::hard_link(&path, workspace.join("alias"))?,
         }
-        app.explorer.as_mut().unwrap().refresh()?;
+        app.explorer.as_mut().unwrap().refresh();
         close(app, &workspace);
         assert!(path.is_file(), "{change}");
         assert!(app.error.take().is_some());

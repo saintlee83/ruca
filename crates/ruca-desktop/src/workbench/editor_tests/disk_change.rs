@@ -26,7 +26,7 @@ fn wait(h: &mut Window, label: &str) {
 }
 
 fn refresh(h: &mut Window) -> io::Result<()> {
-    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    h.state_mut().explorer.as_mut().unwrap().refresh();
     h.run_steps(3);
     Ok(())
 }

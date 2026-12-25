@@ -1086,8 +1086,9 @@ struct Desktop {
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
     file_copy: right_sidebar::file_copy::FileCopy,
-    /// The explorer's last rename, move or deletion, in the workspace it was made in.
-    tree_undo: Option<(PathBuf, right_sidebar::put_back::Undo)>,
+    /// The explorer's last rename, move or deletion in each workspace, and the folder that was
+    /// at the workspace's path then.
+    tree_undo: HashMap<PathBuf, (explorer::copy::Identity, right_sidebar::put_back::Undo)>,
     bin: right_sidebar::put_back::Bin,
     putting_back: Option<right_sidebar::put_back::Pending>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
@@ -1418,7 +1419,7 @@ impl Desktop {
             tree_scroll: None,
             tree_keys: false,
             file_copy: Default::default(),
-            tree_undo: None,
+            tree_undo: HashMap::new(),
             bin: right_sidebar::put_back::system(),
             putting_back: None,
             deleting_group: None,
@@ -1578,7 +1579,7 @@ impl Desktop {
             (listing.workspaces, listing.archived) = rows;
             listing.metadata = metadata;
         }
-        self.explorer = None;
+        let shown = self.explorer.take();
         self.error = None;
         let Some(project) = &self.project else { return };
         let known = self.listings.get(&project.path).filter(|row| {
@@ -1624,14 +1625,21 @@ impl Desktop {
                 self.review.invalidate();
                 self.folder_tools = folder_tools;
             }
-            self.select_workspace(path);
+            if !self.vanishes(&path) {
+                self.open_workspace(path, shown);
+            }
         }
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
-        if self.vanishes(&path) {
-            return;
+        if !self.vanishes(&path) {
+            let shown = self.explorer.take();
+            self.open_workspace(path, shown);
         }
+    }
+
+    /// Opens a workspace after the one that `shown` is the tree of.
+    fn open_workspace(&mut self, path: PathBuf, shown: Option<Explorer>) {
         // Keep the per-tab choice, but release the previous editor's Git
         // data. Each workspace visit must resolve the current HEAD afresh.
         for tabs in self.benches.values_mut() {
@@ -1655,7 +1663,13 @@ impl Desktop {
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
         self.explorer = match Explorer::open(&path) {
-            Ok(explorer) => {
+            Ok(mut explorer) => {
+                if let Some(shown) = shown {
+                    explorer.go_on(shown);
+                }
+                // A change made in another folder that was at this path is not undone in this one.
+                self.tree_undo
+                    .retain(|made, (folder, _)| *made != path || *folder == explorer.id);
                 self.error = None;
                 Some(explorer)
             }
@@ -3602,8 +3616,7 @@ impl Desktop {
             self.blame.again();
             self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
-                // A failed read shows when the tree is refreshed by hand.
-                let _ = explorer.refresh();
+                explorer.refresh();
             }
         }
     }
@@ -3829,20 +3842,8 @@ impl Desktop {
         );
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(split::ATTENTION), s.terminal_attention));
         // Orca's file explorer options, taken up by the tree when they change.
-        let (hide, follow, dots) = (!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
-        if let Some(explorer) = &mut self.explorer
-            && (
-                explorer.hide_ignored,
-                explorer.follow_symlinks,
-                explorer.hide_dotfiles,
-            ) != (hide, follow, dots)
-        {
-            explorer.hide_ignored = hide;
-            explorer.follow_symlinks = follow;
-            explorer.hide_dotfiles = dots;
-            if let Err(e) = explorer.refresh() {
-                self.error = Some(e.to_string());
-            }
+        if let Some(explorer) = &mut self.explorer {
+            explorer.set_options(!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         }
         theme::set_terminal_prefs(
             ctx,
@@ -4061,6 +4062,8 @@ mod tests {
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
         configure_style(&harness.ctx);
         harness.run_steps(2);
+        harness.state_mut().explorer.as_mut().unwrap().settle()?;
+        harness.run_steps(1);
         Ok(harness)
     }
 
@@ -4075,6 +4078,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the window never showed {label:?}");
+    }
+
+    /// The tree in view is read off the UI thread: keeps drawing until it shows what is there.
+    pub(super) fn tree_read(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        harness.run_steps(2);
+        while !harness.state().explorer.as_ref().unwrap().settled() {
+            assert!(std::time::Instant::now() < until, "the tree was never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(2);
+        }
     }
 
     /// A project's settings are saved off the UI thread.
@@ -8918,6 +8932,7 @@ mod tests {
         harness.run_steps(3);
         assert!(folder.join("todo.md").is_file());
         assert_eq!(front(&harness), Some("todo.md".into()));
+        tree_read(&mut harness);
 
         // The tab carries the name too; the tree's row is the one in the right sidebar.
         harness
@@ -9071,6 +9086,7 @@ mod tests {
         );
         // The tree opens the folder of the file that came to the front: its row is listed
         // beside its tab.
+        tree_read(&mut harness);
         assert_eq!(harness.query_all_by_label("log.txt").count(), 2);
 
         // No name holds the text, so once the names are in, Enter asks for the text, and a
@@ -9152,6 +9168,7 @@ mod tests {
         harness.state_mut().follows_disk = true;
         harness.state_mut().next = Some(Navigation::File("notes".into()));
         harness.run_steps(3);
+        tree_read(&mut harness);
         let folder = root.path().join("project");
         // An agent in a terminal edits the open file and adds another.
         std::fs::write(folder.join("notes"), "changed elsewhere")?;
@@ -9687,6 +9704,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         harness.run_steps(2);
+        tree_read(&mut harness);
         harness.get_by_label("notes");
         harness.key_press(egui::Key::Enter);
         harness.run_steps(4);
@@ -10183,9 +10201,9 @@ mod tests {
         for name in ["alpha", "beta"] {
             std::fs::write(folder.join(name), name)?;
         }
-        if let Some(explorer) = &mut harness.state_mut().explorer {
-            explorer.refresh()?;
-        }
+        let explorer = harness.state_mut().explorer.as_mut().unwrap();
+        explorer.refresh();
+        explorer.settle()?;
         harness.run_steps(2);
         // The tree's row, not a tab of the same name.
         let row = |harness: &egui_kittest::Harness<'_, Desktop>, name: &str| {
@@ -10265,14 +10283,18 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         assert!(folder.join("gamma").is_file());
-        // A rename made in another workspace is not undone in this one.
-        let made = harness.state().tree_undo.clone().unwrap();
-        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
-        harness.state_mut().tree_keys = true;
+        // A rename made in another workspace is not undone in this one, and waits there.
+        let app = harness.state_mut();
+        let here = app.workspace.clone().unwrap();
+        let made = app.tree_undo.remove(&here).unwrap();
+        app.tree_undo.insert("/elsewhere".into(), made);
+        app.tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);
         assert!(folder.join("gamma").is_file());
-        harness.state_mut().tree_undo = Some(made);
+        let app = harness.state_mut();
+        let made = app.tree_undo.remove(Path::new("/elsewhere")).unwrap();
+        app.tree_undo.insert(here, made);
         harness.state_mut().tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);
@@ -10860,6 +10882,7 @@ mod tests {
         wait_for(&mut harness, "Move to…");
         harness.get_by_label_contains("Rename").click();
         harness.run_steps(3);
+        tree_read(&mut harness);
         assert!(harness.state().search.draft.query.is_empty());
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run_steps(1);

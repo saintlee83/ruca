@@ -35,6 +35,8 @@ pub(super) struct Scope {
     pending: Option<Job<Option<Choices>>>,
     choices: Option<Choices>,
     pub(super) root: PathBuf,
+    /// The root chosen last, which the tree changes to once it is read.
+    pub(super) next: Option<PathBuf>,
     back: Option<PathBuf>,
     reset_selection: bool,
 }
@@ -47,6 +49,7 @@ impl Scope {
     /// Follow an explicitly revealed search result or tab outside the chosen
     /// subtree. The previous choice remains a single click away.
     pub(super) fn reveal(&mut self, path: &Path) {
+        self.next.take_if(|next| !path.starts_with(next));
         if !self.root.as_os_str().is_empty() && !path.starts_with(&self.root) {
             self.back = Some(std::mem::take(&mut self.root));
             self.reset_selection = true;
@@ -57,6 +60,19 @@ impl Scope {
         self.root.clear();
         self.back = None;
         self.reset_selection = true;
+    }
+
+    pub(super) fn switch(&mut self, root: PathBuf) {
+        self.reset_selection |= self.root != root;
+        self.root = root;
+        self.next = None;
+        self.back = None;
+    }
+
+    /// The root shown and the one it changes to.
+    pub(super) fn chosen(&self) -> Vec<PathBuf> {
+        let next = self.next.iter();
+        next.chain([&self.root]).cloned().collect()
     }
 }
 
@@ -204,14 +220,16 @@ impl Explorer {
             // Check again after the menu click. A path can become a symlink
             // or disappear between discovery and the user's choice.
             copy::same_root(&self.root, &self.path)?;
-            let directory = copy::folder(&self.root, path)?;
-            let folder = self.read_folder(path, directory.entries()?)?;
-            self.folders.insert(path.to_owned(), folder);
+            copy::folder(&self.root, path)?;
             self.failed.remove(path);
+            self.due.insert(path.to_owned());
+            if !self.folders.contains_key(path) {
+                // The tree stays on what it shows until there is something to change to.
+                self.scope.next = Some(path.to_owned());
+                return Ok(());
+            }
         }
-        self.scope.reset_selection |= self.scope.root != path;
-        self.scope.root = path.to_owned();
-        self.scope.back = None;
+        self.scope.switch(path.to_owned());
         Ok(())
     }
 
@@ -247,7 +265,7 @@ impl Explorer {
                 self.scope.back = self.scope.back.take().filter(|previous| valid(previous));
                 let saved = ctx.data(|d| d.get_temp::<PathBuf>(id));
                 let target = if was_sparse {
-                    self.scope.root.clone()
+                    self.scope.next.as_ref().unwrap_or(&self.scope.root).clone()
                 } else if let Some(saved) = saved {
                     saved
                 } else if choices.directories.len() == 1 && choices.note.is_none() {
@@ -258,7 +276,7 @@ impl Explorer {
                 if !target.as_os_str().is_empty() && !valid(&target) {
                     ctx.data_mut(|d| d.remove::<PathBuf>(id));
                     self.set_root(Path::new(""))?;
-                } else if self.scope.root != target {
+                } else if self.scope.next.as_ref().unwrap_or(&self.scope.root) != &target {
                     self.set_root(&target)?;
                 }
             }
@@ -372,7 +390,6 @@ impl Desktop {
             self.tree_selection.clear();
             self.tree_anchor = None;
             self.tree_keys = false;
-            self.tree_scroll = None;
         }
     }
 }
