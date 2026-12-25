@@ -1066,6 +1066,7 @@ struct Desktop {
     settings_project: Option<sidebar::ProjectPage>,
     /// The pages that were left with something that could not be saved, for when they reopen.
     unsaved_projects: Vec<sidebar::ProjectPage>,
+    saving_projects: Vec<settings::project::Saving>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
     settings_target: Option<(String, Option<f64>)>,
     /// Orca's tree selection: the rows picked, the last one picked or moved to, a row to
@@ -1134,10 +1135,10 @@ struct Desktop {
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
     awake: Option<std::process::Child>,
-    /// Whether Git answered on the PATH, asked once, and whether its warning was dismissed.
-    git_present: Option<bool>,
-    /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
-    gh_present: Option<bool>,
+    /// Whether Git and the GitHub CLI run, asked once, and whether their warnings were dismissed.
+    tools_run: Option<[bool; 2]>,
+    trying_tools: Option<job::Job<[bool; 2]>>,
+    git_warning_dismissed: bool,
     gh_warning_dismissed: bool,
     /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
     jump_to_top: bool,
@@ -1149,7 +1150,6 @@ struct Desktop {
     /// Orca's Add or Edit Quick Command dialog: the command's place when it is edited, and
     /// the command as typed so far.
     quick_edit: Option<(Option<usize>, state::QuickCommand)>,
-    git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
     /// The query in the Agents panel. Results belong to the active list request.
@@ -1368,6 +1368,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             unsaved_projects: vec![],
+            saving_projects: vec![],
             graphs: HashMap::new(),
             kept_selection: None,
             conversations: HashMap::new(),
@@ -1415,8 +1416,8 @@ impl Desktop {
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),
-            git_present: None,
-            gh_present: None,
+            tools_run: None,
+            trying_tools: None,
             gh_warning_dismissed: false,
             jump_to_top: false,
             revealed_at: None,
@@ -3868,7 +3869,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.leave_project_page();
+        self.finish_project_saves();
         self.finish_look_focus();
         self.finish_tidy_ups();
         self.chat_text.finish();
@@ -3959,6 +3960,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the window never showed {label:?}");
+    }
+
+    /// A project's settings are saved off the UI thread.
+    pub(super) fn project_saved(harness: &mut egui_kittest::Harness<'_, Desktop>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        harness.run_steps(3);
+        while !harness.state().saving_projects.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(3);
+        }
     }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.
@@ -6201,7 +6213,7 @@ mod tests {
             harness.run_steps(2);
             harness.get_by_label("Include globs (one per line)");
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{include:?}");
             let chosen = harness.state().store.formatter(&project.path)?;
             assert_eq!(chosen.is_some(), accepted);
@@ -8550,7 +8562,7 @@ mod tests {
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();
-            harness.run_steps(3);
+            project_saved(&mut harness);
             assert_eq!(harness.state().error.is_none(), accepted, "{base}");
         }
         // Orca's shared paths are kept as each is added, and a path out of the checkout refused.

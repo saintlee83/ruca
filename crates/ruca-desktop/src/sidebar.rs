@@ -49,7 +49,7 @@ use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::workspace_meta::PullLink;
-use ruca_workspace::{Project, ProjectKind, Workspace};
+use ruca_workspace::{Project, ProjectKind, Store, Workspace};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ pub(crate) struct ProjectPage {
 
 /// A project's formatter as its settings page edits it. The arguments are separated by
 /// spaces, the patterns of the files it is for by lines.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FormatterFields {
     pub program: String,
     pub arguments: String,
@@ -3511,7 +3511,7 @@ impl Desktop {
             Some(Request::Settings(project)) => {
                 self.error = None;
                 self.open_settings(ui.ctx(), None);
-                self.open_project_page(project);
+                self.open_project_page(ui.ctx(), project);
             }
             None => {}
         }
@@ -4625,9 +4625,9 @@ impl Desktop {
         page
     }
 
-    /// Without a `formatter`, the one chosen before stays.
+    /// Without a `formatter`, the one chosen before stays. It runs Git.
     pub(crate) fn save_project(
-        &mut self,
+        store: &Store,
         project: &Project,
         name: &str,
         base: &str,
@@ -4635,7 +4635,7 @@ impl Desktop {
         presets: &[(String, String)],
     ) -> io::Result<()> {
         if project.kind == ProjectKind::Git {
-            let settings = self.store.repo_settings(&project.path)?;
+            let settings = store.repo_settings(&project.path)?;
             let stored = settings.sparse_presets;
             let wanted: BTreeMap<String, Vec<String>> = presets
                 .iter()
@@ -4660,32 +4660,26 @@ impl Desktop {
             }
             let base = (!base.is_empty()).then_some(base);
             if settings.base_ref.as_deref() != base {
-                self.store.set_base(&project.path, base)?;
+                store.set_base(&project.path, base)?;
             }
             for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
-                self.store.sparse_preset(&project.path, name, None)?;
+                store.sparse_preset(&project.path, name, None)?;
             }
             for (name, dirs) in wanted
                 .iter()
                 .filter(|(name, dirs)| stored.get(*name) != Some(dirs))
             {
-                self.store.sparse_preset(&project.path, name, Some(dirs))?;
+                store.sparse_preset(&project.path, name, Some(dirs))?;
             }
         }
         if let Some(formatter) = formatter
-            && self.store.formatter(&project.path)? != formatter
+            && store.formatter(&project.path)? != formatter
         {
-            self.store.set_formatter(&project.path, formatter)?;
+            store.set_formatter(&project.path, formatter)?;
         }
         if name.trim() != project.name {
-            self.store.rename_project(&project.path, name)?;
-            // Not a refresh, which opens the workspace again and asks about unsaved files.
-            let open = self.project.iter_mut().chain(&mut self.projects);
-            for known in open.filter(|p| p.path == project.path) {
-                known.name = name.trim().to_owned();
-            }
+            store.rename_project(&project.path, name)?;
         }
-        self.listings_stale = true;
         Ok(())
     }
 
