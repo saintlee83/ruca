@@ -2,17 +2,17 @@ use super::*;
 use crate::{Store, chat::bots::Role};
 use std::collections::BTreeSet;
 
-struct Fixture {
-    root: tempfile::TempDir,
-    chats: Chats,
-    chat: Uuid,
+pub(super) struct Fixture {
+    pub root: tempfile::TempDir,
+    pub chats: Chats,
+    pub chat: Uuid,
 }
 
 const THREAD: &str = "5f0c1f8e-52b8-4a0a-8f5c-0f3e7f1f5a11";
 
 impl Fixture {
     /// Every table a turn can have rows in is there from the start.
-    fn new() -> io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         let root = tempfile::tempdir()?;
         fs::create_dir_all(root.path().join("claude/projects/here"))?;
         let chats = Store::at(&root.path().join("profile"))?.chats()?;
@@ -32,16 +32,16 @@ impl Fixture {
         Ok(Self { root, chats, chat })
     }
 
-    fn sql(&self, sql: &str, params: impl rusqlite::Params) {
+    pub fn sql(&self, sql: &str, params: impl rusqlite::Params) {
         assert_eq!(self.chats.db.execute(sql, params).unwrap(), 1, "{sql}");
     }
 
-    fn count(&self, sql: &str) -> u64 {
+    pub fn count(&self, sql: &str) -> u64 {
         self.chats.db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
     /// A completed turn of `chat` whose last message Claude has on disk.
-    fn turn(&self, chat: Uuid, prompt: &str, images: &[Uuid]) -> io::Result<(u64, Uuid)> {
+    pub fn turn(&self, chat: Uuid, prompt: &str, images: &[Uuid]) -> io::Result<(u64, Uuid)> {
         use std::io::Write;
         let session = Uuid::new_v4();
         self.sql(
@@ -64,7 +64,7 @@ impl Fixture {
         Ok((number, session))
     }
 
-    fn picture(&self) -> io::Result<Uuid> {
+    pub fn picture(&self) -> io::Result<Uuid> {
         super::super::attachments::store(&self.chats.db, self.chat, "a.png", b"not empty")
     }
 }

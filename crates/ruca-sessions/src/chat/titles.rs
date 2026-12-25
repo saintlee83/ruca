@@ -154,6 +154,44 @@ pub(super) fn keep(db: &Connection, id: Uuid, name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// What the lists call one of the user's own chats: its label, or else its first message.
+pub(super) fn shown(db: &Connection, id: Uuid) -> io::Result<Option<String>> {
+    let label = read(db, id)?.title;
+    Ok(label.or_else(|| first_prompt(db, id, 60).ok()))
+}
+
+/// Names a fork as Orca does: after its source, behind a mark. An agent may name it later.
+/// Caller holds the transaction.
+pub(super) fn fork(db: &Connection, source: Uuid, id: Uuid) -> io::Result<()> {
+    const MARK: &str = "Fork · ";
+    let Some(name) = shown(db, source)? else {
+        return Ok(());
+    };
+    let name = format!("{MARK}{}", name.strip_prefix(MARK).unwrap_or(&name));
+    if let Some(name) = vault_titles::display_title(&name) {
+        write(db, id, Some(&name), 1)?;
+        mark_generated(db, id, 1)?;
+        relisted(db)?;
+    }
+    Ok(())
+}
+
+fn mark_generated(db: &Connection, id: Uuid, revision: u64) -> io::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_chat_generated_titles(
+            chat TEXT PRIMARY KEY,revision INTEGER NOT NULL
+         )",
+    )
+    .map_err(db_err)?;
+    db.execute(
+        "INSERT INTO native_chat_generated_titles(chat,revision) VALUES(?1,?2)
+         ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision",
+        params![id.to_string(), revision],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 impl Chats {
     pub fn chat_title(&self, id: Uuid) -> io::Result<Title> {
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
@@ -217,18 +255,7 @@ impl Chats {
             .ok_or_else(|| invalid("Title revision exhausted"))?;
         write(&tx, id, title.as_deref(), revision)?;
         if generated {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS native_chat_generated_titles(
-                    chat TEXT PRIMARY KEY,revision INTEGER NOT NULL
-                 )",
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "INSERT INTO native_chat_generated_titles(chat,revision) VALUES(?1,?2)
-                 ON CONFLICT(chat) DO UPDATE SET revision=excluded.revision",
-                params![id.to_string(), revision],
-            )
-            .map_err(db_err)?;
+            mark_generated(&tx, id, revision)?;
         }
         relisted(&tx)?;
         tx.commit().map_err(db_err)?;

@@ -1,15 +1,16 @@
 //! Where the turns of a Codex chat are in Codex's session file, and the fork its next turn needs.
 use super::{Chats, Point, Provider, Uuid, db_err, gone, invalid, params};
 use crate::chat::{Conversation, codex_rollout, codex_server, copilot, delegation};
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead},
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
 };
 
-pub(in crate::chat) const TOO_OLD: &str =
-    "Going back in a Codex chat needs Codex 0.180.0 or later. Update Codex, then try again.";
+pub(in crate::chat) const TOO_OLD: &str = "To go back in a Codex chat or fork it, Ruca needs Codex 0.180.0 or later. Update Codex, then try again.";
 
 /// A turn as Codex names it. Ruca's turn is one of these, or more where Codex went on by itself.
 struct Turn {
@@ -166,6 +167,49 @@ impl Chats {
             }
             return Ok(());
         }
+        self.guess_codex_end(chat, &home, session, &before.2, before.1..chosen.1)
+    }
+
+    /// The same for where Codex ended the reply of a turn. What the user did in Codex's own
+    /// terminal after it is no part of that.
+    pub(super) fn find_codex_reply(&self, chat: Uuid, turn: u64) -> io::Result<()> {
+        let unknown: Option<(String, u64, String, Option<u64>)> = self
+            .db
+            .query_row(
+                "SELECT t.session,t.created,t.prompt,
+                    (SELECT n.created FROM turns n WHERE n.chat=t.chat AND n.number>t.number
+                     ORDER BY n.number LIMIT 1)
+                 FROM turns t WHERE t.chat=? AND t.number=?
+                    AND NOT EXISTS(SELECT 1 FROM chat_turn_ends e WHERE e.session=t.session)",
+                params![chat.to_string(), turn],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let (Some((session, began, prompt, next)), Some(home)) = (unknown, self.codex_home(chat))
+        else {
+            return Ok(());
+        };
+        let session = session.parse().map_err(io::Error::other)?;
+        self.guess_codex_end(
+            chat,
+            &home,
+            session,
+            &prompt,
+            began..next.unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Keeps the only one of Codex's turns that began `during` a turn of an earlier Ruca, if it
+    /// has that turn's message.
+    fn guess_codex_end(
+        &self,
+        chat: Uuid,
+        home: &Path,
+        session: Uuid,
+        prompt: &str,
+        during: Range<u64>,
+    ) -> io::Result<()> {
         let threads = self
             .db
             .prepare(
@@ -181,18 +225,18 @@ impl Chats {
             .map_err(db_err)?;
         let mut found = Vec::new();
         for thread in threads {
-            let turns = turns(&home, &thread)?.into_iter();
+            let turns = turns(home, &thread)?.into_iter();
             found.extend(
                 turns
-                    .filter(|turn| (before.1..chosen.1).contains(&turn.began))
+                    .filter(|turn| during.contains(&turn.began))
                     .map(|turn| (thread.clone(), turn)),
             );
         }
         if let [(thread, turn)] = found.as_slice()
             && !turn.id.is_empty()
-            && turn.said.iter().any(|said| is_message(said, &before.2))
+            && turn.said.iter().any(|said| is_message(said, prompt))
         {
-            self.keep_end(session, thread, &turn.id, &home)?;
+            self.keep_end(session, thread, &turn.id, home)?;
         }
         Ok(())
     }
@@ -219,7 +263,7 @@ impl Chats {
         };
         let fork = codex_server::fork(self, chat, exec, &thread, until).map_err(|e| {
             invalid(&format!(
-                "Codex could not go back to before the message you took back, so nothing was sent. Send this message again to retry. Codex said: {e}"
+                "Codex could not fork its conversation for this chat, so nothing was sent. Send this message again to retry. Codex said: {e}"
             ))
         })?;
         self.db

@@ -118,6 +118,11 @@ fn exercise() -> io::Result<()> {
             "UPDATE turns SET prompt='/compact keep the API'",
             "UPDATE turns SET prompt='start'",
         ),
+        (
+            "a fork of it has no message yet",
+            "INSERT INTO chat_rewinds SELECT 'fork',thread,'reply' FROM chats",
+            "DELETE FROM chat_rewinds",
+        ),
     ] {
         db.execute_batch(change).unwrap();
         stays(why, &none, &open)?;

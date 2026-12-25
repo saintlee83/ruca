@@ -115,6 +115,44 @@ fn both_ways_of_running_go_on_from_a_fork_that_ends_before_the_message() -> io::
 }
 
 #[test]
+fn a_chat_forked_from_a_reply_goes_on_from_there() -> io::Result<()> {
+    alone(
+        "codex::a_chat_forked_from_a_reply_goes_on_from_there",
+        |chat| {
+            let one = chat.send("one")?;
+            let two = chat.send("two")?;
+            let first = chat.thread()?.unwrap();
+            in_terminal(chat, &first, "cli")?;
+            let fork = |turn: &Turn| -> io::Result<Chat> {
+                let id = chat.chats()?.fork(chat.id, turn.number)?;
+                let dir = chat.dir.clone();
+                Ok(Chat { dir, id })
+            };
+            // Without what the user did in the terminal since.
+            let last = fork(&two)?;
+            chat.send("compact")?;
+            assert_eq!(last.send("on")?.answer, "one two on");
+            assert_eq!(forks(chat)?[0]["threadId"], first);
+            assert_eq!(chat.thread()?.unwrap(), first);
+            let again = last.chats()?.fork(last.id, last.turns()?[0].number)?;
+            let dir = chat.dir.clone();
+            assert_eq!(Chat { dir, id: again }.send("off")?.answer, "one off");
+
+            // Turns of an earlier Ruca: the one before another, and one that two can be.
+            forget(chat, &[&one, &two]);
+            assert_eq!(fork(&one)?.send("old")?.answer, "one old");
+            let refused = chat.chats()?.fork(chat.id, two.number).unwrap_err();
+            assert!(refused.to_string().contains("no record"), "{refused}");
+
+            fs::write(chat.dir.join("version"), "0.179.9")?;
+            let refused = chat.chats()?.fork(chat.id, one.number).unwrap_err();
+            assert!(refused.to_string().contains("needs Codex 0.180.0"));
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn a_fork_that_fails_sends_nothing_and_is_made_by_the_next_turn() -> io::Result<()> {
     alone(
         "codex::a_fork_that_fails_sends_nothing_and_is_made_by_the_next_turn",

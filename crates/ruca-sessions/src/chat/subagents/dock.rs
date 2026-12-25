@@ -2,7 +2,10 @@
 //! that failed a short while ago, until the user clears them, the workers of the runs it created,
 //! and the tasks it handed to other bots that still run.
 use super::{
-    super::{Chats, Connection, Provider, Uuid, WORKER_DIED, db_err, now, params, steps::Step},
+    super::{
+        Chats, Connection, Provider, Uuid, WORKER_DIED, db_err, now, params, rewind::COPIED,
+        steps::Step,
+    },
     State,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
@@ -143,13 +146,13 @@ impl Chats {
         let since = now().saturating_sub(NEWS.as_millis() as u64);
         let mut query = self
             .db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT t.number,t.session,c.provider,t.steps,
                     (SELECT json_group_array(call) FROM chat_dock_cleared WHERE session=t.session)
                  FROM turns t JOIN chats c ON c.id=t.chat
                  WHERE t.chat=?1 AND t.state!='imported' AND (t.finished IS NULL OR t.finished>?2)
-                   AND instr(t.steps,'\"state\":\"failed\"')",
-            )
+                   AND NOT {COPIED} AND instr(t.steps,'\"state\":\"failed\"')"
+            ))
             .map_err(db_err)?;
         let mut rows = query
             .query(params![chat.to_string(), since])
