@@ -2409,8 +2409,12 @@ impl Desktop {
                     .conflict_reviews
                     .entry(path.clone())
                     .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
-                if let Some(file) = review.show(ui) {
-                    self.next = Some(Navigation::File(file));
+                match review.show(ui, &self.store, self.review.file_generation) {
+                    Some(crate::conflicts::Ask::Open(file)) => {
+                        self.next = Some(Navigation::File(file))
+                    }
+                    Some(crate::conflicts::Ask::Changed) => self.review.invalidate(),
+                    None => {}
                 }
             }
             Some(Tab::Graph) => {

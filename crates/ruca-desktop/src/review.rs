@@ -471,9 +471,9 @@ impl SwitchTo {
         let name = self.name();
         let mut done = format!("Switched to {name}.");
         match self {
-            Self::Local(_) => {}
+            Self::Local(_) => change_branch(path, BranchAction::Switch { name })?,
             Self::Track(_, start) => {
-                change_branch(path, BranchAction::Create { name, start })?;
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
             Self::New(_) => {
                 let head = GitInspect::History {
@@ -483,11 +483,11 @@ impl SwitchTo {
                 };
                 let log = inspect_git(path, head)?;
                 let start = log.text.split(' ').next().unwrap_or_default();
-                change_branch(path, BranchAction::Create { name, start })?;
                 done = format!("Created {name}.");
+                change_branch(path, BranchAction::CreateAndSwitch { name, start })?
             }
-        }
-        change_branch(path, BranchAction::Switch { name }).map(|_| done)
+        };
+        Ok(done)
     }
 }
 
@@ -596,6 +596,16 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+    /// Untracked repositories, which Git names without the files in them.
+    nested: Vec<String>,
+}
+
+/// What a discard is asked about.
+#[derive(Default)]
+struct Discard {
+    paths: Vec<PathBuf>,
+    /// Other repositories among the files, which stay as they are.
+    kept: std::collections::BTreeSet<String>,
 }
 
 /// Lines added and deleted, by path and whether staged.
@@ -880,6 +890,11 @@ fn parse_status(text: &str) -> Status {
         } else {
             None
         };
+        if index == '?'
+            && let Some(folder) = path.strip_suffix('/')
+        {
+            status.nested.push(folder.to_owned());
+        }
         if !comparison::file::valid_path(path) {
             continue;
         }
@@ -1008,8 +1023,8 @@ pub struct Review {
     abort_armed: Option<std::time::Instant>,
     /// Orca's Filter files.
     filter: String,
-    /// Paths waiting for the user to confirm a discard.
-    discarding: Option<Vec<PathBuf>>,
+    /// A discard waiting for the user to confirm it.
+    discarding: Option<Discard>,
     /// The local branches, read when the branch menu opens.
     branches: Option<Job<Vec<Branch>>>,
     branch_list: Result<Vec<Branch>, String>,
@@ -1356,9 +1371,20 @@ impl Review {
         self.actions.start(context, job);
     }
 
+    /// Lets a conflict that is being settled in any repository end when the window closes.
+    pub(crate) fn finish_resolving(&self) {
+        self.actions.finish_resolving();
+        self.parked
+            .values()
+            .for_each(recovery::Actions::finish_resolving);
+        self.sections
+            .values()
+            .for_each(|section| section.finish_resolving());
+    }
+
     /// Asks before changes are thrown away.
     fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
-        let Some(paths) = &self.discarding else {
+        let Some(Discard { paths, kept }) = &self.discarding else {
             return;
         };
         let p = theme::palette(ctx);
@@ -1386,6 +1412,17 @@ impl Review {
                     .size(13.0)
                     .color(p.muted_foreground),
                 );
+                if !kept.is_empty() {
+                    let mut names: Vec<_> = kept.iter().take(8).map(String::as_str).collect();
+                    let more = format!("{} more", kept.len() - names.len());
+                    if kept.len() > names.len() {
+                        names.push(&more);
+                    }
+                    ui.label(format!(
+                        "Left as they are, because they are Git repositories of their own: {}.",
+                        names.join(", ")
+                    ));
+                }
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 28.0),
@@ -1398,7 +1435,7 @@ impl Review {
                     },
                 );
             });
-        if confirmed && let Some(paths) = self.discarding.take() {
+        if confirmed && let Some(Discard { paths, .. }) = self.discarding.take() {
             self.start(ctx, target, store, Op::Discard(paths));
         } else if modal.should_close() {
             self.discarding = None;
@@ -2251,12 +2288,14 @@ impl Review {
                                     })));
                                 }
                                 // Orca's Discard all, asked first.
-                                let discards = || entries.iter().filter(|e| self.submodules.discardable(e));
-                                if discards().next().is_some()
+                                if entries.iter().any(|e| self.submodules.discardable(e))
                                     && controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
                                         .clicked()
                                 {
-                                    self.discarding = Some(discards().flat_map(Entry::paths).collect());
+                                    let mut discard = self.submodules.discard(entries.iter());
+                                    let named = |name: &&String| name.to_lowercase().contains(&wanted);
+                                    discard.kept.extend(status.nested.iter().filter(named).cloned());
+                                    self.discarding = Some(discard);
                                 }
                             }
                             if folded {
@@ -2289,11 +2328,13 @@ impl Review {
                                             if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
                                                 request = Some(Op::StageAll(Some(inside)));
                                             }
-                                            let discards = || rows().filter(|e| self.submodules.discardable(e));
-                                            if discards().next().is_some()
+                                            if rows().any(|e| self.submodules.discardable(e))
                                                 && controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked()
                                             {
-                                                self.discarding = Some(discards().flat_map(Entry::paths).collect());
+                                                let mut discard = self.submodules.discard(rows());
+                                                let within = |name: &&String| name.starts_with(&within);
+                                                discard.kept.extend(status.nested.iter().filter(within).cloned());
+                                                self.discarding = Some(discard);
                                             }
                                         }
                                     }
@@ -2430,7 +2471,10 @@ impl Review {
                                         )
                                         .clicked()
                                         {
-                                            self.discarding = Some(vec![target]);
+                                            self.discarding = Some(Discard {
+                                                paths: vec![target],
+                                                ..Default::default()
+                                            });
                                         }
                                     }
                                 }
@@ -3279,6 +3323,45 @@ esac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_branch_is_only_made_when_the_checkout_moves_to_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = ruca_workspace::canonical_path(root.path())?;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        };
+        let commit = |text: &str| {
+            std::fs::write(path.join("file"), text).unwrap();
+            assert!(git(&["add", "."]).0 && git(&["commit", "-qm", "step"]).0);
+        };
+        assert!(git(&["init", "-q", "-b", "main"]).0);
+        commit("base\n");
+        assert!(git(&["switch", "-qc", "side"]).0);
+        commit("side\n");
+        let side = git(&["rev-parse", "HEAD"]).1.trim().to_owned();
+        assert!(git(&["switch", "-q", "main"]).0);
+        std::fs::write(path.join("file"), "edited\n")?;
+        let track = SwitchTo::Track("tracked".into(), side);
+        assert!(track.switch(&path).is_err());
+        commit("main\n");
+        assert!(!git(&["merge", "side"]).0);
+        let new = SwitchTo::New("new".into());
+        assert!(new.switch(&path).is_err());
+        let names = || git(&["branch", "--format=%(refname:short)"]).1;
+        assert_eq!(names(), "main\nside\n");
+        assert!(git(&["merge", "--abort"]).0);
+        assert_eq!(new.switch(&path)?, "Created new.");
+        assert_eq!(track.switch(&path)?, "Switched to tracked.");
+        assert_eq!(git(&["branch", "--show-current"]).1, "tracked\n");
+        Ok(())
+    }
 
     #[test]
     fn source_control_only_refreshes_details_for_a_new_successful_status() -> io::Result<()> {

@@ -233,14 +233,36 @@ pub enum SequenceOperation {
 }
 
 pub enum BranchAction<'a> {
-    Create { name: &'a str, start: &'a str },
-    Switch { name: &'a str },
-    Detach { commit: &'a str },
-    FastForward { commit: &'a str },
-    CherryPick { commit: &'a str },
-    Revert { commit: &'a str },
-    Merge { commit: &'a str },
-    Rebase { base: &'a str },
+    Create {
+        name: &'a str,
+        start: &'a str,
+    },
+    /// A new branch the checkout moves to. Git makes none when it refuses the move.
+    CreateAndSwitch {
+        name: &'a str,
+        start: &'a str,
+    },
+    Switch {
+        name: &'a str,
+    },
+    Detach {
+        commit: &'a str,
+    },
+    FastForward {
+        commit: &'a str,
+    },
+    CherryPick {
+        commit: &'a str,
+    },
+    Revert {
+        commit: &'a str,
+    },
+    Merge {
+        commit: &'a str,
+    },
+    Rebase {
+        base: &'a str,
+    },
     Continue(SequenceOperation),
     Abort(SequenceOperation),
 }
@@ -282,19 +304,18 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
     let mut cmd = checkout(worktree)?;
     let mut result_ref = String::from("HEAD");
     match action {
-        BranchAction::Create { name, start } => {
+        BranchAction::Create { name, start } | BranchAction::CreateAndSwitch { name, start } => {
             git::check_branch(worktree, name)?;
             if name == "@" || name.contains(char::is_whitespace) {
                 return Err(invalid("Expected a valid new branch name"));
             }
             let start = pinned_object(worktree, start, "object")?;
-            cmd.args([
-                "branch",
-                "--no-track",
-                "--",
-                name,
-                &format!("{start}^{{commit}}"),
-            ]);
+            let start = format!("{start}^{{commit}}");
+            if matches!(action, BranchAction::CreateAndSwitch { .. }) {
+                cmd.args(["switch", "--no-track", "--create", name, &start]);
+            } else {
+                cmd.args(["branch", "--no-track", "--", name, &start]);
+            }
             result_ref = format!("refs/heads/{name}");
         }
         BranchAction::Switch { name } => {
