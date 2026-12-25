@@ -63,6 +63,82 @@ fn times_are_the_stored_ones_and_never_made_up() {
     assert!(!listed(&step(THOUGHT, Some(1), Some(2)), true));
 }
 
+/// As the database holds it.
+fn retry(cause: &str, tries: Option<(u64, u64)>, next_ms: Option<u64>) -> serde_json::Value {
+    serde_json::json!({"cause":cause,"tries":tries,"next_ms":next_ms,"said":"429 rate limit",
+        "told_ms":4_102_444_800_000_u64})
+}
+
+#[test]
+fn a_wait_reads_in_orca_s_words_and_counts_down() {
+    let line = |cause, tries, next_ms| {
+        let retry = serde_json::from_value(retry(cause, tries, next_ms)).unwrap();
+        waits(&retry, 100_000)
+    };
+    let tries = Some((2, 10));
+    for (said, told) in [
+        (
+            line("rate_limited", tries, Some(103_001)),
+            "Rate limited · retrying in 4s (2/10)",
+        ),
+        (
+            line("server_busy", None, Some(172_000)),
+            "Server busy · retrying in 1m 12s",
+        ),
+        // The time has come, or was not told.
+        (
+            line("server_busy", tries, Some(100_000)),
+            "Server busy · retrying (2/10)",
+        ),
+        (line("failed", None, None), "Request failed · retrying"),
+    ] {
+        assert_eq!(said, told);
+    }
+}
+
+#[test]
+fn the_running_turn_says_that_its_agent_waits_until_it_goes_on() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let id = store.chats()?.create(root.path(), Provider::Claude)?;
+    let db = Connection::open(root.path().join("profile/sessions/chats.sqlite3")).unwrap();
+    let turn = Uuid::new_v4().to_string();
+    // It begins in the future, so that nobody misses its worker.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'go','running',4102444800000)",
+        [&id.to_string(), &turn],
+    )
+    .unwrap();
+    let retry = retry("rate_limited", Some((1, 5)), None).to_string();
+    let wait = "INSERT INTO chat_turn_retries(session,retry) VALUES(?,?)";
+    db.execute(wait, [&turn, &retry]).unwrap();
+    let mut chat = Chat::of(id);
+    chat.providers = Some(vec![Provider::Claude]);
+    let (cwd, mut width) = (root.path().to_owned(), "comfortable".to_owned());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(820., 600.))
+        .build_ui_state(
+            move |ui, chat: &mut Chat| chat.show(ui, &store, &cwd, &mut width, None),
+            chat,
+        );
+    h.run_steps(4);
+    let line = h.get_by_label("Rate limited · retrying (1/5)").rect();
+    assert!(h.query_by_label_contains("Working for").is_none());
+    let over = egui::Event::PointerMoved(line.center());
+    h.input_mut().events.push(over);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.query_by_label("429 rate limit").is_none() {
+        assert!(std::time::Instant::now() < until, "no reason is shown");
+        h.run_steps(4);
+    }
+    db.execute_batch("DELETE FROM chat_turn_retries").unwrap();
+    h.state_mut().updated = None;
+    h.run_steps(4);
+    h.get_by_label_contains("Working for");
+    assert!(h.query_by_label_contains("Rate limited").is_none());
+    Ok(())
+}
+
 #[test]
 fn a_running_line_shows_its_clock_without_asking_for_frames() {
     // Over an hour ago, so the seconds do not matter.

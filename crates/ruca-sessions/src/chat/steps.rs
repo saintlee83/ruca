@@ -5,6 +5,7 @@ use super::{
     Provider,
     edits::{self, Edit},
     opened_pulls,
+    outputs::{self, Output},
     subagents::{self, Background, Subagent},
     timing,
 };
@@ -38,6 +39,12 @@ pub struct Step {
     pub failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
+    /// All of a longer output is kept too, for `Chats::tool_output`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// The same as it came, until it is kept.
+    #[serde(skip)]
+    pub all: Option<Output>,
     /// The file an edit changed, or was to change until its result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<Edit>,
@@ -123,6 +130,11 @@ pub(super) fn output(text: &str) -> Option<String> {
     })
 }
 
+/// Whether an output that was kept is only the start of what there was.
+pub fn cut(output: &str) -> bool {
+    output.chars().nth(OUTPUT_LIMIT).is_some()
+}
+
 /// The pictures among the parts a tool gave back, in base64: as MCP and its Codex client say it,
 /// as Claude does, wrapped as the Agent Client Protocol does, and OpenCode's file parts. One that
 /// is only named by an address is left alone.
@@ -144,6 +156,19 @@ pub(super) fn pictures(parts: &Value) -> Vec<String> {
         }
     });
     found.map(str::to_owned).collect()
+}
+
+/// What a tool gave back in words: text, or a list of parts of which the text ones count.
+fn words(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 /// Keeps what an event read at `now` adds to a turn's steps. Reports whether anything changed.
@@ -199,16 +224,7 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
         .into_iter()
         .filter_map(|block| {
             let id = block["tool_use_id"].as_str()?.to_owned();
-            // The content is text, or a list of parts of which the text ones count.
-            let text = match &block["content"] {
-                Value::String(text) => text.clone(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|part| part["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => String::new(),
-            };
+            let text = words(&block["content"]);
             let outcome = edits::outcome(structured, &text);
             let reply = subagents::reply(structured, &text);
             let said = (text, pictures(&block["content"]));
@@ -347,7 +363,8 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool
             if let Some(command) = step.creates.take() {
                 step.pulls = opened_pulls::opened(&command, &text, failed);
             }
-            (step.output, step.failed, changed) = (output(&text), failed, true);
+            (step.output, step.all) = outputs::printed(&text);
+            (step.whole, step.failed, changed) = (false, failed, true);
             if step.returned.is_empty() && step.withheld.is_none() {
                 step.gave = gave;
             }
@@ -359,7 +376,7 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool
                 edit.settle(outcome, failed);
                 // The card says it; Claude's words only repeat the lines.
                 if edit.landed {
-                    step.output = None;
+                    (step.output, step.all) = (None, None);
                 }
             }
         }
@@ -490,9 +507,11 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     let failed = exit.is_some_and(|code| code != 0) || item["status"] == "failed";
                     let command = item["command"].as_str().unwrap_or("");
                     let said = item["aggregated_output"].as_str().unwrap_or("");
+                    let (output, all) = outputs::printed(said);
                     vec![Step {
                         id,
-                        output: output(said),
+                        output,
+                        all,
                         exit,
                         failed,
                         pulls: opened_pulls::opened(command, said, failed),
@@ -548,12 +567,19 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         ..step("Viewed image", file_name(path))
                     }]
                 }
-                "mcp_tool_call" => vec![Step {
-                    id,
-                    failed: item["status"] == "failed",
-                    gave: pictures(&item["result"]["content"]),
-                    ..step("Called", item["tool"].as_str().unwrap_or(""))
-                }],
+                "mcp_tool_call" => {
+                    let content = &item["result"]["content"];
+                    let said = item["error"]["message"].as_str().map(str::to_owned);
+                    let (output, all) = outputs::printed(&said.unwrap_or_else(|| words(content)));
+                    vec![Step {
+                        id,
+                        output,
+                        all,
+                        failed: item["status"] == "failed",
+                        gave: pictures(content),
+                        ..step("Called", item["tool"].as_str().unwrap_or(""))
+                    }]
+                }
                 _ => vec![],
             }
         }

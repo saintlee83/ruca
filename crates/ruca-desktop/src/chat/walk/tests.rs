@@ -120,6 +120,55 @@ fn writing(h: &Window) -> bool {
 }
 
 #[test]
+fn a_tool_s_output_has_the_arrows_to_itself_and_tab_goes_on_from_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_, mut h) = window(root.path())?;
+    let lines: Vec<_> = (1..=300).map(|n| format!("row {n}.")).collect();
+    h.state_mut().turns[2].steps = vec![Step {
+        action: "Ran".into(),
+        output: Some(lines.join("\n")),
+        ..Step::default()
+    }];
+    h.run_steps(4);
+    back(&mut h);
+    let reach = |h: &mut Window, label: &str| {
+        for _ in 0..10 {
+            press(h, Modifiers::NONE, Key::Tab);
+            if focused(h).starts_with(label) {
+                return;
+            }
+        }
+        panic!("Tab does not reach {label}");
+    };
+    reach(&mut h, "Worked");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    reach(&mut h, "Output");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.run_steps(20);
+    reach(&mut h, "Tool output");
+    assert!(painted(&h, "row 1.").is_some());
+    let place = h.get_by_label("Tool output").rect();
+    for key in [Key::ArrowDown, Key::PageDown] {
+        press(&mut h, Modifiers::NONE, key);
+        assert_eq!(focused(&h), "Tool output");
+        assert_eq!(h.get_by_label("Tool output").rect(), place);
+    }
+    assert!(painted(&h, "row 1.").is_none() && painted(&h, "row 20.").is_some());
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert!(painted(&h, "row 300.").is_some());
+    assert_eq!(h.get_by_label("Tool output").rect(), place);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert_eq!(focused(&h), "Copy output");
+    // Typed there, it is meant for the message box, as at any other control.
+    back(&mut h);
+    assert_eq!(focused(&h), "Tool output");
+    send(&mut h, [Event::Text("x".into())]);
+    h.run_steps(3);
+    assert!(writing(&h) && h.state().prompt == "x");
+    Ok(())
+}
+
+#[test]
 fn the_messages_are_one_stop_of_tab_and_the_actions_follow_the_marked_one() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (_, mut h) = window(root.path())?;

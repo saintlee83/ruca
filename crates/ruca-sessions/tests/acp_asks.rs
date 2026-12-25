@@ -20,6 +20,8 @@ use std::{
 
 #[path = "asks/opencode.rs"]
 mod opencode;
+#[path = "asks/retries.rs"]
+mod retries;
 #[path = "asks/subagent_tree.rs"]
 mod subagent_tree;
 

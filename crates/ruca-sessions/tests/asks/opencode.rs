@@ -441,3 +441,14 @@ fn subagents_show_what_they_do_and_one_is_stopped_alone() -> io::Result<()> {
         },
     )
 }
+
+#[test]
+fn a_wait_is_told_and_no_longer_once_it_asks_again() -> io::Result<()> {
+    opencode("a_wait_is_told_and_no_longer_once_it_asks_again", |f| {
+        start(f)?;
+        let told = retries::wait_and_go_on(f)?;
+        assert_eq!((told.tries, told.next_ms), (None, Some(4_102_444_800_000)));
+        assert_eq!(told.said.as_deref(), Some("Too Many Requests"));
+        Ok(())
+    })
+}

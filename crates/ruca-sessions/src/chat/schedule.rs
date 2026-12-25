@@ -78,7 +78,7 @@ const ZONES_APART_MS: u64 = 26 * 60 * 60 * 1000;
 pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     let ready = db
         .query_row(
-            "SELECT count(*)=29 FROM sqlite_master WHERE name IN
+            "SELECT count(*)=31 FROM sqlite_master WHERE name IN
              ('ended_unstarted_runs','bot_item_close_guard','schedule_run_turns',
               'bot_group_answers_seen','chat_prompt_cache','bot_look_suggestions',
               'bot_memory_chats','bot_look_seen','bot_settings','bot_look_chats','chat_asks',
@@ -86,7 +86,7 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
               'bot_tidy_ups','bot_tools','forget_chat_answers','chat_file_snapshots',
               'chat_dock_cleared','run_chats','schedule_terminal_runs','schedule_terminal_sessions',
               'turns_finished','schedule_local_zones','chat_forks','chat_options_fast',
-              'bot_settings_fast')",
+              'bot_settings_fast','chat_tool_outputs','chat_turn_retries')",
             [],
             |r| r.get(0),
         )
@@ -118,6 +118,8 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
     super::bots::settings::schema(&tx)?;
     super::bots::own_tools::schema(&tx)?;
     super::rewind::schema(&tx)?;
+    super::outputs::schema(&tx)?;
+    super::retries::schema(&tx)?;
     // A window asks every few seconds which turns finished. Without it each look reads every
     // turn ever stored, as the time stands behind the steps in a row.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS turns_finished ON turns(finished)")

@@ -42,6 +42,7 @@ mod opencode;
 mod opencode_server;
 mod opened_pulls;
 pub mod options;
+pub mod outputs;
 mod paired;
 mod plans;
 pub mod questions;
@@ -49,6 +50,7 @@ pub mod queued;
 pub mod quick;
 mod references;
 pub mod reply;
+pub mod retries;
 pub mod rewind;
 pub mod webhooks;
 pub use references::ReferenceWorkers;
@@ -1149,6 +1151,7 @@ pub(super) fn run_turn_if_requested() -> bool {
 impl Chats {
     fn store_steps(&self, sid: Uuid, taken: &mut [steps::Step]) -> io::Result<()> {
         images::keep(&self.db, sid, taken);
+        outputs::keep(&self.db, sid, taken);
         let taken = serde_json::to_string(taken)?;
         let store = "UPDATE turns SET steps=? WHERE session=?";
         self.keep(store, params![taken, sid.to_string()])
@@ -1552,6 +1555,7 @@ impl Chats {
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let mut reader = subagents::Reader::default();
+        let mut waiting = retries::Waiting::default();
         // The reply Claude failed at, while it still has a message to read.
         let mut failed: Option<String> = None;
         // Where the answer to what came after Claude's last result begins.
@@ -1609,7 +1613,10 @@ impl Chats {
                 context.observe(provider, &e);
                 mcp.observe(provider, &e);
                 limit.observe(provider, &e);
-                if reader.observe(&mut taken, provider, &e, crate::now()) {
+                waiting.observe(&self.db, sid, provider, &e);
+                let mut changed = reader.observe(&mut taken, provider, &e, crate::now());
+                changed |= outputs::saved(&mut taken, provider, &e, claude.as_deref());
+                if changed {
                     self.store_steps(sid, &mut taken)?;
                 }
                 if provider == Provider::Claude {

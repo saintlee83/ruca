@@ -118,10 +118,15 @@ pub fn within(ui: &Ui, rect: Rect) -> bool {
 }
 
 /// Marks a handle that is only dragged by the pointer but has keys of its own, so that Tab
-/// stops at it.
+/// stops at it, and a box in the transcript that scrolls by the keys.
 pub fn takes_keys(handle: &Response) {
     let id = handle.id.with("takes-keys");
     handle.ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
+/// Whether the widget has keys of its own.
+pub fn has_keys(ctx: &Context, id: Id) -> bool {
+    ctx.data(|d| d.get_temp(id.with("takes-keys")).unwrap_or(false))
 }
 
 /// Marks what is read or pressed but lets an input method write into a text field elsewhere: it
@@ -183,7 +188,7 @@ pub fn idle(ctx: &Context, w: &WidgetRect) -> bool {
     let thin = w.rect.width().min(w.rect.height()) <= bar;
     let dragged = w.sense.senses_drag() && (thin || !w.sense.senses_click());
     let surface = w.id == w.layer_id.id || w.id == w.layer_id.id.with("move");
-    surface || dragged && !ctx.data(|d| d.get_temp(w.id.with("takes-keys")).unwrap_or(false))
+    surface || dragged && !has_keys(ctx, w.id)
 }
 
 /// What can be pressed in `layer`, in the order of Tab.

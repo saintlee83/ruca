@@ -11,6 +11,7 @@ use ruca_sessions::{
         context_usage::ContextUsage,
         options::{permissions, takes_model},
         queued::Queued,
+        retries::Retry,
         steps,
     },
 };
@@ -55,6 +56,7 @@ pub(crate) mod model_choice;
 pub(crate) mod model_lists;
 pub(crate) mod naming;
 mod notices;
+mod outputs;
 mod pictures;
 mod plan;
 mod queue;
@@ -190,6 +192,9 @@ pub(super) struct Chat {
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     edit_cards: edit_cards::EditCards,
+    outputs: outputs::Outputs,
+    /// What the agent of a running turn waits for before it asks its model again.
+    retry: Option<(Uuid, Retry)>,
     subagents: subagents::Folds,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
@@ -566,6 +571,8 @@ impl Default for Chat {
             owner: None,
             unfolded: Default::default(),
             edit_cards: Default::default(),
+            outputs: Default::default(),
+            retry: None,
             subagents: Default::default(),
             model: None,
             reasoning: Default::default(),
@@ -654,6 +661,8 @@ impl Chat {
         self.context = None;
         self.bot_cards = Default::default();
         self.asks = Default::default();
+        self.outputs = Default::default();
+        self.retry = None;
         self.owner = None;
         self.plan.chat = None;
         self.rewind.offered = false;
@@ -738,6 +747,10 @@ impl Chat {
             self.queue_state.upcoming = chats.queue_upcoming(id, self.behavior.since)?;
             self.queue_state.steers = steers;
             self.queue_state.steerable = chats.steerable(id)?.filter(|t| Some(t.session) == active);
+            self.retry = match active {
+                Some(turn) => chats.turn_retry(turn)?.map(|retry| (turn, retry)),
+                None => None,
+            };
             let stops = chats.subagent_stops(id)?;
             if self.subagents.stops != stops {
                 self.subagents.stops = stops;
@@ -2448,6 +2461,8 @@ impl Chat {
                                             previews: self.behavior.link_previews,
                                             folds: &mut self.subagents,
                                             cards: &mut self.edit_cards,
+                                            outputs: &mut self.outputs,
+                                            sessions,
                                             markdown: &mut self.markdown,
                                             action: &mut self.file_action,
                                             pictures: &mut self.pictures,
@@ -2693,14 +2708,21 @@ impl Chat {
                                         ui.horizontal(|ui| {
                                             ui.add(egui::Spinner::new().size(12.0));
                                             let since = now_ms.saturating_sub(t.created_ms);
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Working for {}",
-                                                    span(since)
-                                                ))
-                                                .size(12.0)
-                                                .weak(),
-                                            );
+                                            let waits =
+                                                self.retry.as_ref().filter(|(turn, retry)| {
+                                                    *turn == t.session && retry.holds(now_ms)
+                                                });
+                                            let line = match waits {
+                                                Some((_, retry)) => timing::waits(retry, now_ms),
+                                                None => format!("Working for {}", span(since)),
+                                            };
+                                            let line =
+                                                ui.label(RichText::new(line).size(12.0).weak());
+                                            if let Some(why) =
+                                                waits.and_then(|(_, r)| r.said.as_ref())
+                                            {
+                                                line.on_hover_text(why);
+                                            }
                                         });
                                         ui.ctx().request_repaint_after(
                                             std::time::Duration::from_secs(1),
@@ -3324,22 +3346,6 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step, live: bool) {
             ui.label(RichText::new(clock).size(12.0).color(p.muted_foreground));
         }
     });
-    // What the tool gave back, folded under its line.
-    if let Some(output) = &step.output {
-        ui.indent("output", |ui| {
-            egui::CollapsingHeader::new(
-                RichText::new("Output").size(12.0).color(p.muted_foreground),
-            )
-            .id_salt("output")
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(output)
-                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
-                        .color(p.muted_foreground),
-                );
-            });
-        });
-    }
 }
 
 /// What follows an @ that ends the prompt: the mention being written.
@@ -3579,10 +3585,8 @@ mod tests {
         // Orca's compaction row, with the sizes Claude gave or the words it failed with.
         harness.get_by_label("Context compacted · 13.6k → 1k tokens");
         harness.get_by_label("Compaction failed: API Error: Request was aborted.");
-        // A tool that failed says so, with its output folded under it.
+        // A tool that failed says so.
         harness.get_by_label("exit 1");
-        harness.get_by_label("Output");
-        assert!(harness.query_by_label("no such file").is_none());
         // A thought stays folded until opened.
         assert!(harness.query_by_label("Check the tests").is_none());
         // A compaction under way is the turn's own line, kept moving.

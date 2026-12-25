@@ -310,6 +310,17 @@ elif mode == "compact":
     compact()
 elif mode == "picture":
     picture()
+elif mode == "retry":
+    # As Codex 0.180.0 tells that a request was refused, also one of its helper's.
+    refused = {"message": "Reconnecting... 2/5", "additionalDetails": "last status: 429 Too Many Requests",
+               "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 429}}}
+    tell("error", error=refused, willRetry=True)
+    tell("error", HELPER, error={**refused, "message": "Reconnecting... 5/5"}, willRetry=True)
+    while not Path("again").exists():
+        time.sleep(0.01)
+    tell("item/started", item={"type": "reasoning", "id": "r", "summary": []})
+    while not Path("go").exists():
+        time.sleep(0.01)
 elif mode in ("stop", "crash", "withdrawn"):
     ask(0, COMMAND, **command)
     if mode == "crash":

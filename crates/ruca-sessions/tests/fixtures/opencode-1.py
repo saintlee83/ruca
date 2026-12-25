@@ -259,6 +259,15 @@ def turn(prompt):
         tell("invented.event", part=7)
         part("invented")
         return tell("session.idle")
+    if prompt == "retry":
+        # As 1.19.6 tells that a request was refused, also one of a subagent's.
+        for session, tries in [(native, 2), (child, 5)]:
+            refused = {"type": "retry", "attempt": tries, "message": "Too Many Requests", "next": 4102444800000}
+            tell("session.status", session, status=refused)
+        await_file("again")
+        tell("session.status", status={"type": "busy"})
+        await_file("go")
+        return finish()
     part("step-start")
     if prompt == "command":
         call("c1", "bash", "pending")
