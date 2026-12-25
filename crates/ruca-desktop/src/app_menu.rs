@@ -546,7 +546,7 @@ impl Desktop {
             self.app_menu.enter = None;
             ui.memory_mut(|m| match (self.app_menu.before, m.focused()) {
                 (Some((Some(id), _)), _) => m.request_focus(id),
-                // The entry a key chose. A drawing undoes only while nothing has the keyboard.
+                // The entry a key chose, whose row would keep the keyboard from the explorer.
                 (Some((None, _)), Some(row)) => m.surrender_focus(row),
                 _ => {}
             });
@@ -1091,6 +1091,32 @@ mod tests {
         point(&mut h, "Edit");
         for label in ["Undo", "Redo"] {
             assert!(h.get_by_label(label).accesskit_node().is_disabled());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn undo_chosen_with_the_keys_reaches_the_explorer() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        h.state_mut().app_menu.shown = true;
+        // The button is drawn before the explorer in the rail and after it in the tab strip.
+        for rail in [true, false] {
+            let app = h.state_mut();
+            app.settings.app_rail = rail;
+            app.sidebar_open = rail;
+            app.change_entry(crate::sidebar::Prompt::Rename {
+                path: "notes".into(),
+                name: "renamed".into(),
+            })?;
+            app.tree_keys = true;
+            h.run_steps(3);
+            assert_eq!(h.ctx.memory(|m| m.focused()), None);
+            point(&mut h, "Application menu");
+            press(&mut h, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowRight]);
+            assert!(h.get_by_label("Undo").accesskit_node().is_focused());
+            press(&mut h, &[Key::Enter]);
+            assert!(temp.path().join("project/notes").exists());
         }
         Ok(())
     }

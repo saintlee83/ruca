@@ -337,7 +337,7 @@ impl Desktop {
                 _ => None,
             });
         front
-            .filter(|_| ctx.memory(|m| m.focused().is_none()))
+            .filter(|_| ctx.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ctx))
             .map_or((false, false), |browser| browser.annotate.steps())
     }
 

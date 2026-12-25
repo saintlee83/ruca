@@ -591,6 +591,8 @@ fn drag(h: &mut Window, from: (f32, f32), to: (f32, f32)) {
 
 #[test]
 fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io::Result<()> {
+    use crate::app_menu::{Action, choose_for_test};
+    use crate::right_sidebar::{Activity, put_back::Undo};
     use egui::OutputCommand::CopyImage;
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;
@@ -608,6 +610,14 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
+    // A file moved in the explorer before stays where it is: the drawing was clicked since.
+    let app = h.state_mut();
+    let moved = Undo::Moved("moved".into(), "notes".into());
+    app.tree_undo = Some((path.clone(), moved));
+    (app.tree_keys, app.right_sidebar_open) = (true, true);
+    app.activity = Activity::Explorer;
+    h.run_steps(3);
+    assert!(h.state().tree_has_keys(&h.ctx));
     // The eraser takes what it goes over, and Undo brings it back.
     click(&mut h, "Eraser");
     drag(&mut h, (150.0, 5.0), (150.0, 30.0));
@@ -619,13 +629,17 @@ fn a_drawing_is_copied_with_its_marks_and_can_be_had_back_once_discarded() -> io
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(2);
     assert_eq!(marks(&mut h), Some(3));
-    // So does the application menu, one step at a time.
-    use crate::app_menu::{Action, choose_for_test};
+    // So does the application menu, one step at a time, but not past an open menu.
+    egui::Popup::open_id(&h.ctx, egui::Id::new("some-menu"));
+    assert_eq!(h.state().drawing_steps(&h.ctx), (false, false));
+    egui::Popup::close_all(&h.ctx);
+    assert_eq!(h.state().drawing_steps(&h.ctx), (true, true));
     for (action, left) in [(Action::Redo, 2), (Action::Undo, 3)] {
         choose_for_test(h.state_mut(), action);
         h.run_steps(2);
         assert_eq!(marks(&mut h), Some(left));
     }
+    assert!(h.state().tree_undo.is_some());
 
     // The page going on, or another tab in front, leaves the drawing.
     tx.send(Told::Started("https://example.org/b".into()))

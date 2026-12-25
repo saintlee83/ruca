@@ -2063,6 +2063,11 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        // The explorer undoes file changes while nothing else has the keyboard, so it must not
+        // take over from a text or a drawing that was clicked since.
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
+            self.tree_keys = false;
+        }
         if self.session_drop(ui, &path, index) {
             return;
         }

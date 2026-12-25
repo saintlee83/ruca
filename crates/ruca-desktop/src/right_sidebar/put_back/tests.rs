@@ -335,6 +335,13 @@ fn the_menu_undoes_the_explorer_s_last_change_once_and_only_its_own() -> io::Res
     h.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone()));
     assert!(!allowed(&h, Action::Undo));
     h.state_mut().tree_undo = Some(made);
+    // Redo's keys are not Undo.
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    h.run_steps(3);
+    assert!(dir.join("third").exists() && allowed(&h, Action::Undo));
     for _ in 0..2 {
         choose_for_test(h.state_mut(), Action::Undo);
         h.run_steps(3);

@@ -670,6 +670,7 @@ impl Desktop {
             && self.renaming_entry.is_none()
             && self.prompt.is_none()
             && ctx.memory(|m| m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ctx)
             && !self.terminal_has_keyboard()
     }
 
@@ -728,7 +729,11 @@ impl Desktop {
             self.tree_scroll = Some(path);
             return;
         }
-        // Undo and Escape need no row under the cursor.
+        // Undo and Escape need no row under the cursor. Redo's keys pass for Undo's as well,
+        // and there is nothing to redo here.
+        if pressed(ui, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+            return;
+        }
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
             // Only a change made in this workspace's explorer is undone here.
             let here = self.workspace.clone();
