@@ -67,8 +67,7 @@ pub(super) async fn run(action: Command, mut db: Devices) -> Result<()> {
             loop {
                 let snapshot = db.account_status()?;
                 if last.as_ref() != Some(&snapshot) {
-                    writeln!(std::io::stdout().lock(), "{}", snapshot)?;
-                    std::io::stdout().flush()?;
+                    println!("{snapshot}");
                     last = Some(snapshot);
                 }
                 let now = Instant::now();

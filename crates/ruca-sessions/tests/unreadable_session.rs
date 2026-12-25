@@ -18,7 +18,7 @@ fn one_unreadable_session_is_listed_with_the_others() -> io::Result<()> {
     std::fs::write(&file, &damaged)?;
     let rows = store.list()?;
     assert_eq!(rows.len(), 3);
-    assert_eq!(store.list_for_desktop()?.len(), 3);
+    assert_eq!(store.list_for_desktop(|_| true)?.len(), 3);
     let row = rows.iter().find(|row| row.id == bad).unwrap();
     assert_eq!(row.state, State::Failed);
     assert!(!row.unplaced());

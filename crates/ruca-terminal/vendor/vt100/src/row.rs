@@ -27,6 +27,53 @@ impl Row {
             .unwrap()
     }
 
+    /// A piece of a line at a new width. One that goes on in the next row is
+    /// full, or one short where a wide character did not fit.
+    pub fn piece(
+        cells: Vec<crate::Cell>,
+        cols: usize,
+        goes_on: bool,
+    ) -> Self {
+        let full = cells.len() == cols;
+        let end = u16::try_from(cells.len()).unwrap_or(u16::MAX);
+        Self {
+            cells,
+            wrapped: goes_on && full,
+            capture_wrap: goes_on.then_some((end, !full)),
+        }
+    }
+
+    /// The first `end` cells, blank where the row is shorter.
+    pub fn into_cells(self, end: u16) -> impl Iterator<Item = crate::Cell> {
+        self.cells
+            .into_iter()
+            .chain(core::iter::repeat(crate::Cell::new()))
+            .take(usize::from(end))
+    }
+
+    /// The column at which the row's line goes on in `next`, if it does.
+    pub fn joins(&self, next: Option<&Self>) -> Option<u16> {
+        let (edge, padded) = self.capture_wrap?;
+        (!padded
+            || next
+                .and_then(|next| next.get(0))
+                .is_some_and(crate::Cell::is_wide))
+        .then_some(edge)
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.cells.iter().all(|c| *c == crate::Cell::DEFAULT)
+    }
+
+    /// The number of columns up to the last character.
+    pub fn text_width(&self) -> u16 {
+        self.cells
+            .iter()
+            .rposition(|c| c.has_contents() || c.is_wide_continuation())
+            .and_then(|last| u16::try_from(last + 1).ok())
+            .unwrap_or(0)
+    }
+
     pub fn clear(&mut self, attrs: crate::attrs::Attrs) {
         for cell in &mut self.cells {
             cell.clear(attrs);

@@ -88,7 +88,9 @@ impl Onboarding {
 }
 
 fn github_on(path: &std::ffi::OsStr) -> GitHub {
-    let Some(gh) = ruca_workspace::diagnostics::locate("gh", path) else {
+    // Not from a folder that depends on where the app was started.
+    let gh = ruca_workspace::diagnostics::locate("gh", path).filter(|gh| gh.is_absolute());
+    let Some(gh) = gh else {
         return GitHub::NotInstalled;
     };
     let run = |args: &[&str]| {
@@ -480,6 +482,14 @@ mod tests {
         std::fs::write(&gh, "#!/bin/sh\n[ \"$1\" = --version ]\n")?;
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
         assert!(github_on(path) == GitHub::SignIn);
+        let up: std::path::PathBuf = std::env::current_dir()?
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect();
+        let relative = up.join(bin.path().canonicalize()?.strip_prefix("/").unwrap());
+        assert!(relative.join("gh").exists());
+        assert!(github_on(relative.as_os_str()) == GitHub::NotInstalled);
         Ok(())
     }
 

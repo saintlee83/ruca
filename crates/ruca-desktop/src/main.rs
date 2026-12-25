@@ -821,6 +821,8 @@ fn env_name(name: &str) -> bool {
 }
 
 struct Creation {
+    /// Workspaces open here whose folder was gone when this began.
+    gone: Vec<PathBuf>,
     opening: creation::Opening,
     project: Project,
     branch: String,
@@ -1682,6 +1684,7 @@ impl Desktop {
         let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
+        let mut unknown = Vec::new();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1787,6 +1790,7 @@ impl Desktop {
                 }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
+                SavedTab::Unknown(_) => unknown.push((index, index < saved.pinned, tab)),
             }
             front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
@@ -1887,6 +1891,12 @@ impl Desktop {
                 strip.titles.insert(tab.key(), title);
             }
         }
+        if !unknown.is_empty() {
+            // One of these names may be theirs.
+            strip.titles.extend(titles);
+        }
+        strip.unknown = unknown;
+        strip.newer = saved.newer;
         let asleep = saved.asleep && strip.terminals().next().is_none();
         strip.asleep = asleep;
         strip.browser_pages = browser_pages;
@@ -2092,6 +2102,7 @@ impl Desktop {
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
+                newer: tabs.newer.clone(),
                 ..Default::default()
             };
             let mut front_saved = false;
@@ -2161,10 +2172,24 @@ impl Desktop {
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
             }
+            for (at, pinned, tab) in &tabs.unknown {
+                saved.keep_unknown(*at, *pinned, tab.clone());
+            }
             workspaces.insert(key.to_owned(), saved);
         }
-        // Panes of workspaces not opened in this run keep the names they had.
+        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
+        // is gone, unless a tab this version cannot read has it.
+        let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
+        let mut unsure = false;
+        for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
+            match tab {
+                SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Unknown(_) => unsure = true,
+                _ => {}
+            }
+        }
         let mut pane_names = self.saved.pane_names.clone();
+        pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
         for terminal in strips.flat_map(|split| split.leaves()) {
             match &terminal.name {
@@ -3815,6 +3840,7 @@ impl Desktop {
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
+        chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
@@ -6084,9 +6110,15 @@ mod tests {
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
-        // The page reports on the machine and on the open workspace.
+        // The page reports on the machine and on the open workspace, once that was looked at.
         harness.get_by_label("Diagnostics");
-        harness.get_by_label_contains("available on the workspace volume");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let space = "available on the workspace volume";
+        while harness.query_by_label_contains(space).is_none() {
+            assert!(std::time::Instant::now() < until, "no diagnostics");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         harness.state_mut().settings_pane = settings::Pane::Agents;
         // The rows are below the texts of the page, and only what is in view can be clicked.
         harness.set_size(egui::vec2(1280.0, 1200.0));

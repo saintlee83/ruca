@@ -362,13 +362,14 @@ pub(super) async fn execute(action: Action) -> Result<()> {
                 p.link().display()
             );
         }
-        Action::Status => print!(
+        Action::Status => println!(
             "{}",
             checked(&[
                 "show",
                 "--property=ActiveState,SubState,UnitFileState,MainPID,FragmentPath",
                 UNIT
             ])?
+            .trim_end()
         ),
         Action::Stop => {
             checked(&["disable", "--now", UNIT])?;

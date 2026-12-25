@@ -4701,7 +4701,7 @@ impl Desktop {
         self.next.get_or_insert(Navigation::Refresh);
     }
 
-    fn let_go(&mut self, path: &Path) {
+    pub(crate) fn let_go(&mut self, path: &Path) {
         self.search.forget(path);
         self.forget_workspace(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.

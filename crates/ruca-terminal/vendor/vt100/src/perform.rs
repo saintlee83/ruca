@@ -218,6 +218,11 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
                 (true, b"?") => {
                     self.callbacks.paste_from_clipboard(&mut self.screen, ty);
                 }
+                (true, data)
+                    if ty.len() + data.len() + 4 >= crate::osc::MAX_COPY =>
+                {
+                    self.callbacks.copy_too_large(&mut self.screen);
+                }
                 (true, data) if data.iter().all(|c| BASE64.contains(c)) => {
                     self.callbacks.copy_to_clipboard(
                         &mut self.screen,
