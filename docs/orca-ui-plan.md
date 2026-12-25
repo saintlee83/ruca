@@ -237,7 +237,7 @@ Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5
 - ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
 - ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting.
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
-- ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab.
+- ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab. A changed picture shows Original and Modified in the Changes review, a file's diff, a commit and a pull request whose commits are on this computer, and **Expand image** opens one side large.
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
 
 ### 14. Source Control panel
