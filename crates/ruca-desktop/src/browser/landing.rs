@@ -146,10 +146,12 @@ impl Desktop {
         // Pages open in windows of their own here, where nothing is annotated.
         #[cfg(not(target_os = "macos"))]
         let _ = terminals;
-        // The address bar offers the servers too, so they are read before the first letter.
-        let watch = browser
-            .address_input
-            .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
+        // The address bar offers the servers too, so they are read before the first letter, but
+        // not while the user is in another window.
+        let watch = ui.input(|i| i.focused)
+            && browser
+                .address_input
+                .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         #[cfg(target_os = "macos")]
         let watch = watch || browser.watch_servers();
         if watch {

@@ -226,7 +226,7 @@ While you type an address, Ruca lists matching pages you have seen since it star
 - Click a row to open it in this tab, or hold a modifier key such as <kbd>⌘</kbd> or <kbd>Ctrl</kbd>, or use the middle button, to open it in a new one.
 - On macOS, a page that is open in another tab of the workspace has **Switch to tab**. Click it, or press <kbd>Tab</kbd> and then <kbd>Enter</kbd>. The page hides while the list is open.
 
-The list needs no network and writes nothing to disk. Ruca forgets the pages when it closes. It leaves out local previews and addresses with a user name or password. When the part after the path looks like it holds a token, a sign-in code or a signature, only the address up to there is offered. Pages are offered in every project of the window, tabs and servers only in their own workspace. Linux and Windows know the addresses you opened from Ruca, not the pages you went on to in the separate window.
+The list needs no network and writes nothing to disk. Ruca forgets the pages when it closes. It leaves out local previews, addresses with a user name or password, and addresses whose path looks like it holds a token. When the part after the path looks like it holds a token, a sign-in code or a signature, only the address up to there is offered. Pages are offered in every project of the window, tabs and servers only in their own workspace. Linux and Windows know the addresses you opened from Ruca, not the pages you went on to in the separate window.
 
 Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open Page In Default Browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
 

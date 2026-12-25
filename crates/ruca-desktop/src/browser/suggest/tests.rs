@@ -155,6 +155,12 @@ fn the_first_row_says_where_enter_goes_and_tabs_and_servers_follow() {
         lines(&of(" ", "google")),
         [server, ("https://open.example/a", "")]
     );
+    // The list stays while an address is typed as far as its scheme or before its port.
+    let page = ("https://open.example/a", "");
+    assert_eq!(lines(&of("https:", "google")), [page, server]);
+    assert_eq!(lines(&of("http:/", "google")), [server, page]);
+    assert_eq!(lines(&of("example.org:", "google")), [server, page]);
+    assert_eq!(lines(&of("the end:", "google")).len(), 1);
     // What Enter refuses has no row to press either.
     for text in ["javascript:alert(1)", "https://me:secret@open.example/"] {
         assert!(of(text, "google").is_empty(), "{text}");
@@ -229,6 +235,23 @@ fn no_name_password_token_or_signed_link_is_kept_of_an_address() {
             "https://a.example/?x=eyJhbGciOiJIUzI1NiJ9.e30.abc",
             Some("https://a.example/"),
         ),
+        (
+            "https://a.example/action?mode=resetPassword&oobCode=abc",
+            Some("https://a.example/action"),
+        ),
+        (
+            "https://a.example/join?passcode=1234",
+            Some("https://a.example/join"),
+        ),
+        (
+            "https://a.example/#/invite/550e8400-e29b-41d4-a716-446655440000",
+            Some("https://a.example/"),
+        ),
+        ("https://a.example/docs/reset-password/overview", None),
+        (
+            "https://a.example/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74/edit",
+            None,
+        ),
     ] {
         let kept = kept(&url(address)).unwrap();
         assert_eq!(kept.as_str(), wanted.unwrap_or(address));
@@ -237,6 +260,9 @@ fn no_name_password_token_or_signed_link_is_kept_of_an_address() {
         "https://me:secret@example.org/",
         "https://me@example.org/",
         "https://example.org/ghp_0123456789abcdef",
+        "https://example.org/reset-password/9f86d081884c7d659a2feaa0c55ad015",
+        "https://example.org/verify/eyJhbGciOiJIUzI1NiJ9.e30.abc",
+        "https://example.org/page;jsessionid=0123ABCD",
         "ruca-file://workspace/index.html",
         "blob:https://example.org/1234",
         "about:blank",
@@ -260,8 +286,9 @@ fn pages_are_counted_once_named_by_their_title_and_forgotten_after_a_thousand() 
         remember(&ctx, &url("https://b.example/"), None);
     }
     remember(&ctx, &url("https://a.example/"), Some("A page"));
-    let copied = "https://a.example/?token=0123abcd";
-    remember(&ctx, &url("https://a.example/"), Some(copied));
+    for copied in ["https://a.example/?token=0123abcd", "a.example/?code=0123"] {
+        remember(&ctx, &url("https://a.example/"), Some(copied));
+    }
     remember(&ctx, &url("https://a.example/"), None);
     let pages = kept(&ctx);
     let seen: Vec<_> = pages.iter().map(|v| (&*v.title, v.count)).collect();
@@ -329,6 +356,11 @@ fn the_field_is_completed_to_a_visited_site_or_path_and_to_nothing_else() {
     assert!(of("exam", false).1.is_none());
     // The address of a page stays what it is, however often a longer one was visited.
     assert!(of("example.org/", true).1.is_none());
+    // Words that were searched once are completed as before.
+    let search = search_address("exam", "google");
+    let searched = [visits[0].clone(), visit(search.as_str(), "", 1, 0, now)];
+    let (_, completed) = rows("exam", "google", &searched, &[], &[], true, now);
+    assert_eq!(completed.as_deref(), Some("example.org"));
     // A server that nobody opened yet is a row, and never the field's text.
     assert!(of("local", true).1.is_none());
 }
@@ -353,6 +385,18 @@ fn the_arrow_keys_fill_the_field_and_escape_closes_the_list_before_it_leaves_the
     assert_eq!(shown(&h, &path, id), "https://two.example/a");
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     assert_eq!(shown(&h, &path, id), "https://one.example/a");
+    // A letter that comes with an arrow key belongs to the text the list was for.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    write(&mut h, " ");
+    h.input_mut().events.push(Event::Text("t".into()));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(shown(&h, &path, id), "page t");
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    write(&mut h, "page");
+    for _ in 0..2 {
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    }
     // Past the last row is the text again, and Up goes back.
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     assert_eq!(shown(&h, &path, id), "page");
@@ -423,6 +467,11 @@ fn a_completion_gives_way_to_what_is_typed_and_does_not_return_after_a_deletion(
     write(&mut h, "a");
     assert_eq!(shown(&h, &path, id), "example.org");
     press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(shown(&h, &path, id), "exa");
+    // Neither does it when a slow frame brings the letter and its deletion together.
+    h.input_mut().events.push(Event::Text("m".into()));
+    h.key_press(Key::Backspace);
+    h.run_steps(3);
     assert_eq!(shown(&h, &path, id), "exa");
     write(&mut h, "m");
     press(&mut h, Modifiers::NONE, Key::Escape);
@@ -761,24 +810,89 @@ mod embedded {
         assert_eq!(wanted(&h, &path, id), None);
         assert_eq!(shown(&h, &path, id), start);
         assert!(!focused(&h, &path, id));
-        // The tab closes while the list still offers it, so its page opens here.
+        // The tab goes on to another page, or closes, while the list still offers it. So the
+        // page opens here.
+        for close in [false, true] {
+            let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+            tabs.reveal(Tab::BrowserPage(id));
+            tabs.browser_pages
+                .open(other)
+                .restore("https://other.example/a");
+            h.run_steps(2);
+            page(&mut h, &path, id).focus_address = true;
+            h.run_steps(2);
+            switch(&mut h);
+            let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+            if close {
+                let at = tabs.index_of(&Tab::BrowserPage(other).key()).unwrap();
+                tabs.close(at);
+            } else {
+                tabs.browser_pages
+                    .open(other)
+                    .restore("https://other.example/b");
+            }
+            loaded(&mut h, &path, id);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(front(&h), Tab::BrowserPage(id).key());
+            assert_eq!(
+                wanted(&h, &path, id).as_deref(),
+                Some("https://other.example/a")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_choice_in_the_tab_beside_another_leaves_the_two_where_they_are() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, path, id) = browser(root.path(), "https://start.example/")?;
+        remember(&h.ctx, &url("https://one.example/"), None);
+        h.state_mut().browser.restore("https://links.example/");
+        // Never in view, and right behind the tab that is shown beside the last one.
         let tabs = h.state_mut().benches.get_mut(&path).unwrap();
-        tabs.reveal(Tab::BrowserPage(id));
-        h.run_steps(2);
-        page(&mut h, &path, id).focus_address = true;
-        h.run_steps(2);
-        switch(&mut h);
-        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
-        let at = tabs.index_of(&Tab::BrowserPage(other).key()).unwrap();
-        tabs.close(at);
-        loaded(&mut h, &path, id);
-        h.key_press(Key::Enter);
-        h.run_steps(3);
-        assert_eq!(front(&h), Tab::BrowserPage(id).key());
-        assert_eq!(
-            wanted(&h, &path, id).as_deref(),
-            Some("https://other.example/a")
+        let unseen = tabs
+            .browser_pages
+            .restore(Uuid::new_v4(), Some("https://unseen.example/"));
+        tabs.insert_behind(Tab::BrowserPage(unseen));
+        let front = another(&mut h, &path, "https://front.example/");
+        let beside = |h: &mut Window, tab: Tab| {
+            let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+            tabs.show_beside(tabs.index_of(&tab.key()).unwrap());
+            h.run_steps(3);
+            let tabs = &h.state().benches[&path];
+            let field = match tab {
+                Tab::BrowserPage(id) => tabs.browser_pages.address_input(id),
+                _ => h.state().browser.address_input,
+            };
+            h.ctx.memory_mut(|m| m.request_focus(field.unwrap()));
+            h.run_steps(2);
+            press(h, Modifiers::COMMAND, Key::A);
+            paste(h, "one");
+        };
+        let sides = |h: &Window| {
+            let tabs = &h.state().benches[&path];
+            let side = tabs.beside().map(|at| tabs.list[at].key());
+            (tabs.front().unwrap().key(), side)
+        };
+        beside(&mut h, Tab::Browser);
+        point(&mut h, "https://one.example/", Modifiers::NONE);
+        let links = &h.state().browser;
+        assert_eq!(links.page.wanted, Some(url("https://one.example/")));
+        let links = Some(Tab::Browser.key());
+        assert_eq!(sides(&h), (Tab::BrowserPage(front).key(), links));
+        // A new tab takes the place of the front one. No other tab shows meanwhile.
+        beside(&mut h, Tab::BrowserPage(id));
+        point(&mut h, "https://one.example/", Modifiers::COMMAND);
+        let (new, side) = sides(&h);
+        assert!(
+            ![id, unseen, front]
+                .map(|id| Tab::BrowserPage(id).key())
+                .contains(&new)
         );
+        assert_eq!(side, Some(Tab::BrowserPage(id).key()));
+        let pages = &h.state().benches[&path].browser_pages;
+        assert!(pages.address_input(unseen).is_none());
         Ok(())
     }
 

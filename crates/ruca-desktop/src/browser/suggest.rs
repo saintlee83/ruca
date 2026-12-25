@@ -80,23 +80,42 @@ fn bare(host: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
-/// Whether a query or a fragment looks like it holds a secret, such as a sign-in's code, a token
+/// Whether a part of an address looks like it holds a secret, such as a sign-in's code, a token
 /// or the signature of a link that needs no sign-in.
 fn secret(part: &str) -> bool {
     form_urlencoded::parse(part.as_bytes()).any(|(name, value)| {
+        if one_time(&name) || one_time(&value) {
+            return true;
+        }
+        if value.is_empty() {
+            return credential_like(&name);
+        }
         // `#/route?code=…` is one name to the parser.
         let short = name.rsplit(['?', '/', ';']).next().unwrap_or_default();
         let short = short.to_ascii_lowercase().replace(['-', '_'], "");
         credential_like(&format!("{name}={value}"))
             || value.starts_with("eyJ")
-            || matches!(
-                &*short,
-                "auth" | "code" | "key" | "otp" | "pass" | "pwd" | "sid" | "sig"
-            )
-            || ["credential", "jwt", "passwd", "session", "sessionid"]
+            || ["auth", "code", "credential", "jwt", "key", "otp", "pass"]
                 .into_iter()
-                .chain(["signature", "ticket"])
+                .chain(["passwd", "pwd", "session", "sessionid", "sid"])
+                .chain(["sig", "signature", "ticket"])
                 .any(|word| short.ends_with(word))
+    })
+}
+
+/// Whether a path leads from a word such as `reset` or `invite` to a token, as the links do
+/// that work once.
+fn one_time(path: &str) -> bool {
+    let parts = path.split('/');
+    parts.clone().zip(parts.skip(1)).any(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        let long = value.len() >= 16 && value.bytes().any(|b| b.is_ascii_digit());
+        value.starts_with("eyJ")
+            || long
+                && ["activat", "confirm", "invit", "magic", "password"]
+                    .into_iter()
+                    .chain(["reset", "token", "verif"])
+                    .any(|word| name.contains(word))
     })
 }
 
@@ -104,7 +123,7 @@ fn secret(part: &str) -> bool {
 /// cut after the path when what follows looks like a secret. A path with one is not kept at all.
 fn kept(url: &Url) -> Option<Url> {
     let mut url = web_url(url.as_str())?;
-    if credential_like(url.path()) {
+    if secret(url.path()) {
         return None;
     }
     if [url.query(), url.fragment()]
@@ -118,6 +137,11 @@ fn kept(url: &Url) -> Option<Url> {
     Some(url)
 }
 
+/// The page that `tab` shows, as it may be offered.
+fn page_of(tabs: &Tabs, tab: &Tab, links: &Browser) -> Option<Url> {
+    kept(&Url::parse(tabs.web_address(tab, links)?).ok()?)
+}
+
 fn visits() -> Id {
     Id::new("browser-visits")
 }
@@ -126,7 +150,8 @@ fn visits() -> Id {
 /// calls itself. A page can repeat its address there, with the secret in it.
 pub(super) fn remember(ctx: &Context, url: &Url, title: Option<&str>) {
     let Some(url) = kept(url) else { return };
-    if title.is_some_and(credential_like) {
+    let copied = |title: &str| title.split(['?', '#']).skip(1).any(secret);
+    if title.is_some_and(|title| credential_like(title) || copied(title)) {
         return;
     }
     ctx.data_mut(|data| {
@@ -226,6 +251,9 @@ fn rows(
         return Default::default();
     }
     let query = fold(text.trim());
+    // `https://` or `localhost:` is no address yet. All pages are listed after those it fits, or
+    // the page under the list would come back for these few letters.
+    let begun = query.trim_end_matches('/').ends_with(':') && !query.contains(char::is_whitespace);
     let more: Vec<Visit> = tabs
         .iter()
         .map(|(url, _)| Visit::new(url.clone(), ""))
@@ -241,7 +269,8 @@ fn rows(
             if query.is_empty() {
                 return Some((0, 0.0, visit));
             }
-            Some((visit.tier(&query)?, visit.weight(now), visit))
+            let tier = visit.tier(&query).or(begun.then_some(4))?;
+            Some((tier, visit.weight(now), visit))
         })
         .collect();
     found.sort_by(|(tier, weight, visit), (other, less, second)| {
@@ -286,8 +315,9 @@ fn rows(
             row(url, words.to_owned(), detail, icon, true)
         });
     // Orca completes to a page that was visited, not to one that is merely there.
-    // A text that is the address of such a page already stays as it is.
-    let known = |row: &Row| visits.iter().any(|visit| visit.url == row.url);
+    // A text that is the address of such a page already stays as it is. A search has a detail.
+    let known =
+        |row: &Row| row.detail.is_empty() && visits.iter().any(|visit| visit.url == row.url);
     let complete = complete && !action.as_ref().is_some_and(known);
     let completed = pages
         .iter()
@@ -379,6 +409,11 @@ impl Suggest {
             }
             return;
         }
+        // A letter of this frame is not in the field yet, and these rows are not for it.
+        let typed = |event: &Event| matches!(event, Event::Text(_) | Event::Paste(_));
+        if ui.input(|i| i.events.iter().any(typed)) {
+            return;
+        }
         if take(Modifiers::NONE, Key::Escape) {
             text.clone_from(&self.typed);
             select(ui.ctx(), field, usize::MAX, text);
@@ -436,10 +471,17 @@ impl Suggest {
         if field.changed() {
             // Only what is typed at the end is completed: not a deletion, a paste, an undo or a
             // syllable that is still being composed.
-            let input = |event: &Event| matches!(event, Event::Text(_));
+            let last = field.ctx.input(|i| {
+                let mut events = i.events.iter().rev();
+                events.find_map(|event| match event {
+                    Event::Text(_) => Some(true),
+                    Event::Paste(_) | Event::Key { pressed: true, .. } => Some(false),
+                    _ => None,
+                })
+            });
             let typing = !composing && a == end && b == end;
             *self = Self {
-                asked: Some(typing && field.ctx.input(|i| i.events.iter().any(input))),
+                asked: Some(typing && last == Some(true)),
                 ..Self::default()
             };
         } else if self.pick.is_none()
@@ -659,10 +701,9 @@ impl Desktop {
         if shown.is_some_and(|browser| browser.suggest.asked.is_some()) {
             // As in Orca, only the tabs of this workspace, in both of its groups.
             let others = tabs.list.iter().filter(|tab| tab.key() != own);
-            open.extend(others.filter_map(|tab| {
-                let url = Url::parse(tabs.web_address(tab, &self.browser)?).ok()?;
-                Some((kept(&url)?, tab.key()))
-            }));
+            open.extend(
+                others.filter_map(|tab| Some((page_of(tabs, tab, &self.browser)?, tab.key()))),
+            );
         }
         let browser = of(tabs, &mut self.browser, id);
         let Some(choice) = browser.offer(ui, pane, &open) else {
@@ -674,17 +715,25 @@ impl Desktop {
             ctx.memory_mut(|memory| memory.surrender_focus(field));
         }
         ctx.request_repaint();
+        // The tab is in view already, and stays where it is when that is beside another one.
+        let go = |browser: &mut Browser, url| {
+            let done = browser.go(url, ctx);
+            browser.reveal = false;
+            done
+        };
         let done = match choice {
-            Choice::Go(url) => browser.go(url, ctx),
+            Choice::Go(url) => go(browser, url),
             Choice::Switch(key, url) => {
                 // The tab that is left shows its own page's address again.
                 browser.url = browser.address().unwrap_or_default().to_owned();
-                if let Some(index) = tabs.index_of(&key) {
+                // It may have closed or gone on to another page since the list was drawn.
+                if let Some(index) = tabs.index_of(&key)
+                    && page_of(tabs, &tabs.list[index], &self.browser).as_ref() == Some(&url)
+                {
                     tabs.focus(index);
                     return;
                 }
-                // It closed since the list was drawn.
-                of(tabs, &mut self.browser, id).go(url, ctx)
+                go(of(tabs, &mut self.browser, id), url)
             }
             Choice::NewTab(url) => {
                 let engine = &self.settings.search_engine;
@@ -692,6 +741,8 @@ impl Desktop {
                 page.map(|page| {
                     let at = tabs.index_of(&own);
                     let second = at.is_some_and(|at| tabs.in_group(at));
+                    // The tab this one is shown beside is drawn next, by its position.
+                    let at = at.filter(|at| tabs.beside() != Some(*at));
                     tabs.insert_in_group(Tab::BrowserPage(page), second, at);
                 })
             }
