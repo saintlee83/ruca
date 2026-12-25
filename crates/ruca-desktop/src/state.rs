@@ -427,6 +427,33 @@ impl QuickCommand {
             &self.label
         }
     }
+
+    /// Where a search finds it, the best place first: in the name before the text, and there the
+    /// whole, its start, the start of a word, then anywhere. None where it does not.
+    pub fn rank(&self, query: &str) -> Option<(usize, u8, usize)> {
+        let plain = |text: &str| {
+            let words: Vec<_> = text.split_whitespace().collect();
+            words.join(" ").to_lowercase()
+        };
+        let query = plain(query);
+        if query.is_empty() {
+            return Some((0, 0, 0));
+        }
+        let mut texts = [self.name(), self.text.as_str()].into_iter().enumerate();
+        texts.find_map(|(field, text)| {
+            let text = plain(text);
+            let (kind, at) = if text == query {
+                (0, 0)
+            } else if text.starts_with(&query) {
+                (1, 0)
+            } else if let Some(at) = text.find(&format!(" {query}")) {
+                (2, at)
+            } else {
+                (3, text.find(&query)?)
+            };
+            Some((field, kind, at))
+        })
+    }
 }
 
 /// A quick command as settings keep it: a bare command, as earlier versions saved them, or
@@ -947,6 +974,34 @@ fn known_page<'de, D: serde::Deserializer<'de>>(page: D) -> Result<crate::Page, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_ranks_a_command_s_name_before_its_text_and_its_start_before_the_middle() {
+        let rank = |label: &str, text: &str, query: &str| {
+            let command = QuickCommand {
+                label: label.into(),
+                text: text.into(),
+                ..Default::default()
+            };
+            command.rank(query)
+        };
+        let order = [
+            rank("Test", "x", "test"),
+            rank("Test all", "x", "test"),
+            rank("Run  Tests", "x", "test"),
+            rank("Attest", "x", "test"),
+            rank("Check", "test", "TEST "),
+            rank("", "npm test", "npm  test"),
+            rank("Check", "npm test", "test"),
+        ];
+        assert!(order.iter().all(Option::is_some), "{order:?}");
+        // Without a name its text is one.
+        assert_eq!(order[5], order[0]);
+        assert!(order[..5].is_sorted_by(|a, b| a < b), "{order:?}");
+        assert!(order[4] < order[6]);
+        assert_eq!(rank("Check", "npm test", "lint"), None);
+        assert_eq!(rank("", "", " "), rank("Check", "npm test", ""));
+    }
 
     #[test]
     fn quick_commands_saved_bare_come_back_as_commands_that_run() {

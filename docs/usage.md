@@ -372,7 +372,7 @@ Command+T, **New Terminal** in the **+** menu, and blank shells from the workspa
 
 In Explorer, right-click a folder and choose **Open in Terminal**. With Ruca’s built-in terminal, this starts your configured shell in that folder, using the same **Shell arguments** as **New Terminal**. If the shell is unavailable, check **Settings → Terminal**.
 
-After saving a quick command, use its button on the tab strip to open a fresh built-in terminal in that group. Turn off **Append Enter** to review the command before running it. Agent prompts open the launch picker for review. Each group remembers its own recent command.
+After saving a quick command, use its button on the tab strip to open a fresh built-in terminal in that group. Turn off **Append Enter** to review the command before running it. Agent prompts open the launch picker for review. Each group remembers its own recent command. The arrow beside the button lists all of them. With two or more, type there to search their names and texts, choose with the arrow keys and press Enter. **Settings → Quick Commands** has the same search.
 
 Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
