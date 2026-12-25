@@ -425,7 +425,13 @@ impl super::Fields {
                 linear_organization_url_key: None,
             });
         }
-        let items = normalize(items)?;
+        // One that this version does not know stays as it is.
+        let (items, unknown): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| item.clone().check().is_ok());
+        let mut items = normalize(items)?;
+        items.extend(unknown);
+        bounds(&items)?;
         if gone(self.linked_task.as_ref().and_then(|t| t.reference())) {
             self.linked_task = None;
         }
@@ -536,7 +542,8 @@ mod tests {
         assert!(fields.linked_task.is_none() && fields.references().next().is_none());
 
         let later = json!({"linkedTask":{"provider":"later","type":"issue","number":3,"title":"New",
-            "url":"https://later.example/3"},"linkedItems":[{"provider":"github","type":"issue","number":9}]});
+            "url":"https://later.example/3"},"linkedItems":[{"provider":"github","type":"issue","number":9},
+            {"provider":"later","type":"issue","number":4}]});
         let mut fields: crate::folders::Fields = serde_json::from_value(later.clone()).unwrap();
         fields.edit_links(&[link(1)], &[]).unwrap();
         fields.edit_links(&[], &[link(1).0.key]).unwrap();
