@@ -3631,6 +3631,13 @@ impl Desktop {
 
     /// `workspace.rename`: asks for the workspace's name, status and comment.
     pub(crate) fn open_details(&mut self, workspace: Workspace) {
+        // The dialog would show, and save again, what was there before that change.
+        if self.saves_notes() {
+            self.error = Some(
+                "A change to a workspace is still being saved. Try again in a moment.".to_owned(),
+            );
+            return;
+        }
         let meta = self.metadata.get(&workspace.path);
         self.error = None;
         self.prompt = Some(Prompt::Details {
@@ -4689,6 +4696,7 @@ impl Desktop {
         self.archived.retain(|w| w.path != path);
         for listing in self.listings.values_mut() {
             listing.workspaces.retain(|w| w.path != path);
+            listing.archived.retain(|w| w.path != path);
         }
         // A read that began before still has it.
         self.rows_stale |= self.rows_job.is_some();

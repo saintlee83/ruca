@@ -58,6 +58,15 @@ impl Desktop {
         }
     }
 
+    /// Whether a note of a workspace is still being written, or waits for that.
+    pub(super) fn saves_notes(&self) -> bool {
+        let running = self.saving.iter().map(|(after, _)| after);
+        let waiting = self.saves.iter().map(|(after, _)| after);
+        running
+            .chain(waiting)
+            .any(|after| matches!(after, AfterSave::Notes(_)))
+    }
+
     pub(crate) fn finish_saves(&mut self, ctx: &egui::Context) {
         if let Some((_, job)) = &self.saving {
             let Some(result) = job.poll() else { return };
@@ -96,6 +105,9 @@ impl Desktop {
 
     /// Writes what still waits when no frame will come any more.
     pub(crate) fn end_saves(&mut self) {
+        if let Some(job) = self.adding.take() {
+            job.settle(std::time::Duration::from_secs(10));
+        }
         if let Some((_, job)) = self.saving.take() {
             job.settle(std::time::Duration::from_secs(30));
         }
@@ -135,6 +147,44 @@ mod tests {
         app.end_saves();
         assert_eq!(order.try_iter().collect::<Vec<_>>(), ["archive", "restore"]);
         assert!(!app.busy());
+
+        // So is a folder just added.
+        let folder = tempfile::tempdir()?;
+        app.add_project(&ctx, folder.path().to_owned());
+        app.end_saves();
+        assert_eq!(app.store.list()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn details_do_not_open_on_what_a_running_change_replaces() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = crate::tests::window(root.path())?;
+        let app = h.state_mut();
+        let project = app.project.clone().unwrap();
+        let workspace = app.workspaces[0].clone();
+        let (go, waits) = mpsc::channel::<()>();
+        app.save_change(AfterSave::Refresh, move |_| {
+            let _ = waits.recv();
+            Ok(())
+        });
+        let patch = Patch {
+            name: Some("Renamed".into()),
+            ..Default::default()
+        };
+        app.save_notes(project, workspace.clone(), patch);
+        app.open_details(workspace.clone());
+        assert!(app.prompt.is_none() && app.error.is_some());
+        go.send(()).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.state().busy() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        h.state_mut().open_details(workspace);
+        assert!(matches!(&h.state().prompt,
+            Some(super::super::Prompt::Details { name, .. }) if name == "Renamed"));
         Ok(())
     }
 }

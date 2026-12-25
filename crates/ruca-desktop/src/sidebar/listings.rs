@@ -318,6 +318,16 @@ mod tests {
         app.rows_stale = true;
         settle(&mut app, &ctx);
         assert_eq!(app.workspaces, workspaces);
+        // A deleted worktree leaves the lists of the projects that are not open too.
+        let listing = Listing {
+            workspaces: vec![row(Path::new("late"))],
+            archived: vec![row(Path::new("late"))],
+            ..Default::default()
+        };
+        app.listings.insert("elsewhere".into(), listing);
+        app.let_go(Path::new("late"));
+        let listing = &app.listings[Path::new("elsewhere")];
+        assert!(listing.workspaces.is_empty() && listing.archived.is_empty());
         Ok(())
     }
 
