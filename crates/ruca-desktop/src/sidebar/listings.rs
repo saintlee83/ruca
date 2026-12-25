@@ -84,9 +84,9 @@ impl Desktop {
                 Ok(projects
                     .into_iter()
                     .map(|project| {
-                        let (workspaces, failed) = match store.partition_workspaces(&project) {
-                            Ok((workspaces, _)) => (workspaces, None),
-                            Err(error) => (vec![], Some(error.to_string())),
+                        let (workspaces, unnamed, failed) = match store.checkouts(&project, false) {
+                            Ok((workspaces, unnamed)) => (workspaces, unnamed, None),
+                            Err(error) => (vec![], vec![], Some(error.to_string())),
                         };
                         let metadata = store.project_metadata(&project).unwrap_or_default();
                         let details = store
@@ -99,6 +99,7 @@ impl Desktop {
                                 metadata,
                                 details,
                                 failed,
+                                unnamed,
                                 pulls: Default::default(),
                                 pulls_job: None,
                                 pulls_at: None,
@@ -204,6 +205,7 @@ mod tests {
                     metadata: Default::default(),
                     details: Default::default(),
                     failed: None,
+                    unnamed: vec![],
                     pulls: Default::default(),
                     pulls_job: Some(Job::start(&ctx, move || {
                         let _ = read.recv();

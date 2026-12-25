@@ -623,3 +623,64 @@ fn an_app_that_cannot_open_a_location_says_so() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_whose_path_cannot_be_decoded_is_named_at_its_project() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (mut h, _) = two_projects(&root)?;
+    let project = h.state().projects[0].path.clone();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    h.state_mut().projects[0].kind = ProjectKind::Git;
+    git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+    git(&["worktree", "add", "-q", "-b", "odd", "../odd"]);
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+    if std::fs::rename(root.join("odd"), &odd).is_ok() {
+        let mut line = odd.as_os_str().as_bytes().to_vec();
+        line.extend(b"/.git\n");
+        std::fs::write(project.join(".git/worktrees/odd/gitdir"), line)?;
+    }
+    h.state_mut().listings_stale = true;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !h.state().listings.contains_key(&project) {
+        assert!(Instant::now() < deadline, "the scan did not end");
+        std::thread::sleep(Duration::from_millis(10));
+        let ctx = h.ctx.clone();
+        h.state_mut().load_listings(&ctx);
+    }
+    if !odd.exists() {
+        // macOS has no such names, so its scan is stood in for.
+        h.state_mut().listings.get_mut(&project).unwrap().unnamed = vec![odd];
+    }
+    h.run_steps(2);
+    let name = &h.state().projects[0].name;
+    let mark = format!("Worktree scan incomplete for {name}. Retry scan");
+    h.get_by_label(&mark).hover();
+    h.run_steps(4);
+    h.get_by_label("Some worktrees are not shown");
+    h.get_by_label("Details").click();
+    h.run_steps(2);
+    h.get_by_label_contains("odd-\u{fffd}: its path is not valid UTF-8");
+    Ok(())
+}

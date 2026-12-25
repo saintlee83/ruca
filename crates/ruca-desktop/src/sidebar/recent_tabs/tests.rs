@@ -44,6 +44,7 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
                 with_history: false,
                 details: Default::default(),
                 failed: None,
+                unnamed: vec![],
             },
         );
     }

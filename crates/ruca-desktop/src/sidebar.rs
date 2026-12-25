@@ -363,6 +363,8 @@ pub(crate) struct Listing {
     pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
+    /// The worktrees the list leaves out, because their path is not UTF-8.
+    unnamed: Vec<PathBuf>,
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -891,12 +893,40 @@ pub(crate) fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
     marks
 }
 
+impl Listing {
+    /// How the scan ended when the list is not whole, then the title and the details of
+    /// [`scan_failure`]'s card.
+    fn trouble(&self) -> Option<(&'static str, &'static str, String)> {
+        if let Some(failed) = &self.failed {
+            return Some(("failed", "Couldn't scan worktrees", failed.clone()));
+        }
+        let lines: Vec<_> = self
+            .unnamed
+            .iter()
+            .map(|path| {
+                format!(
+                    "{}: its path is not valid UTF-8. Move it with `git worktree move` to use it in Ruca.",
+                    path.display()
+                )
+            })
+            .collect();
+        let title = "Some worktrees are not shown";
+        (!lines.is_empty()).then(|| ("incomplete", title, lines.join("\n")))
+    }
+}
+
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
 /// again, and a hover shows its card, whose Details hold Git's words and their copy button.
 /// Whether a scan was asked for.
-fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning: bool) -> bool {
+fn scan_failure(
+    ui: &mut Ui,
+    at: Rect,
+    project: &Project,
+    (end, title, failed): &(&str, &str, String),
+    scanning: bool,
+) -> bool {
     let p = theme::palette(ui.ctx());
-    let label = format!("Worktree scan failed for {}. Retry scan", project.name);
+    let label = format!("Worktree scan {end} for {}. Retry scan", project.name);
     let id = egui::Id::new(("scan-failed", &project.path));
     let mark = ui.interact(at, id, Sense::click());
     mark.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
@@ -917,7 +947,7 @@ fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning
     mark.on_hover_ui(|ui| {
         let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         ui.set_width(232.0);
-        ui.label(RichText::new("Couldn't scan worktrees").size(13.0).strong());
+        ui.label(RichText::new(*title).size(13.0).strong());
         ui.horizontal(|ui| {
             let chevron = if open {
                 Icon::ChevronUp
@@ -2686,10 +2716,7 @@ impl Desktop {
                     request = Some(Request::Settings(project.clone()));
                 }
                 // A failed scan's mark follows the name, clear of the hover actions.
-                let failed = self
-                    .listings
-                    .get(&project.path)
-                    .and_then(|l| l.failed.clone());
+                let failed = self.listings.get(&project.path).and_then(Listing::trouble);
                 let used = controls::text(
                     ui,
                     pos2(rect.left() + 28.0, middle),
