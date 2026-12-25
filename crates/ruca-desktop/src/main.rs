@@ -1018,8 +1018,6 @@ struct Desktop {
     /// The open project's active and archived worktrees being read again, and whose they are.
     rows_job: Option<(Project, job::Job<sidebar::Rows>)>,
     rows_stale: bool,
-    /// A file saved by hand whose formatter runs: its workspace, path and text.
-    formatting: Option<(PathBuf, PathBuf, String, job::Job<Option<String>>)>,
     /// What the worktree chosen for deletion holds, looked up before the dialog asks.
     removal: Option<(Project, job::Job<ruca_workspace::lineage::Removal>)>,
     /// A folder being added: its project, the worktrees, and the one to open.
@@ -1201,6 +1199,7 @@ struct Desktop {
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
+    formatting: Vec<format::Formatting>,
     creation_error: Option<String>,
     creation_lookup: creation::Lookup,
     waiting_setups: Vec<creation::Waiting>,
@@ -1361,7 +1360,6 @@ impl Desktop {
             listings_stale: true,
             rows_job: None,
             rows_stale: false,
-            formatting: None,
             removal: None,
             adding: None,
             base_search: None,
@@ -1467,6 +1465,7 @@ impl Desktop {
             dispatching: None,
             dispatched_at: None,
             creation: None,
+            formatting: Vec::new(),
             creation_error: None,
             creation_lookup: Default::default(),
             waiting_setups: Vec::new(),
@@ -3739,6 +3738,7 @@ impl Desktop {
         self.stopped_chats(ctx);
         self.continue_queues(ctx);
         self.finish_creation(ctx);
+        self.poll_formatting(std::time::Duration::ZERO);
         self.local_base.poll(
             ctx,
             &mut self.settings.refresh_local_base,
@@ -3752,7 +3752,6 @@ impl Desktop {
         self.unshallow(ctx);
         self.finish_provision(ctx);
         self.finish_adding();
-        self.finish_formatting();
         self.finish_saves(ctx);
         self.poll_plugins(ctx);
         self.load_appearance();
@@ -3959,6 +3958,7 @@ impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.finish_project_saves();
+        self.poll_formatting(format::LIMIT);
         self.finish_look_focus();
         self.finish_tidy_ups();
         self.chat_text.finish();
@@ -6313,13 +6313,27 @@ mod tests {
         assert_eq!(harness.state().error, None);
         harness.state_mut().page = Page::Workbench;
 
-        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+        let save = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
             harness.state_mut().next = Some(Navigation::File(file.into()));
             harness.run_steps(3);
             let explorer = harness.state_mut().explorer.as_mut().unwrap();
             let doc = &mut explorer.documents[explorer.active];
             doc.text.push_str(" and more");
-            harness.state_mut().save_file()
+            let ctx = harness.ctx.clone();
+            harness.state_mut().save_file(&ctx)
+        };
+        let edit = |harness: &mut egui_kittest::Harness<'_, Desktop>, file: &str| {
+            let saved = save(harness, file);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+            while !harness.state().formatting.is_empty() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the formatter never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                harness.run_steps(1);
+            }
+            saved
         };
         let read = |file: &str| std::fs::read_to_string(folder.join(file));
         // A file the program is for is saved as the program leaves it, another as typed.
@@ -6340,9 +6354,19 @@ mod tests {
         assert!(edit(&mut harness, "notes"));
         assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more");
         let said = harness.state_mut().error.take().unwrap_or_default();
-        assert!(said.starts_with("Saved without formatting: "), "{said}");
+        assert!(
+            said.starts_with("Saved notes without formatting: "),
+            "{said}"
+        );
         let chosen = harness.state().store.formatter(&project.path)?.unwrap();
         assert!(sidebar::FormatterFields::of(chosen).changed);
+
+        // One saved just before the window closes is formatted still.
+        std::fs::write(&program, "#!/bin/sh\ntr a-z A-Z\n")?;
+        assert!(save(&mut harness, "notes"));
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE and more and more");
+        eframe::App::on_exit(harness.state_mut(), None);
+        assert_eq!(read("notes")?, "LOCAL-ONLY AND MORE AND MORE AND MORE");
         Ok(())
     }
 
@@ -9531,7 +9555,7 @@ mod tests {
         assert!(app.has_edits());
         assert!(app.next.is_some());
         assert_eq!(std::fs::read_to_string(folder.join("notes"))?, "local-only");
-        assert!(app.save_file());
+        assert!(app.save_file(&ctx));
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));
         assert_eq!(
             std::fs::read_to_string(folder.join("notes"))?,
@@ -10239,7 +10263,7 @@ mod tests {
         let doc = &mut explorer.documents[explorer.active];
         assert!(doc.read_only && doc.text.starts_with("head"));
         doc.text.push_str(" more");
-        assert!(!app.save_file());
+        assert!(!app.save_file(&egui::Context::default()));
         assert_eq!(std::fs::read(folder.join("blob.bin"))?, b"head\0tail");
         Ok(())
     }
