@@ -3877,8 +3877,8 @@ impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.leave_project_page();
-        self.poll_formatting(format::LIMIT);
         self.finish_look_focus();
+        self.poll_formatting(format::LIMIT);
         self.finish_tidy_ups();
         self.chat_text.finish();
         self.file_copy.finish_writes();
