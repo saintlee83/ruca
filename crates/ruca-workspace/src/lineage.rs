@@ -32,7 +32,8 @@ pub struct Removal {
     pub removable_without_children: bool,
     pub locked: bool,
     pub pinned: bool,
-    /// Git removes no worktree with submodules. Not looked for in one that is dirty.
+    /// Git removes no worktree with a submodule that is, or was, checked out. Not looked for in
+    /// one that is dirty.
     pub submodules: bool,
 }
 #[derive(Serialize)]
@@ -370,15 +371,20 @@ fn workspaces_around(project: &Project, path: &Path) -> io::Result<Vec<Workspace
 }
 
 fn locked(path: &Path) -> io::Result<bool> {
-    let git_lock = git::checked(
-        git::git(path)
-            .args(["rev-parse", "--git-path", "locked"])
-            .output()?,
-    )?;
-    path.join(git::git_line(&git_lock)?).try_exists()
+    in_git_dir(path, "locked")
 }
 
-/// Whether it holds files that go with it, and if none, whether it has submodules.
+/// Whether `name` is among Git's own files for this worktree.
+fn in_git_dir(path: &Path, name: &str) -> io::Result<bool> {
+    let file = git::checked(
+        git::git(path)
+            .args(["rev-parse", "--git-path", name])
+            .output()?,
+    )?;
+    path.join(git::git_line(&file)?).try_exists()
+}
+
+/// Whether it holds files that go with it, and if none, whether Git keeps it for its submodules.
 fn local_files(path: &Path) -> io::Result<(bool, bool)> {
     let mut child = git::git(path)
         .args([
@@ -412,7 +418,10 @@ fn local_files(path: &Path) -> io::Result<(bool, bool)> {
                     .output()?,
             )?;
             let hidden = !force::hidden(path, &index).is_empty();
-            Ok((hidden, force::submodules(&index)))
+            // What `git worktree remove` looks for. One that was never fetched is no hindrance.
+            let submodules = in_git_dir(path, "modules")?
+                || force::submodules(&index).any(|name| path.join(&*name).join(".git").exists());
+            Ok((hidden, submodules))
         }
         _ => Ok((true, false)),
     }

@@ -334,11 +334,23 @@ pub(super) fn also_delete(ui: &mut Ui, branch: &MergedBranch, also: &mut bool) {
 }
 
 fn has_all(branch: &MergedBranch) -> String {
-    let last = &branch.head[..branch.head.len().min(7)];
-    format!(
+    let MergedBranch { name, head, .. } = branch;
+    let last = &head[..head.len().min(7)];
+    let mut text = format!(
         "{} has all its commits. The last one is {last}.",
         branch.base
-    )
+    );
+    if branch.logged > 0 {
+        let commits = plural(
+            branch.logged as usize,
+            "commit that was amended, rebased or reset away is",
+            "commits that were amended, rebased or reset away are",
+        );
+        text += &format!(
+            " {commits} only in its log, which goes with it. git log -g {name} shows that."
+        );
+    }
+    text
 }
 
 /// What was confirmed.

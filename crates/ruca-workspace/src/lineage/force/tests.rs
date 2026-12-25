@@ -515,15 +515,39 @@ fn a_plan_with_less_in_it_is_within_the_one_shown_and_one_with_anything_else_is_
 }
 
 #[test]
-fn a_worktree_with_a_submodule_is_no_ordinary_deletion() -> io::Result<()> {
+fn only_a_submodule_that_git_would_keep_the_worktree_for_is_in_the_way() -> io::Result<()> {
     let f = fixture()?;
-    let head = git(&f.path, &["rev-parse", "HEAD"])?;
-    let link = format!("160000,{},module", head.trim());
-    git(&f.path, &["update-index", "--add", "--cacheinfo", &link])?;
+    let module = f.path.join("module");
+    let repo = f.project.path.to_str().unwrap();
+    git(&f.path, &["clone", "-q", "--no-local", repo, "module"])?;
+    git(&f.path, &["add", "module"])?;
     git(&f.path, &["commit", "-qm", "module"])?;
-    fs::create_dir(f.path.join("module"))?;
-    let plan = f.store.preview_removal(&f.project, &f.path)?;
-    assert!(!plan.dirty_or_ignored && plan.submodules);
-    assert!(!plan.removable && !plan.removable_without_children);
+    let look = || f.store.preview_removal(&f.project, &f.path);
+    let in_the_way = || -> io::Result<()> {
+        let plan = look()?;
+        assert!(!plan.dirty_or_ignored && plan.submodules);
+        assert!(!plan.removable && !plan.removable_without_children);
+        // As Git has it.
+        let mut remove = Command::new("git");
+        remove.current_dir(&f.project.path);
+        remove.args(["worktree", "remove"]).arg(&f.path);
+        assert!(!remove.output()?.status.success() && f.listed()?);
+        Ok(())
+    };
+    // Checked out.
+    in_the_way()?;
+    // No longer, but Git has its data.
+    fs::remove_dir_all(&module)?;
+    fs::create_dir(&module)?;
+    let modules = admin(&f.path)?.join("modules");
+    fs::create_dir(&modules)?;
+    in_the_way()?;
+    // Never fetched, as in a new worktree.
+    fs::remove_dir(&modules)?;
+    let plan = look()?;
+    assert!(plan.removable && !plan.submodules);
+    f.store
+        .remove_linked_worktree(&f.project, &f.path, &plan.workspace.head.unwrap())?;
+    assert!(!f.listed()? && !f.path.join("kept").exists());
     Ok(())
 }

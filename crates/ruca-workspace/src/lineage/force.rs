@@ -6,6 +6,7 @@ use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, Metadata};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs,
     hash::{Hash, Hasher},
@@ -322,11 +323,12 @@ fn lost(path: &Path, index: &[u8]) -> io::Result<Vec<Lost>> {
     Ok(kinds.into_iter().filter(|l| !l.files.is_empty()).collect())
 }
 
-/// Whether the index lists submodules.
-pub(super) fn submodules(index: &[u8]) -> bool {
-    index
-        .split(|b| *b == 0)
-        .any(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 ")))
+/// The submodules the index lists.
+pub(super) fn submodules(index: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
+    let rows = index.split(|b| *b == 0);
+    rows.filter(|row| row.get(1..).is_some_and(|row| row.starts_with(b" 160000 ")))
+        .filter_map(|row| row.splitn(2, |b| *b == b'\t').nth(1))
+        .map(String::from_utf8_lossy)
 }
 
 /// Files marked assume-unchanged or skip-worktree, in which Git reports no change.

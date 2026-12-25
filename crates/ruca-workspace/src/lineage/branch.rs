@@ -3,8 +3,9 @@
 //! approval: all of it is read again right before.
 use super::*;
 use crate::{comparison, index::activity, local_base};
+use std::{io::Write, process::Command};
 
-/// A branch with which no commit is lost.
+/// A branch whose every commit stays without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergedBranch {
     pub name: String,
@@ -12,6 +13,8 @@ pub struct MergedBranch {
     pub head: String,
     /// The branch that has every commit of it.
     pub base: String,
+    /// Commits that were in it before and that only its log still has. The log goes with it.
+    pub logged: u64,
     /// What Git still waits for before it deletes it, and what to do about that.
     pub first: Option<String>,
 }
@@ -24,18 +27,44 @@ fn copies(reference: &str, branch: &str) -> bool {
         || reference.starts_with("refs/remotes/") && reference.ends_with(&format!("/{branch}"))
 }
 
+/// Git that sees the commits as they are: one that is replaced or grafted can look merged.
+fn plain(repo: &Path) -> Command {
+    let mut command = comparison::command(repo);
+    command
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null");
+    command
+}
+
 /// What Git printed, or None when it ended with 1, its answer for "no" or "nothing".
 fn ask(repo: &Path, args: &[&str]) -> io::Result<Option<String>> {
-    let out = comparison::command(repo)
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .args(args)
-        .output()?;
+    let out = plain(repo).args(args).output()?;
     if out.status.code() == Some(1) {
         return Ok(None);
     }
     Ok(Some(
         String::from_utf8_lossy(&git::checked(out)?).trim().into(),
     ))
+}
+
+/// How many commits only the log of the branch `full` has, as after an amend or a reset.
+fn only_logged(repo: &Path, full: &str) -> io::Result<u64> {
+    let log = ask(repo, &["rev-list", "-g", full, "--"])?.unwrap_or_default();
+    let mut child = plain(repo)
+        .args(["rev-list", "--count", "--stdin", "--not", "--glob=refs/*"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A Git that stopped reading says why on stderr.
+    let _ = child
+        .stdin
+        .take()
+        .expect("piped Git input")
+        .write_all(log.as_bytes());
+    let count = git::checked(child.wait_with_output()?)?;
+    let count = git::git_line(&count)?.parse();
+    count.map_err(io::Error::other)
 }
 
 impl Store {
@@ -54,13 +83,19 @@ impl Store {
             return Ok(None);
         };
         let configured = ask(repo, &["config", "--get", "init.defaultBranch"])?;
-        let remotes = ["for-each-ref", "--format=%(symref)", "refs/remotes/"];
-        let remotes = ask(repo, &remotes)?.unwrap_or_default();
+        // The default branch of each remote, and a branch that is only another name of this one.
+        let aliased = [
+            "for-each-ref",
+            "--format=%(symref)",
+            "refs/heads/",
+            "refs/remotes/",
+        ];
+        let aliased = ask(repo, &aliased)?.unwrap_or_default();
         let default = ["main", "master"]
             .into_iter()
             .chain(configured.as_deref())
             .any(|main| main.eq_ignore_ascii_case(name))
-            || remotes
+            || aliased
                 .lines()
                 .chain([&*target.reference])
                 .any(|reference| copies(reference, name));
@@ -118,6 +153,7 @@ impl Store {
             name: name.to_owned(),
             head: head.to_owned(),
             base: target.short().to_owned(),
+            logged: only_logged(repo, &full)?,
             first,
         }))
     }
@@ -131,6 +167,10 @@ impl Store {
                 first: Some(first), ..
             }) => return Err(invalid(first)),
             Some(now) if now == *shown => (),
+            // Someone else was first.
+            _ if local_base::absent(&p.path, &format!("refs/heads/{}", shown.name)) => {
+                return Ok(());
+            }
             _ => {
                 return Err(invalid(
                     "it was changed since it was shown, or is in use. Look at it in Git first",
@@ -140,7 +180,8 @@ impl Store {
         #[cfg(test)]
         tests::BEFORE_DELETE.with_borrow(|race| race.iter().for_each(|race| race()));
         let whole = format!("core.abbrev={}", shown.head.len());
-        let out = git::git(&p.path)
+        let out = comparison::command(&p.path)
+            .args(local_base::NO_HOOKS)
             .args(["-c", &whole, "-c", "advice.forceDeleteBranch=false"])
             .args(["branch", "-d", "--", &shown.name])
             .output()?;
@@ -160,7 +201,8 @@ impl Store {
             let full = format!("refs/heads/{}", shown.name);
             let none = "0".repeat(was.len());
             git::checked(
-                git::git(&p.path)
+                comparison::command(&p.path)
+                    .args(local_base::NO_HOOKS)
                     .args(["update-ref", &full, was, &none])
                     .output()?,
             )?;

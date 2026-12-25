@@ -237,6 +237,15 @@ fn a_merged_branch_goes_only_when_ticked_and_is_offered_once_more_when_not() -> 
     assert!(!has_branch(root.path(), "second") && has_branch(root.path(), "main"));
 
     git(&own, &["commit", "-q", "--allow-empty", "-m", "own"])?;
+    git(&own, &["reset", "-q", "--hard", "main"])?;
+    ask(&mut h, &own);
+    // It would go with the branch, so the box names it.
+    assert!(says(
+        &h,
+        "1 commit that was amended, rebased or reset away is only"
+    ));
+    press(&mut h, "Cancel");
+    git(&own, &["commit", "-q", "--allow-empty", "-m", "own"])?;
     ask(&mut h, &own);
     assert!(!says(&h, "Also delete"));
     delete(&mut h, "Delete");

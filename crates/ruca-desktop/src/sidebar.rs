@@ -4430,7 +4430,11 @@ impl Desktop {
                                 quiet(ui, "It is on no branch.".into());
                             }
                             if plan.submodules {
-                                quiet(ui, "It contains submodules.".into());
+                                quiet(
+                                    ui,
+                                    "It holds submodules, and Git does not remove such a worktree."
+                                        .into(),
+                                );
                             }
                             if !plan.children.is_empty() {
                                 quiet(

@@ -276,7 +276,7 @@ pub fn read(
         untracked,
         ignored,
         hidden: force::hidden(path, &index).len(),
-        submodules: force::submodules(&index),
+        submodules: force::submodules(&index).next().is_some(),
         unfinished,
         locked: admin.join("locked").try_exists()?,
         only_here: force::only_here(&project.path, &head, branch.as_deref())?,

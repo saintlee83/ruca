@@ -773,7 +773,7 @@ impl Desktop {
                 quiet(ui, script.source);
                 quiet(
                     ui,
-                    "The dialog that deletes a workspace offers to run it there first.",
+                    "It runs only if it is ticked in the dialog that deletes a workspace.",
                 );
                 egui::ScrollArea::vertical()
                     .id_salt(title)

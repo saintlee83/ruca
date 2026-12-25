@@ -114,7 +114,7 @@ Right-click a card and choose **Delete**. Ruca removes the checkout from disk. I
 - Git removes commits that are on no branch after a while. The dialog shows a `git branch` command that keeps them. Choose **Copy command** and run it in the repository first.
 - Force delete refuses a workspace that is locked, pinned or contains other checkouts, and one where an agent or terminal outside its tabs still runs. A primary checkout cannot be deleted.
 - If only child workspaces hold it back, choose **Delete all** or **Detach and keep child workspaces**.
-- A workspace with submodules needs **Force delete**, as Git does not remove such a checkout. Force delete refuses submodules that have Git data of their own.
+- A workspace with a submodule that is, or was, checked out in it cannot be deleted here: Git does not remove such a checkout, and Force delete refuses the submodule’s own Git data. Once nothing in it is needed any more, run `git worktree remove --force <folder>` yourself. Submodules that were never fetched do not matter.
 
 If the project’s `orca.yaml` has an archive script (`scripts.archive`), the dialog shows it. It runs only if you tick **Run archive script first**. **Always trust** ticks that box in later dialogs while the script stays exactly the same, until you delete a workspace without it.
 
@@ -127,6 +127,7 @@ If the project’s `orca.yaml` has an archive script (`scripts.archive`), the di
 **Also delete the branch** appears if every commit of the branch is in the project’s base branch. It is never ticked for you. If you leave it unticked, a notice offers **Delete branch…** once more after the deletion, and asks before it deletes.
 
 - Ruca checks again that the branch is still at the commit you saw, and then deletes it with `git branch -d`, never by force. If Git refuses, a notice says why and what to do.
+- Git keeps a log of each branch, which goes with it, as do its settings, such as a description. Commits that were amended, rebased or reset away can be in that log only. The dialog counts them, and `git log -g <branch>` lists them.
 - There is no box for the default branch, `main` or `master`, for a branch another worktree has checked out, or for one that was squashed or rebased into the base, as its own commits are nowhere else. Nor is there one if Git cannot tell the state of the remote branch it follows, for example because that remote is not set up. A remote branch that is gone, as after a merged pull request, does not matter.
 - If the branch’s remote branch lacks some of its commits, or it has none and the branch checked out in the project’s main folder lacks them, Git would refuse. The dialog then says what to push or update first.
 

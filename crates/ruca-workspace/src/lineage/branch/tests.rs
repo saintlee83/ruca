@@ -96,8 +96,8 @@ fn only_a_branch_whose_every_commit_is_in_the_base_goes_and_only_after_its_workt
     assert!(!f.there("topic") && f.there("main"));
     // Nothing is lost with it.
     f.repo(&["merge-base", "--is-ancestor", &shown.head, "main"]);
-    assert!(f.delete(&shown).is_err());
-    Ok(())
+    // It is gone already, which is what was asked for.
+    f.delete(&shown)
 }
 
 #[test]
@@ -115,6 +115,8 @@ fn a_default_branch_and_one_in_use_elsewhere_are_never_offered() -> io::Result<(
     // Another name of it.
     f.repo(&["symbolic-ref", "refs/heads/alias", "refs/heads/topic"]);
     assert_eq!(f.look("alias", None)?, None);
+    // As the base, it would have all commits of the branch it is, merged or not.
+    assert_eq!(f.shown()?, None);
     f.repo(&["symbolic-ref", "--delete", "refs/heads/alias"]);
 
     f.repo(&["branch", "release"]);
@@ -196,6 +198,7 @@ fn a_branch_that_moved_since_it_was_shown_stays() -> io::Result<()> {
 
     // At the last moment, to a commit that Git finds merged too.
     f.repo(&["branch", "-f", "topic", &shown.head]);
+    let shown = f.look("topic", None)?.unwrap();
     let repo = f.project.path.clone();
     let race = move || drop(git(&repo, &["branch", "-f", "topic", "main"]));
     BEFORE_DELETE.set(Some(Box::new(race)));
@@ -206,6 +209,68 @@ fn a_branch_that_moved_since_it_was_shown_stays() -> io::Result<()> {
         f.repo(&["rev-parse", "topic"]),
         f.repo(&["rev-parse", "main"])
     );
+    Ok(())
+}
+
+#[test]
+fn commits_that_only_its_log_has_are_counted_and_a_new_one_keeps_the_branch() -> io::Result<()> {
+    let f = fixture()?;
+    f.merge();
+    let shown = f.shown()?.unwrap();
+    assert_eq!(shown.logged, 0);
+    git(&f.path, &["commit", "-q", "--allow-empty", "-m", "late"]);
+    let late = git(&f.path, &["rev-parse", "HEAD"]);
+    git(&f.path, &["reset", "-q", "--hard", "HEAD~"]);
+    f.remove();
+    let error = f.delete(&shown).unwrap_err().to_string();
+    assert!(error.contains("changed since") && f.there("topic"));
+    let now = f.look("topic", None)?.unwrap();
+    assert_eq!((&now.head, now.logged), (&shown.head, 1));
+    // Something else has it.
+    f.repo(&["tag", "late", &late]);
+    assert_eq!(f.look("topic", None)?, Some(shown.clone()));
+    f.delete(&shown)?;
+    // A branch without a log.
+    f.repo(&["-c", "core.logAllRefUpdates=false", "branch", "quiet"]);
+    assert_eq!(f.look("quiet", None)?.unwrap().logged, 0);
+    Ok(())
+}
+
+#[test]
+fn a_replaced_or_grafted_commit_does_not_make_a_branch_merged() -> io::Result<()> {
+    let f = fixture()?;
+    f.repo(&["commit", "-q", "--allow-empty", "-m", "next"]);
+    f.repo(&["replace", "--graft", "main", "topic"]);
+    f.repo(&["merge-base", "--is-ancestor", "topic", "main"]);
+    assert_eq!(f.shown()?, None);
+    f.repo(&["replace", "--delete", "main"]);
+    let (main, topic) = (
+        f.repo(&["rev-parse", "main"]),
+        f.repo(&["rev-parse", "topic"]),
+    );
+    let info = f.project.path.join(".git/info");
+    fs::create_dir_all(&info)?;
+    fs::write(info.join("grafts"), format!("{main} {topic}\n"))?;
+    f.repo(&["merge-base", "--is-ancestor", "topic", "main"]);
+    assert_eq!(f.shown()?, None);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn no_hook_of_the_repository_runs() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture()?;
+    f.merge();
+    let shown = f.shown()?.unwrap();
+    f.remove();
+    let hooks = f.project.path.join(".git/hooks");
+    fs::create_dir_all(&hooks)?;
+    let hook = hooks.join("reference-transaction");
+    fs::write(&hook, "#!/bin/sh\ntouch ran\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    f.delete(&shown)?;
+    assert!(!f.there("topic") && !f.project.path.join("ran").exists());
     Ok(())
 }
 
