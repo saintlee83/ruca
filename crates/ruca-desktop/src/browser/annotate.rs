@@ -91,6 +91,11 @@ impl Annotate {
         self.drawing.is_some()
     }
 
+    /// Whether the drawing has something to undo, and to redo.
+    pub fn steps(&self) -> (bool, bool) {
+        self.drawing.as_ref().map_or((false, false), Drawing::steps)
+    }
+
     fn start(&mut self) {
         self.on = true;
         self.problem = None;
