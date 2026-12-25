@@ -652,6 +652,19 @@ pub fn small_icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str
     icon_button_sized(ui, icon, label, tooltip, 20.0, 14.0)
 }
 
+/// Every path that a dialog asks about, in a box that scrolls when they are many.
+pub fn path_list(ui: &mut Ui, paths: &[std::path::PathBuf]) {
+    egui::ScrollArea::vertical()
+        .id_salt("paths")
+        .auto_shrink([false, true])
+        .max_height(152.0)
+        .show(ui, |ui| {
+            for path in paths {
+                ui.monospace(path.display().to_string());
+            }
+        });
+}
+
 #[derive(Clone, Copy)]
 pub struct RowFill {
     pub hover: Color32,

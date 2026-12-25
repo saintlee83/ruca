@@ -1485,12 +1485,7 @@ impl Review {
                 if let PanelTarget::Section(_, item) = target {
                     ui.label(sections::title(item));
                 }
-                for path in paths.iter().take(8) {
-                    ui.monospace(path.display().to_string());
-                }
-                if paths.len() > 8 {
-                    ui.label(format!("and {} more", paths.len() - 8));
-                }
+                controls::path_list(ui, paths);
                 ui.label(
                     egui::RichText::new(
                         "Edits to tracked files are reverted and untracked files are deleted. \

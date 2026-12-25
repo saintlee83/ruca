@@ -776,6 +776,21 @@ impl Desktop {
             self.tree_keys = false;
             return;
         }
+        if (pressed(ui, Modifiers::NONE, Key::Delete)
+            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
+            && let Some(workspace) = self.workspace.clone()
+        {
+            let mut paths = self.picked_rows(order);
+            self.prompt = match paths.len() {
+                0 => None,
+                1 => Some(Prompt::Trash {
+                    workspace,
+                    path: paths.remove(0),
+                }),
+                _ => Some(Prompt::TrashMany { workspace, paths }),
+            };
+            return;
+        }
         let Some((path, is_dir, expanded)) = at.map(|at| order[at].clone()) else {
             return;
         };
@@ -798,17 +813,23 @@ impl Desktop {
             } else {
                 Navigation::File(path)
             });
-        } else if (pressed(ui, Modifiers::NONE, Key::Delete)
-            || pressed(ui, Modifiers::COMMAND, Key::Backspace))
-            && let Some(workspace) = self.workspace.clone()
-        {
-            let paths = self.tree_selection.clone();
-            self.prompt = Some(if paths.len() > 1 {
-                Prompt::TrashMany { workspace, paths }
-            } else {
-                Prompt::Trash { workspace, path }
-            });
         }
+    }
+
+    /// Orca's rows for a key: the picked ones that the tree shows, or else the one the keys are
+    /// at. What is folded away with its folder is not among them.
+    fn picked_rows(&self, order: &[(PathBuf, bool, bool)]) -> Vec<PathBuf> {
+        let rows = order.iter().map(|(path, ..)| path);
+        let mut picked: Vec<_> = rows
+            .clone()
+            .filter(|path| self.tree_selection.contains(path))
+            .cloned()
+            .collect();
+        if picked.is_empty() {
+            let at = rows.filter(|path| Some(*path) == self.tree_anchor.as_ref());
+            picked.extend(at.cloned());
+        }
+        picked
     }
 
     /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.

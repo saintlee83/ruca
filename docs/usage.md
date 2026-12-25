@@ -174,7 +174,7 @@ In **Attached worktrees**, choose **Attach worktree** for an existing checkout o
 
 ### Navigation
 
-The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace and use **Open in** for the file manager, or for VS Code, Cursor, or Zed if its launcher is installed. **Customize apps...** adds your own commands.
+The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Before several items go to the trash, the dialog names each of them. The Delete key takes only the selected rows that the tree shows, not those in a folder that you closed since. Right-click a file, project, or workspace and use **Open in** for the file manager, or for VS Code, Cursor, or Zed if its launcher is installed. **Customize apps...** adds your own commands.
 
 For a cone-mode sparse checkout, **Explorer root** can show one selected directory or the full repository root. A single eligible directory opens automatically. Choosing another root changes the tree, the destination of background drops and pastes, and the default folder for new files. Search still covers the workspace on disk. Git’s index stays unchanged. Each workspace keeps its selection for the current window.
 

@@ -4442,12 +4442,7 @@ impl Desktop {
                     }
                     Prompt::TrashMany { paths, .. } => {
                         ui.heading(format!("Move {} items to trash?", paths.len()));
-                        for path in paths.iter().take(6) {
-                            ui.monospace(path.display().to_string());
-                        }
-                        if paths.len() > 6 {
-                            quiet(ui, format!("and {} more", paths.len() - 6));
-                        }
+                        controls::path_list(ui, paths);
                         quiet(ui, "They can be put back from the system trash.".into());
                         (Some("Move to trash"), true)
                     }
