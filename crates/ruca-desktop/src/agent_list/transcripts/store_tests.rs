@@ -169,6 +169,38 @@ fn opencode_s_first_tables_give_the_sessions_it_lists_itself() {
 }
 
 #[test]
+fn a_chat_shows_the_newest_prompts_of_one_opencode_session() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (path, store) = store(temp.path());
+    let text = |text: &str| [json!({"type": "text", "text": text})];
+    for id in ["ses_1", "ses_2"] {
+        session(&store, id, id, 1000);
+    }
+    let long = "x".repeat(40_000);
+    message(&store, "ses_1", 1, "user", &text("one"));
+    message(&store, "ses_1", 2, "user", &text("two"));
+    for at in 3..50 {
+        message(&store, "ses_1", at, "assistant", &[json!({"type": "tool"})]);
+    }
+    message(&store, "ses_1", 50, "assistant", &text("2"));
+    message(&store, "ses_2", 51, "assistant", &text("elsewhere"));
+    message(&store, "ses_1", 52, "assistant", &text(&long));
+    message(&store, "ses_1", 53, "user", &text("three"));
+    let shown = opencode::exchanges(&path, "ses_1".into(), 2)?;
+    assert_eq!(
+        shown,
+        [
+            ("two".into(), format!("2\n\n{long}")),
+            ("three".into(), String::new())
+        ]
+    );
+    assert_eq!(opencode::exchanges(&path, "ses_2".into(), 2)?.len(), 1);
+    let gone = opencode::exchanges(&path, "ses_3".into(), 2).unwrap_err();
+    assert_eq!(gone.kind(), io::ErrorKind::NotFound);
+    Ok(())
+}
+
+#[test]
 fn opencode_2_s_tables_replace_what_it_took_over() {
     let temp = tempfile::tempdir().unwrap();
     let (path, store) = store(temp.path());

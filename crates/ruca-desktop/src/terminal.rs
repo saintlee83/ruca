@@ -29,7 +29,7 @@ pub(crate) use links::{
 };
 use ruca_sessions::agent_report::State;
 use ruca_terminal::agents::Agent;
-use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
+use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen, paste};
 use search::Found;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -68,6 +68,8 @@ pub struct Terminal {
     /// Only a known Continue in CLI handoff can supply this provider ID.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
+    /// Its worker can hand a chat message to an agent that was started by hand.
+    takes_messages: bool,
     claude_panel: Option<Box<claude_panel::Notice>>,
     session_title: Option<Box<session_title::Follow>>,
     /// The conversation the agent last said it has open.
@@ -285,6 +287,7 @@ impl Terminal {
     ) -> io::Result<Self> {
         let info = session.info()?;
         let source = session.terminal_chat().ok().flatten();
+        let takes_messages = session.typed_line().is_ok_and(|line| line.is_some());
         let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
             cwd: info.cwd,
@@ -298,6 +301,7 @@ impl Terminal {
             session,
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
+            takes_messages,
             claude_panel: None,
             session_title: source
                 .and_then(|s| session_title::Follow::new(s.provider(), s.thread())),
@@ -1413,26 +1417,6 @@ fn restart_argv(argv: Option<&[OsString]>, title: &str, agents: &[Agent]) -> Vec
         .find(named)
         .map(Agent::command)
         .unwrap_or_default()
-}
-
-fn paste(text: &str, bracketed: bool) -> Vec<u8> {
-    // Clipboard control bytes must never be able to end a bracketed paste.
-    let mut bytes = Vec::new();
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[200~");
-    }
-    for c in text.replace("\r\n", "\n").chars() {
-        match c {
-            '\n' | '\r' => bytes.push(b'\r'),
-            '\t' => bytes.push(b'\t'),
-            c if !c.is_control() => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
-            _ => {}
-        }
-    }
-    if bracketed {
-        bytes.extend_from_slice(b"\x1b[201~");
-    }
-    bytes
 }
 
 /// The character a key types on a US layout, for keys Option as Alt sends: letters,

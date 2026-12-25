@@ -15,7 +15,7 @@ pub mod resources;
 pub mod stop;
 mod terminal_chat;
 pub mod terminal_recovery;
-pub use terminal_chat::TerminalChat;
+pub use terminal_chat::{TerminalChat, TypedLine};
 mod worker;
 #[cfg(windows)]
 pub use worker::bind_process_tree;
@@ -254,7 +254,7 @@ enum Purpose<'a> {
     Desktop(&'a Path),
     /// A terminal run of an automation in this workspace, whose worker follows the agent, and the
     /// shell variables it gets.
-    Automation(&'a Path, &'a [(OsString, OsString)]),
+    Automation(&'a Path, Uuid, &'a [(OsString, OsString)]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -644,7 +644,7 @@ impl Store {
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             let workspace = match purpose {
-                Some(Purpose::Desktop(root) | Purpose::Automation(root, _)) => {
+                Some(Purpose::Desktop(root) | Purpose::Automation(root, ..)) => {
                     Some(serde_json::to_vec(root.as_os_str())?)
                 }
                 _ => None,
@@ -656,6 +656,9 @@ impl Store {
             .map_err(db_err)?;
             if let Some(Purpose::Continue(source)) = purpose {
                 source.record(&db, id)?;
+            }
+            if let Some(Purpose::Automation(_, run, _)) = purpose {
+                agent_run::record(&db, run)?;
             }
             if let Some(claim) = &claim {
                 db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL, recovered INTEGER NOT NULL)")
@@ -704,7 +707,9 @@ impl Store {
             {
                 command.env("PATH", path);
             }
-            if let Some(Purpose::Turn(_, variables) | Purpose::Automation(_, variables)) = purpose {
+            if let Some(Purpose::Turn(_, variables) | Purpose::Automation(_, _, variables)) =
+                purpose
+            {
                 command.envs(variables.iter().map(|(name, value)| (name, value)));
             }
             if interactive_workspace {
@@ -1084,12 +1089,20 @@ impl Session {
     }
     /// Caller holds the transaction, and may ask for the number of the input after this.
     fn queue_input(db: &Connection, bytes: &[u8]) -> io::Result<()> {
-        // It is in use from now on, see `used`.
+        Self::mark_used(db)?;
+        Self::queue_unused(db, bytes)
+    }
+    /// It is in use from now on, see `used`.
+    fn mark_used(db: &Connection) -> io::Result<()> {
         db.execute(
             "INSERT OR IGNORE INTO size(id,rows,cols) SELECT 1,rows,cols FROM session",
             [],
         )
         .map_err(db_err)?;
+        Ok(())
+    }
+    /// The same for what an automation types, which is no use by anybody.
+    fn queue_unused(db: &Connection, bytes: &[u8]) -> io::Result<()> {
         let changed=db.execute("INSERT INTO input(data) SELECT ?1 WHERE EXISTS(SELECT 1 FROM session WHERE state='running' AND stop=0) AND (SELECT COUNT(*)<32 AND coalesce(sum(length(data)),0)+length(?1)<=2097152 FROM input)",[bytes]).map_err(db_err)?;
         if changed == 0 {
             return Err(io::Error::new(

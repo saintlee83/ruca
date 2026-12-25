@@ -79,11 +79,6 @@ impl Options {
                 "Extra arguments require a fresh session for every run.",
             ));
         }
-        if self.terminal && self.reuse_session {
-            return Err(invalid(
-                "Runs in a terminal start a fresh session every time.",
-            ));
-        }
         if self.terminal && !crate::agent_report::tells(provider.name()) {
             return Err(invalid(crate::agent_report::UNTOLD));
         }

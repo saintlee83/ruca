@@ -1,12 +1,13 @@
 //! What the hooks Ruca puts into a terminal agent's own config say the agent is doing. A hook
 //! writes one short line into the folder of the session it runs in, over the line before it,
 //! and the window looks at that file. So nothing listens, and nothing piles up. A second file
-//! names the conversation Claude Code has open.
+//! names the conversation the agent has open.
 //!
 //! OpenCode writes the same line from a plugin, which it is told of in the session's
-//! environment. Codex says it to its terminal: see [`from_terminal`]. Neither names its
-//! conversation: Codex 0.180.0 says only its state there, and OpenCode's plugin hears nothing
-//! when the user goes to another one.
+//! environment, and keeps the second file in step with the page the user has open. Codex says it
+//! to its terminal: see [`from_terminal`]. Its conversation is not known: Codex 0.180.0 says only
+//! its state there, and its hooks tell of `/new` and `/resume` only once the next prompt is sent.
+//! Gemini's hooks do not tell of its `/resume` before that either.
 
 use crate::{Session, chat::Provider, owner_directory, private, resources};
 use std::{
@@ -20,7 +21,8 @@ use std::{
 use uuid::Uuid;
 
 /// The agents whose hooks report.
-pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", "opencode"];
+pub const AGENTS: &[&str] = &["claude", "copilot", "gemini", OPENCODE];
+pub const OPENCODE: &str = "opencode";
 
 const SCRIPTS: &str = "agent-hooks";
 const SCRIPT: &str = "status.sh";
@@ -42,14 +44,15 @@ const LIMIT: u64 = 128;
 /// an error ended the turn. Quotes in a text are escaped there, so that no text looks like it.
 /// And the ID of the conversation, which a subagent's event shares: the first one, as a tool's
 /// input after it can hold another. An error Copilot goes on after does not end its turn, and of
-/// what it calls a notification or a tool only some ask the user.
+/// what it calls a notification or a tool only some ask the user. Its subagents name a session that
+/// may be their own.
 const STATUS: &str = r#"#!/bin/sh
 # Written by Ruca. An agent in one of Ruca's terminals runs this to say that it works, waits
 # for you or is done, and in which conversation. It keeps nothing else, prints nothing and
 # always succeeds.
 exec >/dev/null 2>&1
 umask 077
-found=$(LC_ALL=C command -p grep -oE '"session_id":"[0-9a-fA-F-]{36}"|"agent_id":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
+found=$(LC_ALL=C command -p grep -oE '"session(_id|Id)": *"[0-9a-fA-F-]{36}"|"agent_id":|"agentId":|"hook_event_name":"StopFailure"|"type":"subagent","status":"running"|"recoverable": *true|"toolName": *"ask_user"|"notification_type": *"(permission_prompt|elicitation_dialog)"')
 case $RUCA_TERMINAL_HANDLE in *[!0-9a-fA-F-]*) exit 0 ;; esac
 file=$RUCA_HOME/sessions/$RUCA_TERMINAL_HANDLE
 [ -d "$file" ] || exit 0
@@ -73,8 +76,15 @@ case $found in
   *'"recoverable"'*) [ "$1 $state" = 'copilot done' ] && state=working ;;
 esac
 # First, so that whoever reads the report finds the conversation it is of.
-id=${found#*'"session_id":"'}
-printf '%s %s\n' "$3" "${id%%'"'*}" >"${file%report}conversation"
+case $found in
+  *'"agentId":'*) ;;
+  *)
+    id=${found#*'"session'}
+    id=${id#*:}
+    id=${id#*'"'}
+    printf '%s %s\n' "$3" "${id%%'"'*}" >"${file%report}conversation"
+    ;;
+esac
 printf '%s %s %s\n' "$state" "$3" "$1" >"$file"
 exit 0
 "#;
@@ -90,7 +100,7 @@ pub enum State {
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Working => "working",
@@ -253,18 +263,19 @@ pub(crate) fn at_work(session: &Session) -> bool {
     let mut reports = Reports::default();
     reports.poll(session);
     let state = reports.current().map(|report| report.state);
-    matches!(state, Some(State::Working | State::Waiting))
+    // Codex says it only to the terminal, where the session's worker notes it.
+    matches!(state, Some(State::Working | State::Waiting)) || session.agent_works().unwrap_or(false)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub agent: &'static str,
     pub state: State,
     /// It is done because of an error.
     pub failed: bool,
-    /// The user's conversation it has open, where it says so.
-    pub conversation: Option<Uuid>,
-    pid: u32,
+    /// The user's conversation it has open, where it says so: a UUID, or an ID of OpenCode's.
+    pub conversation: Option<String>,
+    pub(crate) pid: u32,
 }
 
 fn parse(text: &str) -> Option<Report> {
@@ -291,13 +302,36 @@ fn parse(text: &str) -> Option<Report> {
     })
 }
 
-/// The conversation the agent with this process has open.
-fn conversation(session: &Session, pid: u32) -> Option<Uuid> {
-    let file = private::ownership_file(&session.directory.join(CONVERSATION), false).ok()?;
+/// Whether what is typed now would not be a message to the agent in the session kept in this
+/// folder: it asked something, its last word is just being written, or OpenCode has no
+/// conversation's prompt open.
+pub(crate) fn takes_no_message(directory: &Path) -> bool {
+    let mut text = String::new();
+    private::ownership_file(&directory.join(REPORT), false)
+        .and_then(|file| file.take(LIMIT).read_to_string(&mut text))
+        .is_err()
+        || parse(&text).is_none_or(|report| {
+            report.state == State::Waiting
+                || report.agent == OPENCODE && conversation(directory, &report).is_none()
+        })
+}
+
+/// The conversation the agent of this report has open.
+fn conversation(directory: &Path, report: &Report) -> Option<String> {
+    let file = private::ownership_file(&directory.join(CONVERSATION), false).ok()?;
     let mut text = String::new();
     file.take(LIMIT).read_to_string(&mut text).ok()?;
     let (named, id) = text.split_once('\n')?.0.split_once(' ')?;
-    (named.parse() == Ok(pid)).then(|| id.parse().ok())?
+    if named.parse() != Ok(report.pid) {
+        None
+    } else if report.agent == OPENCODE {
+        let rest = id.strip_prefix("ses_")?;
+        rest.bytes()
+            .all(|b| b.is_ascii_alphanumeric())
+            .then(|| id.into())
+    } else {
+        id.parse().ok().map(|id: Uuid| id.to_string())
+    }
 }
 
 /// Follows the reports of one session.
@@ -323,7 +357,12 @@ impl Default for Reports {
 impl Reports {
     /// The last report of an agent that still runs in this session.
     pub fn current(&self) -> Option<Report> {
-        self.current
+        self.current.clone()
+    }
+
+    /// When the last report was written.
+    pub(crate) fn written(&self) -> Option<SystemTime> {
+        self.seen
     }
 
     /// How long ago the last report was written, which can be well before it was looked at.
@@ -338,11 +377,17 @@ impl Reports {
     pub fn poll(&mut self, session: &Session) -> Option<bool> {
         let fresh = self.take(session);
         // Killed, or gone without a word.
-        if let Some(report) = self.current
+        if let Some(report) = &self.current
             && self.above(report.pid).is_none()
         {
             self.current = None;
             return None;
+        }
+        // Its state stays the same when the user goes to another page.
+        if let Some(report) = &mut self.current
+            && report.agent == OPENCODE
+        {
+            report.conversation = conversation(&session.directory, report);
         }
         fresh
     }
@@ -368,15 +413,15 @@ impl Reports {
         self.seen = Some(at);
         let above = above?;
         // An agent that another one started does not speak for it.
-        if self.current.is_some_and(|c| {
+        if self.current.as_ref().is_some_and(|c| {
             c.pid != report.pid && above.contains(&c.pid) && self.above(c.pid).is_some()
         }) {
             return None;
         }
         // Another agent, or the next hook, can be writing there right now.
-        let known = self.current.filter(|c| c.pid == report.pid);
-        report.conversation =
-            conversation(session, report.pid).or(known.and_then(|c| c.conversation));
+        let known = self.current.take().filter(|c| c.pid == report.pid);
+        report.conversation = conversation(&session.directory, &report)
+            .or_else(|| known.and_then(|c| c.conversation));
         self.current = Some(report);
         Some(at >= self.opened)
     }

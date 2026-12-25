@@ -36,6 +36,8 @@ const MODE_HELP: &str = "Worktree runs in the selected workspace. New run create
 
 const SESSION_HELP: &str = "Reuse sends future runs to the conversation of the last run. If it is gone, or the agent or workspace changed, Ruca starts a new one. A run waits while you use that conversation.";
 
+const TERMINAL_SESSION_HELP: &str = "Reuse sends future runs to the previous live automation session. If that session is gone, Ruca starts a fresh one. A run is skipped while its agent is busy or waits for an answer.";
+
 const PLACE_HELP: &str = "Chat keeps each run as a conversation. Terminal starts the agent in a terminal of the workspace, where it can ask you for permission.";
 
 const GRACE: [u32; 7] = [0, 30, 60, 180, 720, 1440, 2880];
@@ -254,7 +256,7 @@ impl Editor {
                 timeout_seconds: self.precheck_seconds,
             }),
             extra_args: filled(&self.extra_args),
-            reuse_session: self.reuse_session && !self.new_run && !self.in_terminal(),
+            reuse_session: self.reuse_session && !self.new_run,
             terminal: self.in_terminal(),
         };
         chats.save_schedule(
@@ -305,13 +307,17 @@ impl Editor {
     fn option_controls(&mut self, ui: &mut Ui, store: &Store) {
         self.place_controls(ui, store);
         let p = theme::palette(ui.ctx());
-        ui.label("Session").on_hover_text(SESSION_HELP);
+        let help = if self.in_terminal() {
+            TERMINAL_SESSION_HELP
+        } else {
+            SESSION_HELP
+        };
+        ui.label("Session").on_hover_text(help);
         ui.vertical(|ui| {
-            let reuse = self.reuse_session && !self.new_run && !self.in_terminal();
+            let reuse = self.reuse_session && !self.new_run;
             let choices = [(false, "Fresh"), (true, "Reuse")];
-            let choices = &choices[..if self.in_terminal() { 1 } else { 2 }];
-            let session = ui.horizontal(|ui| controls::segmented(ui, reuse, choices));
-            session.response.on_hover_text(SESSION_HELP);
+            let session = ui.horizontal(|ui| controls::segmented(ui, reuse, &choices));
+            session.response.on_hover_text(help);
             if let Some(reuse) = session.inner {
                 self.reuse_session = reuse;
                 if reuse {
@@ -1295,14 +1301,15 @@ mod tests {
             h.run_steps(1);
         }
         h.run_steps(3);
-        assert!(h.query_by_label("Reuse").is_none());
-        let editor = h.state_mut().automations.editor.take().unwrap();
+        h.get_by_label("Reuse");
+        let mut editor = h.state_mut().automations.editor.take().unwrap();
         assert!(editor.terminal);
+        editor.reuse_session = true;
         let saved = editor.save(&chats, &store, &places, &providers)?;
-        assert!(saved.options.terminal);
+        assert!(saved.options.terminal && saved.options.reuse_session);
         let (rows, _) = super::super::read(&chats)?;
         let mut edit = editor_for(&rows[0]);
-        assert!(edit.terminal);
+        assert!(edit.terminal && edit.reuse_session);
         h.state_mut().automations.listed = None;
         h.state_mut().automations.selected = Some(saved.id);
         h.run_steps(4);

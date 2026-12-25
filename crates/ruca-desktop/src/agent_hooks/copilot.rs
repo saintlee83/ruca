@@ -9,6 +9,8 @@ use std::{io, path::Path};
 /// Orca's, without the ones that say nothing new. `agentStop` is not sent for a subagent.
 /// The hook itself looks at the kind too, as older releases ignore a matcher.
 const EVENTS: &[(&str, Option<&str>, State)] = &[
+    // Also after `/clear`, `/new` and `/resume`: it names the conversation that is open then.
+    ("sessionStart", None, State::Idle),
     ("userPromptSubmitted", None, State::Working),
     ("preToolUse", Some("ask_user"), State::Waiting),
     (

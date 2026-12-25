@@ -637,3 +637,39 @@ fn a_click_resumes_it_once_in_the_workspace_that_holds_its_folder() {
     app.request_transcript(&ctx, &cwd, &near);
     assert_eq!(app.session_starts.len(), 1);
 }
+
+#[test]
+fn a_chat_shows_the_newest_exchanges_without_what_the_agent_told_itself() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("a.jsonl");
+    let said = |kind: &str, content: Value| json!({"type":kind,"message":{"content":content}});
+    let mut lines = vec![
+        said("user", "one".into()),
+        said("assistant", json!([{"type":"text","text":"1"}])),
+        said("user", "two".into()),
+        said(
+            "assistant",
+            json!([{"type":"thinking","thinking":"hm"},{"type":"tool_use"}]),
+        ),
+        said("user", json!([{"type":"tool_result","content":"output"}])),
+        said("assistant", json!([{"type":"text","text":"2"}])),
+        said("assistant", json!([{"type":"text","text":"and more"}])),
+        said("user", "<command-name>/model</command-name>".into()),
+        said("user", "three".into()),
+    ];
+    let mut meta = said("user", "a reminder".into());
+    meta["isMeta"] = true.into();
+    let mut side = said("assistant", "a subagent".into());
+    side["isSidechain"] = true.into();
+    lines.extend([meta, side]);
+    write(&path, &lines);
+    // The agent writes the last line right now.
+    let text = fs::read_to_string(&path)? + "{\"type\":\"assis";
+    fs::write(&path, text)?;
+    let shown = super::exchanges(Provider::Claude, fs::File::open(&path)?, 2)?;
+    assert_eq!(
+        shown,
+        [("two", "2\n\nand more"), ("three", "")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    Ok(())
+}

@@ -1,7 +1,8 @@
 //! Conversations that agents wrote on their own, in any terminal, read from the agents' own
 //! history files. Read only, bounded, and never copied into the profile, a log or an API.
-mod opencode;
+pub(crate) mod opencode;
 mod parse;
+pub(crate) use parse::exchanges;
 mod places;
 pub(crate) mod resume;
 #[cfg(test)]
@@ -72,7 +73,7 @@ impl Default for Scan {
 
 /// Where the agents keep their history. `home_folder` finds none in a test.
 fn roots() -> Vec<Root> {
-    let mut roots: Vec<Root> = [
+    [
         ("claude", Some("CLAUDE_CONFIG_DIR"), ".claude", "projects"),
         ("codex", Some("CODEX_HOME"), ".codex", "sessions"),
         ("gemini", None, ".gemini", "tmp"),
@@ -83,26 +84,14 @@ fn roots() -> Vec<Root> {
             ".local/share",
             "opencode/storage/session",
         ),
-        // Newer releases keep the sessions in a database instead.
-        (
-            "opencode",
-            Some("XDG_DATA_HOME"),
-            ".local/share",
-            "opencode/opencode.db",
-        ),
     ]
     .into_iter()
     .filter_map(|(agent, variable, folder, history)| {
         Some((agent, home_folder(variable, folder)?.join(history)))
     })
-    .collect();
-    if let Some(name) = std::env::var_os("OPENCODE_DB").filter(|name| !name.is_empty())
-        && let Some((_, database)) = roots.last_mut()
-    {
-        // As OpenCode reads it: a name in its folder, or a path.
-        *database = database.with_file_name("").join(name);
-    }
-    roots
+    // Newer releases keep the sessions in a database instead.
+    .chain(opencode::database().map(|path| ("opencode", path)))
+    .collect()
 }
 
 impl Scan {

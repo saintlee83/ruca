@@ -19,6 +19,8 @@ fn ruca_s_file_comes_and_goes_beside_the_user_s() -> io::Result<()> {
         assert_eq!(hook["bash"], command, "{name}");
         assert_eq!(hook["matcher"].as_str(), *matcher, "{name}");
     }
+    // Without it a chat would take the conversation of the last prompt for the one that is open.
+    assert!(read["hooks"]["sessionStart"].is_array());
     let written = file.metadata()?.modified()?;
     apply(&root, true)?;
     assert_eq!(file.metadata()?.modified()?, written, "nothing to write");
