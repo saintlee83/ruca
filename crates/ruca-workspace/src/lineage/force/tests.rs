@@ -444,3 +444,29 @@ fn a_worktree_that_is_gone_is_not_called_kept_when_the_catalog_cannot_be_saved()
     assert!(!f.path.exists() && !f.listed()?);
     Ok(())
 }
+
+#[test]
+fn a_program_that_runs_in_the_folder_does_not_fail_the_ordinary_deletion() -> io::Result<()> {
+    use std::io::{BufRead, BufReader};
+    let f = fixture()?;
+    let head = git(&f.path, &["rev-parse", "HEAD"])?;
+    // It waits for more input in the folder, which Windows keeps for as long.
+    let mut reader = Command::new("git")
+        .current_dir(&f.path)
+        .args(["cat-file", "--batch-check"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut input = reader.stdin.take().unwrap();
+    writeln!(input, "HEAD")?;
+    let mut said = String::new();
+    BufReader::new(reader.stdout.take().unwrap()).read_line(&mut said)?;
+    assert!(said.starts_with(&head), "{said}");
+    let removed = f.store.remove_linked_worktree(&f.project, &f.path, &head);
+    drop(input);
+    reader.wait()?;
+    removed?;
+    assert!(!f.listed()?);
+    assert!(fs::read_dir(&f.path).map_or(true, |mut rows| cfg!(windows) && rows.next().is_none()));
+    Ok(())
+}

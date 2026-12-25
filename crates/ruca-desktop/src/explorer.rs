@@ -83,6 +83,29 @@ pub struct Explorer {
     pub active: usize,
 }
 
+/// Opens the folder of a workspace for as long as it is shown. cap-std's own way to do that
+/// lets nobody delete the folder on Windows meanwhile, Ruca included.
+pub(crate) fn open_root(path: &Path) -> io::Result<Dir> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        // The standard library shares the deletion unless it is told otherwise.
+        let folder = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        if !folder.metadata()?.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Dir::from_std_file(folder))
+    }
+    #[cfg(not(windows))]
+    {
+        Dir::open_ambient_dir(path, cap_std::ambient_authority())
+    }
+}
+
 /// Copies a file, or a folder with what is in it, to `to`; links and other entries are left.
 fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
@@ -236,7 +259,7 @@ fn git_ignored(workspace: &Path, paths: &[PathBuf]) -> std::collections::BTreeSe
 impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
-            root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
+            root: open_root(path)?,
             scope: Default::default(),
             path: path.to_owned(),
             hide_ignored: false,

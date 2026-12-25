@@ -3450,7 +3450,9 @@ impl Desktop {
     /// Follows what other programs, an agent in a terminal first of all, change in the open
     /// workspace: the tree, the documents without edits and the source control panel.
     fn follow_disk(&mut self, ctx: &egui::Context) {
-        if !self.follows_disk {
+        // On Windows a file or folder that is being read cannot be deleted. What changes
+        // meanwhile is taken in after a deletion that failed.
+        if !self.follows_disk || cfg!(windows) && self.deleting_worktree() {
             return;
         }
         if self.watched != self.workspace {
