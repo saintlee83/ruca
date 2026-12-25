@@ -963,6 +963,7 @@ impl Room {
         if let Some(notice) = &self.notice {
             ui.colored_label(p.destructive, notice);
         }
+        self.documents.notice(ui);
         if let Some(post) = self.reply_to {
             ui.horizontal(|ui| {
                 if controls::small_icon_button(ui, Icon::Close, "Cancel reply").clicked() {

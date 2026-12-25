@@ -263,7 +263,7 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
     changed
 }
 
-/// Orca's compaction row, by its words: Claude compacting the conversation, the compaction
+/// Orca's compaction row, by its words: the agent compacting the conversation, the compaction
 /// done, and the one that failed.
 pub const COMPACTING: &str = "Compacting context…";
 pub const COMPACTED: &str = "Context compacted";
@@ -537,6 +537,8 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     .map(thought)
                     .into_iter()
                     .collect(),
+                // That it is done, and the size it left, comes from Codex's session file.
+                "context_compaction" if ty == "item.started" => vec![step(COMPACTING, "")],
                 "image_generation" => vec![generated(id, item)],
                 "image_view" => {
                     let path = item["path"].as_str().unwrap_or("");

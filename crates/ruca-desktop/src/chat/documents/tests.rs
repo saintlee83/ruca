@@ -839,3 +839,20 @@ fn an_attachment_can_be_sent_again_from_an_older_page() -> io::Result<()> {
     assert_eq!(f.queued()?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn a_file_that_is_refused_is_told_above_the_message_until_dismissed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let chat = h.state_mut().conversations.get_mut(&f.id).unwrap();
+    chat.documents.notice = Some(PASTE_TOO_LONG.into());
+    h.run_steps(3);
+    let input = f.chat(&h).composer_input.unwrap();
+    let field = h.ctx.read_response(input).unwrap().rect;
+    assert!(h.get_by_label(PASTE_TOO_LONG).rect().bottom() < field.top());
+    h.get_by_label("Dismiss").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(PASTE_TOO_LONG).is_none());
+    assert!(f.chat(&h).documents.notice.is_none());
+    Ok(())
+}
