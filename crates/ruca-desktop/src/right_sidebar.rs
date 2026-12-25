@@ -534,13 +534,29 @@ impl Desktop {
                     }
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
+                // What an undo asks for is not typed, so spaces around it belong to it.
+                let was = match self.tree_undo.get(workspace) {
+                    Some((_, Undo::Moved(moved))) if moved.now == *path => Some(&moved.was),
+                    _ => None,
+                };
                 let free = self.file_copy.allow_moving(workspace, path);
                 let moved = free.and_then(|()| match &prompt {
                     Prompt::Move { folder, .. } => {
-                        let folder = folder.trim().trim_matches('/');
-                        explorer.move_into(path, drop_folder.unwrap_or(Path::new(folder)))
+                        let was = was.and_then(|was| was.parent());
+                        let was = was.filter(|was| was.to_string_lossy() == *folder);
+                        let folder = Path::new(folder.trim().trim_matches('/'));
+                        explorer.move_into(path, drop_folder.or(was).unwrap_or(folder))
                     }
-                    Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
+                    Prompt::Rename { name, .. } => match was {
+                        Some(was)
+                            if was.parent() == path.parent()
+                                && was.file_name().unwrap_or_default().to_string_lossy()
+                                    == *name =>
+                        {
+                            explorer.relocate(path, was.clone())
+                        }
+                        _ => explorer.rename(path, name.trim()),
+                    },
                     _ => unreachable!("matched above"),
                 });
                 moved.map(|to| {

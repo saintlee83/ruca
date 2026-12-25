@@ -471,6 +471,50 @@ fn an_undone_rename_or_move_takes_only_what_was_moved_and_can_be_tried_again() -
     Ok(())
 }
 
+// Windows drops a space at the end of a name.
+#[cfg(unix)]
+#[test]
+fn an_undo_gives_back_spaces_around_the_old_name_and_folder() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir, _) = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    fs::rename(dir.join("docs"), dir.join(" docs "))?;
+    fs::rename(dir.join("notes"), dir.join(" docs / notes "))?;
+    let old = PathBuf::from(" docs / notes ");
+    let rename = || Prompt::Rename {
+        workspace: workspace.clone(),
+        path: old.clone(),
+        name: " plan ".into(),
+    };
+    let to_the_top = || Prompt::Move {
+        workspace: workspace.clone(),
+        path: old.clone(),
+        folder: String::new(),
+    };
+    let changes: [(&dyn Fn() -> Prompt, &str); 2] =
+        [(&rename, " docs /plan"), (&to_the_top, " notes ")];
+    for (change, now) in changes {
+        // The second time a program has saved the file anew, so the undo asks.
+        for asks in [false, true] {
+            h.state_mut().change_entry(change())?;
+            assert!(!dir.join(&old).exists());
+            if asks {
+                fs::write(dir.join("new"), "first")?;
+                fs::rename(dir.join("new"), dir.join(now))?;
+            }
+            undo(&mut h);
+            let asked = h.state_mut().prompt.take();
+            assert_eq!(asked.is_some(), asks);
+            if let Some(asked) = asked {
+                h.state_mut().change_entry(asked)?;
+            }
+            assert_eq!(fs::read_to_string(dir.join(&old))?, "first");
+            assert!(!dir.join(now).exists());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn delete_by_key_asks_about_the_rows_in_the_tree_and_names_each_of_them() -> io::Result<()> {
     let root = tempfile::tempdir()?;

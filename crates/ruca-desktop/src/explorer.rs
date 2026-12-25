@@ -626,7 +626,8 @@ impl Explorer {
         self.relocate(from, folder.join(name))
     }
 
-    fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
+    /// Moves an entry to a path that is known to be one of the workspace, as an old one of its own.
+    pub fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
         // shortcut: an entry created at `to` between this check and the move is replaced; use a
         // no-replace rename to lift it.
         // A deleted file can still own the destination in an unsaved editor.

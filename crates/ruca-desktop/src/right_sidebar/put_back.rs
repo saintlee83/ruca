@@ -101,6 +101,9 @@ impl Desktop {
             return;
         };
         let found = copy::entry(&explorer.root, &moved.now);
+        // What carries it out takes the exact old path from here.
+        let undo = Undo::Moved(moved.clone());
+        self.tree_undo.insert(workspace.clone(), (made_in, undo));
         let (path, folder) = (moved.now.clone(), moved.was.parent());
         let renamed = path.parent() == folder;
         let folder = folder.unwrap_or(Path::new(""));
@@ -144,8 +147,6 @@ impl Desktop {
             Err(e) => format!("Could not undo the change to {}: {e}", path.display()),
         };
         self.error = Some(why);
-        self.tree_undo
-            .insert(workspace, (made_in, Undo::Moved(moved)));
     }
 
     pub(super) fn put_back(
