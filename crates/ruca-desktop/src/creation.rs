@@ -20,6 +20,8 @@ use ruca_workspace::lineage::Checkout;
 use std::ffi::OsString;
 
 pub(crate) struct Created {
+    /// What is open at its path belongs to a workspace whose folder was gone.
+    replaces: bool,
     project: Project,
     workspace: Workspace,
     checkout: Option<Checkout>,
@@ -107,7 +109,10 @@ impl Desktop {
         let progress = Progress::default();
         toast::dismiss(ctx, REOPEN_DRAFT);
         self.creation_error = None;
+        let mut gone: Vec<_> = self.benches.keys().cloned().collect();
+        gone.retain(|path| !path.exists());
         self.creation = Some(Creation {
+            gone,
             branch: branch.clone(),
             progress: progress.clone(),
             opening,
@@ -158,7 +163,7 @@ impl Desktop {
                         CreationSource::Desktop,
                     )
                 }) {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not save its source: {error}"),
                     );
@@ -170,7 +175,7 @@ impl Desktop {
                     && let Err(error) =
                         store.attach_created_worktree(folder, &target, &workspace, &pin)
                 {
-                    toast::info(
+                    toast::warning(
                         &notices,
                         format!("Created worktree. Folder attachment failed: {error}"),
                     );
@@ -178,7 +183,7 @@ impl Desktop {
                 if let Err(error) =
                     source.link(&store, &target, &workspace, progress.checkout().as_ref())
                 {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not save the task link: {error}"),
                     );
@@ -186,7 +191,7 @@ impl Desktop {
                 if let Some(parent) = parent
                     && let Err(error) = store.set_parent(&target, &workspace.path, Some(&parent))
                 {
-                    crate::toast::info(
+                    crate::toast::warning(
                         &notices,
                         format!("Workspace created. Could not set its parent: {error}"),
                     );
@@ -202,7 +207,7 @@ impl Desktop {
                         ..Default::default()
                     };
                     if let Err(error) = store.workspace_metadata(&target, &workspace, patch) {
-                        crate::toast::info(
+                        crate::toast::warning(
                             &notices,
                             format!("Workspace created. Could not save its details: {error}"),
                         );
@@ -349,6 +354,7 @@ impl Desktop {
         // Save/Discard/Cancel must resolve before running setup or an agent,
         // including when the selected project is different from the origin.
         self.next = Some(Navigation::Created(Box::new(Created {
+            replaces: job.gone.contains(&workspace.path),
             project: job.project,
             workspace,
             checkout: job.progress.checkout(),
@@ -436,6 +442,7 @@ impl Desktop {
 
     pub(crate) fn open_created(&mut self, ctx: &egui::Context, new: Created) {
         let Created {
+            replaces,
             project,
             workspace,
             checkout,
@@ -459,8 +466,8 @@ impl Desktop {
             return;
         }
         // An earlier workspace here may have been deleted outside of Ruca.
-        if !self.benches.contains_key(path) {
-            self.forget_workspace(path);
+        if replaces || !self.benches.contains_key(path) {
+            self.let_go(path);
         }
         self.select_project(Some(target.project.clone()), Some(path.clone()));
         if self.workspace.as_ref() != Some(path) || self.explorer.is_none() || self.error.is_some()

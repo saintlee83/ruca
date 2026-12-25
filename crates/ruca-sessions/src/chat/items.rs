@@ -475,12 +475,16 @@ impl Chats {
         if count >= 50 {
             return Err(invalid("An item can hold up to 50 links"));
         }
-        self.db
+        let added = self
+            .db
             .execute(
-                "INSERT INTO bot_item_links(item,kind,reference) VALUES(?,?,?)",
+                "INSERT OR IGNORE INTO bot_item_links(item,kind,reference) VALUES(?,?,?)",
                 params![number, kind, reference],
             )
             .map_err(db_err)?;
+        if added != 1 {
+            return Err(invalid("This item already has that link"));
+        }
         Ok(())
     }
     pub fn change_item(

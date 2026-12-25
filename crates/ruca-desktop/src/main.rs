@@ -24,6 +24,7 @@ mod document;
 mod explorer;
 mod file_icons;
 mod find;
+mod focus;
 mod format;
 mod github_refresh;
 mod history;
@@ -820,6 +821,8 @@ fn env_name(name: &str) -> bool {
 }
 
 struct Creation {
+    /// Workspaces open here whose folder was gone when this began.
+    gone: Vec<PathBuf>,
     opening: creation::Opening,
     project: Project,
     branch: String,
@@ -1235,8 +1238,9 @@ impl Desktop {
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             project_tasks: Default::default(),
             // Orca's onboarding opens by itself once, on the first launch.
-            onboarding: (!cfg!(test) && !save_locked && !saved.settings.onboarded)
-                .then(onboarding::Onboarding::new),
+            onboarding: (!cfg!(test) && !save_locked)
+                .then(|| onboarding::Onboarding::first(&saved.settings))
+                .flatten(),
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
@@ -1682,6 +1686,7 @@ impl Desktop {
         let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
+        let mut unknown = Vec::new();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1787,6 +1792,7 @@ impl Desktop {
                 }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
+                SavedTab::Unknown(_) => unknown.push((index, index < saved.pinned, tab)),
             }
             front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
@@ -1887,6 +1893,12 @@ impl Desktop {
                 strip.titles.insert(tab.key(), title);
             }
         }
+        if !unknown.is_empty() {
+            // One of these names may be theirs.
+            strip.titles.extend(titles);
+        }
+        strip.unknown = unknown;
+        strip.newer = saved.newer;
         let asleep = saved.asleep && strip.terminals().next().is_none();
         strip.asleep = asleep;
         strip.browser_pages = browser_pages;
@@ -2092,6 +2104,7 @@ impl Desktop {
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
+                newer: tabs.newer.clone(),
                 ..Default::default()
             };
             let mut front_saved = false;
@@ -2161,10 +2174,24 @@ impl Desktop {
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
             }
+            for (at, pinned, tab) in &tabs.unknown {
+                saved.keep_unknown(*at, *pinned, tab.clone());
+            }
             workspaces.insert(key.to_owned(), saved);
         }
-        // Panes of workspaces not opened in this run keep the names they had.
+        // Panes of workspaces not opened in this run keep the names they had. A pane in no strip
+        // is gone, unless a tab this version cannot read has it.
+        let mut placed = std::collections::HashSet::<&ruca_sessions::Uuid>::new();
+        let mut unsure = false;
+        for tab in workspaces.values().flat_map(|strip| &strip.tabs) {
+            match tab {
+                SavedTab::Terminal(split) => placed.extend(split.leaves()),
+                SavedTab::Unknown(_) => unsure = true,
+                _ => {}
+            }
+        }
         let mut pane_names = self.saved.pane_names.clone();
+        pane_names.retain(|id, _| unsure || placed.contains(id));
         let strips = self.benches.values().flat_map(|tabs| tabs.terminals());
         for terminal in strips.flat_map(|split| split.leaves()) {
             match &terminal.name {
@@ -2392,33 +2419,26 @@ impl Desktop {
                         );
                         tabs.last_activity_at = tabs.last_activity_at.max(Some(at));
                     }
-                    if finished && !muted && self.settings.notify_complete {
-                        quiet.push((
-                            format!("{} is waiting for you.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
-                    }
                     let rang = terminal.rang();
                     terminal.rung |= rang;
                     let asked = terminal.asked();
                     terminal.attention |= rang || finished || asked;
-                    if asked && !muted && self.settings.notify_needs_input {
-                        quiet.push((
-                            format!("{} needs your input.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
-                    }
-                    if rang && !muted && self.settings.notify_bell {
-                        quiet.push((
-                            format!("{} rang the bell.", terminal.label()),
-                            place.to_owned(),
-                            path.clone(),
-                            activity::ThreadKey::Terminal(terminal.id()),
-                        ));
+                    // The one that says most first: the others about this pane are then left out.
+                    let s = &self.settings;
+                    for (news, said, urgent) in [
+                        (asked && s.notify_needs_input, "needs your input.", true),
+                        (finished && s.notify_complete, "is waiting for you.", false),
+                        (rang && s.notify_bell, "rang the bell.", false),
+                    ] {
+                        if news && !muted {
+                            quiet.push((
+                                format!("{} {said}", terminal.label()),
+                                place.to_owned(),
+                                path.clone(),
+                                activity::ThreadKey::Terminal(terminal.id()),
+                                urgent,
+                            ));
+                        }
                     }
                     live |= !terminal.ended;
                 }
@@ -2460,7 +2480,9 @@ impl Desktop {
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
                     let thread = activity::ThreadKey::Chat(info.id);
-                    quiet.push((format!("{title} {said}"), place, info.cwd.clone(), thread));
+                    let urgent = state != "completed";
+                    let news = format!("{title} {said}");
+                    quiet.push((news, place, info.cwd.clone(), thread, urgent));
                 })
                 .unwrap_or(since);
             self.chat_watch = (Some(std::time::Instant::now()), latest);
@@ -2469,18 +2491,20 @@ impl Desktop {
         if live {
             ctx.request_repaint_after(second);
         }
-        let focused = ctx.input(|i| i.focused);
+        let focused = status_bar::foreground(ctx);
         // A program that finished while the window was in the background asks for a look.
         if !quiet.is_empty() && !focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
         }
-        for (pane, place, path, thread) in quiet.iter().filter(|_| self.settings.notifications) {
+        let wanted = quiet.iter().filter(|_| self.settings.notifications);
+        for (pane, place, path, thread, urgent) in wanted {
             // Orca's Suppress while focused: the workspace in front is already seen.
             let seen = focused && self.workspace.as_ref() == Some(path);
             if (seen && self.settings.notify_suppress_focused)
                 || (!self.settings.notify_hidden && self.in_hidden_project(path))
+                || !self.inbox.tells(*thread, *urgent)
             {
                 continue;
             }
@@ -3585,13 +3609,16 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        focus::begin(ctx);
         self.app_menu_frame(ctx);
         self.later_launches(ctx);
         self.poll_open_files(ctx);
         if let Some(target) = notify::clicked() {
             single_instance::bring_forward(ctx);
-            if let Some(target) = target {
-                self.open_notified(target);
+            if let Some(target) = target
+                && !self.open_notified(target)
+            {
+                toast::info(ctx, "The workspace of this notification is no longer here.");
             }
         }
         self.poll_keybindings(ctx);
@@ -3816,6 +3843,7 @@ impl Desktop {
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
+        chat::rewind::show_files_back(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
@@ -3834,6 +3862,7 @@ impl Desktop {
         self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         self.finish_put_back();
+        focus::finish(ctx, self.app_menu.is_open(ctx));
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -6084,9 +6113,15 @@ mod tests {
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
-        // The page reports on the machine and on the open workspace.
+        // The page reports on the machine and on the open workspace, once that was looked at.
         harness.get_by_label("Diagnostics");
-        harness.get_by_label_contains("available on the workspace volume");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let space = "available on the workspace volume";
+        while harness.query_by_label_contains(space).is_none() {
+            assert!(std::time::Instant::now() < until, "no diagnostics");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
         harness.state_mut().settings_pane = settings::Pane::Agents;
         // The rows are below the texts of the page, and only what is in view can be clicked.
         harness.set_size(egui::vec2(1280.0, 1200.0));
@@ -10023,6 +10058,7 @@ mod tests {
             matches!(&harness.state().prompt, Some(sidebar::Prompt::TrashMany(p)) if p.len() == 2)
         );
         harness.state_mut().prompt = None;
+        harness.run_steps(1);
         // The arrows move the pick, Escape lets it go.
         harness.state_mut().tree_selection = vec!["alpha".into()];
         harness.state_mut().tree_anchor = Some("alpha".into());

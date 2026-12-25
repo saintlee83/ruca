@@ -223,7 +223,7 @@ impl ArtifactsPage {
                 ui.end_row();
             }
             ui.weak("Updated");
-            egui::ComboBox::from_id_salt("artifact-since")
+            let chooser = egui::ComboBox::from_id_salt("artifact-since")
                 .width(106.)
                 .selected_text(
                     SINCE
@@ -236,6 +236,7 @@ impl ArtifactsPage {
                         ui.selectable_value(&mut self.since, days, label);
                     }
                 });
+            controls::name(&chooser.response, "Time range");
             if (self.kind.is_some() || self.since.is_some() || !self.search.is_empty())
                 && ui.small_button("Clear filters").clicked()
             {

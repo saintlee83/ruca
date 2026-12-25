@@ -161,7 +161,8 @@ impl Palette {
                 border
             },
             ring: pick(0x737373, 0xa1a1a1),
-            destructive: pick(0xff6568, 0xe40014),
+            // These and the Git colors are Orca's hues, moved to 4.5:1 on every surface.
+            destructive: pick(0xff7072, 0xcc0012),
             editor_surface: token("--editor-surface").unwrap_or(if themed {
                 background
             } else {
@@ -183,12 +184,12 @@ impl Palette {
             // Orca's --tab-contrast-mix: the foreground into the card, 14% dark and 10% light.
             tab_active: mix(foreground, if dark { 0.14 } else { 0.10 }, card),
             unread: pick(0x51a2ff, 0x2b7fff),
-            link: pick(0x4493f8, 0x0969da),
+            link: pick(0x58a6ff, 0x0860c5),
             status_success: pick(0x86efac, 0x147638),
-            status_warning: pick(0xeab308, 0xa16207),
-            git_added: pick(0x81b88b, 0x587c0c),
+            status_warning: pick(0xeab308, 0x915706),
+            git_added: pick(0x81b88b, 0x4f6f0b),
             git_modified: pick(0xe2c08d, 0x895503),
-            git_deleted: pick(0xc74e39, 0xad0707),
+            git_deleted: pick(0xec8172, 0xad0707),
             git_untracked: pick(0x73c991, 0x007100),
         }
     }
@@ -655,6 +656,47 @@ mod tests {
         assert!((230..=231).contains(&light.tab_active.r()));
         assert_eq!(light.primary_foreground, hex(0xfafafa));
         assert_eq!(dark.primary_foreground, hex(0x171717));
+    }
+
+    #[test]
+    fn text_colors_can_be_read_on_every_surface() {
+        let light = |c: Color32| {
+            let [r, g, b] = [c.r(), c.g(), c.b()].map(egui::ecolor::linear_f32_from_gamma_u8);
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        for dark in [false, true] {
+            let p = Palette::resolve(dark, None);
+            let surfaces = [
+                p.background,
+                p.card,
+                p.secondary,
+                p.editor_surface,
+                p.worktree_sidebar,
+                p.worktree_sidebar_accent,
+            ];
+            let inks = [
+                ("foreground", p.foreground),
+                ("muted", p.muted_foreground),
+                ("destructive", p.destructive),
+                ("link", p.link),
+                ("success", p.status_success),
+                ("warning", p.status_warning),
+                ("added", p.git_added),
+                ("modified", p.git_modified),
+                ("deleted", p.git_deleted),
+                ("untracked", p.git_untracked),
+            ];
+            for (name, ink) in inks {
+                for surface in surfaces {
+                    let (a, b) = (light(ink), light(surface));
+                    let ratio = a.max(b) / a.min(b);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} on {surface:?}, dark {dark}: {ratio:.2}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

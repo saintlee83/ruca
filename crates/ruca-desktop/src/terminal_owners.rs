@@ -96,7 +96,7 @@ impl Owners {
     }
 
     pub(crate) fn in_workspace(&self, sessions: &Store, workspace: &Path) -> io::Result<Vec<Info>> {
-        self.list(sessions, workspace, |_| {})
+        self.list(sessions, workspace, |_| true, |_| {})
     }
 
     /// Preserve the winning workspace before either saved strip can change.
@@ -108,7 +108,9 @@ impl Owners {
         workspace: &Path,
         legacy: &mut BTreeMap<Uuid, String>,
     ) -> io::Result<Vec<Info>> {
-        self.list(sessions, workspace, |id| {
+        // An ended session matters to a strip only when one was saved with it.
+        let placed = |id| self.saved.contains_key(&id);
+        self.list(sessions, workspace, placed, |id| {
             if let Some(key) = workspace.to_str() {
                 legacy.insert(id, key.to_owned());
             }
@@ -119,6 +121,7 @@ impl Owners {
         &self,
         sessions: &Store,
         workspace: &Path,
+        also: impl Fn(Uuid) -> bool,
         mut remember: impl FnMut(Uuid),
     ) -> io::Result<Vec<Info>> {
         let cwd = workspace.canonicalize()?;
@@ -128,7 +131,7 @@ impl Owners {
             ));
         }
         Ok(sessions
-            .list_for_desktop()?
+            .list_for_desktop(also)?
             .into_iter()
             .filter(|(info, recorded)| self.includes(info, recorded.as_deref(), workspace, &cwd))
             .map(|(info, recorded)| {

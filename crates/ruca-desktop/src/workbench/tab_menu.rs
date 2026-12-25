@@ -340,6 +340,7 @@ pub(super) fn show(
     // An async launch, close or reorder can replace a widget in this slot
     // while the menu is open. Follow the original tab or dismiss the menu.
     let id = Id::new(("tab-context", workspace, &key));
+    crate::focus::menu_key(response, id);
     let reply = egui::Popup::context_menu(response).id(id).show(|ui| {
         // The Markdown file menu is taller than the minimum window.
         // Limit the scroll region to the display, preserving the menu's
