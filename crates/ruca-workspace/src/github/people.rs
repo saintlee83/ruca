@@ -1,8 +1,9 @@
-//! Labels, assignees, requested reviewers and the issue state, edited from the page of one item.
-//! Each call sends one difference, never a whole list, so that other people's changes survive.
+//! Labels, assignees, requested reviewers, the issue state and the text of a pull request,
+//! edited from the page of one item. Each call sends one difference, never a whole list or
+//! item, so that other people's changes survive.
 
 use super::{
-    HttpFailure, PullAction, invalid,
+    HttpFailure, PullAction, check_body, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
     manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
@@ -87,6 +88,39 @@ pub enum Change {
     /// Closes the issue as a duplicate of another issue in its repository.
     Duplicate(u64),
     Reopen,
+    /// New text for a pull request. `before` is the text the user saw while writing it.
+    Edit {
+        part: Part,
+        before: String,
+        after: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Title,
+    Description,
+}
+
+impl Part {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Description => "body",
+        }
+    }
+
+    /// The text of a pull request from the REST API. An empty description is null there.
+    pub fn of(self, item: &Value) -> &str {
+        item[self.field()].as_str().unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Description => "description",
+        }
+    }
 }
 
 pub struct Choices {
@@ -123,8 +157,15 @@ impl Reason {
     }
 }
 
+/// GitHub can return other line ends and drop space at the end of a text.
+fn same_text(a: &str, b: &str) -> bool {
+    let clean = |text: &str| text.replace("\r\n", "\n").trim_end().to_owned();
+    clean(a) == clean(b)
+}
+
 impl Change {
-    fn applied(&self, item: &Value) -> bool {
+    /// Whether the item from the REST API is as this change makes it.
+    pub fn applied(&self, item: &Value) -> bool {
         match self {
             Self::Add(kind, name) => has(&names(item, *kind), name),
             Self::Remove(kind, name) => !has(&names(item, *kind), name),
@@ -133,10 +174,11 @@ impl Change {
             }
             Self::Duplicate(_) => item["state"] == "closed" && item["state_reason"] == "duplicate",
             Self::Reopen => item["state"] == "open",
+            Self::Edit { part, after, .. } => same_text(part.of(item), after),
         }
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub fn check(&self) -> io::Result<()> {
         match self {
             Self::Add(Kind::Label, name) | Self::Remove(Kind::Label, name) => {
                 // A URL drops the segments "." and "..", encoded or not. Removing the
@@ -155,6 +197,22 @@ impl Change {
             }
             Self::Duplicate(0) => Err(invalid("Use a positive issue number.")),
             Self::Close(_) | Self::Duplicate(_) | Self::Reopen => Ok(()),
+            Self::Edit {
+                part: Part::Title,
+                after,
+                ..
+            } => {
+                // GitHub's own limit.
+                if after.is_empty()
+                    || after.trim() != after
+                    || after.chars().count() > 256
+                    || after.chars().any(char::is_control)
+                {
+                    return Err(invalid("Use a single-line title of 1 to 256 characters."));
+                }
+                Ok(())
+            }
+            Self::Edit { after, .. } => check_body(after, true),
         }
     }
 }
@@ -368,6 +426,24 @@ impl Item {
                 let body = json!({"state":"open"});
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
             }
+            (
+                Self::Pull(_),
+                Change::Edit {
+                    part,
+                    before: seen,
+                    after,
+                },
+            ) => {
+                if !same_text(part.of(&before), seen) {
+                    let name = part.name();
+                    return Err(invalid(format!(
+                        "The {name} changed on GitHub since this page was read, so nothing was sent. Refresh this page to compare it with yours."
+                    )));
+                }
+                let mut body = json!({});
+                body[part.field()] = after.as_str().into();
+                (Method::PATCH, format!("/pulls/{number}"), Some(body))
+            }
             _ => return Err(invalid("This change does not apply to this item.")),
         };
         if !still_selected() {
@@ -473,6 +549,14 @@ mod tests {
 
     fn on_pull() -> Item {
         Item::Pull(Revision::from_item("owner/repo", 7, &pull(json!({}))).unwrap())
+    }
+
+    fn edit(part: Part, before: &str, after: &str) -> Change {
+        Change::Edit {
+            part,
+            before: before.into(),
+            after: after.into(),
+        }
     }
 
     /// Runs one change and returns the requests that write.
@@ -605,6 +689,26 @@ mod tests {
                 ],
                 ("PATCH", "/issues/7", json!({"state":"open"})),
             ),
+            (
+                on_pull(),
+                edit(Part::Title, "Parser", "Adjust the parser"),
+                vec![
+                    (200, pull(json!({"title":"Parser","state":"closed"}))),
+                    (200, json!({})),
+                    (200, pull(json!({"title":"Adjust the parser"}))),
+                ],
+                ("PATCH", "/pulls/7", json!({"title":"Adjust the parser"})),
+            ),
+            (
+                on_pull(),
+                edit(Part::Description, "One\nTwo", ""),
+                vec![
+                    (200, pull(json!({"title":"Parser","body":"One\r\nTwo\r\n"}))),
+                    (200, json!({})),
+                    (200, pull(json!({"title":"Parser","body":null}))),
+                ],
+                ("PATCH", "/pulls/7", json!({"body":""})),
+            ),
         ];
         for (item, change, replies, (method, target, body)) in cases {
             let after = replies.last().unwrap().1.clone();
@@ -670,6 +774,35 @@ mod tests {
         );
         assert!(result.unwrap_err().to_string().contains("changed"));
         assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn a_text_that_changed_on_github_is_not_overwritten() {
+        let now = || pull(json!({"title":"Theirs","body":"Theirs"}));
+        for part in [Part::Title, Part::Description] {
+            let change = edit(part, "Old", "Mine");
+            let (result, writes) = run(&on_pull(), change, vec![(200, now())], true);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("nothing was sent"), "{error}");
+            assert!(writes.is_empty());
+            // It has this text already, as after an answer that was lost.
+            let change = edit(part, "Old", "Theirs");
+            let (result, writes) = run(&on_pull(), change, vec![(200, now())], true);
+            assert_eq!(result.unwrap(), now());
+            assert!(writes.is_empty());
+        }
+        for title in [String::new(), " ".into(), "a\nb".into(), "ü".repeat(257)] {
+            let change = edit(Part::Title, "Old", &title);
+            assert!(run(&on_pull(), change, vec![], true).0.is_err());
+        }
+        assert!(edit(Part::Title, "", &"ü".repeat(256)).check().is_ok());
+        let long = "a".repeat(super::super::MAX_REVIEW_BODY + 1);
+        assert!(edit(Part::Description, "", &long).check().is_err());
+        // The title of an issue is not edited here.
+        let change = edit(Part::Title, "File picker", "Mine");
+        let steps = vec![(200, issue(json!({})))];
+        let (result, writes) = run(&on_issue(), change, steps, true);
+        assert!(result.is_err() && writes.is_empty());
     }
 
     #[test]

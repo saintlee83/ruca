@@ -1,5 +1,6 @@
-//! Unsent replies to review threads. They live in the window's memory rather than
-//! the PR page, which every refresh and navigation replaces, until posted or cancelled.
+//! Unsent comments on a pull request and replies to its review threads. They live in the
+//! window's memory rather than the PR page, which every refresh and navigation replaces,
+//! until posted or cancelled.
 
 use crate::{controls, issues::details::Editor, job::Job, theme, toast};
 use eframe::egui::{self, Ui};
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Long enough for every view on screen to take in a posted reply.
+/// Long enough for every view on screen to take in a posted comment.
 const SHARED: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -30,10 +31,11 @@ struct Draft {
     error: Option<String>,
 }
 
-/// The drafts of one pull request by the root comment of their thread, and the replies
-/// just posted. The page and the Checks panel can both be showing the thread.
+/// The drafts of one pull request by the root comment of their thread, or None for a comment
+/// on the pull request itself, and what was just posted. The page and the Checks panel can
+/// both be showing them.
 #[derive(Default)]
-pub(super) struct Drafts(BTreeMap<u64, Draft>, Vec<(Instant, Value)>);
+pub(super) struct Drafts(BTreeMap<Option<u64>, Draft>, Vec<(Instant, Value)>);
 
 pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Drafts>> {
     let id = egui::Id::new(("pr-replies", path, &rev.repo, rev.number));
@@ -41,15 +43,16 @@ pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mu
 }
 
 impl Drafts {
+    /// The threads with an unsent reply.
     pub fn roots(&self) -> impl Iterator<Item = u64> {
-        self.0.keys().copied()
+        self.0.keys().filter_map(|root| *root)
     }
 
     pub fn sending(&self) -> bool {
         self.0.values().any(|draft| draft.pending.is_some())
     }
 
-    /// Collects finished sends and returns the replies GitHub confirmed lately.
+    /// Collects finished sends and returns the comments GitHub confirmed lately.
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Value> {
         let mut posted = vec![];
         self.0.retain(|_, draft| {
@@ -61,13 +64,12 @@ impl Drafts {
             let outcome = match result {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    draft.error = Some(format!("{error} Check GitHub before replying again."));
+                    draft.error = Some(format!("{error} Check GitHub before posting again."));
                     return true;
                 }
             };
             match outcome {
                 Outcome::Posted(item) => {
-                    toast::info(ctx, "Reply posted");
                     posted.push(item);
                     return false;
                 }
@@ -75,16 +77,14 @@ impl Drafts {
                     posted.push(item);
                     let sent = draft.attempt.take();
                     if sent.is_none_or(|sent| sent.body == draft.editor.text) {
-                        toast::info(ctx, "Reply posted");
                         return false;
                     }
                     draft.error = Some(
-                        "Your earlier reply was posted. This changed text has not been sent."
-                            .into(),
+                        "Your earlier text was posted. This changed text has not been sent.".into(),
                     );
                 }
                 Outcome::Refused(error) => {
-                    draft.error = Some(format!("The reply was not posted. {error}"));
+                    draft.error = Some(format!("This was not posted. {error}"));
                 }
                 Outcome::Unconfirmed(attempt, message) => {
                     draft.attempt = Some(attempt);
@@ -99,16 +99,20 @@ impl Drafts {
         self.1.iter().map(|(_, item)| item.clone()).collect()
     }
 
-    /// The Reply action of one thread, or its composer once opened.
+    /// The Reply action of one thread, or its composer once opened. Without `root`, the
+    /// composer for the pull request itself, which is always there.
     pub fn show<'a>(
         &mut self,
         ui: &mut Ui,
         markdown: &mut CommonMarkCache,
         path: &Path,
         rev: &Revision,
-        root: u64,
+        root: Option<u64>,
         users: impl Iterator<Item = &'a str>,
     ) {
+        if root.is_none() {
+            self.0.entry(root).or_default();
+        }
         let Some(draft) = self.0.get_mut(&root) else {
             if ui.small_button("Reply").clicked() {
                 let draft = Draft {
@@ -120,15 +124,20 @@ impl Drafts {
             return;
         };
         ui.separator();
+        let (hint, action, check) = match root {
+            Some(_) => ("Reply in this review thread", "Reply", "Check and reply"),
+            None => ("Comment body", "Post comment", "Check and post"),
+        };
+        if root.is_none() {
+            ui.strong("Add a comment");
+        }
         let busy = draft.pending.is_some();
         let field = ui
             .push_id(("reply-composer", root), |ui| {
-                draft
-                    .editor
-                    .show(ui, markdown, busy, "Reply in this review thread")
+                draft.editor.show(ui, markdown, busy, hint)
             })
             .inner;
-        if let Some(field) = field
+        if let Some(field) = &field
             && draft.focus == Some(ui.id())
         {
             draft.focus = None;
@@ -137,21 +146,24 @@ impl Drafts {
         if let Some(error) = &draft.error {
             ui.colored_label(theme::palette(ui.ctx()).destructive, error);
             if draft.attempt.is_some() {
-                ui.weak("Your text is still here. Ruca checks the thread again before sending it.");
+                ui.weak(
+                    "Your text is still here. Ruca looks for it on GitHub again before sending it.",
+                );
             }
         }
         let mut cancel = false;
         ui.horizontal_wrapped(|ui| {
             let label = match (busy, &draft.attempt) {
                 (true, _) => "Posting…",
-                (_, Some(_)) => "Check and reply",
-                _ => "Reply",
+                (_, Some(_)) => check,
+                _ => action,
             };
             if controls::primary_button(ui, !busy && draft.editor.valid(false), label).clicked() {
                 draft.send(ui.ctx(), path, rev, root);
             }
-            cancel = controls::ghost_button(ui, !busy, "Cancel").clicked();
+            cancel = root.is_some() && controls::ghost_button(ui, !busy, "Cancel").clicked();
             draft.editor.mention(ui, !busy, users);
+            draft.editor.attach(ui, path, &rev.repo, field, !busy);
             ui.weak(format!("GitHub · {}#{}", rev.repo, rev.number));
         });
         if cancel {
@@ -161,12 +173,24 @@ impl Drafts {
 }
 
 impl Draft {
-    fn send(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, root: u64) {
-        let (path, rev) = (path.to_owned(), rev.clone());
+    fn send(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, root: Option<u64>) {
+        let (path, rev, worker) = (path.to_owned(), rev.clone(), ctx.clone());
         let (body, attempt) = (self.editor.text.clone(), self.attempt.clone());
         self.error = None;
         self.pending = Some(Job::start(ctx, move || {
-            Ok(rev.reply(&path, root, &body, attempt.as_ref()))
+            let outcome = rev.post(&path, root, &body, attempt.as_ref());
+            // Reported from here because the user may have left this page.
+            let what = if root.is_some() { "Reply" } else { "Comment" };
+            let place = format!("{} #{}", rev.repo, rev.number);
+            toast::info(
+                &worker,
+                match &outcome {
+                    Outcome::Posted(_) | Outcome::Earlier(_) => format!("{what} posted"),
+                    Outcome::Refused(_) => format!("{what} not posted · {place}"),
+                    Outcome::Unconfirmed(..) => format!("{what} not confirmed · {place}"),
+                },
+            );
+            Ok(outcome)
         }));
     }
 }
@@ -230,7 +254,15 @@ mod tests {
                 },
                 page(7, "a"),
             );
-        ui.run_steps(3);
+        // This note appears once the read of the reactions fails, and moves what is below it.
+        // That must not happen between the press and the release of a click.
+        let until = Instant::now() + Duration::from_secs(10);
+        while ui.query_by_label("Read them again").is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+            ui.run_steps(1);
+        }
+        ui.run_steps(2);
         ui
     }
 
@@ -248,7 +280,7 @@ mod tests {
         ui.run_steps(3);
         with(&ui.ctx, 7, |d| {
             assert_eq!(d.roots().collect::<Vec<_>>(), [12]);
-            assert_eq!(d.0[&12].editor.text, "Done");
+            assert_eq!(d.0[&Some(12)].editor.text, "Done");
         });
     }
 
@@ -264,7 +296,7 @@ mod tests {
 
     fn attempt(body: &str) -> Attempt {
         Attempt {
-            comment: 12,
+            root: Some(12),
             body: body.into(),
             author: 9,
             after: 20,
@@ -274,7 +306,7 @@ mod tests {
     fn answer(ui: &Harness<'static, Page>, outcome: Outcome) {
         let job = Job::start(&ui.ctx, move || Ok(outcome));
         with(&ui.ctx, 7, |d| {
-            d.0.get_mut(&12).unwrap().pending = Some(job)
+            d.0.get_mut(&Some(12)).unwrap().pending = Some(job)
         });
     }
 
@@ -287,14 +319,14 @@ mod tests {
         ui.run_steps(1);
         settle(&mut ui);
         with(&ui.ctx, 7, |d| {
-            let draft = &d.0[&12];
+            let draft = &d.0[&Some(12)];
             assert_eq!(draft.editor.text, "Done");
             assert!(
                 draft
                     .error
                     .as_ref()
                     .unwrap()
-                    .starts_with("The reply was not posted.")
+                    .starts_with("This was not posted.")
             );
         });
         ui.get_by_label("Cancel").click();
@@ -314,7 +346,9 @@ mod tests {
         *ui.state_mut() = page(7, "c");
         ui.run_steps(3);
         ui.get_by_label("Cancel");
-        with(&ui.ctx, 7, |d| assert_eq!(d.0[&12].editor.text, "Done"));
+        with(&ui.ctx, 7, |d| {
+            assert_eq!(d.0[&Some(12)].editor.text, "Done")
+        });
     }
 
     #[test]
@@ -330,7 +364,7 @@ mod tests {
                 Some(Detail::new(header(7, "a"), Tab::Conversation)),
             );
         with(&ui.ctx, 7, |d| {
-            d.0.entry(12).or_default().editor.text = "Done".into()
+            d.0.entry(Some(12)).or_default().editor.text = "Done".into()
         });
         let previous = ui.state_mut().take().unwrap();
         *ui.state_mut() = Some(previous.on_return(header(7, "c")));
@@ -340,7 +374,9 @@ mod tests {
             ui.run_steps(1);
             std::thread::yield_now();
         }
-        with(&ui.ctx, 7, |d| assert_eq!(d.0[&12].editor.text, "Done"));
+        with(&ui.ctx, 7, |d| {
+            assert_eq!(d.0[&Some(12)].editor.text, "Done")
+        });
     }
 
     #[test]
@@ -353,7 +389,7 @@ mod tests {
             Ok(Outcome::Posted(comment(30, Some(12), "Done")))
         });
         with(&ui.ctx, 7, |d| {
-            d.0.get_mut(&12).unwrap().pending = Some(job)
+            d.0.get_mut(&Some(12)).unwrap().pending = Some(job)
         });
         ui.run_steps(2);
         for _ in 0..2 {
@@ -374,16 +410,16 @@ mod tests {
         let mut ui = window();
         write(&mut ui);
         with(&ui.ctx, 7, |d| {
-            d.0.get_mut(&12).unwrap().attempt = Some(attempt("Do"))
+            d.0.get_mut(&Some(12)).unwrap().attempt = Some(attempt("Do"))
         });
         ui.run_steps(2);
         ui.get_by_label("Check and reply");
         answer(&ui, Outcome::Earlier(comment(30, Some(12), "Do")));
         settle(&mut ui);
         ui.get_by_label("replied");
-        ui.get_by_label("Your earlier reply was posted. This changed text has not been sent.");
+        ui.get_by_label("Your earlier text was posted. This changed text has not been sent.");
         with(&ui.ctx, 7, |d| {
-            let draft = d.0.get_mut(&12).unwrap();
+            let draft = d.0.get_mut(&Some(12)).unwrap();
             assert_eq!(draft.editor.text, "Done");
             assert!(draft.attempt.is_none());
             draft.attempt = Some(attempt("Done"));
@@ -391,5 +427,70 @@ mod tests {
         answer(&ui, Outcome::Earlier(comment(31, Some(12), "Done")));
         settle(&mut ui);
         with(&ui.ctx, 7, |d| assert_eq!(d.roots().count(), 0));
+    }
+
+    /// What the composer for the pull request itself holds.
+    fn general(ctx: &egui::Context, number: u64) -> String {
+        with(ctx, number, |d| d.0[&None].editor.text.clone())
+    }
+
+    fn comment_on_pull(ui: &mut Harness<'static, Page>) {
+        ui.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .focus();
+        ui.run_steps(2);
+        ui.input_mut().events.push(egui::Event::Text("Done".into()));
+        ui.run_steps(2);
+        assert_eq!(general(&ui.ctx, 7), "Done");
+    }
+
+    #[test]
+    fn a_general_comment_stays_on_its_pull_request_until_it_is_posted() {
+        let mut ui = window();
+        ui.get_by_label("Add a comment");
+        assert!(ui.query_by_label("Cancel").is_none());
+        comment_on_pull(&mut ui);
+        // There is no such checkout, so nothing can be sent.
+        ui.get_by_label("Post comment").click();
+        ui.run_steps(1);
+        settle(&mut ui);
+        ui.get_by_label_contains("This was not posted.");
+        *ui.state_mut() = page(8, "a");
+        ui.run_steps(3);
+        assert_eq!(general(&ui.ctx, 8), "");
+        *ui.state_mut() = page(7, "c");
+        ui.run_steps(3);
+        assert_eq!(general(&ui.ctx, 7), "Done");
+
+        // GitHub's answer was lost, then the comment is found there.
+        let lost = Attempt {
+            root: None,
+            ..attempt("Done")
+        };
+        let outcome = Outcome::Unconfirmed(lost, "No answer.".into());
+        let send = |ui: &Harness<'static, Page>, outcome| {
+            let job = Job::start(&ui.ctx, move || Ok(outcome));
+            with(&ui.ctx, 7, |d| {
+                d.0.get_mut(&None).unwrap().pending = Some(job)
+            });
+        };
+        send(&ui, outcome);
+        settle(&mut ui);
+        ui.get_by_label("Check and post");
+        let posted = json!({"id":30,"body":"Done","user":{"login":"sam"},
+            "issue_url":"https://api.github.com/repos/owner/repo/issues/7"});
+        send(&ui, Outcome::Earlier(posted));
+        settle(&mut ui);
+        ui.get_by_label("commented");
+        assert_eq!(general(&ui.ctx, 7), "");
+        ui.get_by_label("Post comment");
+    }
+
+    #[test]
+    fn a_locked_conversation_says_who_can_comment() {
+        let mut ui = window();
+        assert!(ui.query_by_label_contains("locked").is_none());
+        ui.state_mut().header.item["locked"] = true.into();
+        ui.run_steps(2);
+        ui.get_by_label("This conversation is locked. Only people with write access can comment.");
     }
 }

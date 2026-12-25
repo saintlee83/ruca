@@ -11,27 +11,31 @@ use std::{
 
 const LIMIT: u64 = 10 * 1024 * 1024;
 
-pub fn upload(checkout: &Path, source: Source<'_>, image: &Path) -> io::Result<Value> {
-    let name = image
-        .file_name()
-        .and_then(|v| v.to_str())
-        .ok_or_else(|| invalid("Expected a UTF-8 image filename"))?;
+fn media_type(name: &str) -> io::Result<&'static str> {
     if name.len() > 255 || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
         return Err(invalid("Invalid attachment filename"));
     }
-    let extension = image
+    let extension = Path::new(name)
         .extension()
         .and_then(|v| v.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let media_type = match extension.as_str() {
+    Ok(match extension.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
         _ => return Err(invalid("Expected a PNG, JPEG, GIF, WebP or SVG image")),
-    };
+    })
+}
+
+pub fn upload(checkout: &Path, source: Source<'_>, image: &Path) -> io::Result<Value> {
+    let name = image
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| invalid("Expected a UTF-8 image filename"))?;
+    media_type(name)?;
     if !fs::metadata(image)?.is_file() {
         return Err(invalid("Expected a regular image file"));
     }
@@ -49,6 +53,17 @@ pub fn upload(checkout: &Path, source: Source<'_>, image: &Path) -> io::Result<V
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    upload_bytes(checkout, source, name, bytes)
+}
+
+/// Uploads an image that is not a file, such as one from the clipboard. `name` tells its type.
+pub fn upload_bytes(
+    checkout: &Path,
+    source: Source<'_>,
+    name: &str,
+    bytes: Vec<u8>,
+) -> io::Result<Value> {
+    let media_type = media_type(name)?;
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
         return Err(invalid("Expected a nonempty image of at most 10 MiB"));
     }
@@ -123,10 +138,12 @@ pub(super) fn send_selected(
         .send()
         .map_err(io::Error::other)?;
     if !response.status().is_success() {
-        return Err(io::Error::other(format!(
-            "GitHub image upload returned HTTP {}",
-            response.status().as_u16()
-        )));
+        return Err(io::Error::other(match response.status().as_u16() {
+            status @ (401 | 403 | 404) => format!(
+                "GitHub could not upload this image with the selected account (HTTP {status}). Attach it on GitHub or use an image URL."
+            ),
+            status => format!("GitHub image upload returned HTTP {status}"),
+        }));
     }
     let result: Value = read_json(response)?;
     let url = result["url"]
@@ -161,6 +178,11 @@ mod tests {
         }
         let error = upload(dir.path(), Source::Origin, &dir.path().join("image.exe")).unwrap_err();
         assert!(error.to_string().contains("PNG"));
+        for (name, bytes) in [("image.exe", 1), ("a/b.png", 1), ("image.png", 0)] {
+            let source = Source::Repository("owner/repo");
+            let error = upload_bytes(dir.path(), source, name, vec![0; bytes]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        }
     }
     #[test]
     fn attachment_is_binary_repository_scoped_and_never_retried() {

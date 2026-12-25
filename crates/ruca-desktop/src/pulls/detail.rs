@@ -3,6 +3,7 @@
 
 use super::{
     conversation::{Conversation, Place},
+    edit,
     files::{Files, Viewed},
     lifecycle::Lifecycle,
     line_comment,
@@ -143,7 +144,7 @@ impl Detail {
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
-            self.conversation.add_thread(comment);
+            self.conversation.add(comment);
         }
         let mut url = None;
         let back = controls::toolbar(ui, p.card, |ui| {
@@ -190,9 +191,7 @@ impl Detail {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
-                let title = item["title"].as_str().unwrap_or("Pull request");
-                ui.add(egui::Label::new(RichText::new(title).size(18.0).strong()).truncate())
-                    .on_hover_text(title);
+                edit::title(ui, path, &self.header);
                 ui.horizontal_wrapped(|ui| {
                     let (state, color) = if item["merged"] == true || item["merged_at"].is_string()
                     {

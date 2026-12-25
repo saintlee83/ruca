@@ -173,6 +173,10 @@ In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose
 
 With write access, a pull request's page can also merge, squash or rebase it, close and reopen it, mark a draft ready, and change reviewers and labels. You can comment on lines, reply and resolve threads there. Ruca asks before it merges, and asks again if the pull request changed.
 
+**Add a comment** at the end of the conversation, also in the **Checks** panel, comments on the pull request itself. The pencil beside the title and **Edit description** change its text, also after it was closed or merged. They are missing if GitHub says that your account may not edit it. If someone else changed the text on GitHub meanwhile, Ruca sends nothing, keeps yours, and shows theirs after you refresh the page. If GitHub's answer to a comment is lost, choose **Check and post**: Ruca looks for the comment on GitHub before it sends it again.
+
+To add an image to a comment or description of a GitHub issue or pull request, choose **Attach image** or paste it into the text. Ruca uploads it to the same repository right away, with the account selected for the project, and adds its link at the end of your text. PNG, JPEG, GIF, WebP and SVG files up to 10 MiB work. GitHub decides whether your account may upload images. The preview shows a warning sign in place of the image, because Ruca does not load images from the web.
+
 You can read public repositories without signing in. GitHub limits unauthenticated requests to 60 per hour per IP address, and loading a pull request with its checks and reviews takes several requests. For private repositories, configure a GitHub account or provide `GH_TOKEN` or `GITHUB_TOKEN` with read access.
 
 ### Browser
@@ -377,7 +381,7 @@ In **Settings → Git & Source Control → Jira issue key case**, choose **Lower
 
 In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin and Upstream have independent filters, pages, comments and creation drafts. With multiple Git projects, use **Choose projects → Show selected** to combine issues or PRs from their origins. Each selected project uses its own account and contributes one page at a time. **Current workspace** returns to the normal list. A failed repository has its own error.
 
-Unsaved issue and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard the orphaned draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard the orphaned draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
 
 On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
 

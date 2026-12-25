@@ -25,6 +25,8 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
             "assignees",
             "requested_reviewers",
             "requested_teams",
+            "title",
+            "body",
             "updated_at",
         ] {
             header.item[key] = item[key].clone();
@@ -32,7 +34,7 @@ pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
     }
 }
 
-/// The labels and assignees of a list row.
+/// The title, labels and assignees of a list row.
 pub(super) struct Listed {
     item: Item,
     loaded: Instant,
@@ -55,12 +57,15 @@ impl Listed {
     }
 
     /// Shows a change made here before the list is read again.
-    pub(super) fn apply(&mut self, ctx: &egui::Context, updated: &mut String) {
+    pub(super) fn apply(&mut self, ctx: &egui::Context, title: &mut String, updated: &mut String) {
         let shared = editor(ctx, &self.item);
         let mut editor = shared.lock().unwrap();
         if let Some(item) = editor.confirmed(ctx, updated, self.loaded) {
             self.labels = names(item, Kind::Label);
             self.assignees = names(item, Kind::Assignee);
+            if let Some(new) = item["title"].as_str() {
+                *title = new.to_owned();
+            }
             *updated = item["updated_at"].as_str().unwrap_or_default().into();
         }
     }
@@ -170,7 +175,8 @@ pub(super) fn show(ui: &mut Ui, path: &Path, header: &Header, reviews: &Pages) {
     if let Some(change) = remove {
         editor.send(ui.ctx(), path, &item, change);
     }
-    editor.problem(ui);
+    // Why a text was not saved is said where it is edited.
+    editor.problem(ui, |change| !matches!(change, Change::Edit { .. }));
 }
 
 #[cfg(test)]

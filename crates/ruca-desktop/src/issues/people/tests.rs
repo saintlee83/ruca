@@ -221,11 +221,13 @@ fn a_pull_request_row_changes_its_people_but_not_its_state() {
             .offer(&["ada"], false);
         ui.run_steps(2);
         click(&mut ui, "ada");
-        let ada = json!({"assignees":[{"login":"ada"}],"updated_at":"2026-01-01T08:01:00Z"});
+        let ada = json!({"assignees":[{"login":"ada"}],"title":"Parser 2","updated_at":"2026-01-01T08:01:00Z"});
         reply.send(Ok(row(ada))).unwrap();
         settle(&mut ui, &item);
         ui.state_mut().set_rows(&[row(json!({}))]);
         ui.run_steps(2);
+        let renamed = ui.state().palette_rows().map(|row| row.2.to_owned());
+        assert_eq!(renamed.collect::<Vec<_>>(), ["Parser 2"]);
         // The name in the open picker is still chosen after an older list arrived.
         let chosen = ui.get_by_label("ada").accesskit_node().toggled();
         assert_eq!(chosen, Some(egui::accesskit::Toggled::True));

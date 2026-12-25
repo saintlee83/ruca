@@ -3,6 +3,7 @@ mod badges;
 mod conversation;
 mod create;
 mod detail;
+mod edit;
 mod files;
 mod lifecycle;
 mod line_comment;
@@ -740,7 +741,7 @@ impl Pulls {
         }
         for row in &mut self.rows {
             if let Some(people) = &mut row.people {
-                people.apply(ui.ctx(), &mut row.updated);
+                people.apply(ui.ctx(), &mut row.title, &mut row.updated);
             }
         }
         let items = self.rows.iter().filter_map(|row| row.people.as_ref());
