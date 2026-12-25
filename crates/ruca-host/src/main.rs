@@ -1,3 +1,7 @@
+macro_rules! println {
+    ($($line:tt)*) => { ruca_sessions::print_line(format_args!($($line)*)) };
+}
+
 mod activity;
 mod chat_history_usage;
 mod restart_impact;

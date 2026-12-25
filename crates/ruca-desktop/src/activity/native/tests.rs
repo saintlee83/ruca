@@ -85,6 +85,46 @@ fn native_activity_ignores_history_and_empty_chats_and_opens_the_existing_tab() 
 }
 
 #[test]
+fn a_chat_that_cannot_be_read_keeps_its_state_and_leaves_the_others_alone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = crate::tests::window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    let broken = turn(app, &path, "Broken")?;
+    let good = turn(app, &path, "Good")?;
+    let tabs = vec![
+        Tab::Browser,
+        Tab::Conversation(broken, "Broken".into()),
+        Tab::Conversation(good, "Good".into()),
+    ];
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    refresh(&mut h);
+    assert_eq!(h.state().threads().len(), 2);
+    let app = h.state_mut();
+    let db = Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE chats SET cwd=x'00' WHERE id=?",
+        [broken.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created,finished) VALUES(?,?,'more','completed',1,?)",
+        params![good.to_string(), Uuid::new_v4().to_string(), now_ms()],
+    )
+    .unwrap();
+    refresh(&mut h);
+    let unread = |id| {
+        let threads = h.state().threads();
+        threads
+            .iter()
+            .find(|t| t.key == ThreadKey::Chat(id))
+            .map(|t| t.unread)
+    };
+    assert_eq!((unread(good), unread(broken)), (Some(true), Some(false)));
+    Ok(())
+}
+
+#[test]
 fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;

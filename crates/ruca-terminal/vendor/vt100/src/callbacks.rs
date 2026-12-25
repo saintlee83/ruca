@@ -36,6 +36,9 @@ pub trait Callbacks {
         _data: &[u8],
     ) {
     }
+    /// The terminal requested a copy that is too large to keep. None of it is
+    /// passed on.
+    fn copy_too_large(&mut self, _: &mut crate::Screen) {}
     /// This callback is called when the terminal requests data to be pasted
     /// from the system clipboard (typically with `\e]52;<ty>;?\a`).
     fn paste_from_clipboard(&mut self, _: &mut crate::Screen, _ty: &[u8]) {}

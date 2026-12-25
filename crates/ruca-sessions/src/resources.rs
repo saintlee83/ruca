@@ -311,7 +311,7 @@ fn measure_with(
     // Even when a terminal starts another managed PTY, its worker belongs to the other
     // session. Only read local identity records for this boundary, never its process details.
     let mut boundaries = HashSet::new();
-    activity::visit_bound_with(
+    let unreadable = activity::visit_bound_with(
         profile,
         dirs,
         include_chats,
@@ -323,8 +323,16 @@ fn measure_with(
             Ok(())
         },
         |workspace, s, interactive, _, cwd, chats| {
-            if !interactive && !include_chats || s.info()?.state != State::Running {
+            if !interactive && !include_chats {
                 return Ok(());
+            }
+            match s.info() {
+                Ok(info) if info.state == State::Running => {}
+                Ok(_) => return Ok(()),
+                Err(_) => {
+                    result.missing_terminals += 1;
+                    return Ok(());
+                }
             }
             let chat = if interactive {
                 None
@@ -363,8 +371,24 @@ fn measure_with(
             Ok(())
         },
     )?;
+    result.missing_terminals += unreadable;
     if roots.is_empty() {
         return Ok(result);
+    }
+    if unreadable > 0 {
+        // The worker of a session that cannot be read is still not its parent terminal's.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        for tree in collect(&roots, &boundaries)?.into_values() {
+            let workers = tree
+                .into_iter()
+                .filter(|(pid, _)| turn_tree::is_worker(*pid).unwrap_or(true));
+            boundaries.extend(workers.map(|(pid, row)| (pid, row.born)));
+        }
+        // shortcut: nothing tells such a worker here; read its arguments when Windows needs it.
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return Err(invalid(
+            "A session cannot be read, so what the others use is not known",
+        ));
     }
     let before = collect(&roots, &boundaries)?;
     thread::sleep(Duration::from_millis(200));

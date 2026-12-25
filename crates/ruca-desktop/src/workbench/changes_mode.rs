@@ -180,9 +180,9 @@ impl Mode {
                 ui.ctx().request_repaint();
             }
             let layout = if *split {
-                "Show unified diff"
+                "Switch to inline diff"
             } else {
-                "Show side-by-side diff"
+                "Switch to side-by-side diff"
             };
             let icon = if *split {
                 Icon::SplitDown

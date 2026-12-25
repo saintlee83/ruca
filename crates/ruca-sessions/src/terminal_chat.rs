@@ -160,6 +160,7 @@ impl Session {
             .ok_or_else(|| invalid("Missing session profile."))?;
         let chats = Store {
             root: root.to_owned(),
+            ended: Default::default(),
         }
         .chats()?;
         source.verify(&chats, &info.cwd)?;

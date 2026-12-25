@@ -104,6 +104,26 @@ impl<CB: crate::Callbacks> Parser<CB> {
         }
     }
 
+    /// Processes a snapshot of the screen that did not come from the program.
+    /// It may arrive in the middle of a sequence of the program, such as a
+    /// long clipboard write, and neither ends it nor becomes part of it.
+    pub fn process_snapshot(&mut self, bytes: &[u8]) {
+        let parser = core::mem::take(&mut self.parser);
+        let osc = core::mem::take(&mut self.osc);
+        let after_question = core::mem::take(&mut self.after_question);
+        self.process(bytes);
+        self.parser = parser;
+        self.osc = osc;
+        self.after_question = after_question;
+    }
+
+    /// Forgets a sequence whose rest was missed.
+    pub fn drop_partial_sequence(&mut self) {
+        self.parser = vte::Parser::new();
+        self.osc = crate::osc::Boundaries::default();
+        self.after_question = false;
+    }
+
     /// Resizes the terminal.
     ///
     /// When the screen height is decreased, this function does the following:
@@ -125,10 +145,10 @@ impl<CB: crate::Callbacks> Parser<CB> {
     ///   short, blank rows are added to the bottom of the screen until the
     ///   desired height is reached.
     ///
-    /// When the screen width is changed, each row is naively truncated or
-    /// extended with blank cells as necessary. This does not match the
-    /// behavior of most terminals and may be changed in a future
-    /// SemVer-incompatible version.
+    /// When the screen width is changed, wrapped lines of the normal screen
+    /// and its scrollback are laid out again. The line of the cursor and the
+    /// rows of the alternate screen are truncated or extended with blank
+    /// cells instead: their program draws them again.
     ///
     /// [^1]: The parser tracks how many rows of scrollback there *would* be if
     /// the scrollback capacity were unbounded. For the purposes of determining

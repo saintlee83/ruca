@@ -26,6 +26,7 @@ cat > latest-input
 echo run >> count
 printf '%s\n' "$*" > arguments
 if grep -q WAIT_FIXTURE latest-input; then touch waiting; exec sleep 15; fi
+if grep -q FAIL_FIXTURE latest-input; then exit 43; fi
 case "$PWD" in */a) suffix=a;; */b) suffix=b;; *) suffix=c;; esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99%s","result":"public fixture reply %s"}\n' "$suffix" "$suffix"
 "#).unwrap();
@@ -641,9 +642,12 @@ fn owner_gate_runs_one_reviewed_choice_only_after_approval() {
         f.json(&["bot", "gate", "--bot", &a, "list", "--status", "timeout"])[0]["id"],
         expire
     );
-    f.fail(&[
+    let late = [
         "bot", "gate", "--bot", &a, "resolve", &expire, "--saved", "draft",
-    ]);
+    ];
+    let late = f.cmd(&late).output().unwrap();
+    assert!(!late.status.success());
+    assert!(String::from_utf8_lossy(&late.stderr).contains("Create a new gate"));
     assert_eq!(fs::read_to_string(f.path("a/count")).unwrap(), "run\nrun\n");
 }
 
@@ -900,4 +904,118 @@ fn a_paused_member_says_so_and_the_others_answer_with_their_own_settings() {
         arguments.contains("--permission-mode default"),
         "{arguments}"
     );
+}
+
+#[test]
+fn a_run_stops_when_its_folder_is_gone_and_explains_one_that_was_replaced() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    let wait = "WAIT_FIXTURE";
+    f.ok(&["bot", "save-prompt", &bot, "--name", wait, "--prompt", wait]);
+    let cli = |args: &[&str]| f.cmd(&[&["run", "--cwd", "a"], args].concat());
+    let start = || {
+        let (run, task) = (key(), key());
+        for args in [
+            &["create", "--objective", wait, "--id", &run][..],
+            &[
+                "task-add", &run, "--bot", &bot, "--saved", wait, "--id", &task,
+            ],
+        ] {
+            check(cli(args).output().unwrap());
+        }
+        let started = check(cli(&["start", &run, &task]).output().unwrap());
+        let worker: Value = serde_json::from_str(&started).unwrap();
+        (run, worker)
+    };
+    let ((first, stopped), (second, other)) = (start(), start());
+    let end = Instant::now() + Duration::from_secs(90);
+    while fs::read_to_string(f.path("a/count")).unwrap_or_default() != "run\nrun\n" {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let store = ruca_sessions::Store::at(&f.path("home/profile")).unwrap();
+    let asked = |worker: &Value| {
+        let id = worker["session"].as_str().unwrap().parse().unwrap();
+        store.open(id).unwrap().stop_requested().unwrap()
+    };
+
+    fs::rename(f.path("a"), f.path("moved")).unwrap();
+    let run: Value =
+        serde_json::from_str(&check(cli(&["stop", &first]).output().unwrap())).unwrap();
+    assert_eq!(run["state"], "stopped");
+    assert!(asked(&stopped) && !asked(&other));
+
+    fs::create_dir(f.path("a")).unwrap();
+    let refused = cli(&["stop", &second]).output().unwrap();
+    let message = String::from_utf8_lossy(&refused.stderr);
+    let chat = other["task"]["chat"].as_str().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        message.contains(&format!("`ruca-session chat cancel {chat}`")),
+        "{message}"
+    );
+    assert!(!asked(&other));
+    f.ok(&["chat", "cancel", chat]);
+    while !cli(&["stop", &second]).output().unwrap().status.success() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_closed_standard_output_ends_a_command_without_a_message() {
+    let f = Fixture::new();
+    let id = f.ok(&["start", "--cwd", "a", "--", "/bin/echo", "printed"]);
+    let end = Instant::now() + Duration::from_secs(90);
+    while !f.ok(&["read", &id]).contains("printed") {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for args in [
+        &["list"][..],
+        &["read", &id],
+        &["read", &id, "--raw"],
+        &["bot", "list"],
+        &["run", "--cwd", "a", "list"],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f.cmd(args).stdout(writer).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(141), "{args:?}");
+    }
+}
+
+#[test]
+fn coordinate_exits_with_an_error_unless_the_run_completed() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    for (name, completes) in [("fine", true), ("FAIL_FIXTURE", false)] {
+        f.ok(&["bot", "save-prompt", &bot, "--name", name, "--prompt", name]);
+        let run = key();
+        let cli = |args: &[&str]| f.json(&[&["run", "--cwd", "a"], args].concat());
+        cli(&["create", "--objective", name, "--id", &run]);
+        cli(&["task-add", &run, "--bot", &bot, "--saved", name]);
+        let review = cli(&["review", &run]);
+        let version = review["version"].as_str().unwrap();
+        // The second call only reads the finished run.
+        for _ in 0..2 {
+            let args = [
+                "run",
+                "--cwd",
+                "a",
+                "coordinate",
+                &run,
+                "--version",
+                version,
+            ];
+            let out = f.cmd(&args).output().unwrap();
+            let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                status["status"],
+                if completes { "completed" } else { "failed" }
+            );
+            assert_eq!(out.status.success(), completes, "{status}");
+        }
+    }
 }
