@@ -155,7 +155,8 @@ impl State {
 
     /// Orca's Focus follows mouse: a pane the pointer moves in asks for the keyboard, once each
     /// time the pointer comes in. A pane that comes under a resting pointer does not, nor one the
-    /// pointer drags or selects across, or crosses while the window is behind another.
+    /// pointer drags or selects across, or crosses while the window is behind another. A key that
+    /// is held goes on, and is let go, where it was pressed.
     pub(super) fn follow_pointer(&mut self, ui: &Ui, response: &Response, on: bool) {
         let ctx = ui.ctx();
         let over = on
@@ -167,8 +168,10 @@ impl State {
             return;
         };
         let (from, done) = self.entered.get_or_insert((at, false));
-        *done |= ui.input(|i| !i.focused || i.pointer.any_down() || i.pointer.any_released());
-        if !*done && *from != at {
+        // What takes the keyboard from this pane later is not undone by a nudge of the mouse.
+        *done |= response.has_focus()
+            || ui.input(|i| !i.focused || i.pointer.any_down() || i.pointer.any_released());
+        if !*done && *from != at && ui.input(|i| i.keys_down.is_empty()) {
             *done = true;
             let ask: Asking = Some((response.id, false));
             ctx.data_mut(|d| d.insert_temp(asking(), ask));
@@ -202,8 +205,9 @@ impl Desktop {
     /// a terminal with an unfinished character.
     pub(crate) fn follow_pointer(&mut self, ctx: &Context) {
         let asked = ctx.data_mut(|d| d.remove_temp::<Asking>(asking()));
-        // The choices for a link are a menu that egui does not know as one.
-        let Some((input, waited)) = asked.flatten().filter(|_| self.link_actions.is_none()) else {
+        // The choices for a link and the list of tabs are menus that egui does not know as such.
+        let menu = self.link_actions.is_some() || self.switcher.is_some();
+        let Some((input, waited)) = asked.flatten().filter(|_| !menu) else {
             return;
         };
         let tabs = self
@@ -250,6 +254,10 @@ impl Desktop {
             }
         }
         ctx.memory_mut(|m| m.request_focus(input));
+        // For Ctrl+C or a picture pasted before that terminal is drawn again.
+        #[cfg(any(not(target_os = "macos"), test))]
+        egui_winit::clipboard::retain_copy_cut_keys(ctx, input);
+        super::image_paste::arm(ctx, input);
     }
 }
 

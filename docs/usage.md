@@ -363,7 +363,7 @@ There are three speeds under **Settings → Terminal → Scroll speed**. **Norma
 
 **Scroll to bottom on input** is on by default. Typing, pasting, dropping a file or running a quick command in a pane you have scrolled up takes you back to the newest output. Copying does not, and neither does text that `ruca terminal send` types there. Turned off, the pane stays where you read.
 
-With **Focus follows mouse**, the keyboard goes to the terminal pane you move the pointer into, also in the other tab group. It moves only from one terminal to another: a text field, a list, a menu or a dialog keeps it, and so does a terminal with an unfinished Korean, Japanese or Chinese character. It stays where it is while you hold a mouse button, and when a pane appears under a pointer that does not move.
+With **Focus follows mouse**, the keyboard goes to the terminal pane you move the pointer into, also in the other tab group. It moves only from one terminal to another: a text field, a list, a menu or a dialog keeps it, and so does a terminal with an unfinished Korean, Japanese or Chinese character. It stays where it is while you hold a mouse button or a key, and when a pane appears under a pointer that does not move.
 
 **Hide mouse while typing** hides the pointer over the terminal you type in until you move it or click. Both are off by default.
 

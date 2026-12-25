@@ -155,6 +155,52 @@ fn the_keyboard_stays_where_the_pointer_only_rests_drags_or_passes_behind() -> i
 }
 
 #[test]
+fn a_held_key_stays_in_its_pane_and_a_nudge_takes_nothing_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = following(root.path())?;
+    // The pointer comes in and rests, and the keys then take the keyboard to the other pane.
+    let at = center(&h, &left);
+    point(&mut h, at);
+    h.ctx.memory_mut(|m| m.request_focus(right.input));
+    h.run_steps(2);
+    point(&mut h, at + vec2(1., 0.));
+    h.run_steps(2);
+    right.focused(&h);
+    enter(&mut h, &right);
+    enter(&mut h, &left);
+    left.focused(&h);
+    // An arrow is held while the pointer goes over, and let go there.
+    let at = center(&h, &right);
+    let mut hold = |event_type, x| {
+        let moved = Event::PointerMoved(at + vec2(x, 0.));
+        let key = stroke(Key::ArrowDown, NONE, event_type);
+        h.input_mut().events.extend([moved, key]);
+        h.step();
+    };
+    hold(1, 0.);
+    for step in 1..5 {
+        hold(2, step as f32);
+    }
+    left.focused(&h);
+    h.input_mut().events.push(stroke(Key::ArrowDown, NONE, 3));
+    h.step();
+    right.focused(&h);
+    assert_eq!(left.bytes(), b"\x1b[B".repeat(5));
+    // What is pressed before the next frame arrives too.
+    let copy = egui_winit::clipboard::copy_cut_event(
+        &h.ctx,
+        Key::C,
+        Some(Key::C),
+        CTRL | Modifiers::COMMAND,
+        false,
+    );
+    h.input_mut().events.extend(copy);
+    h.step();
+    assert_eq!(right.bytes(), b"\x03");
+    Ok(())
+}
+
+#[test]
 fn a_text_field_and_an_unfinished_character_keep_the_keyboard() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, left, right) = following(root.path())?;
@@ -215,6 +261,22 @@ fn a_terminal_of_the_other_group_makes_that_group_the_one_in_use() -> io::Result
     enter(&mut h, &first);
     first.focused(&h);
     assert_eq!(h.state().benches[&path].front, 0);
+    // On the way to a row of the list of tabs, the pointer may cross that group.
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    tabs.reveal_in_group(Tab::Chat, false);
+    tabs.focus(0);
+    h.run_steps(3);
+    h.input_mut().modifiers = CTRL;
+    for event_type in [1, 3] {
+        h.input_mut()
+            .events
+            .push(stroke(Key::Tab, CTRL, event_type));
+        h.step();
+    }
+    h.get_by_label("Switch Tab");
+    enter(&mut h, &second);
+    h.get_by_label("Switch Tab");
+    first.focused(&h);
     Ok(())
 }
 
@@ -259,6 +321,22 @@ fn the_pointer_hides_while_typing_and_comes_back() -> io::Result<()> {
     assert!(!hidden(&h));
     let there = center(&h, &right);
     point(&mut h, there);
+    type_line(&mut h, "d");
+    assert!(hidden(&h));
+    // Another program or a dialog comes to the front.
+    h.input_mut().focused = false;
+    h.step();
+    assert!(!hidden(&h));
+    h.input_mut().focused = true;
+    h.step();
+    type_line(&mut h, "d");
+    assert!(hidden(&h));
+    h.state_mut().link_asking = Some(crate::terminal::Link::Url("https://example.org".into()));
+    h.run_steps(2);
+    assert!(!hidden(&h));
+    h.state_mut().link_asking = None;
+    h.run_steps(2);
+    right.click(&mut h);
     type_line(&mut h, "d");
     assert!(hidden(&h));
     // The pane closes, or the pointer is used for a menu.
@@ -397,6 +475,25 @@ fn what_the_user_sends_returns_to_the_newest_output_unless_that_is_turned_off() 
             assert_eq!(at(&mut h), if on { 0 } else { 10 });
             pane(&mut h, &left).session.scroll(isize::MIN);
         }
+    }
+    // A syllable shows where it is written. The input method stays on further up as well, or it
+    // would come in pieces.
+    for on in [true, false] {
+        set(&mut h, |feel| feel.scroll_on_input = on);
+        scroll(&mut h);
+        assert!(h.output().platform_output.ime.is_some());
+        let before = left.bytes().len();
+        h.input_mut()
+            .events
+            .extend([Event::Ime(Enabled), Event::Ime(Preedit("하".into()))]);
+        h.step();
+        assert_eq!(at(&mut h), if on { 0 } else { 10 });
+        assert_eq!(candidate(&h), on);
+        assert!(h.output().platform_output.ime.is_some());
+        h.input_mut().events.extend(native_commit("한"));
+        h.run_steps(2);
+        assert_eq!(left.bytes()[before..], *"한".as_bytes());
+        pane(&mut h, &left).session.scroll(isize::MIN);
     }
     set(&mut h, |feel| feel.scroll_on_input = true);
     // Reading on: Shift, a copy, what another program types, and keys for the pane beside.

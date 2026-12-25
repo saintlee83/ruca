@@ -1051,7 +1051,11 @@ impl Terminal {
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
                         self.keyboard.clear();
-                        self.feel.typed |= !s.is_empty();
+                        if running && !s.is_empty() {
+                            self.feel.typed = true;
+                            // It shows at the cursor, in the newest output.
+                            self.feel.sent = true;
+                        }
                         self.preedit = s;
                         continue;
                     }
@@ -1135,8 +1139,13 @@ impl Terminal {
             paint(&painter, area.min, cell, &font, s, &marks, &colors);
             let (r, c) = s.cursor_position();
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
+            let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
+            if focused && running {
+                // Also in a pane that is scrolled up: without an input method a syllable would
+                // arrive in pieces there, and an unfinished one would be lost.
+                ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
+            }
             if focused && running && s.scrollback() == 0 {
-                let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
                 // Orca's blinking cursor: half a second shown, half hidden.
                 let half_seconds = (ui.input(|i| i.time) * 2.0) as u64;
                 let shown = !prefs.cursor_blink || half_seconds.is_multiple_of(2);
@@ -1170,7 +1179,6 @@ impl Terminal {
                         colors.foreground,
                     );
                 }
-                ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
         });
         // `terminal.links`: a URL or a path of this workspace under the pointer is a link.
