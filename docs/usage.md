@@ -381,7 +381,7 @@ In **Settings → Git & Source Control → Jira issue key case**, choose **Lower
 
 In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin and Upstream have independent filters, pages, comments and creation drafts. With multiple Git projects, use **Choose projects → Show selected** to combine issues or PRs from their origins. Each selected project uses its own account and contributes one page at a time. **Current workspace** returns to the normal list. A failed repository has its own error.
 
-Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard the orphaned draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+Unsaved issue, pull request and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard an orphaned issue draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
 
 On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
 

@@ -6,7 +6,7 @@ use crate::{controls, issues::details::Editor, job::Job, theme, toast};
 use eframe::egui::{self, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::pull_details::{
-    Revision,
+    Header, Revision,
     reply::{Attempt, Outcome},
 };
 use serde_json::Value;
@@ -106,10 +106,11 @@ impl Drafts {
         ui: &mut Ui,
         markdown: &mut CommonMarkCache,
         path: &Path,
-        rev: &Revision,
+        header: &Header,
         root: Option<u64>,
         users: impl Iterator<Item = &'a str>,
     ) {
+        let rev = &header.revision;
         if root.is_none() {
             self.0.entry(root).or_default();
         }
@@ -159,9 +160,11 @@ impl Drafts {
                 _ => action,
             };
             if controls::primary_button(ui, !busy && draft.editor.valid(false), label).clicked() {
-                draft.send(ui.ctx(), path, rev, root);
+                draft.send(ui.ctx(), path, header, root);
             }
-            cancel = root.is_some() && controls::ghost_button(ui, !busy, "Cancel").clicked();
+            // A lost comment that the user found on GitHub needs no other try.
+            cancel = (root.is_some() || draft.attempt.is_some())
+                && controls::ghost_button(ui, !busy, "Cancel").clicked();
             draft.editor.mention(ui, !busy, users);
             draft.editor.attach(ui, path, &rev.repo, field, !busy);
             ui.weak(format!("GitHub · {}#{}", rev.repo, rev.number));
@@ -173,12 +176,13 @@ impl Drafts {
 }
 
 impl Draft {
-    fn send(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, root: Option<u64>) {
-        let (path, rev, worker) = (path.to_owned(), rev.clone(), ctx.clone());
+    fn send(&mut self, ctx: &egui::Context, path: &Path, header: &Header, root: Option<u64>) {
+        let (path, worker) = (path.to_owned(), ctx.clone());
+        let (rev, access) = (header.revision.clone(), header.access.clone());
         let (body, attempt) = (self.editor.text.clone(), self.attempt.clone());
         self.error = None;
         self.pending = Some(Job::start(ctx, move || {
-            let outcome = rev.post(&path, root, &body, attempt.as_ref());
+            let outcome = rev.post(&path, access.as_ref(), root, &body, attempt.as_ref());
             // Reported from here because the user may have left this page.
             let what = if root.is_some() { "Reply" } else { "Comment" };
             let place = format!("{} #{}", rev.repo, rev.number);
@@ -204,7 +208,6 @@ mod tests {
         files::Viewed,
     };
     use egui_kittest::{Harness, kittest::Queryable};
-    use ruca_workspace::github::pull_details::Header;
     use serde_json::json;
     use std::{
         sync::mpsc,
@@ -483,6 +486,28 @@ mod tests {
         ui.get_by_label("commented");
         assert_eq!(general(&ui.ctx, 7), "");
         ui.get_by_label("Post comment");
+    }
+
+    #[test]
+    fn a_lost_general_comment_that_the_user_found_can_be_dropped() {
+        let mut ui = window();
+        with(&ui.ctx, 7, |d| {
+            let draft = d.0.get_mut(&None).unwrap();
+            draft.editor.text = "Done".into();
+            draft.attempt = Some(Attempt {
+                root: None,
+                ..attempt("Done")
+            });
+            draft.error = Some("No answer.".into());
+        });
+        ui.run_steps(3);
+        ui.get_by_label("Check and post");
+        ui.get_by_label("Cancel").click();
+        ui.run_steps(3);
+        assert_eq!(general(&ui.ctx, 7), "");
+        ui.get_by_label("Post comment");
+        assert!(ui.query_by_label("No answer.").is_none());
+        assert!(ui.query_by_label("Cancel").is_none());
     }
 
     #[test]

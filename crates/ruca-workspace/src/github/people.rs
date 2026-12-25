@@ -3,13 +3,14 @@
 //! item, so that other people's changes survive.
 
 use super::{
-    HttpFailure, PullAction, check_body, invalid,
+    HttpFailure, PullAction, access, check_body, invalid,
     issues::{Remote, Target, create::ASSIGNEE_LIMIT},
     lookup::page_rows,
     manage::{GraphFailure, graph_operation, node_id, validate_reviewers},
     pull_details::Revision,
     read_json, remote_slug, request,
 };
+use crate::accounts::Access;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -25,7 +26,8 @@ const CHOICE_PAGES: u32 = 30;
 #[derive(Clone)]
 pub enum Item {
     Issue(Target, Remote),
-    Pull(Revision),
+    /// With the account that read its page, which is the one that may change it from there.
+    Pull(Revision, Option<Box<Access>>),
     Listed(Listed),
 }
 
@@ -225,14 +227,14 @@ impl Item {
     fn remote(&self) -> Remote {
         match self {
             Self::Issue(_, remote) => *remote,
-            Self::Pull(_) | Self::Listed(_) => Remote::Origin,
+            Self::Pull(..) | Self::Listed(_) => Remote::Origin,
         }
     }
 
     pub fn url(&self) -> String {
         match self {
             Self::Issue(target, _) => target.url(),
-            Self::Pull(revision) => revision.url(),
+            Self::Pull(revision, _) => revision.url(),
             Self::Listed(pull) => format!("https://github.com/{}/pull/{}", pull.repo, pull.number),
         }
     }
@@ -240,7 +242,7 @@ impl Item {
     fn repository(&self) -> &str {
         match self {
             Self::Issue(target, _) => target.repository(),
-            Self::Pull(revision) => &revision.repo,
+            Self::Pull(revision, _) => &revision.repo,
             Self::Listed(pull) => &pull.repo,
         }
     }
@@ -262,6 +264,11 @@ impl Item {
     /// Sends at most one request that writes. Returns the item as it is after the change.
     pub fn change(&self, path: &Path, change: &Change) -> io::Result<Value> {
         let selected = self.selection(path)?;
+        if let Self::Pull(_, reviewed) = self
+            && reviewed.as_deref() != Some(&access(path)?)
+        {
+            return Err(changed());
+        }
         self.change_at(
             &selected.target.base,
             selected.token.as_deref(),
@@ -283,7 +290,7 @@ impl Item {
                 target.check_issue(&item)?;
                 Ok(item)
             }
-            Self::Pull(revision) => {
+            Self::Pull(revision, _) => {
                 let item = pull(revision.number)?;
                 revision.check_pull(&item)?;
                 Ok(item)
@@ -299,7 +306,7 @@ impl Item {
     pub fn number(&self) -> u64 {
         match self {
             Self::Issue(target, _) => target.number,
-            Self::Pull(revision) => revision.number,
+            Self::Pull(revision, _) => revision.number,
             Self::Listed(pull) => pull.number,
         }
     }
@@ -358,7 +365,7 @@ impl Item {
                 let path = format!("/issues/{number}/assignees");
                 (member(add), path, Some(json!({"assignees":[login]})))
             }
-            (Self::Pull(_), Change::Add(kind, name) | Change::Remove(kind, name)) => {
+            (Self::Pull(..), Change::Add(kind, name) | Change::Remove(kind, name)) => {
                 if before["state"] != "open" {
                     return Err(invalid(
                         "The pull request is no longer open, so its reviewers were not changed.",
@@ -427,7 +434,7 @@ impl Item {
                 (Method::PATCH, format!("/issues/{number}"), Some(body))
             }
             (
-                Self::Pull(_),
+                Self::Pull(..),
                 Change::Edit {
                     part,
                     before: seen,
@@ -548,7 +555,8 @@ mod tests {
     }
 
     fn on_pull() -> Item {
-        Item::Pull(Revision::from_item("owner/repo", 7, &pull(json!({}))).unwrap())
+        let revision = Revision::from_item("owner/repo", 7, &pull(json!({}))).unwrap();
+        Item::Pull(revision, None)
     }
 
     fn edit(part: Part, before: &str, after: &str) -> Change {
@@ -774,6 +782,30 @@ mod tests {
         );
         assert!(result.unwrap_err().to_string().contains("changed"));
         assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn another_repository_or_account_than_the_page_had_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            crate::git::checked(crate::git::git(dir.path()).args(args).output().unwrap()).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/other/repo"]);
+        let refused = || {
+            let change = edit(Part::Title, "Old", "Mine");
+            let error = on_pull().change(dir.path(), &change).unwrap_err();
+            assert!(error.to_string().contains("account changed"), "{error}");
+        };
+        refused();
+        // This page has no account, so no selection can match it.
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo",
+        ]);
+        refused();
     }
 
     #[test]

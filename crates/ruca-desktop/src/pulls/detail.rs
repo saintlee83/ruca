@@ -65,6 +65,10 @@ impl Detail {
         &self.header.revision
     }
 
+    pub fn title(&self) -> Option<&str> {
+        self.header.item["title"].as_str()
+    }
+
     /// Comments and runs can change even when the patch is identical.
     /// A new head or base invalidates the patch, never the user's path choice.
     pub(super) fn on_return(self, header: Header) -> Self {

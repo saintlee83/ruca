@@ -2,17 +2,20 @@
 //! lives in the window's memory by pull request, so a refresh or navigation keeps it. It is
 //! sent by the shared editor of the item, one change at a time.
 
-use super::marks::marks;
+use super::{marks::marks, people::item};
 use crate::{
     controls,
     icons::Icon,
-    issues::{details::Draft, people::editor},
+    issues::{
+        details::Draft,
+        people::{Editor, editor},
+    },
     theme,
 };
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::CommonMarkCache;
 use ruca_workspace::github::{
-    people::{Change, Item, Part},
+    people::{Change, Part},
     pull_details::Header,
 };
 use std::{
@@ -41,7 +44,7 @@ fn shared(ctx: &egui::Context, path: &Path, header: &Header, part: Part) -> Shar
     let id = egui::Id::new(("pr-edit", path, &rev.repo, rev.number, part.name()));
     let shared = ctx.data_mut(|d| d.get_temp_mut_or_default::<Shared>(id).clone());
     let latest = part.of(&header.item);
-    shared.lock().unwrap().take_if(|draft| {
+    let saved = shared.lock().unwrap().take_if(|draft| {
         if draft.original == latest || !draft.editor.valid(true) {
             return false;
         }
@@ -51,6 +54,11 @@ fn shared(ctx: &egui::Context, path: &Path, header: &Header, part: Part) -> Shar
         }
         change(header, part, &draft.editor.text).applied(&header.item)
     });
+    if saved.is_some() {
+        // A lost answer left an error that the text on GitHub has settled.
+        let editor = editor(ctx, &item(header));
+        forget_problem(&mut editor.lock().unwrap(), part);
+    }
     shared
 }
 
@@ -63,8 +71,12 @@ fn is_about(change: &Change, part: Part) -> bool {
     matches!(change, Change::Edit { part: at, .. } if *at == part)
 }
 
+fn forget_problem(editor: &mut Editor, part: Part) {
+    (editor.problem).take_if(|(change, _)| is_about(change, part));
+}
+
 fn writing(ctx: &egui::Context, header: &Header, part: Part) -> bool {
-    let editor = editor(ctx, &Item::Pull(header.revision.clone()));
+    let editor = editor(ctx, &item(header));
     let editor = editor.lock().unwrap();
     (editor.sending.as_ref()).is_some_and(|(change, _)| is_about(change, part))
 }
@@ -91,7 +103,8 @@ pub(super) fn title(ui: &mut Ui, path: &Path, header: &Header) {
     let field = ui.add_enabled(
         !writing,
         egui::TextEdit::singleline(&mut draft.editor.text)
-            .id_salt("pr-title")
+            // Undo must not bring back the title of another pull request.
+            .id_salt(("pr-title", header.revision.url()))
             .hint_text("Pull request title")
             .desired_width(f32::INFINITY),
     );
@@ -139,7 +152,7 @@ fn finish(
 ) {
     let Some(draft) = open else { return };
     let rev = &header.revision;
-    let item = Item::Pull(rev.clone());
+    let item = item(header);
     let shared = editor(ui.ctx(), &item);
     let mut editor = shared.lock().unwrap();
     let writing = (editor.sending.as_ref()).is_some_and(|(change, _)| is_about(change, part));
@@ -150,8 +163,11 @@ fn finish(
         let ink = theme::palette(ui.ctx()).destructive;
         ui.colored_label(ink, error.to_string());
     }
-    let ready = valid.is_ok() && draft.editor.valid(true) && !editor.sending();
-    let entered = entered && ready && draft.original == latest && !change.applied(&header.item);
+    let ready = valid.is_ok()
+        && draft.editor.valid(true)
+        && !editor.sending()
+        && !change.applied(&header.item);
+    let entered = entered && ready && draft.original == latest;
     let (save, cancel) = ui
         .add_enabled_ui(!writing, |ui| {
             draft.actions(ui, ("GitHub", part.name()), latest, ready, |ui, editor| {
@@ -170,7 +186,7 @@ fn finish(
         editor.send(ui.ctx(), path, &item, change);
     } else if cancel {
         *open = None;
-        editor.problem.take_if(|(change, _)| is_about(change, part));
+        forget_problem(&mut editor, part);
     }
     editor.problem(ui, |change| is_about(change, part));
 }

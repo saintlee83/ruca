@@ -191,8 +191,12 @@ fn only_a_known_no_hides_the_editors_also_without_a_comment() {
     assert!(ui.query_by_label("Edit description").is_none());
 
     // It is read for a pull request that nobody has commented on too.
-    with(&ui, |marks| *marks = Marks::default());
+    with(&ui, |marks| {
+        *marks = Marks::default();
+        marks.known.may_edit = Some(false);
+    });
     ui.state_mut().conversation = Conversation::fixture(vec![]);
+    // This read fails, so it is not known any more.
     wait(&mut ui, |marks| marks.error.is_some());
     ui.get_by_label("Edit description");
     // There is no reaction or thread to miss, so nothing is said about them.

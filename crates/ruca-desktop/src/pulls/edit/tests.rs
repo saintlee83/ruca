@@ -4,7 +4,7 @@ use crate::pulls::{
     files::Viewed,
 };
 use egui_kittest::{Harness, kittest::Queryable};
-use ruca_workspace::github::pull_details::Revision;
+use ruca_workspace::github::{people::Item, pull_details::Revision};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -45,7 +45,7 @@ fn window() -> (Window, Sent, mpsc::Sender<io::Result<Value>>) {
     let sent = Sent::default();
     let (reply, replies) = mpsc::channel();
     let (log, replies) = (sent.clone(), Mutex::new(replies));
-    let item = Item::Pull(ui.state().revision().clone());
+    let item = Item::Pull(ui.state().revision().clone(), None);
     editor(&ui.ctx, &item).lock().unwrap().fake = Some(Arc::new(move |change| {
         log.lock().unwrap().push(change.clone());
         replies.lock().unwrap().recv().unwrap()
@@ -79,7 +79,7 @@ fn write(ui: &mut Window, part: Part, text: &str) {
 }
 
 fn settle(ui: &mut Window) {
-    let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone()));
+    let shared = editor(&ui.ctx, &Item::Pull(ui.state().revision().clone(), None));
     let deadline = Instant::now() + Duration::from_secs(10);
     while shared.lock().unwrap().sending() {
         ui.run_steps(1);
@@ -105,6 +105,9 @@ fn a_new_title_is_sent_once_and_shown_only_on_its_own_pull_request() {
     click(&mut ui, "Save title");
     write(&mut ui, Part::Title, " ");
     ui.get_by_label("Use a single-line title of 1 to 256 characters.");
+    click(&mut ui, "Save title");
+    // GitHub would drop the space, so this is the title it has.
+    write(&mut ui, Part::Title, " Parser");
     click(&mut ui, "Save title");
     assert!(sent.lock().unwrap().is_empty());
     write(&mut ui, Part::Title, " Adjust the parser ");
@@ -182,6 +185,47 @@ fn a_title_is_saved_with_enter_and_cancel_drops_the_text_and_its_error() {
     ui.get_by_label("Parser");
     click(&mut ui, "Edit title");
     assert!(ui.query_by_label_contains("refused").is_none());
+}
+
+#[test]
+fn an_error_that_github_has_settled_does_not_return_with_the_next_edit() {
+    let (mut ui, _, reply) = window();
+    click(&mut ui, "Edit title");
+    write(&mut ui, Part::Title, "Lexer");
+    click(&mut ui, "Save title");
+    reply
+        .send(Err(io::Error::other("GitHub's reply was lost.")))
+        .unwrap();
+    settle(&mut ui);
+    ui.get_by_label("GitHub's reply was lost.");
+    *ui.state_mut() = page(header(7, "Lexer", "One\r\nTwo", "08:01:00"));
+    ui.run_steps(3);
+    assert!(ui.query_by_label("Save title").is_none());
+    click(&mut ui, "Edit title");
+    ui.get_by_label("Save title");
+    assert!(ui.query_by_label_contains("lost").is_none());
+}
+
+#[test]
+fn undo_does_not_bring_back_the_title_of_another_pull_request() {
+    let (mut ui, _, _) = window();
+    let mut open = |at: Header, text: &str| {
+        *ui.state_mut() = page(at);
+        ui.run_steps(2);
+        click(&mut ui, "Edit title");
+        ui.get_by_role(egui::accesskit::Role::TextInput).focus();
+        ui.run_steps(2);
+        ui.input_mut().events.push(egui::Event::Text(text.into()));
+        ui.run_steps(8);
+    };
+    open(header(7, "Parser", "", "08:00:00"), " 2");
+    open(header(8, "Lexer", "", "08:00:00"), " 3");
+    assert!(ui.query_all_by_value("Lexer 3").next().is_some());
+    for _ in 0..3 {
+        ui.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        ui.run_steps(2);
+    }
+    assert!(ui.query_all_by_value("Lexer").next().is_some());
 }
 
 #[test]

@@ -1,8 +1,9 @@
 //! Comment on the pull request on screen, or reply to one of its review threads. A lost
 //! response may hide a posted comment, so GitHub is read again before anything is resent.
 
-use super::{Header, Revision};
+use super::{Header, Revision, access};
 use crate::{
+    accounts::Access,
     github::{HttpFailure, ReviewAction, check_body, issues::Remote, read_json, request},
     invalid,
 };
@@ -54,10 +55,11 @@ fn same_text(a: &str, b: &str) -> bool {
 
 impl Revision {
     /// Posts to the thread of review comment `root`, or to the pull request itself.
-    /// A new head or base does not matter to either.
+    /// A new head or base does not matter to either. `reviewed` is the account that read the page.
     pub fn post(
         &self,
         path: &Path,
+        reviewed: Option<&Access>,
         root: Option<u64>,
         body: &str,
         previous: Option<&Attempt>,
@@ -67,6 +69,11 @@ impl Revision {
             Ok(_) => return Outcome::Refused(changed()),
             Err(error) => return Outcome::Refused(error),
         };
+        match access(path) {
+            Ok(access) if reviewed == Some(&access) => {}
+            Ok(_) => return Outcome::Refused(changed()),
+            Err(error) => return Outcome::Refused(error),
+        }
         self.post_at(
             &selected.target.base,
             selected.token.as_deref(),
@@ -325,27 +332,28 @@ mod tests {
         assert_eq!(posts(&requests), 0);
 
         let dir = tempfile::tempdir().unwrap();
-        for args in [
-            &["init", "-q"][..],
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/other/repo.git",
-            ],
-        ] {
-            assert!(
-                crate::git::git(dir.path())
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-        assert!(matches!(
-            selected().post(dir.path(), Some(11), "Done", None),
-            Outcome::Refused(error) if error.to_string().contains("changed")
-        ));
+        let git = |args: &[&str]| {
+            crate::git::checked(crate::git::git(dir.path()).args(args).output().unwrap()).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/other/repo"]);
+        let refused = || {
+            for root in [Some(11), None] {
+                assert!(matches!(
+                    selected().post(dir.path(), None, root, "Done", None),
+                    Outcome::Refused(error) if error.to_string().contains("changed")
+                ));
+            }
+        };
+        refused();
+        // This page has no account, so no selection can match it.
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo",
+        ]);
+        refused();
     }
 
     #[test]

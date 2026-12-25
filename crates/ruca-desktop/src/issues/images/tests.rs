@@ -124,6 +124,20 @@ fn a_pasted_picture_is_sent_once_and_reaches_only_its_own_text() {
 }
 
 #[test]
+fn text_on_the_clipboard_is_pasted_without_the_picture_beside_it() {
+    let (mut ui, uploads, _) = window();
+    ui.get_by_role(Role::MultilineTextInput).focus();
+    ui.run_steps(2);
+    image_paste::inject(&ui.ctx, Box::new(|| Ok(PNG.to_vec())));
+    let event = egui_winit::clipboard::paste_event(&ui.ctx, Some("Cells".into()), false);
+    ui.input_mut().events.push(event.unwrap());
+    ui.run_steps(3);
+    assert_eq!(ui.state().editors[0].text, "Cells");
+    assert!(ui.query_by_label("Uploading image…").is_none());
+    assert!(uploads.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_refused_picture_leaves_the_text_and_says_why() {
     let (mut ui, _, answer) = window();
     paste(&mut ui);

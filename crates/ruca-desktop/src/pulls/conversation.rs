@@ -383,7 +383,7 @@ impl Conversation {
                         let users = std::iter::once(item)
                             .chain(entry.replies)
                             .filter_map(|c| c["user"]["login"].as_str());
-                        drafts.show(ui, &mut self.markdown, path, rev, Some(root), users);
+                        drafts.show(ui, &mut self.markdown, path, header, Some(root), users);
                     }
                 });
         }
@@ -400,7 +400,7 @@ impl Conversation {
                         ui.strong(format!("Unsent reply to comment #{root}"));
                         ui.weak("This review thread is not loaded.");
                         let users = std::iter::empty();
-                        drafts.show(ui, &mut self.markdown, path, rev, Some(root), users);
+                        drafts.show(ui, &mut self.markdown, path, header, Some(root), users);
                     });
             }
         }
@@ -415,7 +415,7 @@ impl Conversation {
             .chain(header.item["assignees"].as_array().into_iter().flatten())
             .chain(self.comments.rows.iter().map(|comment| &comment["user"]))
             .filter_map(|user| user["login"].as_str());
-        drafts.show(ui, &mut self.markdown, path, rev, None, users);
+        drafts.show(ui, &mut self.markdown, path, header, None, users);
         if header.item["locked"] == true {
             ui.weak("This conversation is locked. Only people with write access can comment.");
         }
