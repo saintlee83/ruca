@@ -672,13 +672,13 @@ fn workspace_destination(
     project: &Project,
     branch: &str,
 ) -> Option<PathBuf> {
-    let root = settings.workspace_directory.trim();
-    if root.is_empty() {
+    let root = provision::expand_home(&settings.workspace_directory);
+    if root.as_os_str().is_empty() {
         return None;
     }
     // Orca's relative workspace directory is a folder inside each project.
-    let mut place = project.path.join(root);
-    if settings.folder_per_project && Path::new(root).has_root() {
+    let mut place = project.path.join(&root);
+    if settings.folder_per_project && root.has_root() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -6419,6 +6419,15 @@ mod tests {
             workspace_destination(&settings, &project, "fix"),
             Some(PathBuf::from("/src/app/.ruca/worktrees/fix"))
         );
+        // As a shell reads it: one shared folder in the home folder, not a folder named `~`.
+        let home = std::env::home_dir().unwrap();
+        for (typed, root) in [(" ~/w ", home.join("w")), ("~", home)] {
+            settings.workspace_directory = typed.into();
+            assert_eq!(
+                workspace_destination(&settings, &project, "fix"),
+                Some(root.join("app/fix"))
+            );
+        }
     }
 
     #[test]
