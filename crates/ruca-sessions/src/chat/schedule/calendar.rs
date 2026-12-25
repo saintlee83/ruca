@@ -263,6 +263,11 @@ impl Calendar {
         self.zone.iana_name().expect("validated IANA zone")
     }
 
+    /// Whether it comes at fixed times of day, rather than every hour or few minutes.
+    pub(super) fn fixed_time(&self) -> bool {
+        self.rule.wall_time
+    }
+
     pub(super) fn next(&self, after: u64) -> io::Result<u64> {
         self.occurrence(after, true)
     }

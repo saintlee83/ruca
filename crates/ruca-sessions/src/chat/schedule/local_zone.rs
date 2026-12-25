@@ -20,9 +20,10 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     .map_err(db_err)
 }
 
-/// The next run planned as `next` in the zone `old`, now that the rule is read in another. It
-/// keeps its time of day. Further west, where that time comes once more, the run made there
-/// already is not repeated. Further east, where it may be over, the run is due at once.
+/// The next run planned as `next` in the zone `old`, now that the rule is read in another. A fixed
+/// time of day stays the next one: further west, the runs made before it are not repeated when
+/// their times come once more, and further east, where it may be over, the run is due at once.
+/// Without one, as every hour, the runs go on from the earlier of the two times.
 fn replan(rule: &Calendar, old: &str, next: u64) -> io::Result<u64> {
     let planned = Timestamp::from_millisecond(next as i64).map_err(io::Error::other)?;
     let time = TimeZone::get(old)
@@ -33,7 +34,12 @@ fn replan(rule: &Calendar, old: &str, next: u64) -> io::Result<u64> {
         .to_ambiguous_timestamp(time)
         .compatible()
         .map_err(io::Error::other)?;
-    rule.next(planned.min(here).as_millisecond().max(1) as u64 - 1)
+    let from = if rule.fixed_time() {
+        here
+    } else {
+        planned.min(here)
+    };
+    rule.next(from.as_millisecond().max(1) as u64 - 1)
 }
 
 impl Chats {

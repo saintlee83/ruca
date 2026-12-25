@@ -84,6 +84,15 @@ fn a_daily_run_keeps_its_time_of_day_and_comes_once_a_day_across_zones() -> io::
     assert_eq!(f.pass(PARIS, "2026-12-24T21:00:00Z")?, None);
     assert_eq!(f.next(job), ms("2026-12-25T08:00:00Z"));
 
+    // Twice a day, between the two: only the second is left of that day.
+    let f = Fixture::new()?;
+    let job = f.planned("0 9,17 * * *", SEOUL, "2026-12-25T00:00:00Z")?;
+    let slot = ms("2026-12-25T16:00:00Z");
+    assert_eq!(f.pass(PARIS, "2026-12-25T08:00:01Z")?, None);
+    assert_eq!(f.next(job), slot);
+    assert_eq!(f.pass(PARIS, "2026-12-25T16:00:01Z")?, Some((slot, true)));
+    assert_eq!(f.next(job), ms("2026-12-26T08:00:00Z"));
+
     // Eastward past the 9:00 it was still to run at: it runs late, as after sleep.
     let f = Fixture::new()?;
     let job = f.planned(daily, PARIS, "2026-12-24T08:00:00Z")?;
